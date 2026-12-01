@@ -2396,8 +2396,8 @@ where
         F: 'a,
         D: 'a,
     {
-        self.taken()
-            .filter_map(move |(at, _)| Some((at, place_ref(FaceTable::get(self, at)?)?)))
+        self.held_places()
+            .filter_map(|(at, place)| Some((at, place_ref(place)?)))
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
@@ -2405,7 +2405,7 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_mut()
+        self.held_places_mut()
             .filter_map(|(at, place)| Some((at, place_mut(place)?)))
     }
 
@@ -2424,7 +2424,7 @@ where
     }
 
     fn keep_dial_only(&mut self) {
-        for (at, place) in self.held_mut() {
+        for (at, place) in self.held_places_mut() {
             if at != 0 {
                 place.record.clear();
             }

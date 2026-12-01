@@ -64,8 +64,10 @@ fn put<S: PlaceStore<Place>, const N: usize>(
 }
 
 /// Every held place is walked to write, in place order and each once, a free place passed over;
-/// what the walk writes is what the place holds after. Turned red by a walk that hands out a free
-/// place, one place twice, or the places out of order.
+/// what the walk writes is what the place holds after, and the walk to read and the walk beside a
+/// split place step through the same places. Turned red by a walk that hands out a free place, one
+/// place twice, or the places out of order (`next_held`), or by a walk beside a split place that
+/// hands that place out too.
 #[test]
 fn every_held_place_is_walked_to_write_in_place_order() {
     let dropped = Rc::new(Cell::new(0));
@@ -79,7 +81,7 @@ fn every_held_place_is_walked_to_write_in_place_order() {
         );
     }
     let walked: std::vec::Vec<(usize, u32)> = table
-        .held_mut()
+        .held_places_mut()
         .map(|(at, place)| {
             place.told += 1;
             (at, place.row.tag)
@@ -96,6 +98,15 @@ fn every_held_place_is_walked_to_write_in_place_order() {
         "the walk wrote it"
     );
     assert!(table.get(2).is_none(), "CONTROL: place 2 holds nothing");
+    let read: std::vec::Vec<(usize, u32)> = table
+        .held_places()
+        .map(|(at, place)| (at, place.row.tag))
+        .collect();
+    assert_eq!(read, [(0, 10), (1, 11), (3, 13)], "the walk to read");
+    let (split, beside) = table.split_mut(1).expect("place 1 is held");
+    assert_eq!(split.row.tag, 11);
+    let beside: std::vec::Vec<u32> = beside.map(|place| place.row.tag).collect();
+    assert_eq!(beside, [10, 13], "the places beside the split one");
 }
 
 /// A place is held once, read by its place while held, and its value dropped where it lies as

@@ -363,23 +363,26 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         Some((unsafe { &mut *place.as_ptr() }, beside))
     }
 
+    /// The values of every held place, to read, in place order, each with its place: what a walk
+    /// that reads each face reads ([`Held`]).
+    pub fn held_places(&self) -> Held<'_, Pl, S, N> {
+        Held {
+            kinds: &self.kinds,
+            store: &self.store,
+            next: 0,
+            _values: PhantomData,
+        }
+    }
+
     /// The values of every held place, to write, in place order, each with its place: what a walk
-    /// that changes each face writes.
-    pub fn held_mut(&mut self) -> impl Iterator<Item = (usize, &mut Pl)> + '_ {
-        let Self { kinds, store, .. } = self;
-        let store: &S = store;
-        kinds
-            .iter()
-            .take(store.places())
-            .enumerate()
-            .filter(|(_, kind)| kind.is_some())
-            .filter_map(move |(at, _)| {
-                let place = store.made(at)?;
-                // SAFETY: a held place holds a whole value (`Self::take`); no two places overlap
-                // (the store's contract) and the walk hands each place out once, so each value is
-                // borrowed alone, for as long as the table is borrowed to write.
-                Some((at, unsafe { &mut *place.as_ptr() }))
-            })
+    /// that changes each face writes ([`HeldMut`]).
+    pub fn held_places_mut(&mut self) -> HeldMut<'_, Pl, S, N> {
+        HeldMut {
+            kinds: &self.kinds,
+            store: &self.store,
+            next: 0,
+            _values: PhantomData,
+        }
     }
 
     /// The held places, in place order, each with its kind.
@@ -389,6 +392,71 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
             .take(self.places())
             .enumerate()
             .filter_map(|(at, kind)| kind.map(|kind| (at, kind)))
+    }
+}
+
+/// The first held place at or after `*next` among `kinds`, the store's places alone, and the
+/// place after it in `*next`: one body for every walk of a table's places, so a walk steps
+/// through a call to it rather than a copy of the store's lookup in each caller.
+#[inline(never)]
+fn next_held<Pl, S: PlaceStore<Pl>>(
+    kinds: &[Option<FaceKind>],
+    store: &S,
+    next: &mut usize,
+    skip: Option<usize>,
+) -> Option<(usize, NonNull<Pl>)> {
+    let places = store.places().min(kinds.len());
+    while *next < places {
+        let at = *next;
+        *next = at.saturating_add(1);
+        if Some(at) == skip || kinds.get(at).is_none_or(Option::is_none) {
+            continue;
+        }
+        if let Some(place) = store.made(at) {
+            return Some((at, place));
+        }
+    }
+    None
+}
+
+/// The values of the places a table holds, to read, in place order, each with its place
+/// ([`FaceTable::held_places`]).
+pub struct Held<'a, Pl, S, const N: usize> {
+    kinds: &'a [Option<FaceKind>; N],
+    store: &'a S,
+    next: usize,
+    _values: PhantomData<&'a Pl>,
+}
+
+impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Held<'a, Pl, S, N> {
+    type Item = (usize, &'a Pl);
+
+    fn next(&mut self) -> Option<(usize, &'a Pl)> {
+        let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
+        // SAFETY: a held place holds a whole value (`FaceTable::take`), borrowed as the table is,
+        // for `'a`.
+        Some((at, unsafe { &*place.as_ptr() }))
+    }
+}
+
+/// The values of the places a table holds, to write, in place order, each with its place
+/// ([`FaceTable::held_places_mut`]).
+pub struct HeldMut<'a, Pl, S, const N: usize> {
+    kinds: &'a [Option<FaceKind>; N],
+    store: &'a S,
+    next: usize,
+    _values: PhantomData<&'a mut Pl>,
+}
+
+impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for HeldMut<'a, Pl, S, N> {
+    type Item = (usize, &'a mut Pl);
+
+    fn next(&mut self) -> Option<(usize, &'a mut Pl)> {
+        let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
+        // SAFETY: a held place holds a whole value (`FaceTable::take`); no two places overlap (the
+        // store's contract) and the walk hands each place out once, moving past it, so each value
+        // is borrowed alone, for as long as the table is borrowed to write (`'a`).
+        Some((at, unsafe { &mut *place.as_ptr() }))
     }
 }
 
@@ -418,20 +486,10 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, 
     type Item = &'a Pl;
 
     fn next(&mut self) -> Option<&'a Pl> {
-        let places = self.store.places().min(N);
-        while self.next < places {
-            let at = self.next;
-            self.next = self.next.saturating_add(1);
-            if at == self.at || self.kinds.get(at).is_none_or(|kind| kind.is_none()) {
-                continue;
-            }
-            if let Some(place) = self.store.made(at) {
-                // SAFETY: a held place holds a whole value; it is not the place the split hands
-                // out to write, and the table is borrowed for `'a`.
-                return Some(unsafe { &*place.as_ptr() });
-            }
-        }
-        None
+        let (_, place) = next_held(self.kinds, self.store, &mut self.next, Some(self.at))?;
+        // SAFETY: a held place holds a whole value; it is not the place the split hands out to
+        // write, and the table is borrowed for `'a`.
+        Some(unsafe { &*place.as_ptr() })
     }
 }
 

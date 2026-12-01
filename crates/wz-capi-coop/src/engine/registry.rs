@@ -829,27 +829,26 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 
     fn held(&self, id: FaceId) -> HeldFace {
         let at = self
-            .taken()
-            .find(|(at, _)| self.get(*at).is_some_and(|place| holds(place, id)))
+            .held_places()
+            .find(|(_, place)| holds(place, id))
             .map(|(at, _)| at);
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
 
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
-        for (at, _) in self.taken() {
-            if let Some(place) = self.get(at).filter(|place| !place.told.departed()) {
-                each(place.row.id, &place.row);
-            }
+        for (_, place) in self
+            .held_places()
+            .filter(|(_, place)| !place.told.departed())
+        {
+            each(place.row.id, &place.row);
         }
     }
 
     #[cfg(feature = "liveliness")]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceRow) -> bool) {
-        for at in 0..self.places() {
-            if let Some(place) = self.get_mut(at).filter(|place| !place.told.departed()) {
-                if !each(place.row.id, &mut place.row) {
-                    return;
-                }
+        for (_, place) in self.held_places_mut() {
+            if !place.told.departed() && !each(place.row.id, &mut place.row) {
+                return;
             }
         }
     }
