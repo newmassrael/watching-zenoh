@@ -30,7 +30,9 @@ use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
 };
-use wz_session_wire_fixtures::{craft_initack_wire, craft_openack_wire};
+use wz_session_wire_fixtures::{
+    craft_initack_wire, craft_initack_wire_with_caps, craft_openack_wire,
+};
 
 type TestEngine = SessionFsmUnicastMachine<SessionActionsBinding>;
 
@@ -115,6 +117,61 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
                 unreachable!("the replay of this repeat has its own test")
             }
         }
+    }
+}
+
+/// Under `ignore` an InitAck repeated while the initiator waits for its OpenAck takes nothing from
+/// the session: the zid, the role and the sizing caps recorded from the InitAck its step took stay
+/// as they were, though the repeat names another node, another role and a narrower batch. The
+/// policy drops such a message "before anything is taken from it". Turned red by a receipt that
+/// records an Init's facts before the machine's step has admitted it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
+    for value in [
+        HandshakeStrayMessage::Ignore,
+        HandshakeStrayMessage::IgnoreAndReplay,
+    ] {
+        let Some((actions, mut engine)) = session_under(value) else {
+            continue;
+        };
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
+        assert_eq!(engine.get_current_state(), S::GotInitAck, "{value:?}");
+        let recorded = (
+            actions.peer_session_zid(),
+            actions.peer_whatami_wire(),
+            actions.negotiated_batch_mtu(),
+        );
+        // Another node (zid), another role (a router, wire 0) and a narrower batch.
+        let mut repeat = craft_initack_wire_with_caps(&[0x22; 8], 0x00, 512);
+        repeat[2] = 0x30;
+        repeat[3..7].copy_from_slice(&[0x77; 4]);
+        let outcome = deliver(&actions, &mut engine, repeat).await;
+        assert!(
+            matches!(
+                outcome,
+                DriverLoopOutcome::HandshakeStrayIgnored
+                    | DriverLoopOutcome::HandshakeStrayReplayed
+                    | DriverLoopOutcome::HandshakeStrayNotReplayed
+            ),
+            "{value:?}: the repeat is dropped, {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::GotInitAck, "{value:?}");
+        assert_eq!(
+            (
+                actions.peer_session_zid(),
+                actions.peer_whatami_wire(),
+                actions.negotiated_batch_mtu(),
+            ),
+            recorded,
+            "{value:?}: the repeat took nothing"
+        );
+        assert_eq!(
+            recorded.1,
+            Some(1),
+            "CONTROL: the step recorded the first InitAck's role"
+        );
     }
 }
 
