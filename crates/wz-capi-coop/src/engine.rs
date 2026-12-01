@@ -365,8 +365,7 @@ use registry::RegistryRows;
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
 pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
-// The face table's trait, which the read that steps each link itself hands its dispatches.
-#[cfg(not(wz_round))]
+// The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
 #[cfg(all(feature = "queryable", not(wz_lent)))]
@@ -8565,12 +8564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         )
         .max(1);
         let room = crate::round::ReadRoom { callbacks };
-        let Self {
-            transport, session, ..
-        } = self;
-        let mut hand = Dispatch::over(session);
+        let mut hand = Dispatch::over(&mut self.session);
         // The round the dispatch delivers to, read apart from the dispatch that writes the faces.
-        let round = hand.state.delivery.round.clone();
+        let round = hand.state.delivery.round;
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
         let mut has_room = || unsafe { round.has_room(room) };
         let done = hand.retract_owed(&mut has_room);
