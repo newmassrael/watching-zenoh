@@ -215,8 +215,14 @@ several.
 - On Linux the receiver also sets `IP_MULTICAST_ALL` to 0 (`IPV6_MULTICAST_ALL` for IPv6), so the
   kernel does not copy other groups' datagrams to it at all. A second guard, never the basis: the
   destination check is what makes the link correct on every host.
-- A datagram whose destination the host did not give is dropped and counted; a host whose sockets
-  cannot give it is a host the open refuses same-port groups on (below).
+- A datagram whose destination the host did not give is dropped and counted, and so is one whose
+  control messages the host cut short (`MSG_CTRUNC`): a destination that may be missing is read as
+  none. A host whose sockets cannot give it is a host the open refuses same-port groups on (below).
+- The destination is asked for before the membership is installed (`IP_PKTINFO` and its kin set
+  before the join), so no datagram of the group is read without it. On Windows `WSARecvMsg` is the
+  extension function `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` hands at the bind, so the
+  library imports no function from `ws2_32` it did not import before.
+- Unicast and stream links are outside the rule: only a group link's receive judges a destination.
 
 **Why one socket per link, each filtering, and not one socket per port.** Both need the
 destination read. One socket per port, demultiplexed across that port's groups, adds a table of
@@ -232,16 +238,26 @@ bounded by the session's groups. So: one socket per link.
 (and the interface it arrived on) with a new door, and says so in its transport's table (section 5).
 A datagram handed with a destination goes to every group link of the transport whose group, port
 and (where both name one) interface it was sent to, whichever link handle it was handed on, so a
-program that reads one socket per port need not know which group a datagram is for; a datagram for
-no group link of the transport is dropped and counted, the call answering `Z_OK`. A program that
-does not hand destinations is handed links as today, and must hand each link its own group's
-datagrams alone.
+program that reads one socket per port need not know which group a datagram is for. It is that
+link's datagram in every respect: a member's JOIN in it refreshes the member's lease on that link,
+and nothing of it is counted to the link it was handed on. A datagram for no group link of the
+transport, or for a link that is not open yet or is closing, is dropped and counted, the call
+answering `Z_OK`. A program that does not hand destinations is handed links as today, and must hand
+each link its own group's datagrams alone.
+
+**The destination's form.** `udp/<address>:<port>`, the address in its canonical text (IPv4 dotted
+decimal; IPv6 in the RFC 5952 form: lower case, the longest run of zero groups compressed, in
+brackets), the port in decimal without leading zeros. Each group link writes, when it opens, the
+canonical text of its group and of each `#join=` group on its port, and a handed destination is
+compared with them byte for byte: nothing is parsed per datagram, which the cooperative engine's
+receive, holding no heap, cannot afford. A destination in another form matches no link and is
+dropped and counted as one for no group, so a program's mistake is visible in the count.
 
 **What the open refuses.** Only a session whose receive cannot tell its groups apart: two groups on
 one non-zero port, or one group and port on two interfaces, over a program's transport that does
 not hand destinations (or, for the second, interfaces), or over host sockets that cannot read them.
 Refused before any group is joined, by the later group's row, with a code that names the reason:
-`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-30) in the pico ABI,
+`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31) in the pico ABI,
 `Z_EINVAL` in the zenoh-c ABI. Port 0 rows are given distinct ports and are never refused. One rule in
 the port (`wz_capi_port::group`) reads both the groups and what the session's receive can read, and
 both engines refuse by it.
@@ -259,7 +275,10 @@ session another group's datagrams, the preset does not.
   its own group's datagrams (recommended: a distinct port per group); one that does may share a port
   among groups." And: "A `#iface=` value in a locator on a program's transport is the program's to
   interpret: the session passes it on unread, and the program maps it to an interface of its own
-  stack."
+  stack." And: "A deployment's socket layer whose receive gives no destination can still hand one:
+  a socket of each group link bound to the group's own address receives that group's datagrams
+  alone, so the program hands that link's group as each datagram's destination, truthfully, and may
+  then share a port among groups. Whether its stack binds a group address is the deployment's fact."
 - The door the destination is handed with, agreed with the owner of the extensible-struct rule
   (`docs/design/zext-abi-extensibility.md` on `zext-abi-1201`), read with `crate::sized_in::read_in`
   (its base ends after `source`; `destination` and `interface` read as NULL past `struct_size`):
@@ -282,10 +301,11 @@ session another group's datagrams, the preset does not.
   program's table reads it as 0), `uint32_t datagram_facts`, the facts
   every group datagram the program hands carries: `ZEXT_DATAGRAM_FACT_DESTINATION` (1),
   `ZEXT_DATAGRAM_FACT_INTERFACE` (2). Zero, what a program built before it passes, is today's
-  transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`;
+  transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`
+  (group links only: a unicast or stream link's datagram has no destination to state);
   `zext_transport_received` stays as it is, the door with no meta. The refusal code
-  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-30; checked free against the lanes in flight before it
-  lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
+  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31: main holds -2 to -8 and -20 to -29, the open lane of
+  the fixed-keys profile -30; checked again against the lanes in flight before it lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
   is on main, which rewrites `zext_transport_t` and every program that builds one.
 
 ## 6. The two engines
@@ -366,11 +386,17 @@ host.
    the same links made with the check off (a constructor of the receive that tests alone reach, and
    `IP_MULTICAST_ALL` left on): it reproduces the crossing where the host delivers it, reported as one
    line (Linux: both ways), so a control that does not cross on a host says the host does not have
-   the defect, not that the check works. Run by name; the answers go into section 4.
+   the defect, not that the check works. Run by name; the answers go into section 4. Beside it: a
+   receive whose control messages are cut short (`MSG_CTRUNC`, made by a control buffer too small
+   for the destination) drops the datagram and counts it, never handing it to the link; and the
+   Windows package's import check (`ws2_32` imports of the no-std library) is unchanged by the
+   extension-function read.
 9. **Adapters.** A transport stating `ZEXT_DATAGRAM_FACT_DESTINATION`: a datagram handed on G1's link
    with G2's destination reaches G2's link alone; one with no destination is refused (`Z_EINVAL`);
-   one for no group of the transport is dropped, `Z_OK`, counted. A transport stating none: handed as
-   today. The struct as the extensible-struct rule's tests take it
+   one for no group of the transport is dropped, `Z_OK`, counted; one for G2 while G2's link is not
+   open, or is closing, is dropped and counted, and refreshes no lease of G1's; a destination in a
+   non-canonical form (`udp/239.007.7.2:7452`, an upper-case IPv6 address) matches no link. A
+   transport stating none: handed as today. The struct as the extensible-struct rule's tests take it
    (`crate::sized_in::the_size_rule_holds`).
 
 ## 8. Left out
