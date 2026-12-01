@@ -89,9 +89,21 @@ reliable chain of another priority, since a chain's key carries its priority) wh
 whose own continuation lies behind the held fragment; and a rejoined message kept past its
 delivery, whose buffer stays out of the pool while it is kept.
 
-Where the hold does not apply, a reliable start is refused and counted as before: a build with
-no allocator (no datagram is kept), a link that keeps no datagram (`keeps_input` false), and the
-round form (`wz_round`), whose links' readiness this change does not read.
+Where the link cannot hold the fragment, the session fails stop instead of losing the message: a
+link that keeps no datagram (`keeps_input` false, and a datagram its owner read and lends for
+one walk) and a build with no allocator (whose reader keeps no place to read on from) have no
+storage to leave the fragment in, so the session is closed before the fragment's SN is judged
+(`DatagramPath::FragmentClosed`), as zenoh-pico closes one. Giving those links a keep would mean
+storage they do not have; the close costs none. The round form (`wz_round`) holds as the direct
+read does, through the same walk and its links' keep; its held link is stepped again at each pass
+of its tasks until a buffer frees, and its best-effort drops are counted in the session's round
+(`Round::count_chain_refused`). A Router that the links of several peers share (the round
+form's) holds a start that finds every slot another peer's as it holds one that finds no buffer.
+
+Hold-and-wait across channels is bounded, not ruled out: a face held while it holds a chain of
+another channel (its best-effort chain, or a reliable chain of another priority) waits at most
+until that chain's own deadline (`reassembly_timeout_ms`), when the sweep ends it and frees its
+buffer.
 
 ### Against zenoh-pico
 
@@ -129,4 +141,11 @@ Each face's staging counts what it refused (`refused()`), and its count goes wit
 session keeps one counter of the messages dropped for want of a chain buffer
 (`CoopEngine::reassembly_drops`, with `transport-stats`), which every face's refusal adds to and
 which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`. The direct
-read counts it (`DirectSink::hand`); the round form does not yet.
+read counts it in the engine (`DirectSink::hand`), the round form in the session's round
+(`FaceDispatch`), and the report sums the two.
+
+## 8. Measured
+
+The listener of the door test (`session_memory_door`, the build's limits): the `link reassembly`
+row is `REASSEMBLY_CHAINS` 3 x 4096 = 12,288 bytes and the door's total 176,176 bytes, against
+12,300,288 and 12,464,176 before.
