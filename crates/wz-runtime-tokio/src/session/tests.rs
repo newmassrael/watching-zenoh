@@ -15785,7 +15785,7 @@ fn tapped_qos_group_session_under(
 fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group() {
     use core::num::NonZeroU16;
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15882,7 +15882,7 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
     };
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 

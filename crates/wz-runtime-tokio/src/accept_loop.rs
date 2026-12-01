@@ -7003,7 +7003,8 @@ mod tests {
         fn register(&self, _id: FaceId, _actions: &Arc<SessionLinkActions>) {}
         fn deregister(&self, _id: FaceId) {}
         fn forward(&self, _id: FaceId, event: IterationEvent<'_, '_>) {
-            if !matches!(event, IterationEvent::Poll(_)) {
+            // The traffic is each Put the face's drive lends.
+            if !matches!(event, IterationEvent::InPlace(_)) {
                 return;
             }
             self.calls.fetch_add(1, SeqCst);

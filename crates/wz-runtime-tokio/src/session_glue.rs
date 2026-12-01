@@ -7721,7 +7721,7 @@ mod reconnect_tx_tests {
     #[test]
     fn inbound_decl_final_prunes_cached_liveliness_get_interest() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+        use wz_session_core::driver_loop::DriverLoopOutcome;
         use wz_session_core::network_message::NetworkMessage;
         use wz_session_core::observer::ApplicationLayerObserver;
 

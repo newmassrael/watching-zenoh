@@ -22147,23 +22147,33 @@ mod tests {
         }
     }
 
-    /// A literal Put from a client is fanned out to its subscribers as it came, with no copy made
-    /// for the fan-out, whether it may be dropped or not; a Put that names an alias is copied once,
-    /// re-keyed, for all of its subscribers. Every subscriber is sent each Put. Turned red by a
-    /// fan-out that copies a Put which needs no change, or that copies once for each face.
+    /// A Put the receive lends is fanned out with no copy where its subscribers are sent one shared
+    /// encoding of it (a literal Put the router may not drop), and is copied once for all of them
+    /// where they are not: a Put the router may drop, which leaves outside the credit stage, and,
+    /// in a build that records its routing on each message (`pubsub-ts-stack`), every Put. A Put
+    /// that names an alias is copied once, re-keyed, for all of its subscribers. Every subscriber
+    /// is sent each Put. Turned red by a fan-out that copies a Put it sends as shared bytes, or
+    /// that copies once for each face.
     #[test]
-    fn a_literal_put_is_fanned_out_without_a_copy_and_an_aliased_one_with_one() {
+    fn a_lent_put_is_copied_once_where_its_fan_out_is_not_shared() {
         let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 3);
         let copies = fwd.client_carrier_copies();
         forward_one(&fwd, publisher, blocking_put_of("demo/fan"));
+        assert_eq!(
+            fwd.client_carrier_copies() - copies,
+            usize::from(cfg!(feature = "pubsub-ts-stack")),
+            "a literal Put sent as shared bytes is not copied"
+        );
+        let copies = fwd.client_carrier_copies();
         let droppable = wz_session_core::push_build::build_push_literal("demo/fan", FAN_PAYLOAD)
             .expect("build push");
         forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(droppable)));
         assert_eq!(
-            fwd.client_carrier_copies(),
-            copies,
-            "a literal Put is lent to its fan-out"
+            fwd.client_carrier_copies() - copies,
+            1,
+            "one copy for the droppable Put's three subscribers"
         );
+        let copies = fwd.client_carrier_copies();
         forward_one(
             &fwd,
             publisher,
