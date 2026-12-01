@@ -11044,6 +11044,21 @@
         "Lane: unicast receive and get cost (debt-pico-unicast-receive-and-get-cost).",
         "Lane: RSS step 2, the library text resident 480 KiB against 272."
       ]
+    },
+    "Round 4817": {
+      "decision_summary": "A build of the cooperative engine's tests with group-host and without app-transport failed after the multicast lane landed: the accessor tests::group reads to ask whether a waiting read owes its session a turn was built wherever group and threads were, while the module that reads it is built only with app-transport as well and not in the round form, so the accessor was dead code and the crate's deny of it refused the build. The accessor is now built under its reader's own conditions.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: group_read_owed carries tests::group's cfg (test, not wz_round, group, app-transport, threads)."
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-coop --features group-host --all-targets rc 0 (it failed on group_read_owed before); clippy -D warnings with group-host, with group-host plus app-transport, query and queryable, and by default; the woken tests 8 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
