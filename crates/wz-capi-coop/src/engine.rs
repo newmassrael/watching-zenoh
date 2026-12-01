@@ -8633,7 +8633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn move_columns_owed(&mut self) {
         // The time of the dispatch the walks were owed by.
         let now_ms = self.session.delivery.now_ms;
-        let round = self.session.delivery.round.clone();
+        let round = self.session.delivery.round;
         let mut owed = false;
         for (_, entity) in tables(&self.session.app).subscribers().iter() {
             let Some(row) = entity.callback().samples() else {
