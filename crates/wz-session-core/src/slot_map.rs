@@ -993,6 +993,9 @@ impl RawSlots<'_> {
 
 /// The place, among `len` rows of `stride` bytes lying from `base`, of the row over the address
 /// `at`; `None` for an address before `base` or past the last row, and for rows of no bytes.
+/// Out of line and of no row type: every table's column, and each chunk of a growing one, reads
+/// an address back to its row through this one body.
+#[inline(never)]
 fn place_in(base: *const u8, len: usize, at: *const u8, stride: usize) -> Option<usize> {
     let place = (at as usize)
         .checked_sub(base as usize)?
