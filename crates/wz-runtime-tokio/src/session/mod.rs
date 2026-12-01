@@ -1545,6 +1545,30 @@ pub(crate) struct ArrivingQueries<'a, R: Runtime, S> {
 }
 
 #[cfg(feature = "query-queryable")]
+impl<R: Runtime, S> ArrivingQueries<'_, R, S>
+where
+    S: Fn(wz_session_core::wire_id::RequestId, wz_session_core::sample::QosLevel)
+        + Clone
+        + Send
+        + 'static,
+{
+    /// Stage the job that lets go of the dispatch's hold on the query of `rid` right after the
+    /// query's handler jobs, sending the Final it owes through `send` once nothing else holds it.
+    fn stage_release(&self, rid: wz_session_core::wire_id::RequestId) {
+        let (holds, send) = (Arc::clone(self.holds), self.send.clone());
+        self.fires.stage(Box::new(move || {
+            let due = holds
+                .lock()
+                .ok()
+                .and_then(|mut holds| holds.end_arrival(WIRE_QUERIES, rid));
+            if let Some(qos) = due {
+                send(rid, qos);
+            }
+        }));
+    }
+}
+
+#[cfg(feature = "query-queryable")]
 impl<R: Runtime, S> wz_session_core::reply_stage::RequestFinals for ArrivingQueries<'_, R, S>
 where
     S: Fn(wz_session_core::wire_id::RequestId, wz_session_core::sample::QosLevel)
@@ -1566,16 +1590,7 @@ where
         if let Ok(mut holds) = self.holds.lock() {
             holds.owe(WIRE_QUERIES, rid, qos);
         }
-        let (holds, send) = (Arc::clone(self.holds), self.send.clone());
-        self.fires.stage(Box::new(move || {
-            let due = holds
-                .lock()
-                .ok()
-                .and_then(|mut holds| holds.end_arrival(WIRE_QUERIES, rid));
-            if let Some(qos) = due {
-                send(rid, qos);
-            }
-        }));
+        self.stage_release(rid);
     }
 
     fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
@@ -1585,11 +1600,12 @@ where
     }
 
     fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        // Counted and owed in one take of the rows, as an owed Final is; it leaves as one does,
+        // behind the handler jobs staged for the query.
         if let Ok(mut holds) = self.holds.lock() {
             holds.forget(WIRE_QUERIES, rid);
         }
-        // Its Final leaves as an owed one does, behind the handler jobs staged for it.
-        self.owe_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
+        self.stage_release(rid);
     }
 }
 
