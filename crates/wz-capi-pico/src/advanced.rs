@@ -959,7 +959,7 @@ pub(crate) struct AdvSubState {
 }
 
 /// An advanced subscriber's place: its state, which its owner lets go of, and what the host reads
-/// past it ([`AdvSubKept`]); the last of the owner, the closure and the hold of the host's part
+/// past it ([`AdvSubKept`]); the last of the owner and the hold of the host's part
 /// gives the place back (`crate::object_slot::Answering`).
 pub(crate) type AdvSubPlace = crate::object_slot::Answering<AdvSubState, AdvSubKept>;
 
@@ -1219,10 +1219,10 @@ unsafe fn retire_state(state: *mut AdvSubState) {
 /// place: it reads the C closure where the place keeps it, so nothing is allocated for it.
 ///
 /// # Safety
-/// `context` is an advanced subscriber's state in its place, whose kept closure is counted in the
-/// place and not taken out yet ([`let_go_adv_sample`]).
+/// `context` is an advanced subscriber's state in its place, which the host's part holds, and whose
+/// kept closure is not taken out yet ([`let_go_adv_sample`]).
 unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
-    // SAFETY: the caller's: the place stands while the closure it keeps is counted in it.
+    // SAFETY: the caller's: the part's hold keeps the place while the part keeps the callback.
     let kept = unsafe {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
@@ -1233,13 +1233,12 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the
-/// place and dropped, which may give the place back.
+/// place and dropped, the part's hold keeping the place until the part is gone.
 ///
 /// # Safety
 /// As [`hand_adv_sample`]'s, called once, after the last call.
 unsafe fn let_go_adv_sample(context: *mut c_void) {
-    // SAFETY: the caller's: the closure the place keeps is taken out once, here, and dropped out
-    // of it, as its drop may give the place back.
+    // SAFETY: the caller's: the closure the place keeps is taken out once, here, and dropped.
     drop(unsafe {
         let kept =
             crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>());
@@ -1364,7 +1363,7 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 /// What an advanced subscriber's two entry points, owned and background, both make: the
 /// subscriber on the session's engine, and its state in a place of the session's, taken before
 /// anything is declared, so a session with every place held refuses it and declares nothing. The
-/// C sample closure is kept in the place and counted in it, and a `background` subscriber's keeps
+/// C sample closure is kept in the place, which the part's one hold keeps, and a `background` subscriber's keeps
 /// its session's count open beside it, so the session's close waits for it. Consumes the moved
 /// sample closure on every path; a refused declaration lets go of the closure and of the place.
 ///
@@ -1423,17 +1422,13 @@ unsafe fn declare_subscriber_state(
     };
     // SAFETY: `write` leaves a whole `AdvSubPlace` in the place it is handed.
     let state = unsafe { slot.fill_in_place(write) }.cast::<AdvSubState>();
-    // SAFETY: `state` was filled for an `AdvSubPlace` just above, and its owner holds it; the
-    // closure is counted in the place before anything can call it or let it go, so the place
-    // stands until the host lets go of the sample callback, and a C sample closure is called from
-    // any thread (`CClosure` is `Sync` for it).
+    // SAFETY: `state` was filled for an `AdvSubPlace` just above, and its owner holds it.
     let kept = unsafe { crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state) };
-    // SAFETY: as above.
+    // The closure keeps no count of its own: the part holds the callback, and the part's hold of
+    // the place, taken below, outlives it, so the place stands until the host lets go of it.
+    // SAFETY: as above; nothing calls the callback before the part is made, the hold taken with it,
+    // and a C sample closure is called from any thread (`CClosure` is `Sync` for it).
     let on_sample = unsafe {
-        crate::object_slot::count_in_entity::<AdvSubState, AdvSubKept, _>(
-            state,
-            &mut (*kept).sample.closure,
-        );
         OnSample::lent(
             hand_adv_sample,
             state.cast::<c_void>(),
