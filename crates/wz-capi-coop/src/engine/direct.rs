@@ -4450,9 +4450,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The session's due as its last hold left it (`SessionDue`), in the links' milliseconds:
-    /// what a test of the word reads.
+    /// what a test of the word reads (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -4462,9 +4463,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.1.due_ms()
     }
 
-    /// How many reads wait behind the read that leads the session's reads now (`HandBack`).
+    /// How many reads wait behind the read that leads the session's reads now (`HandBack`): what
+    /// the read task's tests read (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -4475,9 +4478,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
-    /// of the word moves.
+    /// of the word moves (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -6389,9 +6393,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many times a send reached a group's send part through its row's send place
-    /// (`FaceTx::tell_group`), which a test of an operation on a group counts.
+    /// (`FaceTx::tell_group`), which a test of an operation on a group counts (`tests::group`,
+    /// `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "group",
         feature = "app-transport",
         feature = "threads"

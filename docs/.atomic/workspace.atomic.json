@@ -11033,9 +11033,9 @@
       "reason": "OPEN: in the D12 form `Core::_admission` (wz-capi-coop engine.rs) is a field held only for its drop under an underscore name, the shape the on-use rooms had until 7f05e7df93 gave them one owner (`OwnPlaced` in engine/state_places.rs) that drops the value in place and frees its allocation. A value held for its drop states its owner by type, not by a name the compiler is told to ignore. Closes when the admission has one owner whose type frees it and no field of Core is held for its drop alone."
     },
     "debt-coop-arena-take-on-dead-in-tsan-build": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the same Vtsan job failed to build wz-capi-coop: method take_on in src/arena.rs is never used under -D warnings in the feature set that job builds (its cfg admits builds without std that have no caller). Paid when the cfg matches its callers and that build compiles."
+      "reason": "CLOSED in the round that lands 'fix(capi-coop): Build the test form the Vtsan library unit runs': take_on is cfg(all(test, std, runtime-plan)) as its callers (lay_region_plan, tests::arena) are; the same commit matches Owed::len/is_empty and seven test accessors (face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told) to their std readers. Layer Vtsan pass (library wz-capi-coop 131, host-lock 380)."
     },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
