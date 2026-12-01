@@ -3,6 +3,8 @@
 //! A subscriber whose callbacks share one machine, held as a column of its row: every entry is
 //! walked under the session's lock, what a walk hands on keeps one order with the round's samples,
 //! and what the round had no room for is handed in the next round, before the link is read again.
+//! The column's place goes once, after the last of the engine's reaches of it: its row, and each
+//! get and job it owns.
 
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -12,7 +14,11 @@ use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-use super::{open, until, CatchAll, Command, Engine, Router};
+#[cfg(any(wz_round, feature = "query", feature = "ticker"))]
+use super::until;
+#[cfg(any(wz_round, feature = "query"))]
+use super::Command;
+use super::{open, CatchAll, Engine, Router};
 
 /// A machine that hands on each sample as it comes and, for a get's end, the record its tag names;
 /// it keeps what the round refuses and stages it again when walked for it. On the first sample it
@@ -38,22 +44,23 @@ unsafe fn count_let_go(at: *mut core::ffi::c_void) {
     unsafe { &*at.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-/// A let-go that counts its runs, and its counter, both leaked so they stand until it runs.
-fn counted_let_go() -> (
-    core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+/// A place's life whose let-go counts its runs, and its counter, both leaked so they stand until
+/// it runs.
+fn counted_life() -> (
+    core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     &'static AtomicUsize,
 ) {
     let runs: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
     // SAFETY: the counter is leaked, and `count_let_go` admits any thread.
-    let node = unsafe {
-        wz_capi_port::DeferredLetGo::new(
+    let life = unsafe {
+        wz_capi_port::column::ColumnLife::new(
             count_let_go,
             core::ptr::from_ref(runs)
                 .cast_mut()
                 .cast::<core::ffi::c_void>(),
         )
     };
-    (core::ptr::NonNull::from(Box::leak(Box::new(node))), runs)
+    (core::ptr::NonNull::from(Box::leak(Box::new(life))), runs)
 }
 
 /// A subscriber of `engine`'s on `keyexpr` whose own callback is never handed anything here.
@@ -158,6 +165,7 @@ unsafe fn hand(at: *mut core::ffi::c_void, handed: Handed<'_>) {
 /// by a walk whose refused record is dropped (no `held 7`), or one moved into the round only after
 /// the link was read again (`2` before `held 7`), or a sample walked at no time of the engine's
 /// (`RoundDelivery::now_ms` left unset by the step).
+#[cfg(wz_round)]
 #[test]
 fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
     let router = Router::start(CatchAll::None);
@@ -195,7 +203,7 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
             hand,
         )
     };
-    let (let_go, _) = counted_let_go();
+    let (let_go, _) = counted_life();
     // SAFETY: the machine and the let-go are leaked.
     unsafe { engine.attach_column(row, column, let_go) }
         .expect("a subscriber of the session holds a column");
@@ -251,9 +259,9 @@ fn a_columns_place_is_let_go_of_once_with_its_row() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let (undeclared, background) = (declared(&engine, "demo/u"), declared(&engine, "demo/b"));
-    let (first, first_runs) = counted_let_go();
-    let (second, second_runs) = counted_let_go();
-    let (refused, refused_runs) = counted_let_go();
+    let (first, first_runs) = counted_life();
+    let (second, second_runs) = counted_life();
+    let (refused, refused_runs) = counted_life();
     // SAFETY: the machines and the let-goes are leaked.
     unsafe {
         engine
@@ -300,5 +308,148 @@ fn a_columns_place_is_let_go_of_once_with_its_row() {
         refused_runs.load(Ordering::SeqCst),
         0,
         "and the refused one never"
+    );
+}
+
+/// What the owned get's end of [`a_gets_end_after_its_row_went_reaches_a_standing_place`] saw of
+/// the place's let-go.
+#[cfg(feature = "query")]
+static GET_SAW: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// That test's let-go counter.
+#[cfg(feature = "query")]
+static GET_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock::new();
+
+/// The owned get's call: the test's get is answered by no one.
+#[cfg(feature = "query")]
+unsafe fn no_reply(
+    _owner: *mut core::ffi::c_void,
+    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+) {
+}
+
+/// The owned get's end: what it saw of the let-go.
+#[cfg(feature = "query")]
+unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
+    let runs = GET_RUNS.get().expect("set before the get");
+    GET_SAW.lock().unwrap().push(runs.load(Ordering::SeqCst));
+}
+
+/// A get the column owns holds its place: the subscriber's row undeclared first, as the host's
+/// teardown does, while the get still stands, the place stays; the get's end, made by the
+/// cancellation after, finds it standing; and the place goes with the get. Turned red by a get row
+/// that holds no column (`GetShown::holding` given none): the row's drop, its last hold, lets the
+/// place go at the undeclaration, before the get's end.
+#[cfg(feature = "query")]
+#[test]
+fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    router.send(Command::Silence);
+    let row = declared(&engine, "demo/t/sub");
+    let column = leaked_column(&engine, row);
+    let (life, runs) = counted_life();
+    let _ = GET_RUNS.set(runs);
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    // SAFETY: neither function reads the owner, the column's place, which the get holds.
+    let callback = unsafe {
+        wz_capi_port::ReplyCallback::of_owner(no_reply, column.at().cast_mut(), 5, end_reads)
+    };
+    let mut opts = wz_session_core::query_options::QueryOptions::get();
+    opts.allowed_destination = Locality::Remote;
+    let asked = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "demo/t/a",
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&opts),
+        },
+        None,
+        callback,
+    );
+    assert_eq!(asked, Ok(1));
+    engine.undeclare_entity(row);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "the get that stands holds the place past its row"
+    );
+    engine.cancel_gets_of(column.at(), true);
+    assert_eq!(
+        *GET_SAW.lock().unwrap(),
+        [0],
+        "the get's end found the place standing"
+    );
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "and the place went with the get"
+    );
+}
+
+/// What the owned job of [`a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place`]
+/// saw of the place's let-go as it read the place after the teardown, and its id.
+#[cfg(feature = "ticker")]
+static JOB_SAW: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// That test's let-go counter.
+#[cfg(feature = "ticker")]
+static JOB_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock::new();
+/// That test's job.
+#[cfg(feature = "ticker")]
+static JOB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The owned job's run: tears the subscriber down from inside it, the row undeclared and the job
+/// stopped, which does not wait for the run it is made in, then reads the place.
+#[cfg(feature = "ticker")]
+unsafe fn job_tears_down(owner: *mut core::ffi::c_void) -> bool {
+    // SAFETY: the owner is the column's place, a machine the test leaked.
+    let machine = unsafe { &*owner.cast::<Machine>() };
+    if let Some(row) = machine.row.lock().unwrap().take() {
+        // SAFETY: the engine outlives every run of its jobs the test makes.
+        let engine = unsafe { &*machine.engine.load(Ordering::SeqCst) };
+        engine.undeclare_entity(row);
+        wz_capi_port::Tickers::stop_ticker(engine, JOB_ID.load(Ordering::SeqCst));
+    }
+    machine.walks.fetch_add(1, Ordering::SeqCst);
+    let runs = JOB_RUNS.get().expect("set before the job");
+    JOB_SAW.lock().unwrap().push(runs.load(Ordering::SeqCst));
+    true
+}
+
+/// A job the column owns holds its place: torn down by a stop that does not wait for the run it
+/// is made in, the run reads the place after and finds it standing; the place goes as the job's
+/// row is let go of after the run. Turned red by a job row that holds no column (`Tickers::start`
+/// handed none): the subscriber's row, its last hold, lets the place go inside the run.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let row = declared(&engine, "demo/j/sub");
+    let column = leaked_column(&engine, row);
+    let (life, runs) = counted_life();
+    let _ = JOB_RUNS.set(runs);
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    // SAFETY: the run reads the owner, the column's place, while the job holds it.
+    let tick = unsafe { wz_capi_port::Tick::of_owner(job_tears_down, column.at().cast_mut()) };
+    let id = wz_capi_port::Tickers::start_ticker(&*engine, 1, tick).expect("a job starts");
+    JOB_ID.store(id, Ordering::SeqCst);
+    until(&engine, "the job to run", || {
+        !JOB_SAW.lock().unwrap().is_empty()
+    });
+    until(&engine, "the job's row to go", || {
+        runs.load(Ordering::SeqCst) == 1
+    });
+    assert_eq!(
+        JOB_SAW.lock().unwrap()[0],
+        0,
+        "the run read the place standing after the teardown"
+    );
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "and the place went with the job"
     );
 }

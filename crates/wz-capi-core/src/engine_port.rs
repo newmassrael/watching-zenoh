@@ -792,7 +792,7 @@ impl SessionEngine for SharedSession {
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
-        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
         let id = row.as_id().ok_or(Refusal::NotBuilt)?;
         // SAFETY: the caller's.
@@ -801,11 +801,25 @@ impl SessionEngine for SharedSession {
                 core::ptr::from_ref(self).cast(),
                 row,
                 machine,
-                let_go,
+                life,
                 |held| SharedSession::keep_until_let_go(self, id, held),
             )
         };
         if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side row's callback too, let go of with it after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            SharedSession::keep_until_let_go(self, id, held)
+        });
+        if tied {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)

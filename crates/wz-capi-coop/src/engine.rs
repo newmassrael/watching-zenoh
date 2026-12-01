@@ -4827,14 +4827,34 @@ pub(crate) struct LatchedRow<S, A = (), K = KeyAnchor> {
     latch: Latch,
 }
 
-impl<S> LatchedRow<S> {
+/// What a queryable's or a liveliness subscriber's callback is shown, made with no state of its
+/// own: nothing, or what ties a liveliness subscriber to a column ([`LivelinessShown`]).
+#[cfg(any(feature = "queryable", feature = "liveliness"))]
+pub(crate) trait PlainShown: Default {}
+
+#[cfg(any(feature = "queryable", feature = "liveliness"))]
+impl PlainShown for () {}
+
+#[cfg(all(feature = "advanced", feature = "liveliness"))]
+impl PlainShown for column::TiedShown {}
+
+/// What a liveliness subscriber's callback is shown: where the build holds columns, the hold of the
+/// column its row is tied to as a side row ([`wz_capi_port::SessionEngine::tie_to_column`]).
+#[cfg(all(feature = "advanced", feature = "liveliness"))]
+pub(crate) type LivelinessShown = column::TiedShown;
+/// A build without columns shows a liveliness subscriber's callback nothing.
+#[cfg(all(not(feature = "advanced"), feature = "liveliness"))]
+pub(crate) type LivelinessShown = ();
+
+#[cfg(any(feature = "queryable", feature = "liveliness"))]
+impl<S, A: PlainShown> LatchedRow<S, A> {
     /// An entity keeping `anchor`, calling `sink`: a queryable's or a liveliness subscriber's.
     #[cfg(any(feature = "queryable", feature = "liveliness"))]
     pub(crate) fn new(anchor: KeyAnchor, sink: S) -> Self {
         Self {
             _anchor: anchor,
             sink,
-            shown: (),
+            shown: A::default(),
             latch: Latch::new(),
         }
     }
@@ -11342,8 +11362,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if let Some(done) = done {
                 drop(done);
                 // Whether or not the session closed meanwhile: a close leaves a running job's row
-                // for its runner to free, so a stop waiting on it returns only now.
-                self.core.lock().0.tickers.let_go(id);
+                // for its runner to free, so a stop waiting on it returns only now. The row's hold
+                // of the column that owns the job goes after the lock.
+                let _hold = self.core.lock().0.tickers.let_go(id);
                 #[cfg(feature = "threads")]
                 self.deliveries.tell_let_go();
             }
@@ -14181,7 +14202,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return LegHeld::Gone;
                 };
                 let deadline_ms = ask.deadline_ms;
-                let row = ReplyRow::for_get(callback, GetShown::new(ask.expose));
+                // A get a subscriber's column owns holds the column's place in its row while it
+                // stands, the hold let go of after its callback, whose drop is the get's end.
+                #[cfg(feature = "advanced")]
+                let shown = GetShown::new(ask.expose).holding(callback.owner().and_then(|owner| {
+                    tables(&hand.state.app)
+                        .subscribers()
+                        .iter()
+                        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+                }));
+                #[cfg(not(feature = "advanced"))]
+                let shown = GetShown::new(ask.expose);
+                let row = ReplyRow::for_get(callback, shown);
                 let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: ask.kind,
@@ -15106,9 +15138,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let mut core = self.live().ok_or(Declined::Closed)?;
         let id = self.next_local_id();
         let now_ms = core.0.clock.now_us() / 1000;
+        // A job a subscriber's column owns holds the column's place in its row while it stands.
+        #[cfg(feature = "advanced")]
+        let hold = tick.owner().and_then(|owner| {
+            tables(&core.0.session.app)
+                .subscribers()
+                .iter()
+                .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+        });
+        #[cfg(not(feature = "advanced"))]
+        let hold = ticker::JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
-        if core.0.tickers.start(id, period_ms, tick, now_ms) {
+        if core.0.tickers.start(id, period_ms, tick, hold, now_ms) {
             Ok(id)
         } else {
             Err(Declined::TableFull)
@@ -15125,8 +15167,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         // until its runner lets it go (`Tickers::take_all`).
         let stopped = self.core.lock().0.tickers.stop(id, word);
         match stopped {
-            // Let go of with no lock held, as a run's end lets a job go.
-            ticker::Stopped::Taken(tick) => drop(tick),
+            // Let go of with no lock held, as a run's end lets a job go: the job, then its row's
+            // hold of the column that owns it.
+            ticker::Stopped::Taken(tick, _hold) => drop(tick),
             // A run on another thread: waited for until its runner has let the job go and told so,
             // unless this thread delivers for the session, whose call the run may be waiting for.
             // Where every call runs on one thread, a job runs only below this call on its stack.
@@ -15931,7 +15974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
-        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Declined> {
         let handle = DeclaredRow::from_bits(row.bits())
             .and_then(DeclaredRow::handle::<kind::Subscriber>)
@@ -15943,10 +15986,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .and_then(|entity| entity.callback().samples())
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
+        // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
+        // returns. The deliveries the finisher defers through are the engine's, which outlive the
+        // session's rows and jobs (dropped after its state).
+        let hold = unsafe {
+            wz_capi_port::column::ColumnLife::first_hold(life, column::finisher(&self.deliveries))
+        };
         // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
-        // this one was staged; the deliveries are the engine's, which outlive the session's rows
-        // (dropped after its state), and the let-go is the caller's.
-        unsafe { subscriber.attach(machine, let_go, NonNull::from(&self.deliveries)) };
+        // this one was staged.
+        unsafe { subscriber.attach(machine, hold) };
         // From here a local put reads the clock its columns are walked at.
         #[cfg(wz_round)]
         {
@@ -15955,6 +16003,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             delivery.columns = delivery.columns.saturating_add(1);
         }
         Ok(())
+    }
+
+    // The side row's own row holds the column, let go of with it after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Declined> {
+        let column = DeclaredRow::from_bits(column_row.bits())
+            .and_then(DeclaredRow::handle::<kind::Subscriber>)
+            .ok_or(Declined::NotBuilt)?;
+        let side = DeclaredRow::from_bits(row.bits()).ok_or(Declined::NotBuilt)?;
+        let guard = self.live().ok_or(Declined::Closed)?;
+        let tables = tables(&guard.0.session.app);
+        let hold = tables
+            .subscribers()
+            .get(column)
+            .and_then(|entity| entity.callback().samples())
+            .and_then(SubscriberRow::another_hold)
+            .ok_or(Declined::NotBuilt)?;
+        if let Some(handle) = side.handle::<kind::Subscriber>() {
+            let tied = tables
+                .subscribers()
+                .get(handle)
+                .and_then(|entity| entity.callback().samples())
+                .filter(|subscriber| subscriber.column().is_none())
+                .ok_or(Declined::NotBuilt)?;
+            // SAFETY: the session's lock is held, and a side row holds no column.
+            unsafe { tied.tie(hold) };
+            return Ok(());
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(handle) = side.handle::<kind::LivelinessSubscriber>() {
+            let tied = tables
+                .liveliness_subscribers()
+                .get(handle)
+                .ok_or(Declined::NotBuilt)?;
+            // SAFETY: the session's lock is held, and the row was tied to no column: a side row
+            // is tied once, as it is declared.
+            unsafe { tied.callback().shown.tie(hold) };
+            return Ok(());
+        }
+        Err(Declined::NotBuilt)
     }
 
     // Walked under the session's lock, what the walk hands on held in the round or kept by the

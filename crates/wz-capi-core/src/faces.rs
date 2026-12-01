@@ -2934,7 +2934,7 @@ pub struct SharedSession {
             u64,
             (
                 wz_runtime_tokio::periodic::PeriodicTask,
-                Arc<wz_capi_port::HeldTick>,
+                Arc<crate::held_job::HeldJob>,
             ),
         >,
     >,
@@ -6882,7 +6882,7 @@ impl SharedSession {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The task runs the job through its hold, which the stop waits on, and holds nothing of
         // the job itself.
-        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let held = crate::held_job::HeldJob::of(tick);
         let runs = Arc::clone(&held);
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),

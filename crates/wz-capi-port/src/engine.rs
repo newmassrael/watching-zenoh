@@ -876,24 +876,35 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// row's deliveries by, and what a walk stages is made after that lock in the order staged
     /// ([`crate::column`]). The column stands until the row is retracted.
     ///
-    /// The engine owns the place's life from here: it runs `let_go` once, after the row is
-    /// retracted (its undeclaration, or the session's close or drop) and no walk or hand-out of the
-    /// column and no call of the row's callback can still run, with no lock of the engine held, as
-    /// [`Self::defer_let_go`] runs a let-go once no delivery of the engine in flight can reach it
-    /// where the engine keeps that list. A refusal runs nothing and keeps nothing: the place stays
-    /// its caller's. The provided answer holds none: an engine without columns refuses it as not
-    /// built.
+    /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
+    /// `life` for each of its own reaches of the place (the row, each row tied to it by
+    /// [`Self::tie_to_column`], each get and each job the column owns, by owner, as
+    /// [`ReplyCallback::owner`] and [`crate::Tick::owner`] name it), each hold let go of where the
+    /// engine lets that reach go, and the last runs the let-go once, with no lock of the engine
+    /// held: at once, or once no delivery of the engine in flight can reach the place where the
+    /// engine keeps that list ([`Self::defer_let_go`]). A refusal takes no hold: the place stays its
+    /// caller's. The provided answer holds none: an engine without columns refuses it as not built.
     ///
     /// # Safety
-    /// `let_go` stands, unmoved, until it has run, and is handed to one attachment once; its
-    /// function may be called on any thread, and the place the column names stands until it is.
+    /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
+    /// handed to one attachment once, with no hold of it taken before.
     unsafe fn attach_column(
         &self,
         row: EntityRow,
         column: crate::column::Column,
-        let_go: core::ptr::NonNull<crate::DeferredLetGo>,
+        life: core::ptr::NonNull<crate::column::ColumnLife>,
     ) -> Result<(), Refusal> {
-        let _ = (row, column, let_go);
+        let _ = (row, column, life);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Tie the side subscription `row` (a subscriber's or a liveliness subscriber's) to the column
+    /// of `column_row`: the column's place is let go of only after `row` is retracted too and no
+    /// call of its callback can still run, so a callback that reaches the place stands while it
+    /// does. Refused for a row that stands no more, for a column row with no column, and by an
+    /// engine without columns, the provided answer.
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let _ = (row, column_row);
         Err(Refusal::NotBuilt)
     }
 

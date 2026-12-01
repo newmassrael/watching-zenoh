@@ -56,10 +56,12 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use wz_capi_port::column::{Ask, AskOn, Column, ColumnOut, Entry, Handed, Job, Side, Staged};
+use wz_capi_port::column::{
+    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, Side, Staged,
+};
 use wz_capi_port::{
-    DeferredLetGo, EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback,
-    SessionEngine, SubscriberSink, Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
+    SubscriberSink, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -179,7 +181,7 @@ struct Shared<E: EngineHolder> {
     /// What lets go of the count of this part the engine holds for the subscription's column,
     /// which the engine runs once it is done with the row: written by [`attach_machine`] with
     /// that count, before the engine is handed it, and run by no one before.
-    column_let_go: UnsafeCell<DeferredLetGo>,
+    column_life: UnsafeCell<ColumnLife>,
 }
 
 impl<E: EngineHolder> Shared<E> {
@@ -224,7 +226,7 @@ impl<E: EngineHolder> Shared<E> {
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
             // Names no count until the column takes one (`attach_machine`).
-            addr_of_mut!((*at).column_let_go).write(UnsafeCell::new(DeferredLetGo::new(
+            addr_of_mut!((*at).column_life).write(UnsafeCell::new(ColumnLife::new(
                 let_go::<E>,
                 core::ptr::null_mut(),
             )));
@@ -1543,11 +1545,11 @@ fn attach_machine<E: EngineHolder>(
     row: EntityRow,
 ) -> Result<(), Refusal> {
     let counted = Strong::into_raw(shared.clone());
-    let node = shared.column_let_go.get();
-    // SAFETY: the let-go is written once, here, before the engine is handed it: the subscription
-    // holds one column, attached once, and nothing runs the let-go before. It lets go of the count
-    // taken above, once, on any thread.
-    unsafe { node.write(DeferredLetGo::new(let_go::<E>, counted)) };
+    let node = shared.column_life.get();
+    // SAFETY: the life is written once, here, before the engine is handed it: the subscription
+    // holds one column, attached once, and nothing holds the place before. Its let-go lets go of
+    // the count taken above, once, on any thread.
+    unsafe { node.write(ColumnLife::new(let_go::<E>, counted)) };
     // SAFETY: the let-go lies in the part, which the count it lets go of holds until it has run,
     // and is handed to this one attachment. The column's place is the part, which the same count
     // holds.

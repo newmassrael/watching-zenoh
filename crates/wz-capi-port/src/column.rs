@@ -155,6 +155,172 @@ impl Column {
     }
 }
 
+/// How an engine lets a column's place go once the last of its holds on it is gone
+/// ([`ColumnLife`]): `finish` is called once with `word` and the place's let-go, which it runs
+/// at once or defers until no delivery of the engine can reach the place.
+#[derive(Clone, Copy)]
+pub struct Finisher {
+    finish: unsafe fn(word: *const (), let_go: NonNull<crate::DeferredLetGo>),
+    word: *const (),
+}
+
+impl Finisher {
+    /// `finish(word, let_go)`, called once.
+    ///
+    /// # Safety
+    /// `finish` may be called with `word` once, on any thread, with no lock of the engine held,
+    /// and runs the let-go it is handed once, then or later.
+    pub const unsafe fn new(
+        finish: unsafe fn(word: *const (), let_go: NonNull<crate::DeferredLetGo>),
+        word: *const (),
+    ) -> Self {
+        Self { finish, word }
+    }
+
+    /// The finisher of an engine that keeps no list: the let-go runs at once.
+    pub const fn at_once() -> Self {
+        /// Run the let-go now.
+        unsafe fn run_now(_word: *const (), let_go: NonNull<crate::DeferredLetGo>) {
+            // SAFETY: `ColumnLife`'s: the let-go stands until it runs, and runs once, here.
+            unsafe { crate::DeferredLetGo::run(let_go) };
+        }
+        Self {
+            finish: run_now,
+            word: core::ptr::null(),
+        }
+    }
+}
+
+/// The life of a column's place, which lies in the place itself: the let-go its maker gave, and
+/// how many of the engine's own reaches of the place stand ([`ColumnHold`]): the subscriber's row,
+/// each side row tied to it ([`crate::SessionEngine::tie_to_column`]), each get and each job the
+/// column owns. The engine is the one owner of the place: only it takes a hold, at the site where
+/// it makes a reach, and each hold is let go of by its own drop, where the engine lets that reach
+/// go, so every take has one release. The last release runs the engine's finisher once, which
+/// runs the let-go, at once or once no delivery of the engine can reach the place.
+///
+/// Laid out as its fields read: the count of holds, the finisher the engine writes as it takes the
+/// first, and the let-go. The count only falls to zero once, as no hold is taken but from one that
+/// stands.
+#[repr(C)]
+pub struct ColumnLife {
+    holds: core::sync::atomic::AtomicUsize,
+    /// Written once, by the first hold, before any other hold is taken; read by the last release.
+    finisher: core::cell::UnsafeCell<Option<Finisher>>,
+    let_go: crate::DeferredLetGo,
+}
+
+// SAFETY: the finisher is written once, before the place is reached from more than one thread
+// (`ColumnLife::first_hold`), and read once, by the release that makes the count zero, which
+// orders after every other release; the count is atomic, and the let-go is `Send + Sync`.
+unsafe impl Send for ColumnLife {}
+// SAFETY: as `Send`.
+unsafe impl Sync for ColumnLife {}
+
+impl ColumnLife {
+    /// A place's life with no hold yet, let go of by `run(at)` ([`crate::DeferredLetGo::new`]).
+    ///
+    /// # Safety
+    /// As [`crate::DeferredLetGo::new`]'s.
+    pub const unsafe fn new(run: unsafe fn(at: *mut c_void), at: *mut c_void) -> Self {
+        Self {
+            holds: core::sync::atomic::AtomicUsize::new(0),
+            finisher: core::cell::UnsafeCell::new(None),
+            // SAFETY: the caller's.
+            let_go: unsafe { crate::DeferredLetGo::new(run, at) },
+        }
+    }
+
+    /// The engine's first hold of the place, which its last release lets go by `finisher`.
+    ///
+    /// # Safety
+    /// `this` stands, unmoved, until its let-go has run; no hold of it was taken before, and none
+    /// is taken on another thread until this returns.
+    pub unsafe fn first_hold(this: NonNull<Self>, finisher: Finisher) -> ColumnHold {
+        // SAFETY: the caller's: nothing else reaches the place yet.
+        unsafe {
+            *(*this.as_ptr()).finisher.get() = Some(finisher);
+            (*this.as_ptr())
+                .holds
+                .store(1, core::sync::atomic::Ordering::Release);
+        }
+        ColumnHold(this)
+    }
+
+    /// The let-go's node, for an engine that hands it to a list of its own.
+    fn let_go(this: NonNull<Self>) -> NonNull<crate::DeferredLetGo> {
+        // SAFETY: the field lies in the place, which stands while a hold does.
+        unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*this.as_ptr()).let_go)) }
+    }
+}
+
+/// One of the engine's holds of a column's place ([`ColumnLife`]): let go of by its drop, the last
+/// of them running the engine's finisher once.
+pub struct ColumnHold(NonNull<ColumnLife>);
+
+// SAFETY: a hold reaches its place's count, which is atomic, and runs the finisher, which may run
+// on any thread (`Finisher::new`).
+unsafe impl Send for ColumnHold {}
+// SAFETY: as `Send`: a shared hold reads nothing.
+unsafe impl Sync for ColumnHold {}
+
+impl ColumnHold {
+    /// One more hold of the place this one holds, for another reach the engine makes of it.
+    pub fn another(&self) -> Self {
+        // SAFETY: this hold keeps the place and its count standing. Relaxed, as a new count of an
+        // `Arc` is: it is made from one held.
+        unsafe { self.0.as_ref() }
+            .holds
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self(self.0)
+    }
+
+    /// The place's life this holds.
+    pub fn life(&self) -> NonNull<ColumnLife> {
+        self.0
+    }
+
+    /// Take the first hold back as though it were never taken: an attachment refused after the
+    /// hold was made, which made no reach of the place, leaves the place its maker's.
+    ///
+    /// # Safety
+    /// This is the place's one hold, taken by [`ColumnLife::first_hold`], and no other was made from
+    /// it.
+    pub unsafe fn take_back_first(self) {
+        // SAFETY: the caller's: nothing else reaches the count or the finisher.
+        unsafe {
+            (*self.0.as_ptr())
+                .holds
+                .store(0, core::sync::atomic::Ordering::Relaxed);
+            *(*self.0.as_ptr()).finisher.get() = None;
+        }
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for ColumnHold {
+    fn drop(&mut self) {
+        // SAFETY: this hold keeps the place standing until the count falls to zero below.
+        let life = unsafe { self.0.as_ref() };
+        if life
+            .holds
+            .fetch_sub(1, core::sync::atomic::Ordering::Release)
+            != 1
+        {
+            return;
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        // SAFETY: the last hold: the finisher was written by the first (`ColumnLife::first_hold`)
+        // and is read once, here, after every other release.
+        let finisher = unsafe { *life.finisher.get() };
+        let node = ColumnLife::let_go(self.0);
+        if let Some(finisher) = finisher {
+            // SAFETY: `Finisher::new`'s: called once, with no lock held, the node standing.
+            unsafe { (finisher.finish)(finisher.word, node) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +408,66 @@ mod tests {
         // SAFETY: no lock is held, and the record was staged by a walk of this column.
         unsafe { column.hand_out(Handed::Out(&ColumnOut::Held(3))) };
         assert_eq!(walks, 12, "two walks and one hand");
+    }
+
+    /// What the test's finisher counts: its runs, and the let-go's.
+    static FINISHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    unsafe fn count_finish(_word: *const (), let_go: NonNull<crate::DeferredLetGo>) {
+        FINISHED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the node stands until it runs, once, here.
+        unsafe { crate::DeferredLetGo::run(let_go) };
+    }
+
+    unsafe fn count_let_go(at: *mut c_void) {
+        // SAFETY: the place's counter, which the test leaked.
+        unsafe { &*at.cast::<core::sync::atomic::AtomicUsize>() }
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The finisher runs once, by the last of the holds however they are let go of, and not
+    /// before: every hold taken from one that stands is let go of by its own drop. Turned red by a
+    /// release that runs the finisher at another count than the last (`ColumnHold`'s drop), or a
+    /// hold that takes no count (`ColumnHold::another`).
+    #[test]
+    fn the_finisher_runs_once_with_the_last_hold() {
+        let runs: &'static core::sync::atomic::AtomicUsize = alloc::boxed::Box::leak(
+            alloc::boxed::Box::new(core::sync::atomic::AtomicUsize::new(0)),
+        );
+        // SAFETY: the counter is leaked, and the let-go admits any thread.
+        let life = alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe {
+            ColumnLife::new(
+                count_let_go,
+                core::ptr::from_ref(runs).cast_mut().cast::<c_void>(),
+            )
+        }));
+        // SAFETY: the life is leaked, no hold of it was taken, and the finisher runs its let-go.
+        let first = unsafe {
+            ColumnLife::first_hold(
+                NonNull::from(life),
+                Finisher::new(count_finish, core::ptr::null()),
+            )
+        };
+        let holds: Vec<ColumnHold> = (0..7).map(|_| first.another()).collect();
+        drop(first);
+        assert_eq!(
+            runs.load(core::sync::atomic::Ordering::SeqCst),
+            0,
+            "seven holds stand"
+        );
+        for hold in holds {
+            assert_eq!(runs.load(core::sync::atomic::Ordering::SeqCst), 0);
+            drop(hold);
+        }
+        assert_eq!(
+            runs.load(core::sync::atomic::Ordering::SeqCst),
+            1,
+            "the last one let it go"
+        );
+        assert_eq!(
+            FINISHED.load(core::sync::atomic::Ordering::SeqCst),
+            1,
+            "by the finisher, once"
+        );
     }
 }

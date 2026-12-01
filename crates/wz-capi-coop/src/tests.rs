@@ -4997,8 +4997,8 @@ mod listen_host;
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
 mod local;
-// A subscriber's machine held as a column of its row, in a build that keeps the round.
-#[cfg(all(feature = "advanced", wz_round))]
+// A subscriber's machine held as a column of its row, and the life of its place.
+#[cfg(feature = "advanced")]
 mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;

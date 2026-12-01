@@ -130,19 +130,8 @@ struct ScriptColumn {
     column: Column,
     lock: Mutex<()>,
     holder: Mutex<Option<std::thread::ThreadId>>,
-    /// The let-go of the column's place, run as the last hold of the column goes.
-    let_go: core::sync::atomic::AtomicPtr<wz_capi_port::DeferredLetGo>,
-}
-
-impl Drop for ScriptColumn {
-    fn drop(&mut self) {
-        let node = self.let_go.swap(core::ptr::null_mut(), Ordering::SeqCst);
-        if let Some(node) = core::ptr::NonNull::new(node) {
-            // SAFETY: `attach_column`'s caller's: the node stands until it runs, once, here, as the
-            // row went and no walk of the column holds it.
-            unsafe { wz_capi_port::DeferredLetGo::run(node) };
-        }
-    }
+    /// The script's hold of the column's place, let go of as the last count of the column goes.
+    _hold: wz_capi_port::column::ColumnHold,
 }
 
 impl ScriptColumn {
@@ -573,7 +562,7 @@ impl SessionEngine for Script {
         &self,
         row: EntityRow,
         column: Column,
-        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
         self.columns.lock().unwrap().push((
             row.bits(),
@@ -581,7 +570,13 @@ impl SessionEngine for Script {
                 column,
                 lock: Mutex::new(()),
                 holder: Mutex::new(None),
-                let_go: core::sync::atomic::AtomicPtr::new(let_go.as_ptr()),
+                // SAFETY: the caller's: no hold of the place was taken; the script keeps no list.
+                _hold: unsafe {
+                    wz_capi_port::column::ColumnLife::first_hold(
+                        life,
+                        wz_capi_port::column::Finisher::at_once(),
+                    )
+                },
             }),
         ));
         Ok(())
