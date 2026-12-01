@@ -46,17 +46,19 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+use wz_session_core::bounded::RowCounts;
 #[cfg(feature = "queryable")]
 use wz_session_core::bounded::Static;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::bounded::{Arena, LendRefused, RowCount, TableLender};
 use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
 use wz_session_core::driver_loop::IterationEvent;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::key_arena::{lend_region, KeySpace};
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_lent)]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -82,8 +84,10 @@ use super::CoopTables;
 #[cfg(feature = "query")]
 use super::GetCall;
 use super::{RoundDelivery, SubscriberRow};
+#[cfg(wz_face_spans)]
+use crate::arena::FacePeers;
 #[cfg(wz_lent)]
-use crate::arena::{FacePeers, GetTables};
+use crate::arena::GetTables;
 #[cfg(all(feature = "query", any(feature = "liveliness-get", wz_on_use)))]
 use wz_session_core::get_legs::GetLegs;
 #[cfg(feature = "query")]
@@ -100,9 +104,9 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 use crate::prelude::*;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use core::ptr;
-#[cfg(any(wz_lent, wz_round))]
+#[cfg(any(wz_face_spans, wz_round))]
 use core::ptr::NonNull;
 
 /// A face of the session, named for as long as the session holds it.
@@ -241,6 +245,19 @@ pub(super) struct Sets {
 }
 
 impl Sets {
+    /// The sets' part of a region whose faces come and go: the span each place's set is lent its
+    /// rows from, reserved from `arena` after the head, each set's keys in `keys`, its peer's
+    /// tables of `peers`' rows, held to `limits`. Refused when the arena has not the spans.
+    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    pub(super) fn reserved(
+        arena: &mut Arena,
+        keys: KeySpace,
+        peers: &FacePeers,
+        limits: SessionLimits,
+    ) -> Result<Self, LendRefused> {
+        sets::SetSource::reserved(arena, keys, peers, limits).map(Self::of)
+    }
+
     /// The sets' part that builds each face's set from `source`.
     pub(super) fn of(source: sets::SetSource) -> Self {
         Self { source }
@@ -289,9 +306,9 @@ pub(super) struct Departed {
 }
 
 impl Departed {
-    /// What a session whose open lends its tables owes before any face went: the tokens' table of
-    /// no row, which the open's walk lends its rows (`Self::places`).
-    #[cfg(wz_lent)]
+    /// What a session whose faces' rows lie in spans owes before any face went: the tokens' table
+    /// of no row, which the open's walk lends its rows (`Self::places`).
+    #[cfg(wz_face_spans)]
     pub(super) fn rowless() -> Self {
         Self {
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
@@ -328,8 +345,39 @@ impl Departed {
         }
     }
 
+    /// What a region whose faces come and go owes before any face went: the tokens' table of no
+    /// row, lent from `arena` after the head a row for each of `owed_tokens` (`Self::LINES`), its
+    /// keys in `keys`. Refused when the arena has not the rows.
+    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    pub(super) fn lent(
+        arena: &mut Arena,
+        keys: KeySpace,
+        owed_tokens: usize,
+    ) -> Result<Self, LendRefused> {
+        #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
+        let _ = owed_tokens;
+        let mut departed = Self::rowless();
+        let counts = RowCounts::NONE.with(RowCount::OwedTokens, owed_tokens);
+        let mut lend = TableLender::new(arena);
+        // SAFETY: the description is `Departed`'s own from its start: each line names a table of
+        // the value, which holds no value (`Self::rowless`), and states the bytes of its rows; the
+        // value is reached by nothing else during the call, and `keys` is the session's, which
+        // outlives it. The rows lie apart from the value, so it moves after with them lent.
+        unsafe {
+            lend_region(
+                NonNull::from(&mut departed).cast::<u8>(),
+                keys,
+                &Self::LINES,
+                &counts,
+                &mut lend,
+            );
+        }
+        lend.finish()?;
+        Ok(departed)
+    }
+
     /// What a session of the build's shape owes: nothing, as its one face never goes.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
     pub(super) const fn none() -> Self {
         Self {}
     }
@@ -525,7 +573,7 @@ type FaceAsks<'a> = NoRequesters;
 /// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
 /// hands it out (`pinned`).
 #[cfg(not(wz_round))]
-pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
+pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
 /// What [`Dispatch::lend_token`] read a peer's Declare as, under the session's lock, for the read
 /// that hands it out with the lock let go of.
@@ -553,7 +601,7 @@ pub(super) type Replies = ();
 /// ([`wz_session_core::face_row::FaceRow`]) of the build's storage policy, its number, the life of
 /// its link and the columns of what its peer wrote and what the session asked of it. Written where
 /// its record holds it and never moved: a row can be many kilobytes.
-pub(super) type FaceRow = wz_session_core::face_row::FaceRow<RowPolicy, Replies, FaceLegs>;
+pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies, FaceLegs>;
 
 /// The heads of a face's chains of the session's get legs, a column of its row: one for its queries'
 /// legs and, with `liveliness-get`, one for its snapshots'.
@@ -625,14 +673,14 @@ impl Drop for RowHold {
 /// The row is not used, or released, again.
 #[inline(never)]
 unsafe fn let_go_set(row: &mut RowHold) {
-    #[cfg(all(wz_lent, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     {
         row.give_back();
         // SAFETY: the caller's contract: the life, whole, is not read again.
         unsafe { ptr::drop_in_place(&mut row.life) };
     }
     // SAFETY: the caller's contract.
-    #[cfg(not(all(wz_lent, any(feature = "listen", feature = "group"))))]
+    #[cfg(not(all(wz_face_spans, any(feature = "listen", feature = "group"))))]
     unsafe {
         ManuallyDrop::drop(&mut row.0)
     };
@@ -977,10 +1025,14 @@ mod sets;
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines
 // of the same descriptions the open walks.
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+pub(crate) use described::departed_row_bytes;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use described::leg_bytes;
+#[cfg(wz_face_spans)]
+pub(crate) use described::set_peer_bytes;
 #[cfg(wz_lent)]
-pub(crate) use described::{registry_bytes, registry_row_bytes, set_peer_bytes};
+pub(crate) use described::{registry_bytes, registry_row_bytes};
 // What the faces that went owe the liveliness subscribers, kept by a build that adds faces.
 #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
 mod owed;
@@ -991,12 +1043,15 @@ mod counted;
 #[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) mod placed;
 
-/// The faces a session whose shape the build fixes holds: the dial role's alone, a build of that
-/// form taking no face beside it (`listen` and `group` each lend their tables, `wz_lent`). What
-/// its region keeps that face's set and a place of each face's room for (`RegistryRegion`,
-/// `StatePlaces`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+/// The faces a session whose shape the build fixes holds: the dial role's alone where it takes no
+/// face beside it, and every face the build admits where faces come and go (`wz_face_spans`).
+/// What its region keeps a place and a set's header of each face's for, and a place of its room
+/// (`RegistryRegion`, `StatePlaces`).
+#[cfg(not(any(wz_lent, wz_on_use, wz_face_spans)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
+/// See the form of a session of its dial role's face alone.
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+pub(in crate::engine) const FACE_SETS: usize = crate::arena::MAX_FACE_SETS;
 
 /// A face as the dispatch of its link or group names it: its place in the face table and its id,
 /// read once as the dispatch is made ([`FaceSets::held`]). The set at the place is the face's while

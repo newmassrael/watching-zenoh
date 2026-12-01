@@ -181,15 +181,19 @@ use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+use crate::engine::departed_row_bytes;
 #[cfg(all(feature = "query", wz_lent))]
 use crate::engine::leg_bytes;
+#[cfg(wz_face_spans)]
+use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
 #[cfg(all(wz_lent, wz_round))]
 use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
+use crate::engine::{registry_bytes, registry_row_bytes, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -540,7 +544,7 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// naming where those rows lie, where the arena lends them (`wz_lent`): the aliases' and the
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
-    cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+    cfg!(wz_face_spans) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
 const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
@@ -549,7 +553,7 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
 /// shares them at all. A session whose tables take their memory on use counts its relation of
 /// them instead.
 const OWED_ROWS: usize = (cfg!(all(
-    wz_lent,
+    wz_face_spans,
     feature = "liveliness",
     any(feature = "listen", feature = "group")
 )) && SHARES_ROWS) as usize;
@@ -840,11 +844,13 @@ fn lay_region_plan(plan: &mut ArenaPlan, laid: &RegionPlan) {
 
 /// Whether a session of `shape` opens in a region laid out for `laid`. A region holds a row of
 /// text for each endpoint it may dial, so a config that dials fewer leaves rows unwritten, and one
-/// that dials more is refused under `MAX_STATIC_CONNECT`; any other number not the region's is
-/// refused under [`ArenaLimit::ShapeDiffersFromBuild`], whose rows would be sized for another
-/// session.
+/// that dials more is refused under `MAX_STATIC_CONNECT`, and one that admits more faces than
+/// the region holds under `MAX_FACES`, each naming the number asked and the region's; any other
+/// number not the region's is refused under [`ArenaLimit::ShapeDiffersFromBuild`], whose rows
+/// would be sized for another session.
 fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
     hold(ArenaLimit::MaxStaticConnect, shape.dials, laid.dials)?;
+    hold(ArenaLimit::MaxFaces, shape.max_faces, laid.max_faces)?;
     // The handshakes a config admits size nothing for a session that listens on nothing
     // (`links_for`), which a region of no listener lays out for any.
     let accept_pending = if shape.listens == 0 {
@@ -2689,14 +2695,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.session.peers.sets(),
             ROOM_PLACE_BYTES,
         );
-        #[cfg(wz_lent)]
+        #[cfg(wz_face_spans)]
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
         }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
-        // keep those rows inline, as a build of the region's form does.
-        #[cfg(wz_lent)]
+        // keep those rows inline, as a region of the dial role's face alone does.
+        #[cfg(wz_face_spans)]
         if SHARES_ROWS {
             let pools = self.session.peers.pools;
             let aliases = self.sized(pools.alias_bytes());
@@ -2721,6 +2727,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // session's pool of its peers' tokens.
         #[cfg(wz_lent)]
         if let Some(owed_bytes) = registry_row_bytes(RowCount::OwedTokens) {
+            let owed = self.session.peers.owed_tokens();
+            if owed > 0 {
+                self.put(ArenaPart::OwedTokens, owed, owed_bytes);
+            }
+        }
+        // A region whose faces come and go lends the same table after its head, its one line's rows
+        // in one span (`Departed::lent`).
+        #[cfg(all(wz_face_spans, not(wz_lent)))]
+        if let Some(owed_bytes) = departed_row_bytes() {
             let owed = self.session.peers.owed_tokens();
             if owed > 0 {
                 self.put(ArenaPart::OwedTokens, owed, owed_bytes);

@@ -150,6 +150,14 @@ pub(crate) type RowPolicy = wz_session_core::bounded::Region;
 /// See the form of a build whose open lends its tables.
 #[cfg(wz_on_use)]
 pub(crate) type RowPolicy = wz_session_core::bounded::OnUse;
+/// The storage policy of the faces' sets: the lent policy wherever their rows lie in spans of the
+/// session's arena and what their peers write in its pools (`wz_face_spans`: a session that lends
+/// every table, or a region whose faces come and go), the registry's otherwise.
+#[cfg(wz_face_spans)]
+pub(crate) type FacePolicy = wz_session_core::bounded::Lent;
+/// See the form of a build whose faces' rows lie in spans.
+#[cfg(not(wz_face_spans))]
+pub(crate) type FacePolicy = RowPolicy;
 // The session takes the memory of its tables when it opens and none after (docs/upstream-parity.md,
 // D12): the moment this engine lays its tables out at, which every form above but the on-use one
 // answers. A policy that takes its memory at another moment is a form of its own, chosen with the
@@ -170,8 +178,9 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at their first row"
 );
-// A session that takes faces beside its dial role's lends its tables from its arena whenever its
-// plan is laid out, held by name: where the tables lie is the policy's, not `runtime-plan`'s.
+// A session that takes faces beside its dial role's lends its faces' sets their rows from its
+// arena and what their peers write from its pools, whether its tables lie in the region or are lent
+// at the open, held by name: `runtime-plan` alone chooses the second.
 #[cfg(all(
     test,
     any(feature = "listen", feature = "group"),
@@ -180,15 +189,22 @@ const _: () = assert!(
 mod faces_lend_tests {
     use core::any::TypeId;
 
-    /// A build that takes faces beside its dial role's lends its tables from the arena, its faces'
-    /// sets coming from pools the arena lends, whether or not it lays its plans out at the open.
-    /// Turned red by a build script that reads where the tables lie from `runtime-plan` alone.
+    /// A build that takes faces beside its dial role's lends its faces' sets (`FacePolicy` is the
+    /// lent policy), and places its tables in the region unless it lays its plan out at the open.
+    /// Turned red by a build script that lets `listen` or `group` choose the lent tables, or by
+    /// one that keeps a region's faces' rows in its head.
     #[test]
-    fn a_build_that_takes_faces_lends_its_tables() {
+    fn a_build_that_takes_faces_lends_its_faces_sets() {
         assert_eq!(
-            TypeId::of::<crate::RowPolicy>(),
+            TypeId::of::<crate::FacePolicy>(),
             TypeId::of::<wz_session_core::bounded::Lent>()
         );
+        let tables = if cfg!(feature = "runtime-plan") {
+            TypeId::of::<wz_session_core::bounded::Lent>()
+        } else {
+            TypeId::of::<wz_session_core::bounded::Region>()
+        };
+        assert_eq!(TypeId::of::<crate::RowPolicy>(), tables);
     }
 }
 // The policy of a build that names both features, held by name: where the counts come from and

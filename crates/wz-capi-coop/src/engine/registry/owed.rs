@@ -24,12 +24,12 @@ use super::FaceId;
 use super::{App, RoundDelivery};
 #[cfg(wz_on_use)]
 use crate::arena::FacePeers;
-use crate::RowPolicy;
+use crate::FacePolicy;
 use wz_session_core::declare::liveliness_subscriber::PeerTokens;
 
 #[cfg(wz_on_use)]
 use crate::arena::MAX_FACE_SETS;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::bounded::{BoundedVec, RowCount, SeqPlace};
 #[cfg(wz_on_use)]
 use wz_session_core::caps;
@@ -39,7 +39,7 @@ use wz_session_core::declare::liveliness_subscriber::OwedTokens;
 use wz_session_core::limits::SessionLimits;
 
 /// One face's tokens, as its peer's tables hold them.
-type FaceTokens = PeerTokens<RowPolicy>;
+type FaceTokens = PeerTokens<FacePolicy>;
 
 /// The most tokens the faces that may go hold together on use: a face's table's bound for each
 /// place a face other than the dial role's may take.
@@ -47,16 +47,16 @@ type FaceTokens = PeerTokens<RowPolicy>;
 const OWED_ROWS: usize = MAX_FACE_SETS.saturating_mul(caps::MAX_REMOTE_DECLS);
 
 /// What the faces that went still owe the liveliness subscribers. See the module documentation.
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 pub(super) struct Owed(
-    BoundedVec<FaceTokens, { wz_session_core::caps::SESSION_MAX_REMOTE_DECLS }, RowPolicy>,
+    BoundedVec<FaceTokens, { wz_session_core::caps::SESSION_MAX_REMOTE_DECLS }, FacePolicy>,
 );
 
 /// See the lent form.
 #[cfg(wz_on_use)]
 pub(super) struct Owed(OwedTokens<OWED_ROWS>);
 
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 impl Owed {
     /// The table before the open's walk lends it its rows (`PartsAt::init`): of no row.
     pub(super) fn rowless() -> Self {
@@ -132,14 +132,14 @@ impl Owed {
 
     /// Whether nothing is owed: read by the registry's tests too (`registry::tests`, which need
     /// no `std`).
-    #[cfg(any(not(wz_round), test))]
+    #[cfg(any(not(wz_round), all(test, wz_lent)))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The faces' tables owed: read by the registry's test of the tokens a gone face owes
     /// (`registry::tests`, which need no `std`).
-    #[cfg(test)]
+    #[cfg(all(test, wz_lent))]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

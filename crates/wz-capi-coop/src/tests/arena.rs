@@ -1510,9 +1510,9 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let lowered = lowered(|l| l.select_max_pending_declares(Quota::at_most(1)));
     let at_one = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
     assert_eq!(at_one.peers().rows.pending_declares, 1);
-    // A build of the region's form lends no peer tables from its arena: its one face's lie in the
-    // region (`crate::region::StateRegion`), held to the limit by the tables themselves.
-    #[cfg(wz_lent)]
+    // A region of the dial role's face alone lends no peer tables from its arena: its one face's
+    // lie in the region (`crate::region::StateRegion`), held to the limit by the tables themselves.
+    #[cfg(wz_face_spans)]
     {
         use wz_session_core::peer_tables::PeerTables;
 
@@ -1533,7 +1533,7 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
             "the staging lent fewer rows"
         );
     }
-    #[cfg(not(wz_lent))]
+    #[cfg(not(wz_face_spans))]
     assert!(at_one.rows().all(|laid| laid.part() != "peer tables"));
 }
 
@@ -3004,7 +3004,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         .filter(|row| row.part() == "owed tokens")
         .collect();
     let owes = cfg!(all(
-        wz_lent,
+        wz_face_spans,
         feature = "liveliness",
         any(feature = "listen", feature = "group")
     ));
@@ -3825,9 +3825,11 @@ fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
-/// dials more, listens, advertises another batch, admits another face or holds other limits is
-/// refused under what differs, and is laid out no row. Turned red by a region that lays its rows
-/// out for a config it was not laid out for, or refuses one it was.
+/// dials more or admits more faces than the region holds is refused by the number it asked and the
+/// region's; one that listens, advertises another batch or holds other limits is refused under what
+/// differs, and is laid out no row. Turned red by a region that lays its rows out for a config it
+/// was not laid out for, refuses one it was, or takes more faces than it holds without naming both
+/// numbers.
 #[test]
 fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     let lay_out = |config: &CoopConfig| {
@@ -3873,7 +3875,13 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
             max_faces: 1,
             ..preset_client(1)
         }),
-        other_shape
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::MaxFaces,
+            why: UnlentRows::OverCeiling {
+                value: 1,
+                ceiling: 0,
+            },
+        })
     );
     assert_eq!(
         lay_out(&CoopConfig {

@@ -5,11 +5,11 @@
 //! lies, as the face is made, in each of the three forms of the session's tables. A set goes with
 //! its face's record; a face that takes the place after it is built a set of its own there.
 //!
-//! - In the session's region (neither `wz_lent` nor `wz_on_use`): the region keeps each place's
+//! - In the session's region (neither `wz_face_spans` nor `wz_on_use`): the region keeps each place's
 //!   row and the rows of its tables; a face's set is written over the row's zero bytes and its
 //!   tables placed over the place's rows by the region's walk of that row's description alone, so
 //!   the open places no set and a set's tables are placed as its face is made.
-//! - Lent from the session's arena (`wz_lent`): the open reserves one span of rows for each place
+//! - Lent from the session's arena (`wz_face_spans`): the open reserves one span of rows for each place
 //!   a face that has a peer may take, written by nothing until a face takes the place, so on a host
 //!   the pages of the places no face took stay unresident. A face's set is lent its rows from its
 //!   place's span, and keeps what its peer writes by its own choice in the session's pools, which
@@ -25,21 +25,21 @@ use core::mem::MaybeUninit;
 #[cfg(not(wz_on_use))]
 use core::ptr::NonNull;
 
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(any(wz_face_spans, wz_on_use)))]
 use super::described::{row_places, FaceRowRows};
 use super::{FaceRow, RowHold};
-#[cfg(any(wz_lent, wz_on_use))]
+#[cfg(any(wz_face_spans, wz_on_use))]
 use crate::arena::FacePeers;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::bounded::{Arena, LendRefused};
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::KeySpace;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::key_arena::LentKeys;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::BudgetKeys;
-#[cfg(any(wz_lent, wz_on_use))]
+#[cfg(any(wz_face_spans, wz_on_use))]
 use wz_session_core::peer_tables::PeerRows;
 
 /// What builds the set of each face of the session as its record is made: see the module
@@ -47,15 +47,15 @@ use wz_session_core::peer_tables::PeerRows;
 pub(in crate::engine) struct SetSource {
     /// The first span of the places' rows, one span of [`Self::span`] bytes for each place a
     /// face with a peer may take, in place order.
-    #[cfg(wz_lent)]
+    #[cfg(wz_face_spans)]
     spans: NonNull<u8>,
     /// The bytes of one place's span: a set's description's lines and its peer's row to compose
     /// keys in, on the arena's alignment.
-    #[cfg(wz_lent)]
+    #[cfg(wz_face_spans)]
     span: usize,
     /// The rows the region keeps for its places' sets, one `FaceRowRows` for each place, in
     /// place order.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
     rows: NonNull<FaceRowRows>,
     /// The session's key arena, which a set's tables keep their keys in.
     #[cfg(not(wz_on_use))]
@@ -64,12 +64,12 @@ pub(in crate::engine) struct SetSource {
     #[cfg(wz_on_use)]
     keys: BudgetKeys,
     /// The rows of each set's peer tables.
-    #[cfg(any(wz_lent, wz_on_use))]
+    #[cfg(any(wz_face_spans, wz_on_use))]
     peer: PeerRows,
     /// The session limits a set's tables are held to.
     limits: SessionLimits,
     /// Whether the dial role's face has a peer: `false` for a session that dials nothing.
-    #[cfg(any(wz_lent, wz_on_use))]
+    #[cfg(any(wz_face_spans, wz_on_use))]
     dial: bool,
     /// How many places the session's faces take: one for each set the plan counts. Read by the
     /// tests that build a face table of their own; the session's table counts its own places.
@@ -84,7 +84,7 @@ impl SetSource {
     /// the session's pools what its peer writes lies in, its peer's tables of `peers`' rows, held
     /// to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
     /// counts the sets always has.
-    #[cfg(wz_lent)]
+    #[cfg(wz_face_spans)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
@@ -102,7 +102,7 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(test)]
+            #[cfg(all(test, wz_lent))]
             places,
         })
     }
@@ -131,7 +131,7 @@ impl SetSource {
     /// `rows` points at the `FACE_SETS` `FaceRowRows` of the session's region, which nothing but
     /// the sets this builds reaches and which outlive every set; `keys` is the region's key
     /// arena's space.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
     pub(super) unsafe fn region(
         rows: NonNull<FaceRowRows>,
         keys: KeySpace,
@@ -162,7 +162,7 @@ impl SetSource {
 
     /// Whether the face at place `at` has a peer: every face but the dial role's of a session that
     /// dials nothing.
-    #[cfg(any(wz_lent, wz_on_use))]
+    #[cfg(any(wz_face_spans, wz_on_use))]
     fn peered(&self, at: usize) -> bool {
         at != 0 || self.dial
     }
@@ -173,7 +173,7 @@ impl SetSource {
     /// writes lies in, lent their rows from the place's span; a set of no rows for a face with no
     /// peer. Never moved after: the row lies where its face's record does, which writes the face's
     /// number and life into it.
-    #[cfg(wz_lent)]
+    #[cfg(wz_face_spans)]
     #[inline(never)]
     pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
         // SAFETY: a `RowHold` of this form is its row, so this is the place of a row, reached by
@@ -249,7 +249,7 @@ impl SetSource {
     /// zero bytes and held to the session's limits, then placed over the rows the region keeps for
     /// the place and joined to the region's key arena by the walk of the row's description alone.
     /// The record that holds the row writes the face's number and life into it.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
     #[inline(never)]
     pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
         // SAFETY: a `RowHold` is its row, so this is the place of a row of the region, reached by

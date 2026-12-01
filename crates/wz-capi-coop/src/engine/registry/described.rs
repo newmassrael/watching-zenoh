@@ -22,22 +22,24 @@
 
 use core::mem::offset_of;
 
+#[cfg(wz_face_spans)]
+use wz_session_core::bounded::seq_bytes;
 use wz_session_core::bounded::RegionLines;
-#[cfg(any(feature = "query", wz_lent))]
+#[cfg(any(feature = "query", wz_face_spans))]
 use wz_session_core::bounded::RowCount;
 #[cfg(wz_lent)]
+use wz_session_core::bounded::RowCounts;
+#[cfg(wz_face_spans)]
 use wz_session_core::bounded::SeqPlace;
 #[cfg(feature = "query")]
 use wz_session_core::bounded::ZeroEmpty;
-#[cfg(wz_lent)]
-use wz_session_core::bounded::{seq_bytes, RowCounts};
 use wz_session_core::face_row::FACE_ROW_LINES;
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::{GetLegs, GetLegsRows, GET_LEGS_LINES};
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::peer_tables::PeerRows;
 use wz_session_core::peer_tables::PeerTableRows;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use wz_session_core::pubsub::SubscriberPeer;
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::PendingGetHandle;
@@ -46,13 +48,13 @@ use wz_session_core::session_tables::SESSION_TABLE_LINES;
 use wz_session_core::slot_observer::RequesterRows;
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use super::Departed;
 use super::{App, AppHold, FaceRow};
 #[cfg(feature = "query")]
 use super::{FaceId, Legs};
 use crate::engine::CoopTables;
-#[cfg(any(feature = "query", wz_lent))]
+#[cfg(feature = "query")]
 use crate::RowPolicy;
 
 /// The rows a region keeps for the legs of the session's gets: its queries' and, with
@@ -124,7 +126,7 @@ pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_L
 
 /// The description of a face's row from its start: the lines `FaceRow::lend_set_at` lends a
 /// face's set and `set_peer_bytes` counts.
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 
 /// The bytes of an arena the legs of the session's gets take, `legs` rows of them
@@ -141,11 +143,11 @@ pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
 /// the whole of what a set is lent (`FaceRow::lend_set_at`). What a plan reports as a face's peer
 /// tables (`crate::arena::ArenaPart::PeerTables`) and the span of each place a face's set is lent
 /// its rows from (`sets::SetSource`). `None` past the address space.
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
     match (
         seq_bytes(ROW_LINES.seq_lines(), &peer.counts()),
-        SubscriberPeer::<RowPolicy>::compose_bytes(),
+        SubscriberPeer::<crate::FacePolicy>::compose_bytes(),
     ) {
         (Some(lines), Some(compose)) => lines.checked_add(compose),
         _ => None,
@@ -160,7 +162,7 @@ pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 /// the owed tokens', a line in a build whose faces go. The registry describes no table: each face's set is the face's record's,
 /// described by the set's own lines where it lies (`row_places`), and the legs of the session's
 /// gets are the state's gets' part's (`legs_places`).
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 const DEPARTED_LINES: usize = cfg!(all(
     feature = "liveliness",
     any(feature = "listen", feature = "group")
@@ -197,7 +199,7 @@ impl AppHold {
     }
 }
 
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 impl Departed {
     /// The description of what the faces that went owe at `at`: the tokens owed where faces go.
     /// A session of the build's shape holds none, as its one face never goes, and keeps no row of
@@ -222,11 +224,19 @@ impl AppHold {
     pub(super) const LINES: RegionLines<APP_LINES> = Self::places(0, AppRowsAt::LENT);
 }
 
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 impl Departed {
     /// The description of what the faces that went owe from its start: the lines
-    /// `PartsAt::init` lends after the application's half's.
+    /// `PartsAt::init` lends after the application's half's, or a region's open after its head.
     pub(super) const LINES: RegionLines<DEPARTED_LINES> = Self::places(0);
+}
+
+/// The bytes of one row of the tokens the faces that went owe: what a region whose faces come and
+/// go lends after its head for each (`Departed::lent`), the application's half lying in the head.
+/// None where the build describes no table of them.
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+pub(crate) const fn departed_row_bytes() -> Option<usize> {
+    stride_of(Departed::LINES.seq_lines(), RowCount::OwedTokens)
 }
 
 /// The legs' own description from their start: the lines `PartsAt::init` lends the state's gets'
@@ -262,7 +272,7 @@ pub(crate) const fn registry_row_bytes(count: RowCount) -> Option<usize> {
 }
 
 /// The bytes of one row of the first of `lines` lent by `count`, none where no line is.
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 const fn stride_of(lines: &[SeqPlace], count: RowCount) -> Option<usize> {
     let mut rest = lines;
     while let [line, tail @ ..] = rest {

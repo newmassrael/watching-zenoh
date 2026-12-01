@@ -365,8 +365,12 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 // The values the state owns and its tasks reach by handles, as fields of the region.
 #[cfg(not(wz_lent))]
 mod state_places;
+#[cfg(all(wz_face_spans, not(wz_lent)))]
+pub(crate) use registry::departed_row_bytes;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use registry::leg_bytes;
+#[cfg(wz_face_spans)]
+pub(crate) use registry::set_peer_bytes;
 #[cfg(wz_round)]
 use registry::Registered;
 #[cfg(wz_lent)]
@@ -374,7 +378,7 @@ use registry::RegistryRows;
 #[cfg(feature = "local-queryable")]
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
-pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
+pub(crate) use registry::{registry_bytes, registry_row_bytes};
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
@@ -1607,14 +1611,37 @@ fn lend_session<Rec: 'static>(
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places and
     // their sets' rows are reached by the table alone, and the block is held after the table
     // (`SessionLent`, then `Core`); `keys` is the region's key arena's.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
-    let faces = unsafe {
-        RegistryRegion::faces(
+    // A region whose faces come and go lends, after its head, the pools of what the peers write,
+    // which each face's tables find through the key arena's directory, and the span each place's
+    // set is lent its rows from, written by nothing until a face first takes the place.
+    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    let sets = {
+        wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)
+            .map_err(ArenaRefused::Lend)?;
+        registry::Sets::reserved(
+            arena.arena_mut(),
+            keys,
+            &plan.peers(),
+            *resolve_limits(config),
+        )
+        .map_err(ArenaRefused::Lend)?
+    };
+    // A region of the dial role's face alone builds its one set over the rows the region keeps.
+    // SAFETY: the region was written and placed by `StateRegion::place` above, its sets' rows are
+    // reached by the sets alone, and `keys` is the region's key arena's.
+    #[cfg(not(any(wz_lent, wz_on_use, wz_face_spans)))]
+    let sets = unsafe {
+        RegistryRegion::sets(
             StateRegion::registry_at(state.as_ptr()),
             keys,
             *resolve_limits(config),
         )
     };
+    // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
+    // reached by the table alone, and the block is held after the table (`SessionLent`, then
+    // `Core`).
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr()), sets) };
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
@@ -1666,8 +1693,13 @@ fn lend_session<Rec: 'static>(
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
     #[cfg(wz_on_use)]
     let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_lent, wz_on_use, wz_face_spans)))]
     let departed = registry::Departed::none();
+    // The tokens the faces that went owe, a row for each row of the session's pool of its peers'
+    // tokens, lent after the head.
+    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    let departed = registry::Departed::lent(arena.arena_mut(), keys, plan.peers().owed_tokens())
+        .map_err(ArenaRefused::Lend)?;
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
     let gets = registry::counted_legs(plan.gets().legs());
