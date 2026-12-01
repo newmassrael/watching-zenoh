@@ -1631,12 +1631,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         match &mut self.group {
             Some(pump) => pump.rejoin(seat),
             None => {
-                self.group = Some(super::group::GroupPump::new(
+                let row = super::group::GroupRowPart::new(
                     runtime.clone(),
                     clock.clone(),
-                    seat,
                     NonNull::from(&face.due_word.0),
-                ))
+                    seat.slot(),
+                );
+                self.group = Some(super::group::GroupPump::new(row, seat))
             }
         }
     }

@@ -2616,6 +2616,15 @@ pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     slot: SlotRef<K, C, G>,
 }
 
+#[cfg(not(wz_round))]
+impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> GroupSeat<K, C, G> {
+    /// The group's row of the session's table of groups, which the group's row part in the read
+    /// slots is made over (`GroupRowPart::new`).
+    pub(super) fn slot(&self) -> SlotRef<K, C, G> {
+        self.slot
+    }
+}
+
 /// The place of a group's session, made once for the group and kept across its joins: the
 /// session core's dispatcher, built where it lies (a slot machine for each peer, kilobytes in
 /// all), and the rest of the session beside it. The read steps the dispatcher and the stage
@@ -3216,56 +3225,81 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
 /// row of the session's table of groups; the slot holds handles.
 #[cfg(not(wz_round))]
 pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+    /// What the row holds for the group's life, whatever join it is at.
+    row: GroupRowPart<K, C, G>,
+    /// What the join the row is at gave it, from the join's seat.
+    join: GroupJoinPart<K, C, G>,
+}
+
+/// The part of a group's session its row of the read slots holds for the group's life, whatever
+/// join the group is at: the runtime and the session's clock, the row's due word, the place of the
+/// session and the row of the session's table of groups that place lies in. Made from what the row
+/// and the group's row of the table of groups are, with no join's seat (`group-face.md` 5.3).
+#[cfg(not(wz_round))]
+pub(super) struct GroupRowPart<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     runtime: CoopRuntime<C>,
     /// The epoch the session's cadences are kept on, the session's own, one for every join of the
     /// group, so the due the session holds in its row's word reads as a link's does.
     clock: CoopTime<C>,
     /// The word of the group's row of the read slots, which each join's session is lent for its
-    /// due and the row takes back as the session is let go (`Self::let_go`).
+    /// due and the row takes back as the session is let go (`GroupPump::let_go`).
     row_due: core::ptr::NonNull<LinkWord>,
     /// The place of the group's session, in the group's row of the session's table of groups,
     /// which this slot alone reaches.
     place: core::ptr::NonNull<GroupPlace<SessionLink<G>>>,
-    reads: GroupReads<K, C, G>,
-    /// What each record is handed out with: the group's face, the sink of its replies, and the
-    /// generation a member's query is answered under.
-    records: GroupRecords<K, C, G>,
     /// The group's row of the session's table of groups, which the session's, the reads' and the
     /// records' handles reach into, and which outlives the slot.
     slot: SlotRef<K, C, G>,
 }
 
 #[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupPump<K, C, G> {
-    /// The read slot of the group's first join, `seat`, its session built on `runtime` and the
-    /// session's `clock` in a place of its own, the one place the group's joins take, its due held
-    /// in `row_due`, the word of the group's row of the read slots.
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupRowPart<K, C, G> {
+    /// The row part of the group whose row of the session's table of groups is `slot`, its
+    /// session's due held in `row_due`, the word of the group's row of the read slots, on
+    /// `runtime` and the session's `clock`.
     pub(super) fn new(
         runtime: CoopRuntime<C>,
         clock: CoopTime<C>,
-        seat: GroupSeat<K, C, G>,
         row_due: core::ptr::NonNull<LinkWord>,
+        slot: SlotRef<K, C, G>,
     ) -> Self {
+        Self {
+            runtime,
+            clock,
+            row_due,
+            place: slot.place(),
+            slot,
+        }
+    }
+}
+
+/// The part of a group's session one join gives its row, from the join's seat: what the read
+/// notes each event against, and what each record is handed out with (the group's face, the sink
+/// of its replies, and the generation a member's query is answered under).
+#[cfg(not(wz_round))]
+struct GroupJoinPart<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+    reads: GroupReads<K, C, G>,
+    records: GroupRecords<K, C, G>,
+}
+
+#[cfg(not(wz_round))]
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupPump<K, C, G> {
+    /// The read slot of the group's first join, `seat`, over the group's `row` part: the join's
+    /// session built in the row's place, the one place the group's joins take, its due held in the
+    /// row's due word. The seat's row of the table of groups is the row part's own.
+    pub(super) fn new(row: GroupRowPart<K, C, G>, seat: GroupSeat<K, C, G>) -> Self {
         let GroupSeat {
             mut seed,
             reads,
             records,
-            slot,
+            slot: _,
         } = seat;
-        seed.due = Some(Self::due_lend(row_due));
-        let mut place = slot.place();
-        // SAFETY: the place lies in the group's row, which outlives the slot, and this slot is the
-        // group's one, the place's one holder.
-        unsafe { place.as_mut() }.build(seed);
-        let pump = Self {
-            runtime,
-            clock,
-            row_due,
-            place,
-            reads,
-            records,
-            slot,
+        seed.due = Some(Self::due_lend(row.row_due));
+        let mut pump = Self {
+            row,
+            join: GroupJoinPart { reads, records },
         };
+        pump.place_mut().build(seed);
         pump.lend_to_face();
         pump
     }
@@ -3282,10 +3316,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Lend the row's due word to the group's current join, whose face reads it.
     fn lend_to_face(&self) {
-        if let Some(cells) = self.slot.row().cells() {
+        if let Some(cells) = self.row.slot.row().cells() {
             cells.host().row_due.set(Some(RowDue {
-                word: self.row_due,
-                epoch_us: self.clock.us_at_ms(0),
+                word: self.row.row_due,
+                epoch_us: self.row.clock.us_at_ms(0),
             }));
         }
     }
@@ -3297,14 +3331,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             mut seed,
             reads,
             records,
-            slot,
+            slot: _,
         } = seat;
-        seed.due = Some(Self::due_lend(self.row_due));
+        seed.due = Some(Self::due_lend(self.row.row_due));
         self.place_mut().build(seed);
         self.withdraw_from_face();
-        self.reads = reads;
-        self.records = records;
-        self.slot = slot;
+        self.join = GroupJoinPart { reads, records };
         self.lend_to_face();
     }
 
@@ -3318,9 +3350,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// what the group's own sender sent is dropped inside the wait (`GroupReceive::await_input`).
     /// Whether one was kept.
     pub(super) fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool {
-        let runtime = &self.runtime;
+        let runtime = &self.row.runtime;
         // SAFETY: as `Self::place_mut`.
-        let Some(rx) = unsafe { self.place.as_mut() }.receive_mut() else {
+        let Some(rx) = unsafe { self.row.place.as_mut() }.receive_mut() else {
             return false;
         };
         rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
@@ -3341,7 +3373,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// reading of it: the step whose own sends the read holds the group's row's send place for
     /// (`CoopEngine::step_group`). Read off the session the slot alone reaches.
     pub(super) fn owes_sends(&self, now_us: u64) -> bool {
-        let now_ms = self.clock.ms_at(now_us);
+        let now_ms = self.row.clock.ms_at(now_us);
         self.place()
             .run
             .as_ref()
@@ -3361,18 +3393,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// session left writes it.
     fn take_due_back(&self) {
         // SAFETY: the word lies in the group's row, which outlives the slot (`Self::due_lend`).
-        wz_session_core::due_word::end_lend(unsafe { self.row_due.as_ref() });
+        wz_session_core::due_word::end_lend(unsafe { self.row.row_due.as_ref() });
     }
 
     /// A reading of the session's clock, for a step with none at hand.
     pub(super) fn now_us(&self) -> u64 {
-        self.runtime.clock().now_us()
+        self.row.runtime.clock().now_us()
     }
 
     /// What the group's events are noted against, borrowed apart from a step: what the read's turn
     /// sends the replies the session queued through once a step is made (`CoopEngine::group_turn`).
     pub(super) fn notes(&self) -> GroupNotes<'_, K, C, G> {
-        GroupNotes { reads: &self.reads }
+        GroupNotes {
+            reads: &self.join.reads,
+        }
     }
 
     /// The step of the group's session, the notes its events are noted against, and the records
@@ -3380,12 +3414,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// records while the step runs (`CoopEngine::step_group`).
     pub(super) fn lend(&mut self) -> GroupLent<'_, K, C, G> {
         let Self {
-            runtime,
-            clock,
-            place,
-            reads,
-            records,
-            ..
+            row:
+                GroupRowPart {
+                    runtime,
+                    clock,
+                    place,
+                    ..
+                },
+            join: GroupJoinPart { reads, records },
         } = self;
         let reads = &*reads;
         GroupLent {
@@ -3416,30 +3452,30 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if !self.holds_session() {
             return;
         }
-        self.reads.shared.host().stop.set(true);
+        self.join.reads.shared.host().stop.set(true);
         let now_us = self.now_us();
         let turn = GroupTurn::of(
-            &self.runtime,
-            &self.clock,
-            &self.reads,
+            &self.row.runtime,
+            &self.row.clock,
+            &self.join.reads,
             core::num::NonZeroUsize::MIN,
             now_us,
         );
         let mut host = SendsHost(RowSends {
             held,
-            row: self.reads.replies.slot.row_place(),
-            shared: &self.reads.shared,
+            row: self.join.reads.replies.slot.row_place(),
+            shared: &self.join.reads.shared,
         });
         // A stopped step reads nothing: its sink adds no record walk to the sink table's.
         // SAFETY: as `Self::place_mut`; the turn borrows the slot's other fields alone.
-        let place = unsafe { self.place.as_mut() };
+        let place = unsafe { self.row.place.as_mut() };
         if let Some(outcome) = place.step(
             turn,
             &mut host,
             reasm,
             &mut wz_session_core::driver_loop::Unread,
         ) {
-            self.reads.end_with(outcome);
+            self.join.reads.end_with(outcome);
         }
         self.take_due_back();
     }
@@ -3451,7 +3487,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupPump<K, C, G> {
     /// Withdraw from the group's current join what `Self::lend_to_face` lent it.
     fn withdraw_from_face(&self) {
-        if let Some(cells) = self.slot.row().cells() {
+        if let Some(cells) = self.row.slot.row().cells() {
             cells.host().row_due.set(None);
         }
     }
@@ -3460,13 +3496,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupPump<K, 
     fn place(&self) -> &GroupPlace<SessionLink<G>> {
         // SAFETY: the place lies in the group's row, which outlives the slot, and this slot is
         // its one holder, so no exclusive reference to it is live while the slot is borrowed.
-        unsafe { self.place.as_ref() }
+        unsafe { self.row.place.as_ref() }
     }
 
     /// [`Self::place`], to step or change.
     fn place_mut(&mut self) -> &mut GroupPlace<SessionLink<G>> {
         // SAFETY: as `Self::place`, the slot borrowed alone.
-        unsafe { self.place.as_mut() }
+        unsafe { self.row.place.as_mut() }
     }
 }
 
