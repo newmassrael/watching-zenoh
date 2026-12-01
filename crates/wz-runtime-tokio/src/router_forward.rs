@@ -7152,6 +7152,28 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         priority: Priority,
     ) -> bool {
         if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
+            if carrier.sends_unheld(|| self.sends_unheld(carrier.relay())) {
+                if face.is_closed() {
+                    self.held_route_closed_skips.bump();
+                    return false;
+                }
+                let send = face.send_face();
+                route_event!(
+                    "node {} sends to face {:?} (remote {:?}): {}",
+                    self.own_zid,
+                    face.id,
+                    send.peer_zid,
+                    Crossing::Push(carrier)
+                );
+                if let Some(sent) =
+                    self.unheld_send_shared(send, carrier, reliable, express, priority)
+                {
+                    if sent {
+                        self.note_sent(true);
+                    }
+                    return sent;
+                }
+            }
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
@@ -7194,6 +7216,24 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         priority: Priority,
     ) -> bool {
         if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
+            if carrier.sends_unheld(|| self.sends_unheld(carrier.relay())) {
+                let send = state.send_face();
+                route_event!(
+                    "node {} sends to face {:?} (remote {:?}): {}",
+                    self.own_zid,
+                    id,
+                    send.peer_zid,
+                    Crossing::Push(carrier)
+                );
+                if let Some(sent) =
+                    self.unheld_send_shared(send, carrier, reliable, express, priority)
+                {
+                    if sent {
+                        self.note_sent(true);
+                    }
+                    return sent;
+                }
+            }
             let Some(message) = carrier.message(|| {}) else {
                 return false;
             };
@@ -7241,6 +7281,27 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// it is sent to, so no two faces are sent the same bytes.
     #[cfg(feature = "pubsub-ts-stack")]
     fn sends_shared(&self, _relay: &RelayPush<'_>, _reliable: bool) -> bool {
+        false
+    }
+
+    /// Whether a face of a fan-out that no lane holds the Put for is sent the carrier's shared
+    /// bytes without a wait, rather than a message of its own: a Put its QoS lets the router drop,
+    /// whose send waits for nothing, with no egress interceptor to read it or rewrite its QoS for
+    /// one destination and no payload of shared memory. One encoding serves the fan-out, where a
+    /// message of its own is a copy of the Put the receive lent.
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    fn sends_unheld(&self, relay: &RelayPush<'_>) -> bool {
+        #[cfg(feature = "transport-shm")]
+        if relay.carries_shared_memory() {
+            return false;
+        }
+        relay.qos().congestion() == wz_session_core::qos::CongestionControl::Drop
+            && self.egress_interceptors.read().is_empty()
+    }
+
+    /// With `pubsub-ts-stack` no two faces are sent the same bytes (`Self::sends_shared`).
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn sends_unheld(&self, _relay: &RelayPush<'_>) -> bool {
         false
     }
 
@@ -22120,23 +22181,32 @@ mod tests {
         );
     }
 
-    /// The Puts whose fan-out is not sent as shared bytes encode no shared carrier: one the router
-    /// may drop, and one on a best-effort channel, keep the send they had and still reach every
-    /// subscriber, a copy each; one nobody subscribes reaches nobody. Turned red by a shared
-    /// encoding made for a Put outside the credit stage, or for a fan-out with no destination.
+    /// A fan-out encodes a shared carrier only where its faces are sent the bytes: a Put the router
+    /// may drop is sent them without a wait, encoded once for every subscriber (in a build without
+    /// `pubsub-ts-stack`, which shares no fan-out), while a best-effort Put that may wait keeps a
+    /// message of its own, and one nobody subscribes reaches nobody and is not encoded. Every
+    /// subscriber is sent the droppable and the best-effort Put. Turned red by a shared encoding
+    /// made for a send that waits or for a fan-out with no destination, or by a droppable Put
+    /// copied for its fan-out.
     #[test]
-    fn a_fan_out_outside_the_credit_stage_encodes_no_shared_carrier() {
+    fn a_fan_out_encodes_its_carrier_only_where_its_faces_are_sent_the_bytes() {
         let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 3);
         let encodes = fwd.client_carrier_encodes();
         let droppable = wz_session_core::push_build::build_push_literal("demo/fan", FAN_PAYLOAD)
             .expect("build push");
         forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(droppable)));
+        assert_eq!(
+            fwd.client_carrier_encodes() - encodes,
+            usize::from(!cfg!(feature = "pubsub-ts-stack")),
+            "the droppable Put is encoded once for its three subscribers"
+        );
+        let encodes = fwd.client_carrier_encodes();
         forward_one_reliability(&fwd, publisher, blocking_put_of("demo/fan"), false);
         forward_one(&fwd, publisher, blocking_put_of("demo/nobody"));
         assert_eq!(
             fwd.client_carrier_encodes(),
             encodes,
-            "no fan-out above is sent as shared bytes"
+            "neither the best-effort Put nor the Put of no subscriber is sent as shared bytes"
         );
         for sink in &sinks {
             assert_eq!(
@@ -22147,22 +22217,23 @@ mod tests {
         }
     }
 
-    /// A Put the receive lends is fanned out with no copy where its subscribers are sent one shared
-    /// encoding of it (a literal Put the router may not drop), and is copied once for all of them
-    /// where they are not: a Put the router may drop, which leaves outside the credit stage, and,
-    /// in a build that records its routing on each message (`pubsub-ts-stack`), every Put. A Put
-    /// that names an alias is copied once, re-keyed, for all of its subscribers. Every subscriber
-    /// is sent each Put. Turned red by a fan-out that copies a Put it sends as shared bytes, or
-    /// that copies once for each face.
+    /// A Put the receive lends is copied only where its subscribers are sent messages of their own:
+    /// a literal Put the router may not drop is sent one shared encoding through the credit stage,
+    /// and one it may drop, literal or naming an alias, one shared encoding without a wait, so
+    /// neither is copied; a build that records its routing on each message (`pubsub-ts-stack`)
+    /// shares no fan-out and copies each Put once for all of its subscribers. Every subscriber is
+    /// sent each Put. Turned red by a fan-out that copies a Put it sends as shared bytes, or that
+    /// copies once for each face.
     #[test]
-    fn a_lent_put_is_copied_once_where_its_fan_out_is_not_shared() {
+    fn a_lent_put_is_copied_only_where_its_faces_are_sent_messages_of_their_own() {
+        let copied = usize::from(cfg!(feature = "pubsub-ts-stack"));
         let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 3);
         let copies = fwd.client_carrier_copies();
         forward_one(&fwd, publisher, blocking_put_of("demo/fan"));
         assert_eq!(
             fwd.client_carrier_copies() - copies,
-            usize::from(cfg!(feature = "pubsub-ts-stack")),
-            "a literal Put sent as shared bytes is not copied"
+            copied,
+            "a literal Put sent through the credit stage"
         );
         let copies = fwd.client_carrier_copies();
         let droppable = wz_session_core::push_build::build_push_literal("demo/fan", FAN_PAYLOAD)
@@ -22170,8 +22241,8 @@ mod tests {
         forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(droppable)));
         assert_eq!(
             fwd.client_carrier_copies() - copies,
-            1,
-            "one copy for the droppable Put's three subscribers"
+            copied,
+            "a droppable literal Put"
         );
         let copies = fwd.client_carrier_copies();
         forward_one(
@@ -22186,8 +22257,8 @@ mod tests {
         forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(aliased)));
         assert_eq!(
             fwd.client_carrier_copies() - copies,
-            1,
-            "one copy for the aliased Put's three subscribers"
+            copied,
+            "a droppable Put that names an alias"
         );
         for sink in &sinks {
             assert_eq!(sink.frame_count(), 3, "every subscriber is sent every Put");
