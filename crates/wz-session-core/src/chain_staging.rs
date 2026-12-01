@@ -629,6 +629,9 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
         self.chains.saturating_sub(self.held()).min(free)
     }
 
+    // Out of line: the reader's question before a fragment's ingest and the face's question
+    // whether its held input is read again both ask it, and each would carry the two walks.
+    #[inline(never)]
     fn has_room(&self) -> bool {
         self.held() < self.chains && self.cells.is_some_and(|cells| cells.has_free())
     }
