@@ -18,9 +18,11 @@
 use core::ffi::c_void;
 
 use wz_capi_port::{Declared, EntityOrder, EntityRow, LetGo, OwnPrefix, WireKey};
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::WhatAmI;
 
 use crate::abi::z_loaned_keyexpr_t;
+use crate::door_links::DoorLinks;
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
@@ -201,7 +203,18 @@ pub(crate) unsafe fn declare(
         }
         Declare::Entity(facts) => {
             // SAFETY: the caller's, for the facts' kind.
-            match unsafe { declare_entity(facts, zs, keyexpr, callback, options, row.background) } {
+            let declared = unsafe {
+                declare_entity(
+                    facts,
+                    zs,
+                    keyexpr,
+                    callback,
+                    options,
+                    row.background,
+                    DoorLinks::NONE,
+                )
+            };
+            match declared {
                 // SAFETY: the caller's: `out` is a writable block at least as large as a handle
                 // (`TypeFacts::of_entity` holds every entity kind's block to it).
                 Ok(Some(handle)) => unsafe {
@@ -216,11 +229,58 @@ pub(crate) unsafe fn declare(
     Z_OK
 }
 
-/// The declaration of a door of a kind whose handle is its row: the session and the key read and
-/// judged, the moved closure consumed on every path as pico's is (adopted by the kind's order, or
-/// dropped with its block nulled when the session refuses first), the entity declared from its
-/// facts ([`declare_by`]), and its handle answered, none for a background door, whose closure
-/// holds its session's count open until its row lets it go.
+/// [`declare`] of a door of a kind whose handle is its row (`row`'s [`Declare::Entity`]), the
+/// entity limited to the set of links a `*_on_links` door admitted (`links`), or refused with the
+/// code that door's admission answered: the moved closure consumed and the owned block left null,
+/// as on every refusal. A row of another kind declares nothing on a set.
+///
+/// # Safety
+/// As [`declare`]'s.
+#[cfg(feature = "switch-doors")]
+#[inline(never)]
+pub(crate) unsafe fn declare_on(
+    row: &DeclareRow,
+    zs: *const z_loaned_session_t,
+    out: *mut c_void,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    links: DoorLinks,
+) -> ZResult {
+    let Declare::Entity(facts) = row.declare else {
+        return Z_ERR_GENERIC;
+    };
+    if !row.background && out.is_null() {
+        return Z_ERR_NULL;
+    }
+    if row.takes_closure && callback.is_null() {
+        return Z_ERR_NULL;
+    }
+    if !row.background {
+        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
+        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
+    }
+    // SAFETY: the caller's, for the facts' kind.
+    let declared =
+        unsafe { declare_entity(facts, zs, keyexpr, callback, options, row.background, links) };
+    match declared {
+        // SAFETY: the caller's: `out` is a writable block at least as large as a handle.
+        Ok(Some(handle)) => unsafe {
+            out.cast::<crate::entity_handle::EntityHandle>()
+                .write(handle)
+        },
+        Ok(None) => {}
+        Err(code) => return code,
+    }
+    Z_OK
+}
+
+/// The declaration of a door of a kind whose handle is its row: the set of links the door stated
+/// read first, then the session and the key read and judged, the moved closure consumed on every
+/// path as pico's is (adopted by the kind's order, or dropped with its block nulled when the set or
+/// the session refuses first), the entity declared from its facts on that set ([`declare_by_on`]),
+/// and its handle answered, none for a background door, whose closure holds its session's count
+/// open until its row lets it go.
 ///
 /// # Safety
 /// As [`declare`]'s, for a closure and options of the facts' kind.
@@ -231,12 +291,17 @@ unsafe fn declare_entity(
     callback: *mut c_void,
     options: *const c_void,
     background: bool,
+    links: DoorLinks,
 ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
-    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let prologue = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)
+    let prologue = match links.admitted() {
+        // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
+        Ok(links) => unsafe {
+            crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)
+        }
+        .map(|found| (found, links)),
+        Err(code) => Err(code),
     };
-    let (handle, ke) = match prologue {
+    let ((handle, ke), links) = match prologue {
         Ok(found) => found,
         Err(code) => {
             // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
@@ -254,7 +319,7 @@ unsafe fn declare_entity(
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
         unsafe { crate::keyexpr::wire_key_of(keyexpr, EngineHold::as_ref(engine)) }
     });
-    let declared = declare_by(
+    let declared = declare_by_on(
         facts,
         engine,
         Some(crate::write_filter::session_mode(handle)),
@@ -263,6 +328,7 @@ unsafe fn declare_entity(
         unsafe { crate::keyexpr::declared_of(keyexpr) },
         announced_on,
         order,
+        links,
     )?;
     if background {
         return Ok(None);
@@ -290,6 +356,32 @@ pub(crate) fn declare_by(
     announced_on: Option<WireKey>,
     order: EntityOrder,
 ) -> Result<Declared<EntityRow>, ZResult> {
+    declare_by_on(
+        facts,
+        engine,
+        role,
+        keyexpr,
+        existing,
+        announced_on,
+        order,
+        LinkRestriction::Any,
+    )
+}
+
+/// [`declare_by`], the entity limited to the links of `links`, which its door admitted by the
+/// session's policy: declared to the nodes behind those links only. A set the engine cannot
+/// honour refuses the declaration with `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn declare_by_on(
+    facts: &EntityFacts,
+    engine: &EngineHold,
+    role: Option<WhatAmI>,
+    keyexpr: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    announced_on: Option<WireKey>,
+    order: EntityOrder,
+    links: LinkRestriction,
+) -> Result<Declared<EntityRow>, ZResult> {
     let Some(retracts_naming_key) = facts.retraction.names_key(role) else {
         return Err(Z_ERR_GENERIC);
     };
@@ -299,6 +391,7 @@ pub(crate) fn declare_by(
         held: existing.and_then(|existing| existing.held_on(engine)),
         announced_on,
         retracts_naming_key,
+        links,
         order,
     };
     // The session's record holds the declaration the key is announced on from here on, by the

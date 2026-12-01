@@ -1605,7 +1605,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 }
 
 /// The queryable door's row.
-static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),

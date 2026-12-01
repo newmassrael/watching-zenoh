@@ -50,6 +50,11 @@
       "branches": null,
       "functions": null
     },
+    "crates/wz-capi-pico/src/link_sets.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
     "crates/wz-capi-pico/src/device_requires.rs": {
       "lines": null,
       "branches": null,

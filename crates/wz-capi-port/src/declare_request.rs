@@ -14,6 +14,7 @@
 //! or gives one back, and no hold of the declaration is taken twice.
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::wire_id::EntityId;
@@ -150,6 +151,10 @@ pub struct DeclareRequest<'a> {
     /// Whether its undeclaration names its own key beside its id. A token's names the key it was
     /// announced on, and a liveliness subscriber's Interest ends by its id alone whatever this says.
     pub retracts_naming_key: bool,
+    /// The links the entity may use (policy `entity-link-restriction`), which the door admitted by
+    /// the session's policy: `Any` for a door that states none. A set the engine cannot honour
+    /// refuses the declaration ([`SessionEngine::declare_entity_on_link_set`]).
+    pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
     pub order: EntityOrder,
@@ -356,7 +361,9 @@ impl<'k> OwnDeclaration<'k> {
     }
 }
 
-/// [`SessionEngine::declare_entity`]'s body, one for every kind.
+/// [`SessionEngine::declare_entity`]'s body, one for every kind. An entity limited to a set of
+/// links is declared by [`SessionEngine::declare_entity_on_link_set`], and every other one by
+/// [`SessionEngine::declare_entity_on_wire`].
 pub(crate) fn declare<E: SessionEngine + ?Sized>(
     engine: &E,
     request: DeclareRequest<'_>,
@@ -367,12 +374,17 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         held,
         announced_on,
         retracts_naming_key,
+        links,
         order,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
-    let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
+    let declared = if links.is_restricted() {
+        engine.declare_entity_on_link_set(keyexpr, wire, links, retraction, order)
+    } else {
+        engine.declare_entity_on_wire(keyexpr, wire, retraction, order)
+    };
     own.settle(engine, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
 }

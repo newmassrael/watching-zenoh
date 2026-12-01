@@ -151,6 +151,65 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
     let _ = (away, every_row);
 }
 
+/// A declaration request that states a set reaches the engine's declaration on that set: on a
+/// session whose policy admits a set, the subscriber on slot 1 is not declared to the dial role's
+/// face and the one on slot 0 is, after it; on a session whose policy is off the request is refused
+/// by name, as the entity's refusal. Turned red by a request whose set is dropped on the way
+/// (`wz_capi_port`'s `declare_request::declare` making the declaration that states no set).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_declaration_request_carries_its_set_to_the_engine() {
+    use wz_capi_port::{DeclareRefusal, DeclareRequest, OwnPrefix};
+
+    let request = |keyexpr: &'static str, links: LinkRestriction| DeclareRequest {
+        keyexpr,
+        own: OwnPrefix::Whole,
+        held: None,
+        announced_on: Some(WireKey::literal()),
+        retracts_naming_key: true,
+        links,
+        order: wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+        },
+    };
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    engine
+        .declare_entity(request("demo/req/away", slots([1])))
+        .expect("declared on its set");
+    let here = engine
+        .declare_entity(request("demo/req/here", slots([0])))
+        .expect("declared on its set");
+    let here = u64::from(
+        engine
+            .entity_id_of(here.id)
+            .expect("a declared subscriber has an id"),
+    );
+    until(
+        &engine,
+        "the router to see the subscriber on slot 0",
+        || router.seen(|s| s.subscribers.contains(&here)),
+    );
+    assert_eq!(
+        router.seen(|s| s.subscribers.clone()),
+        vec![here],
+        "the subscriber on slot 1 is not declared to the dial role's face"
+    );
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert!(
+        matches!(
+            refusing.declare_entity(request("demo/req/off", slots([0]))),
+            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            )))
+        ),
+        "a session whose policy is off refuses the set by name"
+    );
+}
+
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set

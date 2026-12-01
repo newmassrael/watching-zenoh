@@ -159,6 +159,7 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | replay-cache | `zext_replay_publisher_*`, `zext_replay_subscriber_*` | what each publisher last sent, replayed to a subscriber that arrives later |
 | replay-cache | `zext_decl_watch_*` | the declarations a session's peers make and retract, told to the program |
 | shared-key-ids | `zext_config_key_ids`, `zext_config_key_wire_form_for` | key ids every node of a deployment shares, used with no declaration first |
+| switch-doors | `zext_link_set_from_slots`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_policy`) |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
 | config-policy | `zext_config_policy`, `zext_config_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
 | device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |

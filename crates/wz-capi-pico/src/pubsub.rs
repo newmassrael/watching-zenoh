@@ -45,6 +45,7 @@ use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t,
 };
 use crate::bytes::{Block, ByteBuf, NoRoom};
+use crate::door_links::DoorLinks;
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
@@ -65,11 +66,14 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, SubscriberSink};
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
 /// (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put answers when its held transmit lock dropped the
-/// message), and any other refusal the generic error.
+/// message), a statement the engine does not carry out (a set of links) wz's
+/// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and any other
+/// refusal the generic error.
 fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
         Err(FanoutError::HeldConduit) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(FanoutError::NotHonoured(_)) => crate::result::ZEXT_ERR_UNSUPPORTED,
         Err(_) => Z_ERR_GENERIC,
     }
 }
@@ -93,6 +97,13 @@ mod publish_code_tests {
         assert_eq!(
             publish_code(Err(FanoutError::ExceedsCapacity)),
             Z_ERR_GENERIC
+        );
+        assert_eq!(
+            publish_code(Err(FanoutError::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links
+            ))),
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "a statement the engine does not carry out is wz's own code"
         );
     }
 }
@@ -3371,6 +3382,7 @@ unsafe fn session_write(
     keyexpr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
     write: SessionWrite,
+    links: DoorLinks,
 ) -> ZResult {
     guarded(|| {
         let mut held = PutHeld::default();
@@ -3388,6 +3400,18 @@ unsafe fn session_write(
                 None
             }
         };
+        // A set of links the door's admission refused is answered once what the call moved in is
+        // spent, and nothing is sent.
+        let links = match links.admitted() {
+            Ok(links) => links,
+            Err(code) => return code,
+        };
+        #[cfg(feature = "switch-doors")]
+        {
+            opts.links = links;
+        }
+        #[cfg(not(feature = "switch-doors"))]
+        let _ = links;
         let Some(state) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
@@ -3428,7 +3452,30 @@ pub unsafe extern "C" fn z_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_put_options_t,
 ) -> ZResult {
-    session_write(zs, keyexpr, payload, SessionWrite::Put(options))
+    session_write(
+        zs,
+        keyexpr,
+        payload,
+        SessionWrite::Put(options),
+        DoorLinks::NONE,
+    )
+}
+
+/// [`z_put`], sent on the links of the set `links` a `zext_put_on_links` door admitted, or
+/// refused with the code that admission answered once the payload and the options' moved values
+/// are spent, as `z_put` spends them on every path.
+///
+/// # Safety
+/// As [`z_put`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn put_on(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_put_options_t,
+    links: DoorLinks,
+) -> ZResult {
+    session_write(zs, keyexpr, payload, SessionWrite::Put(options), links)
 }
 
 /// Publish a DELETE on a session (pico `z_delete`).
@@ -3452,6 +3499,7 @@ pub unsafe extern "C" fn z_delete(
         keyexpr,
         core::ptr::null_mut(),
         SessionWrite::Delete(options),
+        DoorLinks::NONE,
     )
 }
 
@@ -3780,7 +3828,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 }
 
 /// The subscriber door's row.
-static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),

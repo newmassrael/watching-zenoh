@@ -193,7 +193,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
 
 /// The token door's row: a closed session takes no declaration, and the gate every declaration
 /// takes refuses a key not in canon form with `Z_EINVAL`.
-static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
     declare: crate::door::Declare::Entity(&TOKEN_FACTS),
@@ -299,7 +299,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
 }
 
 /// The liveliness subscriber door's row.
-static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
