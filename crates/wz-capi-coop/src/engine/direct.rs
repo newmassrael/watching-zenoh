@@ -6246,10 +6246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The groups' legs of a publish `put` where each face's leg is sent apart
     /// (`Self::put_on_faces`): each group's row's send place held, as a face's leg holds its
-    /// face's, and `put` sent through the send part the place holds, the session's lock not taken. A droppable put's place is tried, and one another
-    /// holder has is answered on that row alone (`Self::behind_held_place`). A row whose place
-    /// holds no send part yet is passed over. What the last group that failed came to, else
-    /// `Ok(0)`.
+    /// face's, and `put` sent through the send part the place holds, the session's lock not taken.
+    /// A droppable put's place is tried, and one another holder has is answered on that row alone
+    /// (`Self::behind_held_place`). A row whose place holds no send part yet is passed over. What
+    /// the last group that failed came to, else `Ok(0)`.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
@@ -6259,13 +6259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, row) in self.direct.group_rows() {
-            // A place another thread holds is held only where there are other threads.
-            let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-                self.try_group_leg(row, at, put)
-            } else {
-                self.wait_group_leg(row, at, put)
-            };
-            if let Some(Err(error)) = sent {
+            if let Some(Err(error)) = self.group_leg(row, at, put, droppable) {
                 outcome = Err(error);
             }
         }
@@ -6273,53 +6267,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// `put` on the group whose row `row` lies at place `at`, under a hold of the row's send
-    /// place, which waits for whatever holds it now. `None`, with nothing sent, while the place
-    /// holds no send part of a group.
+    /// place. A droppable put's place is tried first, and while another holder has it, the row is
+    /// passed over or the place waited for as the queue profile says (`Self::behind_held_place`),
+    /// as a face's leg is (`Self::try_leg`); any other put waits for whatever holds the place now.
+    /// One body for both, which ends in the one hold of the place. `None`, with nothing sent, while
+    /// the place holds no send part of a group.
     #[cfg(all(wz_face_places, feature = "group"))]
-    fn wait_group_leg(
+    #[inline(never)]
+    fn group_leg(
         &self,
         row: &DirectFace<L, C>,
         at: usize,
         put: GroupPut<'_>,
+        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
+        // A place another thread holds is held only where there are other threads.
+        if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
+            loop {
+                let lent = row.site.try_lend(|parts| {
+                    // SAFETY: as below: a shared borrow of the lend, which ends before it.
+                    let group = unsafe { parts.parts_mut() }.tx().group()?;
+                    Some(self.group_leg_held(group, at, put))
+                });
+                match lent {
+                    Lend::Lent(sent) => return sent,
+                    Lend::Empty => return None,
+                    Lend::Held => {}
+                }
+                match self.behind_held_place(at) {
+                    Behind::TryAgain => core::hint::spin_loop(),
+                    Behind::WaitForSession => break,
+                    Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
+                }
+            }
+        }
         // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
         // before it, and puts nothing into the parts.
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
         Some(self.group_leg_held(group, at, put))
-    }
-
-    /// `put` of a droppable publish on the group whose row `row` lies at place `at`: the
-    /// row's send place tried, and while another holder has it, the row passed over or the place
-    /// waited for as the queue profile says (`Self::behind_held_place`), as a face's leg is
-    /// (`Self::try_leg`). `None`, with nothing sent, while the place holds no send part of a
-    /// group.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
-    fn try_group_leg(
-        &self,
-        row: &DirectFace<L, C>,
-        at: usize,
-        put: GroupPut<'_>,
-    ) -> Option<Result<usize, FanoutError>> {
-        loop {
-            let lent = row.site.try_lend(|parts| {
-                // SAFETY: as in `Self::wait_group_leg`: a shared borrow of the lend, which ends
-                // before it.
-                let group = unsafe { parts.parts_mut() }.tx().group()?;
-                Some(self.group_leg_held(group, at, put))
-            });
-            match lent {
-                Lend::Lent(sent) => return sent,
-                Lend::Empty => return None,
-                Lend::Held => {}
-            }
-            match self.behind_held_place(at) {
-                Behind::TryAgain => core::hint::spin_loop(),
-                Behind::WaitForSession => return self.wait_group_leg(row, at, put),
-                Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
-            }
-        }
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
