@@ -321,10 +321,11 @@ pub(super) struct QueuedReply {
 type ReplyHeads = BoundedVec<Option<QueuedReply>, { usize::MAX }, Lent>;
 #[cfg(all(not(wz_round), wz_on_use))]
 type ReplyHeads = BoundedVec<Option<QueuedReply>, { usize::MAX }, OnUse>;
-/// The bodies of the replies every group's session queues, a group's batch each, lent or taken
-/// as the heads are.
+/// The bodies of the replies every group's session queues, a group's batch each: a span of the
+/// arena, lent at the open and never filled, as a keep writes each body before a drain reads it,
+/// or, where the tables take their memory on use, taken of the allocator as the heads are.
 #[cfg(all(not(wz_round), not(wz_on_use)))]
-type ReplyBodies = BoundedVec<u8, { usize::MAX }, Lent>;
+type ReplyBodies = core::ptr::NonNull<u8>;
 #[cfg(all(not(wz_round), wz_on_use))]
 type ReplyBodies = BoundedVec<u8, { usize::MAX }, OnUse>;
 
@@ -351,7 +352,7 @@ impl ReplyTable {
     ) -> Result<Self, LendRefused> {
         let slots = rows.saturating_mul(count);
         let heads = arena.lend(slots)?;
-        let bodies = arena.lend(slots.saturating_mul(stride))?;
+        let bodies = arena.lend_span(slots.checked_mul(stride))?;
         Ok(Self::filled(heads, bodies, count, stride))
     }
 
@@ -377,10 +378,13 @@ impl ReplyTable {
         Ok(table)
     }
 
-    /// `heads` and `bodies` each filled to their rows, a head holding no reply and a body of
-    /// zeros.
-    fn filled(mut heads: ReplyHeads, mut bodies: ReplyBodies, count: usize, stride: usize) -> Self {
+    /// `heads` filled to their rows, a head holding no reply, over `bodies`: an allocation's
+    /// bodies are filled with zeros too, a span of the arena is left as lent.
+    fn filled(mut heads: ReplyHeads, bodies: ReplyBodies, count: usize, stride: usize) -> Self {
         while heads.push(None).is_ok() {}
+        #[cfg(wz_on_use)]
+        let mut bodies = bodies;
+        #[cfg(wz_on_use)]
         while bodies.push(0).is_ok() {}
         Self {
             heads,
@@ -390,14 +394,25 @@ impl ReplyTable {
         }
     }
 
+    /// Where the bodies start: the arena's span.
+    #[cfg(not(wz_on_use))]
+    fn bodies_start(&mut self) -> *mut u8 {
+        self.bodies.as_ptr()
+    }
+
+    /// Where the bodies start: the allocation's first byte.
+    #[cfg(wz_on_use)]
+    fn bodies_start(&mut self) -> *mut u8 {
+        self.bodies.as_mut_ptr()
+    }
+
     /// The share of the group of the config's row `row`: its `count` heads and bodies.
     fn share(&mut self, row: usize) -> ReplySlots {
         let first = row.saturating_mul(self.count);
         ReplySlots {
             heads: self.heads.as_mut_ptr().wrapping_add(first),
             bodies: self
-                .bodies
-                .as_mut_ptr()
+                .bodies_start()
                 .wrapping_add(first.saturating_mul(self.stride)),
             count: self.count,
             stride: self.stride,
