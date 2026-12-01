@@ -1896,7 +1896,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// reaching its own face alone: the session open on the dial role's face, and joined to no group,
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
-/// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
+/// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
 /// `CoopEngine::mark_faces_up`).
 #[cfg(not(wz_round))]
@@ -1972,7 +1972,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// quiet (`CoopEngine::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
-/// would (`DirectFace::init_at`, `CoopEngine::pump` over `DirectFaces::turned`).
+/// would (`DirectFace::init_at`, `CoopEngine::pump` over `CoopEngine::turned`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
@@ -2047,7 +2047,7 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
 /// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
 /// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`DirectFaces::lent_in` laying the rows past it alone).
+/// the engine beside the rows past it (`direct::lend_face_rows` laying the rows past it alone).
 #[cfg(not(wz_round))]
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {

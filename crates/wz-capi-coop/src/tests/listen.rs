@@ -768,8 +768,8 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 /// A listener's read walks its face table up to the last row that holds a face and no further:
 /// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
 /// to come. A second client moves the bound to its row, and the bound comes back as each client's
-/// face goes. Turned red by walks of every row of the table (`DirectFaces::walked`), or a bound
-/// that a face's going leaves where it was (`DirectFaces::hold_face`). Run under each seed of
+/// face goes. Turned red by walks of every row of the table (`PumpRows::walked`), or a bound
+/// that a face's going leaves where it was (`PumpRows::hold_face`). Run under each seed of
 /// `SEEDS`, every session handed to the world.
 #[cfg(not(wz_round))]
 #[test]
@@ -1019,7 +1019,7 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
 /// next wakes it: the attached dial lies in the face's record, asked only by the face's own look,
 /// so a read that passed the row over would never dial. CONTROL: the row's first face, taken off
 /// the port, comes up and goes. Turned red by a row given a face and left at rest
-/// (`DirectFaces::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
+/// (`PumpRows::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(not(wz_round))]
 #[test]

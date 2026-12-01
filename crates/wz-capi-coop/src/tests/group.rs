@@ -785,10 +785,10 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// Each group's row is marked the group's at the open's join, and a read steps the rows so marked
 /// where its walk reaches them: a member's marked rows are its groups' places, the dial role's row
 /// none of them, and two members learn each other through their reads, the marks standing after
-/// them. Turned red by an open that marks no row (`DirectFaces::hold_group` not called after the
+/// them. Turned red by an open that marks no row (`PumpRows::hold_group` not called after the
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
-/// `DirectFaces::made_at` left out of `CoopEngine::open_links`) or another row than the group's
-/// place, or by a mark past the bound of the rows a walk reaches (`DirectFaces::walked`), where a
+/// `direct::make_face_row` left out of `CoopEngine::open_links`) or another row than the group's
+/// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
 /// read would find no row to step and the members would never meet. The marks are the direct
 /// read's, so a form that keeps the round has none to read.
 #[cfg(not(wz_round))]
@@ -3095,7 +3095,7 @@ mod in_place {
     /// row's records, and a read tries every row it reaches before it waits, the groups' among
     /// them. So no face is turned inside a call, no call runs inside another, the session answers
     /// open, and each record is handed out once, in order. Turned red by a read whose entry tries
-    /// the faces' rows alone (`DirectFaces::read_rows` without the groups'): the callback's read
+    /// the faces' rows alone (`PumpRows::read_rows` without the groups'): the callback's read
     /// then turns the dial role's face inside the call.
     #[cfg(not(wz_round))]
     #[test]
