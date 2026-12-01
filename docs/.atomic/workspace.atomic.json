@@ -10475,6 +10475,43 @@
         "The six new ceiling rows hold no reading; the Windows package job prints their ratchet rows to commit on its first reading.",
         "pico-api-coop-nostd and pico-client-coop-nostd sessions areas are over their rows: the size debt of the 12-01 structural landing, being repaid lane by lane."
       ]
+    },
+    "Round 4790": {
+      "decision_summary": "Repay two clippy reds of wz-session-mcu in feature sets no lane lints: under group (the slot profile) and any build without a heap, PumpTx keeps its own transmit state by value, so its Own variant is the large one beside an empty Unmade; the pump holds Own for its whole life and boxing needs a heap those builds lack, so large_enum_variant is allowed in exactly that cfg, as ip_stack.rs allows it for the slot profile's driver. Under transport-multicast,codec-push the stage test's hold closure nested its unsafe block inside the joined call's (Round 4783 added both), which unused_unsafe refused; the closure is now made outside, each unsafe covering its own contract. The capi-coop no-default std,group red seen in Round 4783 was already repaid on main by 6583974671.",
+      "changes_bullets": [
+        "crates/wz-session-mcu/src/group_drive.rs: PumpTx carries cfg_attr(not(all(alloc, not(session-slot))), allow(clippy::large_enum_variant)) with the reason.",
+        "crates/wz-session-mcu/src/group_drive/stage.rs: the joined test helper makes its hold closure before the unsafe block of GroupTxCore::joined."
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings --all-targets of wz-session-mcu through bx, rc 0 each: transport-multicast,codec-push; with multicast-send-hold; group; group,multicast-send-hold; default.",
+        "cargo test wz-session-mcu transport-multicast,codec-push,multicast-send-hold --lib: 62 passed, 22 of them group_drive stage and driver tests; group --lib 121 passed.",
+        "cargo fmt --check of wz-session-mcu, wz-capi-coop, wz-runtime-coop: clean; wz-capi-coop no-default std,group clippy rc 0 on main."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "debt-vtsan-soft-step-hides-reds stays open until two consecutive green main runs after 3870e5a84; no main run had completed when this round was written."
+      ]
+    },
+    "Round 4791": {
+      "decision_summary": "Build the cooperative engine's half of part B of docs/design/entity-link-sets.md: the engine reads write-filter-scope as the tokio engine does, a filtered write's reach being the entity's link set and, under link, the faces and Mapped groups whose peers declared a match; off asks no interest and holds nothing back.",
+      "changes_bullets": [
+        "wz-capi-coop: engine/filter_scope.rs decides per face and per group; a fan-out's Reach is the link set and the filter's match, read by every build form (face places, one send place, dial only, round); no plain put is planned under link; get_through_filter asks only the matching faces and groups; off sends no Interest and holds nothing back; matching status stays the session's verdict.",
+        "deploy/wz-config.toml and the generated policy table: the policy's help names both engines. The per-link write filter debt is closed."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check; cargo fmt --check.",
+        "wz-capi-coop tests and clippy -D warnings in each build form: face places (582 passed), groups with app-transport and listen (filter_scope, link_sets, group: 109 passed), one send place (16), dial only (7), round with WZ_COOP_VALUE_LOCKS=off (21), default features (382).",
+        "wz-capi-pico 624 passed and clippy; wz-capi-core write_filter_scope_tests 5 passed; wz-session-core clippy."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "Group slots in the cooperative engine, the pico doors zext_*_on_links and the release build's link-sets are in another branch now; zext_link_set_from_ids, zext_config_link_name and zext/entity-links wait for the multicast group work's link names and config reader."
+      ]
     }
   },
   "inventory_entries": {
@@ -11465,9 +11502,9 @@
       "reason": "CLOSED (fixed, 2026-11-27): every pico-api-windows-x86 row reads under its ratchet, on a hosted run and on the owner's Windows host. Hosted: Platform run 45972593479 at 3b5a35577b, job \"pico library package x86 single\" (140436036930), every row PASS: pico-api-windows-x86 wz text 977788 against zenoh-pico 317011, ratio 3.0844, where this debt read 1018647 bytes and ratio 3.2059 at cf6ca0963; several rows read under their ratchets by more than the tolerance. pc3-win, measured directly at 3b2aa88bd (Visual Studio 2022, MSVC 19.44, CMake 4.2.1, LLD 22.1.6), the Platform job's own steps (`pico_windows_package.py --build`, `--size-plan`, `scripts/host-bench/windows/size_ceiling.ps1`, `--size-judge`, `--size-features`): every row PASS, pico-api-windows-x86 wz text 930204 against 319172, ratio 2.9144, pico-release-windows-x86 1475400 against 319172, 4.6226. The rows are the hosted toolchain's, so the pc3-win reading moves none. Measuring there found three faults of a Korean-locale Windows host, repaired in the same round: cargo's JSON decoded as CP949 (`scripts/lib/wz_config.py`), zenoh-pico's UTF-8 sources read as CP949 by MSVC (C4819 under /WX), and cl's banner read in Korean by the size step. The bytes this debt counted were not traced by a symbol diff: the rows read under their ratchets before one was needed."
     },
     "debt-write-filter-per-link-scope": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decided per session whether a matching subscriber exists (as zenoh-pico does), not per link or group. PARTLY PAID by cec0822970 (item 337): the policy write-filter-scope (session, link, off) and the tokio engine's reading of it, with tests that a put and a querier's get reach only the faces whose peers declared a match, that a group declaring nothing takes every put without opening the unicast faces, and that off sends without asking interest (crates/wz-capi-core/src/faces.rs write_filter_scope_tests). Still owed: the cooperative engine's reading (its link fan-out, groups and gets) with the same tests, and a Mapped group whose member declared."
+      "reason": "CLOSED by the round that lands branch link-sets (2026-12-01): the policy write-filter-scope (session, link, off) is read by both engines, the tokio engine at cec0822970 (crates/wz-capi-core/src/faces.rs, write_filter_scope_tests) and the cooperative engine here (crates/wz-capi-coop/src/engine/filter_scope.rs, tests/filter_scope.rs), with tests that a put, a plain put and a querier's get reach only the faces whose peers declared a match and that off sends without asking interest. Beside the prescription: a Mapped group whose member declared is tested on the cooperative engine only, and a group that declares nothing opening no unicast face on the tokio engine only (the cooperative group harness holds one group and no unicast face)."
     },
     "debt-writer-queue-permit-in-link-driver-trait": {
       "status": "active",

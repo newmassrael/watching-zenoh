@@ -1065,7 +1065,7 @@ impl Default for HeldPublishDrop {
 /// filter's answer for the whole session, which a matching status reports, is the same
 /// under every value. `off` asks no peer what it declared and holds no write back: every
 /// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing. Only the tokio engine reads this policy.
+/// nothing.
 /// Upstream: Decides a publisher's or a querier's write filter once for the whole session,
 /// open when a peer behind any of its transports declared a match, and then sends the put
 /// or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @
