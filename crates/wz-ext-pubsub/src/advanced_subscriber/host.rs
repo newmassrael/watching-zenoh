@@ -86,7 +86,8 @@ use super::state::{
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, Mutex};
 
-use wz_capi_port::lodge::{ByFns, Lodging, NoPlace, Strong, WeakRef};
+use wz_capi_port::ext_listeners::{ExtListener, ExtRow};
+use wz_capi_port::lodge::{ByFns, Lodging, NoPlace, Strong};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -425,26 +426,59 @@ unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: Livel
     shared.walk(Entry::Token(&sample));
 }
 
-/// A sample-miss listener's retraction, over a weak count of the subscriber: a subscriber already
-/// gone has nothing to retract.
+/// A program's miss callback as a listener row holds it, called through its lock, as a row may be
+/// called from several threads.
+type MissFn = Mutex<Box<dyn FnMut(Miss) + Send>>;
+
+/// The owner a subscription's listener rows are kept under: its row's word.
+fn owner_of(row: EntityRow) -> usize {
+    // The word as the platform's: a row names its table and its place in the low bits.
+    row.bits() as usize
+}
+
+/// A listener row's call of a program's miss callback.
 ///
 /// # Safety
-/// `context` is a weak count of a subscriber ([`WeakRef::into_raw`]) not yet let go of.
-unsafe fn unregister_miss<E: EngineHolder>(context: *mut c_void, id: usize) {
-    // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
-    if let Some(shared) = weak.upgrade() {
-        lock_or_panic(&shared.misses, super::state::STATE_POISONED).unregister(id);
+/// `event` is a `Miss` that stands for the call; `context` is a [`MissFn`] the row holds.
+unsafe extern "C" fn call_miss(event: *const c_void, context: *mut c_void) {
+    // SAFETY: the caller's.
+    let (miss, callback) = unsafe { (*event.cast::<Miss>(), &*context.cast::<MissFn>()) };
+    (lock_or_panic(callback, super::state::STATE_POISONED))(miss);
+}
+
+/// A listener row's let-go of a program's miss callback.
+///
+/// # Safety
+/// `context` is a [`MissFn`] boxed by [`EngineSubscriber::sample_miss_listener`], let go of once.
+unsafe extern "C" fn drop_miss(context: *mut c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(context.cast::<MissFn>()) });
+}
+
+/// A sample-miss listener's retraction: its row of the engine's listener rows, named by its word,
+/// retracted if the engine stands; a row its subscriber already took with it names nothing.
+///
+/// # Safety
+/// `context` is a box of an engine's handle ([`EngineSubscriber::sample_miss_listener`]) not yet
+/// let go of.
+unsafe fn retract_miss<E: EngineHolder>(context: *mut c_void, word: usize) {
+    // SAFETY: the caller's.
+    let handle = unsafe { &*context.cast::<E::Handle>() };
+    if let Some(engine) = E::upgrade(handle) {
+        if let Some(rows) = engine.ext_listeners() {
+            // A call of the row may be the one retracting it: its callback goes with that call.
+            rows.retract_waiting(ExtRow::from_word(word), false);
+        }
     }
 }
 
-/// Let go of a sample-miss listener's weak count of its subscriber.
+/// Let go of a sample-miss listener's box of its engine's handle.
 ///
 /// # Safety
-/// As [`unregister_miss`]'s, called once, last.
-unsafe fn let_go_weak<E: EngineHolder>(context: *mut c_void) {
+/// As [`retract_miss`]'s, called once, last.
+unsafe fn let_go_miss<E: EngineHolder>(context: *mut c_void) {
     // SAFETY: the caller's.
-    drop(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
+    drop(unsafe { Box::from_raw(context.cast::<E::Handle>()) });
 }
 
 /// What a subscriber declared on its engine, as the rows of the engine's tables it took and the
@@ -504,6 +538,10 @@ impl<E: EngineHolder> Drop for Rows<E> {
         let engine = &self.engine;
         if let Some(row) = self.subscriber.take() {
             engine.undeclare_entity(row);
+            // The subscription's listeners go with it.
+            if let Some(rows) = engine.ext_listeners() {
+                rows.retract_owner_waiting(owner_of(row), false);
+            }
         }
         if let Some(job) = self.periodic.take() {
             engine.stop_ticker(job);
@@ -725,17 +763,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
         on_miss: impl FnMut(Miss) + Send + 'static,
     ) -> Result<Self, HostError> {
-        let mut misses = MissHandlers::default();
-        misses.register(Box::new(on_miss));
-        Self::declare_with(
-            engine,
-            keyexpr,
-            options,
-            Callbacks {
-                on_sample: OnSample::boxed(Box::new(on_sample)),
-                misses,
-            },
-        )
+        let subscriber = Self::declare(engine, keyexpr, options, on_sample)?;
+        // Kept in the subscriber's row until the subscriber goes.
+        subscriber.sample_miss_listener(on_miss).background();
+        Ok(subscriber)
     }
 
     /// [`Self::declare`] delivering to `callbacks`' sample callback and reporting holes to the
@@ -1014,17 +1045,46 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     }
 
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
-    /// own, by dropping the handle or [`SampleMissListener::undeclare`].
+    /// own, by dropping the handle or [`SampleMissListener::undeclare`]. The listener is a row of
+    /// the engine's listener rows owned by the subscription's row
+    /// ([`SessionEngine::ext_listeners`]), and its handle names the engine and that row alone, so a
+    /// listener that outlives its subscriber reaches nothing and retracts nothing. An engine that
+    /// keeps no listener rows, or whose rows are full, holds none: the callback is let go of here.
     pub fn sample_miss_listener(
         &self,
         callback: impl FnMut(Miss) + Send + 'static,
     ) -> SampleMissListener {
-        let id = lock_or_panic(&self.shared.misses, super::state::STATE_POISONED)
-            .register(Box::new(callback));
-        let weak = WeakRef::into_raw(Strong::downgrade(&self.shared));
-        // SAFETY: the context is a weak count of the subscriber, let go of once by `let_go_weak`;
-        // a retraction upgrades it, which it admits from any thread.
-        unsafe { SampleMissListener::lent(id, weak, unregister_miss::<E>, let_go_weak::<E>) }
+        let engine = self.engine();
+        let declared = self.shared.row().and_then(|row| {
+            let rows = engine.ext_listeners()?;
+            let place: Box<MissFn> = Box::new(Mutex::new(Box::new(callback)));
+            // SAFETY: the context is the boxed callback, which `call_miss` reads through its lock
+            // from any thread, and `drop_miss` lets go of once, after the last call.
+            let listener = unsafe {
+                ExtListener::raw(
+                    call_miss,
+                    Box::into_raw(place).cast::<c_void>(),
+                    Some(drop_miss),
+                )
+            };
+            rows.insert(
+                owner_of(row),
+                listener,
+                wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS,
+            )
+            .ok()
+        });
+        let handle = Box::into_raw(Box::new(E::downgrade(engine))).cast::<c_void>();
+        // SAFETY: the context is a box of the engine's handle, which `retract_miss` upgrades from
+        // any thread and `let_go_miss` lets go of once, last.
+        unsafe {
+            SampleMissListener::lent(
+                declared.map_or(0, ExtRow::word),
+                handle,
+                retract_miss::<E>,
+                let_go_miss::<E>,
+            )
+        }
     }
 
     /// Undeclare this subscriber. Consuming and infallible: everything it holds retracts on drop.
@@ -1461,8 +1521,20 @@ unsafe fn hand_out_one<E: EngineHolder>(
         }
         ColumnOut::Miss { source, nb } => {
             if !shared.is_closing() {
-                lock_or_panic(&shared.misses, super::state::STATE_POISONED)
-                    .fire(Miss::of(source, nb));
+                let miss = Miss::of(source, nb);
+                // The listeners the subscriber was made with, in the form its host made them.
+                lock_or_panic(&shared.misses, super::state::STATE_POISONED).fire(miss);
+                // The listeners of the subscription's row ([`EngineSubscriber::sample_miss_listener`]).
+                if let (Some(engine), Some(row)) = (E::upgrade(&shared.engine), shared.row()) {
+                    if let Some(rows) = engine.ext_listeners() {
+                        let event = core::ptr::from_ref(&miss).cast::<c_void>();
+                        rows.each(owner_of(row), &mut |listener| {
+                            // SAFETY: a row of this owner is a callback `sample_miss_listener`
+                            // made, which reads the `Miss` it is handed for the call alone.
+                            unsafe { (listener.function())(event, listener.context()) };
+                        });
+                    }
+                }
             }
             false
         }

@@ -564,6 +564,30 @@ impl ExtListenerRows {
         self.book.lock().waiting
     }
 
+    /// [`Self::retract`] in every build: `wait` is read where the build counts calls
+    /// (`ext-listeners-reentrant`), and a build that holds its walk's lock across calls has none to
+    /// wait for. For a caller whose own build names neither.
+    pub fn retract_waiting(&self, row: ExtRow, wait: bool) {
+        #[cfg(feature = "ext-listeners-reentrant")]
+        self.retract(row, wait);
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        {
+            let _ = wait;
+            self.retract(row);
+        }
+    }
+
+    /// [`Self::retract_owner`] in every build, as [`Self::retract_waiting`] is.
+    pub fn retract_owner_waiting(&self, owner: usize, wait: bool) {
+        #[cfg(feature = "ext-listeners-reentrant")]
+        self.retract_owner(owner, wait);
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        {
+            let _ = wait;
+            self.retract_owner(owner);
+        }
+    }
+
     /// The rows of `owner` declared and not retracted.
     pub fn declared(&self, owner: usize) -> usize {
         let book = self.book.lock();

@@ -126,6 +126,17 @@ struct Script {
     stopped: Mutex<Vec<TickerId>>,
     /// The side rows tied to a column, by their rows' words and the column's.
     ties: Mutex<Vec<(u64, u64)>>,
+    /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
+    ext: ScriptRows,
+}
+
+/// The script's listener rows, a table that grows on the heap.
+struct ScriptRows(Box<wz_capi_port::ext_listeners::ExtListenerRows>);
+
+impl Default for ScriptRows {
+    fn default() -> Self {
+        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(true))
+    }
 }
 
 /// A column the script holds: the machine, the lock its walks and hand-outs are made under, and
@@ -590,6 +601,9 @@ impl SessionEngine for Script {
             }),
         ));
         Ok(())
+    }
+    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+        Some(&self.ext.0)
     }
     // The script records each tie; its tests keep the part themselves.
     fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
@@ -2569,8 +2583,10 @@ fn a_value_lodged_in_a_lent_place_takes_no_memory_and_goes_back_once() {
 }
 
 /// A subscriber whose shared part is lodged in a place its host lends gives the place back once,
-/// after the last of its handle, the engine's callbacks and jobs, and a miss listener's weak count
-/// let go of it; one refused before the part is made gives it back at once, with nothing declared.
+/// as its handle and the engine's column of its row let go of it; a miss listener that outlives the
+/// subscriber names its row in the engine's listener rows and holds nothing of the part. One
+/// refused before the part is made gives the place back at once, with nothing declared. Turned red
+/// by a listener that holds a count of the part (the place goes back only with the listener).
 #[test]
 fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder() {
     let options = || {
@@ -2613,17 +2629,16 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
     drop(unsafe { place.assume_init_read() });
     assert_eq!(
         given.load(Ordering::SeqCst),
-        0,
-        "the engine's callbacks and jobs still hold the part"
+        1,
+        "the place goes back with the handle and the row's column"
     );
+    drop(listener);
     drop(script);
     assert_eq!(
         given.load(Ordering::SeqCst),
-        0,
-        "the listener's weak count keeps the place"
+        1,
+        "the listener held nothing of it: the place goes back once"
     );
-    drop(listener);
-    assert_eq!(given.load(Ordering::SeqCst), 1, "the place goes back once");
 
     let refused_back = AtomicU64::new(0);
     let mut refused_core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
@@ -2833,5 +2848,37 @@ fn an_entity_role_names_the_plane_its_refusal_lacks() {
     assert_eq!(
         HostError::of(EntityRole::Token.plane())(Refusal::NotBuilt),
         HostError::Refused("the engine has no liveliness plane")
+    );
+}
+
+/// A sample-miss listener is a row of the engine's listener rows owned by the subscription's row:
+/// declared there, retracted by its handle, and the rest taken with the subscriber. Turned red by a
+/// listener kept in the subscriber's part (`sample_miss_listener` registering there), or a teardown
+/// that leaves its rows standing (`Rows`' drop).
+#[test]
+fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
+    let script = Script::new(1);
+    let subscriber = EngineSubscriber::declare(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        |_| {},
+    )
+    .expect("the subscriber declares");
+    let owner = super::owner_of(subscriber.shared.row().expect("its row"));
+    let first = subscriber.sample_miss_listener(|_| {});
+    let _second = subscriber.sample_miss_listener(|_| {});
+    assert_eq!(
+        script.ext.0.declared(owner),
+        2,
+        "two rows of the subscription's"
+    );
+    drop(first);
+    assert_eq!(script.ext.0.declared(owner), 1, "its handle retracts one");
+    drop(subscriber);
+    assert_eq!(
+        script.ext.0.declared(owner),
+        0,
+        "the subscriber takes the rest"
     );
 }
