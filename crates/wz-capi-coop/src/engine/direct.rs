@@ -4658,10 +4658,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let seat = group.take_seat()?;
                 // The join's replies are tried through the row's send place from its first step.
                 group.seat_row(face);
-                Some((seat, group.take_row_tx()?))
+                Some(seat)
             });
             let mut joined = None;
-            if let Some((seat, tx)) = seated {
+            if let Some(super::group::JoinSeat { seat, tx }) = seated {
                 #[cfg(all(
                     test,
                     feature = "std",

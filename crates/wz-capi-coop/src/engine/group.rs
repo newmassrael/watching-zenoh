@@ -1261,7 +1261,7 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
 /// The parts of a group's session one join makes beside its face (`GroupFace::made`), which
 /// each form of the join builds the session of: as the MCU image's task where the faces are
 /// tasks of one set (`wz_round`), and in the group's place where the read steps it.
-struct GroupParts<G: SplitGroup> {
+struct GroupParts<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     config: MulticastConfig,
     link: SessionLink<G>,
     params: MulticastParams,
@@ -1271,6 +1271,13 @@ struct GroupParts<G: SplitGroup> {
     lane: PlacedRef<Round>,
     #[cfg(wz_round)]
     record_room: crate::round::ReadRoom,
+    /// The join's send part, the one reach of its transmit state and its link's send half, which
+    /// the read's turn that seats the join places in the row's send place (`JoinSeat`).
+    #[cfg(not(wz_round))]
+    send: GroupTx<K, C, G>,
+    /// Where each face's session is a task, the face keeps the join's stage itself (`GroupFace`).
+    #[cfg(wz_round)]
+    stage_kept: core::marker::PhantomData<fn(&K, &C)>,
 }
 
 /// The sink of a group's session where each face's session is a task (`wz_round`): every event
@@ -1339,17 +1346,13 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     tx: GroupStage<K, C, G>,
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place, where the read steps the group's session itself: the transmit state is reached
-    /// only through that place, which owns the join's send part (`Self::take_row_tx`).
+    /// only through that place, which owns the join's send part (`JoinSeat::tx`).
     #[cfg(not(wz_round))]
     counts: &'static GroupTxCounts<super::LinkRuntime<C, K>>,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
     /// read with no hold of the row's send place.
     #[cfg(all(not(wz_round), feature = "transport-stats"))]
     stats: &'static wz_session_core::stats::TransportStats,
-    /// The join's send part, until the read's turn that seats the join places it in the row's
-    /// send place (`CoopEngine::group_turn`).
-    #[cfg(not(wz_round))]
-    row_tx: Option<GroupTx<K, C, G>>,
     /// The group's transport, which the session opens and lets go of, and which the stage's driver
     /// sends on while it is open; `None` once the session's end was read ([`Self::take_outcome`]),
     /// the transport then closed, which lets go of what it holds of the stack's, so a join of the
@@ -1361,7 +1364,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// slots' table, until the holder of that slot takes it and builds the session there
     /// (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
-    seat: Option<GroupSeat<K, C, G>>,
+    seat: Option<JoinSeat<K, C, G>>,
     /// What a read may wait for in the group's receive itself while the session runs
     /// (`awaited_input`), read off the receive half as the join split it.
     #[cfg(not(wz_round))]
@@ -1505,11 +1508,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             #[cfg(wz_interest_future)]
             settled: 0,
         };
-        face.seat = Some(GroupSeat {
-            seed,
-            reads,
-            records,
-            slot: face.slot,
+        face.seat = Some(JoinSeat {
+            seat: GroupSeat {
+                seed,
+                reads,
+                records,
+                slot: face.slot,
+            },
+            tx: parts.send,
         });
         Some(face)
     }
@@ -1521,7 +1527,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     fn made(
         joining: GroupJoining<K, C, G>,
         hold: HoldGroup<K, G>,
-    ) -> Option<(Self, GroupParts<G>)> {
+    ) -> Option<(Self, GroupParts<K, C, G>)> {
         let GroupJoining {
             face,
             declarations,
@@ -1590,14 +1596,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             cells: shared,
             lane,
         };
-        // The join's send part, the one reach of its transmit state and its link's send half,
-        // which the read's turn that seats the join places in the row's send place.
-        #[cfg(not(wz_round))]
-        let row_tx = GroupTx {
-            stage: tx,
-            declarations,
-            link: Some(link),
-        };
         let parts = GroupParts {
             config,
             link: GroupSide::new(link, receive),
@@ -1608,6 +1606,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             lane,
             #[cfg(wz_round)]
             record_room,
+            #[cfg(not(wz_round))]
+            send: GroupTx {
+                stage: tx,
+                declarations,
+                link: Some(link),
+            },
+            #[cfg(wz_round)]
+            stage_kept: core::marker::PhantomData,
         };
         let keyexpr_ask_owed = Cell::new(declarations.declares_keyexprs());
         let face = Self {
@@ -1636,8 +1642,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             counts: tx.counts(),
             #[cfg(all(not(wz_round), feature = "transport-stats"))]
             stats: tx.stats(),
-            #[cfg(not(wz_round))]
-            row_tx: Some(row_tx),
             #[cfg(not(wz_round))]
             seat: None,
             #[cfg(not(wz_round))]
@@ -2024,7 +2028,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
     /// builds the join's session in its row (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
-    pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C, G>> {
+    pub(super) fn take_seat(&mut self) -> Option<JoinSeat<K, C, G>> {
         self.seat.take()
     }
 
@@ -2329,14 +2333,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
-    /// The join's send part, taken once by the read's turn that seats the join, which places it
-    /// in the row's send place (`direct::RowTx`): the one reach of the join's transmit state and
-    /// of its link's send half. `None` once taken.
-    #[cfg(not(wz_round))]
-    pub(super) fn take_row_tx(&mut self) -> Option<GroupTx<K, C, G>> {
-        self.row_tx.take()
-    }
-
     /// Put a publication on the group where each face's session is a task, which keeps no send
     /// place of a row: through the join's send part (`GroupTx::publish`), under the session's
     /// lock. A group whose session ended is sent nothing.
@@ -2535,6 +2531,17 @@ struct GroupSessionSeed<T> {
 /// The records of a group's replies, a set for each face, that the group's read hands out.
 #[cfg(not(wz_round))]
 pub(super) type GroupRecords<K, C, G> = FaceRecords<GroupReplies<K, C, G>>;
+
+/// What one join of a group owes the read's turn of its row, taken whole by that turn
+/// (`GroupFace::take_seat`): the join's session, which the turn builds in the row's read slot
+/// (`GroupSeat`), and the join's send part, which the same turn places in the row's send place
+/// it holds (`CoopEngine::group_turn`). The one owner of both until then, so the send part is
+/// handed to nothing else.
+#[cfg(not(wz_round))]
+pub(super) struct JoinSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
+    pub(super) seat: GroupSeat<K, C, G>,
+    pub(super) tx: GroupTx<K, C, G>,
+}
 
 /// What one join of a group gives the group's read slot: the seed of the join's session, what
 /// the read notes each event against, and what it hands each record out with.
