@@ -15754,13 +15754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // wait and the session let go of; one asked from a callback's call reads nothing, as every
         // read inside a delivery does, and leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
-        if !self.deliveries.delivers_here() {
-            let _ = self.read_faces(
-                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                false,
-                0,
-            );
-        }
+        let _ = self.read_direct(0);
         // What the step took from a group is handed out outside the lock, as a read's is.
         self.deliver();
         Ok(asked)

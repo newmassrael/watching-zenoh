@@ -1972,7 +1972,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// quiet (`CoopEngine::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
-/// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
+/// would (`DirectFace::init_at`, `CoopEngine::pump` over `DirectFaces::turned`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
@@ -2073,7 +2073,7 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
 /// before the wait, lets it go so a read on another thread may turn a row this one does not, and
 /// takes it again to turn it. Turned red by a client read that lets its slot go before its wait
 /// (two tries a read), or by a read of a build that takes faces holding its slot across the wait
-/// (one), the choice `CoopEngine::read_faces` makes by the build (`crate::arena::TAKES_FACES`).
+/// (one), the choice `CoopEngine::pump` makes by the build (`crate::arena::TAKES_FACES`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
@@ -2129,7 +2129,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// group it stepped: a batch of Pushes enters the deliveries once for the read, not once for the
 /// face's turn and again for the drain of the batch's run. Turned red by a drain of a run of
 /// Pushes that delivers itself (`DirectSink::drain_pushes`), or a read that delivers after each
-/// face it turns (`CoopEngine::read_faces`). The CONTROL is the subscriber's count of the batch.
+/// face it turns (`CoopEngine::pump`). The CONTROL is the subscriber's count of the batch.
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_enters_the_deliveries_once() {

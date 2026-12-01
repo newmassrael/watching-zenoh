@@ -728,7 +728,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// session's own bookkeeping. With no client, the dial role's face is the one a read turns all the
 /// same. The listener is read on the test's thread, the client handed to
 /// the world. Turned red by a read that turns a face at rest beside another (`FaceMarks::rests`
-/// in `CoopEngine::read_faces`, or a dial role that dials nothing not noted at rest by the open),
+/// in `CoopEngine::pump`, or a dial role that dials nothing not noted at rest by the open),
 /// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]

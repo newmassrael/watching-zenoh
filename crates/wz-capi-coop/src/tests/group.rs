@@ -3026,7 +3026,7 @@ mod in_place {
     /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
     /// step sends the JOIN. CONTROL: the open's first turn of the row sent the first JOIN. Turned
     /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
-    /// without its `read_faces`), or by a read whose walk passes the group's row over.
+    /// without its `read_direct`), or by a read whose walk passes the group's row over.
     #[cfg(not(wz_round))]
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
