@@ -3836,11 +3836,7 @@ mod tests {
         assert_eq!(
             set_peer_bytes(peers.rows),
             PeerTables::<RowPolicy>::arena_bytes(PeerRows {
-                finals: if cfg!(feature = "queryable") {
-                    peers.rows.finals
-                } else {
-                    0
-                },
+                finals: 0,
                 ..peers.rows
             }),
             "a face's peer tables are the set's lines of the peer's counts and its compose row"

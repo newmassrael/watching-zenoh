@@ -1435,10 +1435,10 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
 }
 
 /// Each face's peer tables are lent the values of their limits the open resolved, the build's for a
-/// session that states none, the `Final`s none in a build without `queryable`; a limit lowered at
-/// the open lowers the row where the build stages what the limit sizes. The reply stage is lent no
-/// row in any build: the engine's queryable answers into a stage of its own, and a reply limit over
-/// the build's still refuses the open by its name.
+/// session that states none; a limit lowered at the open lowers the row where the build stages what
+/// the limit sizes. The reply stage is lent no row in any build: the engine's queryable answers into
+/// a stage of its own, and a reply limit over the build's still refuses the open by its name. Nor
+/// is the `Final`s' stage: a peer's queries owe theirs in the rows of the queryables' plane.
 #[test]
 fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let built =
@@ -1446,10 +1446,7 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let rows = built.peers().rows;
     assert_eq!(rows.pending_declares, caps::MAX_PENDING_DECLARES);
     let answers = cfg!(feature = "queryable");
-    assert_eq!(
-        (rows.replies, rows.reply_bytes, rows.finals),
-        (0, 0, if answers { caps::MAX_PENDING_FINALS } else { 0 })
-    );
+    assert_eq!((rows.replies, rows.reply_bytes, rows.finals), (0, 0, 0));
     let mut over = SessionLimits::defaults();
     // A build that sizes the stage by the limit has no value over it in its domain.
     if answers
