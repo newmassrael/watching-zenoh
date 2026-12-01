@@ -42,10 +42,6 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-// The engine's operations, which a build of the cooperative engine reaches as its own type; a
-// build that reaches it as the port's object calls them on that object.
-#[cfg(all(not(feature = "engine-tokio"), feature = "liveliness-get"))]
-use crate::prelude::*;
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
