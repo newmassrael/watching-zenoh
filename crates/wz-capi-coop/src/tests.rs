@@ -270,6 +270,12 @@ enum Command {
     /// crate's `interest-answer`, which a build that listens or whose session core answers has.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     AskSubscribers(u64, &'static str),
+    /// Ask the session, as Interest `.0`, for its subscribers on the key the stand-in declared as
+    /// id `.1` of its own space, those it holds now and those it declares later, aggregated, with
+    /// the key expressions: the Interest zenoh-pico's client asks the node it dials for a
+    /// publisher's write filter, which names its key by the sender's mapping with no suffix.
+    #[cfg(feature = "listen")]
+    AskSubscribersAggregated(u64, wz_session_core::wire_id::ExprId),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
@@ -920,6 +926,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
+            }
+            #[cfg(feature = "listen")]
+            Command::AskSubscribersAggregated(id, key) => {
+                use wz_session_core::interest_build::InterestKinds;
+                let _ = self.actions.send_interest_kinds(
+                    id,
+                    wz_session_core::session_actions::InterestAsk {
+                        kinds: InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                        current: true,
+                        future: true,
+                        aggregate: true,
+                    },
+                    key,
+                    None,
+                );
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -4881,6 +4902,9 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
+#[cfg(feature = "listen")]
+mod link_interest;
 mod link_sets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.

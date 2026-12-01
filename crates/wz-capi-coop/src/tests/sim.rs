@@ -357,6 +357,17 @@ impl NetState {
                 .any(|listening| listening.at == at && !listening.backlog.is_empty())
     }
 
+    /// Where the newest stream `host` dialled to `to` is bound on `host`: the address the
+    /// dialling end is read at, which the stack gave it from its dynamic range.
+    #[cfg(feature = "listen")]
+    fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
+        self.streams
+            .values()
+            .rev()
+            .find(|end| end.local.ip() == host && end.peer == to)
+            .map(|end| end.local)
+    }
+
     /// The datagram address `claim` names, registered with a handle of its own; `None` when it
     /// is held, or when the dynamic range of its host is full.
     fn claim(&mut self, claim: Claim) -> Option<(usize, SocketAddr)> {
@@ -2108,6 +2119,52 @@ impl Sim {
             at,
             StandInLink::Listening(listening),
             Arc::new(Mutex::new(Seen::default())),
+        )
+    }
+
+    /// A stand-in that is the node `zid`, announcing itself as `whatami`, which dials the session
+    /// listening on TCP at `to` from the host `host`, as a client dials the node it is given: its
+    /// session starts over the stream at once, as the initiator, and sends its first message when
+    /// the world next turns it. It holds no catch-all subscriber. Its links are the ones
+    /// [`Self::tcp_stand_in`] listens with.
+    #[cfg(feature = "listen")]
+    pub(super) fn tcp_stand_in_dialling(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
+        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
+            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
+        let opened =
+            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::tcp(to))
+                .expect("a session listens where the stand-in dials");
+        let at = self
+            .net
+            .state()
+            .dialled_from(host, to)
+            .expect("the dial made a stream");
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        let link = opened.pump.reference();
+        let session = StandInSession::start(
+            opened,
+            StandInNode {
+                zid,
+                whatami,
+                role: SessionRole::Initiator,
+                catch_all: CatchAll::None,
+            },
+            Arc::new(Mutex::new(Seen::default())),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock(),
+        );
+        let seen = session.seen.clone();
+        self.hold_stand_in(
+            at,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
         )
     }
 
