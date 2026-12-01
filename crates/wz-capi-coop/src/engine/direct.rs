@@ -636,9 +636,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, which outlives the
+        // face that dropped it.
+        #[cfg(feature = "transport-stats")]
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.engine.reassembly_drops.fetch_add(1, Ordering::Relaxed);
+        }
         // A verdict that ends the link, or an outcome of its loop that is no side effect, named
         // for a test that loses a link.
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(all(
+            test,
+            feature = "std",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ))]
         if matches!(
             event,
             IterationEvent::Lease(
@@ -648,7 +666,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         ) || matches!(event, IterationEvent::Poll(outcome)
                 if !matches!(outcome, DriverLoopOutcome::SideEffectOnly))
         {
-            self.engine.takes.note_link_end(std::format!("{event:?}"));
+            self.engine.takes.note_link_end(format_args!("{event:?}"));
         }
         #[cfg(test)]
         if matches!(
@@ -1431,7 +1449,10 @@ pub(super) type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Wor
 /// A face row's gate on its link (`DirectFace::gate`): every send of the link's session resolves
 /// the link through it, and the read retires it before the link goes (`DirectFace::drop_pump`), so
 /// a send that holds the face's place across the link's loss finds no link and answers that its
-/// writer went.
+/// writer went. It lies in the face's row and not in the session's gate table
+/// (`TransportState::row_gates`): the row is built once for the session (`DirectFace::init_at`)
+/// and goes with it, so no place on the gate outlives it, and the table's generation would buy
+/// nothing for the code it costs.
 pub(super) struct FaceGate(RowGate<LinkWord>);
 
 // SAFETY: an atomic word is written and read from any thread. A cell word is the confined form's
@@ -1587,6 +1608,11 @@ struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     pump: MaybeUninit<DirectPump<L, C>>,
     router: SessionReassembly,
     lend: LendCell<SessionReassembly>,
+    /// The handle on `lend` the pump was handed at its placing, which the lend reaches the cell
+    /// through too: the pump's receive writes the cell through this handle, so a lend through any
+    /// other path to the cell (one made from the row's `&mut`) would not outlive the receive's
+    /// first write. `None` until a pump is placed, and written whenever a pump is.
+    place: Option<RouterPlace>,
     /// The face's gate's handle on the link the pump steps, written as the pump is placed
     /// (`CoopEngine::place_link_session`) and retired before it goes (`drop_receive`):
     /// `None` while no link of the gate's is placed.
@@ -1610,6 +1636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
             pump: MaybeUninit::uninit(),
             router,
             lend: core::cell::Cell::new(None),
+            place: None,
             placed: None,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             input_on: None,
@@ -1666,18 +1693,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         }
     }
 
+    /// Whether the input the link keeps waits for a chain buffer: its pump's last step stopped at a
+    /// reliable fragment the session's pool had no buffer for, and the face's Router still finds
+    /// none. Such input is not for reading at once: the face is looked at again at each pass, as a
+    /// link that waits for a receive buffer is, and read once a chain of any face gives its buffer
+    /// back. Read with the pump written and the Router in its place, outside a step.
+    fn waits_for_chain_buffer(&self) -> bool {
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.pump.assume_init_ref() }.waits_for_chain_buffer()
+            && self.router.staging_available() == 0
+    }
+
     /// The written pump, `pump`'s place, with the Router lent where its receive looks for it for
     /// the length of `step`.
     fn lent<T>(
         pump: &mut MaybeUninit<DirectPump<L, C>>,
         router: &mut SessionReassembly,
-        lend: &LendCell<SessionReassembly>,
+        place: Option<RouterPlace>,
         step: impl FnOnce(&mut DirectPump<L, C>) -> T,
     ) -> T {
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
         let pump = unsafe { pump.assume_init_mut() };
-        RouterLend::over(lend).lend_for(router, || step(pump))
+        // SAFETY: a written pump was placed through `Self::placing`, which wrote the place first.
+        let place = unsafe { place.unwrap_unchecked() };
+        RouterLend::over(place).lend_for(router, || step(pump))
     }
 
     /// The place a link's pump is written in, and the handle on the cell its receive looks for
@@ -1693,6 +1733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
         // (`DirectFace::init_at`); it is written by the lend alone, through shared references.
         let place = unsafe { PlacedRef::of_place(NonNull::from(&self.lend)) };
+        self.place = Some(place);
         (&mut self.pump, RouterLend::over(place))
     }
 
@@ -1711,18 +1752,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
         sink: &mut F,
     ) {
         let Self {
-            pump, router, lend, ..
+            pump,
+            router,
+            place,
+            ..
         } = self;
-        Self::lent(pump, router, lend, |pump| {
+        Self::lent(pump, router, *place, |pump| {
             pump.walk_datagram(datagram, now_ms, sink)
         });
     }
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         let Self {
-            pump, router, lend, ..
+            pump,
+            router,
+            place,
+            ..
         } = self;
-        Self::lent(pump, router, lend, |pump| pump.take_input_now(now_ms, sink))
+        Self::lent(pump, router, *place, |pump| {
+            pump.take_input_now(now_ms, sink)
+        })
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -1743,6 +1792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
     fn holds_input(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.link().holds_input()
+            && !self.waits_for_chain_buffer()
     }
 
     fn established(&self) -> bool {
@@ -2446,25 +2496,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
         let facts = self.site.facts();
         facts.read_wrote(mark, link);
         let actions = &records.actions;
-        facts.tell(
-            ReadFacts::of_link(
-                link,
-                actions.handshake_completed(),
-                actions.close_reason_word(),
-            )
-            .after_step(took),
-        );
         // The node a refused handshake's admission was asked about counts as the node its link
-        // reached, as the record's own read of it does (`LinkSession::node`).
+        // reached, as the record's own read of it does (`LinkSession::node`). Told before the
+        // session's state: a reader that finds the handshake over (another thread's look at the
+        // face's life) finds the node and the link's direction told with it, which the judging of
+        // a second link to the node reads (`LinkSupervisor::read_dial_node`).
         #[cfg(feature = "listen")]
         if !facts.has_node() {
             if let Some(node) = actions
                 .peer_session_zid()
                 .or_else(|| actions.link_admission_node())
             {
-                facts.tell_node(&node);
+                facts.tell_node(&node, !actions.link_accepted());
             }
         }
+        let mut told = ReadFacts::of_link(
+            link,
+            actions.handshake_completed(),
+            actions.close_reason_word(),
+        )
+        .after_step(took);
+        // Input kept for a chain buffer is not read at once, and the face is looked at each pass
+        // until a buffer comes back (`LinkRx::waits_for_chain_buffer`).
+        if read.rx().waits_for_chain_buffer() {
+            told.holds_input = false;
+            told.waits_for_buffer = true;
+        }
+        facts.tell(told);
     }
 
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with
@@ -7080,6 +7138,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let mut held = self.direct.dial().hold_slot();
         f(held.0.rx_mut().router_mut(), now_ms)
+    }
+
+    /// The units the link of the face at row `row` dispatched so far, by the path they took, read
+    /// with the face's read slot held: `None` past the table or for a face holding no link.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    pub(crate) fn face_rx_paths(
+        &self,
+        row: usize,
+    ) -> Option<wz_session_core::unicast_rx::RxPathCounts> {
+        let face = self.direct.get(row)?;
+        let held = face.hold_slot();
+        pump_of(&held.0).map(|pump| pump.rx_path_counts())
     }
 
     /// Run `f` on the reassembly Router of the face at row `row` of the face table, with the time

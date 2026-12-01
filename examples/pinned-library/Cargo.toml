@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# A repository that pins wz and ships the pico C library under its own name, as small as it can be:
+# this manifest, a build script of one call and a library root of three items. Everything else of
+# the build is wz's, named by its path in the pinned checkout by the command
+# `scripts/lib/capi_library_build.py --print` prints (README.md). It has no profile, no patch table,
+# no cargo configuration and no linker script of its own, which `scripts/lib/pinned_library_gate.py`
+# holds, and its library is held to wz's own of the same presets.
+#
+# A workspace of its own, as a pinning repository is. In this tree the dependency is a path, which
+# stands for the git pin a repository writes (`git = "<wz>", rev = "<commit>"`); the gate also
+# builds it through a git source once.
+
+[workspace]
+
+[package]
+name = "wz-example-pinned-library"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
+publish = false
+description = "A pinning repository's pico C library over wz-capi-pico under its own name, built by reference to wz alone."
+
+[lib]
+# The library's name: the file a C program links (`libpinned_pico.so`, `pinned_pico.dll`), which
+# the import library and the export directory record.
+name = "pinned_pico"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib"]
+test = false
+doctest = false
+bench = false
+
+[features]
+# Never built: it reaches every feature of the ABI crate, so the lockfile, which cargo resolves with
+# the features of this crate alone, holds every package a preset's build can bring, at the versions
+# wz's own lock holds when this lock was started from it (README.md). Without it a build's features
+# would bring packages the lock does not hold, which cargo resolves at their newest versions and
+# never writes down. `capi_library_build.py` refuses a crate whose `wz-lock` misses a feature.
+wz-lock = [
+    "abi/accept-cookie",
+    "abi/admin-space",
+    "abi/advanced",
+    "abi/advanced-miss-self-retract",
+    "abi/advanced-node-clock",
+    "abi/advanced-source-retention",
+    "abi/advanced-time-grammar",
+    "abi/app-transport",
+    "abi/clock-source",
+    "abi/config-document",
+    "abi/config-limits",
+    "abi/config-policy",
+    "abi/conformance-digest",
+    "abi/connectivity",
+    "abi/declarations-synced-event",
+    "abi/device-requires",
+    "abi/dial-address-reader",
+    "abi/dial-in-flight",
+    "abi/e2e-receiver",
+    "abi/e2e-sender",
+    "abi/e2e-sender-demux",
+    "abi/e2e-supervision",
+    "abi/engine-tokio",
+    "abi/event-ring",
+    "abi/ext-body-rules",
+    "abi/face-send-places",
+    "abi/gossip",
+    "abi/handshake-regions",
+    "abi/instance-key",
+    "abi/interest-answer",
+    "abi/interest-future",
+    "abi/link-admission",
+    "abi/link-udp",
+    "abi/liveliness",
+    "abi/liveliness-get",
+    "abi/local-queryable",
+    "abi/local-subscriber",
+    "abi/message-catalog",
+    "abi/message-payload",
+    "abi/multi-thread",
+    "abi/multicast-declarations",
+    "abi/multicast-locator-keys",
+    "abi/multicast-send-hold",
+    "abi/multicast-transport",
+    "abi/object-pool",
+    "abi/object-pool-region",
+    "abi/os-host",
+    "abi/os-zephyr",
+    "abi/outbound-key-canon",
+    "abi/peer",
+    "abi/proto-text",
+    "abi/query",
+    "abi/query-replies-with-final",
+    "abi/queryable",
+    "abi/raweth-transport",
+    "abi/remote-declaration-watch",
+    "abi/replay-cache",
+    "abi/resource-snapshot",
+    "abi/rx-busy-poll",
+    "abi/scout",
+    "abi/scout-group-socket",
+    "abi/scout-mcu",
+    "abi/scout-rx-verdicts",
+    "abi/scouting-ext-read-past",
+    "abi/segment-sender",
+    "abi/serial-drive-own-thread",
+    "abi/session-memory",
+    "abi/shared-key-ids",
+    "abi/single-thread",
+    "abi/supervision",
+    "abi/switch-doors",
+    "abi/tables-on-use",
+    "abi/time-base",
+    "abi/tls-mbedtls",
+    "abi/transport-link-quic",
+    "abi/transport-link-serial",
+    "abi/transport-link-tls",
+    "abi/transport-link-unixpipe",
+    "abi/transport-link-ws",
+    "abi/tx-expiry-run",
+    "abi/tx-fragment-credit",
+    "abi/tx-held-wait",
+    "abi/tx-probe",
+    "abi/tx-stream-owed",
+    "abi/udp-listen",
+    "abi/unstable-api",
+]
+
+[dependencies]
+# The ABI crate, under the key the build's features are named through (`abi/<feature>`); no
+# default feature, since the presets name every one.
+abi = { package = "wz-capi-pico", path = "../../crates/wz-capi-pico", default-features = false }
+
+[build-dependencies]
+wz-cdylib-build = { path = "../../crates/wz-cdylib-build" }

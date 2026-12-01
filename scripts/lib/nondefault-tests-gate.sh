@@ -99,6 +99,8 @@
 # Usage:
 #   bash scripts/lib/nondefault-tests-gate.sh            # every leg
 #   bash scripts/lib/nondefault-tests-gate.sh --list     # name them, run nothing
+#   bash scripts/lib/nondefault-tests-gate.sh --plan     # the build keys and the legs,
+#                                                        # run nothing
 #   bash scripts/lib/nondefault-tests-gate.sh --census   # what is claimed by
 #                                                        # nothing (a LANE, not
 #                                                        # the hook: it builds
@@ -856,7 +858,9 @@ files::decl_watch_doors::"
     # reads, only with `connectivity` (`tests::faces::`), and its periodic jobs only with `ticker`
     # (`tests::ticker::`, 7). MEASURED: 32 passed with the seven before `ticker`, 6 s. The
     # advanced subscriber's host runs on this engine against a stand-in that plays the advanced
-    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`), and
+    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`; the
+    # subscriber's machine is a column of its row, which only `advanced` keeps, so four of them
+    # are compiled with it, and a build without it runs the one that names its refusal), and
     # the session on two faces, a second router dialled beside the first (`tests::face_table::`,
     # 4, compiled with `query`, `queryable` and `local-queryable`), and the session that listens,
     # taking two clients of its own engine over loopback (`tests::listen::`, 5, compiled with
@@ -868,7 +872,7 @@ files::decl_watch_doors::"
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
@@ -991,9 +995,11 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # its member's tag, so the module's other tests, a get and its answer among them, run there too.
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::group::"
     # The engine's own tests of a group, each in a build a row above makes: a member's departure
-    # held in its group's member table across the place's sessions until it is told
-    # (`engine::group::place_tests::`, `connectivity`); a member's key, its group above its place
-    # (`engine::member_key_tests::`); the receive buffer each group is lent (`group`); and the
+    # told once, the member that stood as its group's session ended among them, and every reader
+    # of the members reading them in the order they came, each a peer row of the group's face
+    # (`tests::group::watched::`, `connectivity`; the members are read off those rows, so the
+    # member table and the member key these rows named before are gone); the receive buffer each
+    # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
     # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
@@ -1002,8 +1008,9 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
-engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_sessions"
-    "wz-capi-coop|hook|app-transport,group|engine::member_key_tests::"
+tests::group::watched::each_members_departure_is_told_once"
+    "wz-capi-coop|hook|app-transport,group,connectivity|\
+tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
     # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
@@ -1017,12 +1024,12 @@ engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_s
     # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
     # tests on `std` is unless the environment withholds the value locks): the receive half split
     # out of a group's transport and the read that waits in it to its deadline
-    # (`engine::group::side_tests::`) and the mark a send on a group makes
-    # (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above. NOT
-    # YET MEASURED.
+    # (`engine::group::side_tests::`) and the room a put behind a send on a group's row is judged
+    # by (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above.
+    # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group|engine::group::side_tests::"
     "wz-capi-coop|hook|app-transport,group|\
-engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
+engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # The node's message reading (`resource-snapshot`): what a link received, and what a group
     # received, kept across a join again and the close. One build for both rows.
     "wz-capi-coop|hook|app-transport,group,resource-snapshot|tests::congestion::the_sessions_message_reading_counts_what_its_link_received"
@@ -1163,9 +1170,9 @@ engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
     "wz-capi-coop|lane|host-sys|"
     # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
     # second take on its holder failing a debug build, a condition variable no notification
-    # reaches and whose timed wait sleeps out its deadline, and a spawn refused. Every such test
-    # says `one_thread`, which is the filter; the tests that start threads are left out of the build.
-    "wz-host-sync|hook|one-thread|one_thread"
+    # reaches and whose timed wait sleeps out its deadline, and a spawn refused: the module that
+    # holds them (`tests::one_thread::`); the tests that start threads are left out of the build.
+    "wz-host-sync|hook|one-thread|tests::one_thread::"
     # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
     # the feature reaches the host's locks, so a thread the library would start is refused. One
     # test, so the build's one-thread locks are never shared by the harness's threads. Scope
@@ -2827,10 +2834,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The one record view of the receive: the record fan that hands a lent record to the planes its
     # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
     # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
-    # the build that lends its control records, which no default build is.
+    # the build that lends its control records, which no default build is. The test module reads a
+    # unicast session's frames (`codec-frame`, `session-unicast`).
     "wz-session-core|hook|\
         storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
-        rx-control|slot_observer::tests::the_record_fan"
+        codec-frame,session-unicast,rx-control|slot_observer::tests::the_record_fan"
     "wz-session-core|hook|\
         storage-profile,codec-frame,codec-declare,rx-control,\
         session-unicast|ext_admit::tests::the_chain_hook"
@@ -2838,8 +2846,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
-    # program's links (`app-link`) are tests no other row builds.
-    "wz-session-core|hook|shared-key-ids,app-link|limits::enforcement::"
+    # program's links (`app-link`) are tests no other row builds. The tables are handed frames,
+    # so the build names the receive they are lent through (`codec-frame`, `session-unicast`).
+    "wz-session-core|hook|shared-key-ids,app-link,codec-frame,session-unicast|limits::enforcement::"
     # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
     # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
     # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
@@ -2890,11 +2899,14 @@ session_actions::bundle_tests::reply_egress_gate::"
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put
     # body op on, so the Push those tests drive was always delivered there; in this build the
     # Push is parsed and delivers no sample, which the tests assert, while the declaration planes
-    # still resolve the same frame through both id spaces. The filter is the module path. NOT YET
-    # MEASURED.
+    # still resolve the same frame through both id spaces. The tests read a group's frames, which
+    # a build reads with its Join and Close codecs (`wz_group_frames`). The filter is the module
+    # path. NOT YET MEASURED.
     "wz-session-core|hook|\
+        codec-close,\
         codec-declare,\
         codec-frame,\
+        codec-join,\
         codec-push,\
         codec-response,\
         codec-response-final,\
@@ -3423,63 +3435,138 @@ leg_filter_args() {
     fi
 }
 
-# Give back the test units the legs built, once no leg of this run needs them.
-#
-# Every `tests/*.rs` file of a crate is its own executable that links the whole dependency tree,
-# and a leg of another feature set builds them again under another hash: the crates hold 584 such
-# files, one executable was 125 MB with the full debug information (measured 2026-11-05) and the
-# 99 legs of Layer C1bnl took 90 GB of one build machine's disk. The libraries stay (`.rlib`,
-# `.rmeta`, the build scripts' output), so a later leg builds only what its feature set changes.
-#
-# The target is shared with every other cargo of the checkout, so a leg gives back a UNIT and only
-# a unit its own build compiled, and `artifact_reap.py` owns all three halves of that: `run-tests`
-# runs the leg's `cargo test` as its build (whose messages it keeps in the leg's file under
-# `$reap_dir`) and then its run, holding the profile's run lock shared from the one to the other;
-# `evict` takes the executables of the units that build compiled with their fingerprints and
-# dependency records, under that lock and cargo's own, exclusive. Cargo lets go of its locks
-# before it runs a test, which is why the run lock exists: no other run's eviction reaches a binary
-# a leg has built and not yet run. The legs of one build (package, feature arguments and
-# environment; the filter only selects among its tests) share its units, so they are given back
-# after the LAST of those legs, which is the file a leg appends to (`$reap_dir/<that leg>.json`).
-# An eviction that finds the locks held waits until after the next leg; the run's end waits for
-# them. `WZ_KEEP_TEST_EXECUTABLES=1` keeps everything, for a reader who reruns a leg.
-test_profile="${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}/debug"
-reap_dir=""
-
-# The build a leg's units belong to: its package, then `LEG_ENV` and `LEG_FEATURE_ARGS` as
-# `leg_feature_args` left them.
-leg_build() {
-    printf '%s|%s|%s' "$1" "${LEG_ENV[*]+${LEG_ENV[*]}}" \
-        "${LEG_FEATURE_ARGS[*]+${LEG_FEATURE_ARGS[*]}}"
+# The row checks every leg passes before any leg runs, one spelling for the run and `--plan`.
+# Each refusal ends the gate: a row that fails one is a table to fix, not a leg to report.
+leg_filter_check() {
+    local pkg="$1" filter="$2" leg_target
+    # R2714b — A FILTER'S COVERAGE MUST BE STRUCTURAL, NOT A HABIT.
+    #
+    # A leg's filter decides which tests the leg runs, so a filter whose
+    # coverage rests on how someone NAMES the next test silently drops that
+    # test: the leg still passes and still prints a count, and only comparing
+    # the count against the file says so. MEASURED: the
+    # `session-close-ingress` row filtered on the bare name
+    # `session_close_ingress`, R2714 added a test to that file whose name did
+    # not carry it, and the leg reported `-> 8 test(s)` over a file of 9. The
+    # test was executed by nothing.
+    #
+    # Four spellings carry their coverage by construction and are the only
+    # ones admitted:
+    #   * `--test=<target>`  -- the whole integration-test binary;
+    #   * `--test-target=<target>` -- a whole test target by its Cargo name,
+    #     every file of a merged one; admitted only when the package declares
+    #     that target (a `[[test]]` of that name, or `tests/<target>.rs`), so a
+    #     misspelled target is refused here rather than run as nothing;
+    #   * a path containing `::` -- a module path, and every test under a
+    #     module has it as a prefix by construction;
+    #   * a bare name that IS a module of the package, for the same reason
+    #     (`multicast_glue` is `src/multicast_glue.rs`, so every test inside
+    #     it has `multicast_glue::` in its path).
+    # A bare name that is NOT a module is a name prefix, and that is the one
+    # this refuses -- by shape, so the next row cannot reintroduce it.
+    if [[ "$filter" == --test-target=* ]]; then
+        leg_target="${filter#--test-target=}"
+        if [[ ! -f "$repo/crates/$pkg/tests/$leg_target.rs" ]] \
+            && ! grep -A4 -F '[[test]]' "$repo/crates/$pkg/Cargo.toml" \
+                | grep -qE "^name *= *\"$leg_target\""; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', but" >&2
+            echo "  '$pkg' declares no test target '$leg_target' (no [[test]] of that" >&2
+            echo "  name and no tests/$leg_target.rs): the leg would run nothing." >&2
+            exit 1
+        fi
+    elif [[ -n "$filter" && "$filter" != --test=* && "$filter" != *"::"* ]]; then
+        if [[ ! -f "$repo/crates/$pkg/src/$filter.rs" \
+              && ! -f "$repo/crates/$pkg/src/$filter/mod.rs" ]]; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', which is" >&2
+            echo "  a NAME PREFIX: it covers whatever the next test happens to be" >&2
+            echo "  called, and a test named otherwise is run by nothing while this" >&2
+            echo "  leg still reports a count and still passes." >&2
+            echo "  Use \`--test=$filter\` for an integration-test file, or a module" >&2
+            echo "  path -- both cover their tests by construction." >&2
+            exit 1
+        fi
+    fi
 }
 
-# Evict the units of the builds whose last leg has run: `$1` is the index of the leg that just
-# ended, or `end`, which takes every build left and waits for the locks.
-reap_ready() {
-    [[ "${WZ_KEEP_TEST_EXECUTABLES:-}" == 1 || -z "$reap_dir" ]] && return 0
-    local m n evict_rc
-    local -a ready=() wait_arg=()
-    for m in "$reap_dir"/*.json; do
-        [[ -e "$m" ]] || continue
-        n="${m##*/}"
-        n="${n%.json}"
-        [[ "$1" == end ]] || (( n <= $1 )) || continue
-        ready+=("$m")
+leg_all_features_check() {
+    local pkg="$1" feats="$2"
+    # Refused BY NAME, not merely absent. `--all-features` in a leg would make
+    # `--census` vacuous -- the population is DEFINED as what all-features lists,
+    # so such a leg covers it by construction and the check could never fire
+    # again. The header carries the argument; this is the guard that enforces it.
+    if [[ "$feats" == *"all-features"* ]]; then
+        echo "nondefault-tests: FAIL -- leg '$pkg' asks for all-features." >&2
+        echo "  Name the features instead. A leg built with every feature on" >&2
+        echo "  covers the census population BY CONSTRUCTION, which turns the" >&2
+        echo "  census into a check that can never fail again." >&2
+        exit 1
+    fi
+}
+
+# The `--skip` arguments of a leg, in the array `LEG_SKIP_ARGS`.
+leg_skip_args() {
+    local pkg="$1" handoff="$2" row sp spath h
+    LEG_SKIP_ARGS=()
+    # What this leg must not run: the package's SKIPS (nothing runs these) plus
+    # this leg's own handoffs (another leg runs these).
+    for row in "${SKIPS[@]}"; do
+        IFS='|' read -r sp spath _ <<<"$row"
+        [[ "$sp" == "$pkg" ]] || continue
+        LEG_SKIP_ARGS+=(--skip "$spath")
     done
-    [[ ${#ready[@]} -gt 0 ]] || return 0
-    [[ "$1" == end ]] && wait_arg=(--wait)
-    python3 "$here/artifact_reap.py" evict --profile "$test_profile" \
-        ${wait_arg[@]+"${wait_arg[@]}"} "${ready[@]}"
-    evict_rc=$?
-    case $evict_rc in
-    0) rm -f -- "${ready[@]}" ;;
-    75) ;;
-    *)
-        echo "nondefault-tests: FAIL -- the eviction of the legs' test units exited $evict_rc;" \
-             "the units stay whole in the target" >&2
-        return 1
-        ;;
-    esac
+    if [[ -n "$handoff" ]]; then
+        while IFS= read -r h; do
+            [[ -n "$h" ]] && LEG_SKIP_ARGS+=(--skip "$h")
+        done < <(tr ',' '\n' <<<"$handoff")
+    fi
+}
+
+# The line a leg is named by in the gate's output; `LEG_ENV` as `leg_feature_args` left it.
+leg_label() {
+    local pkg="$1" feats="$2" filter="$3"
+    echo "${LEG_ENV[*]+${LEG_ENV[*]} }$pkg --features <$(awk -F, '{print NF}' <<<"$feats")> ${filter:-<whole crate>}"
+}
+
+# Each leg this invocation runs, as one line of tab-separated fields for `nondefault_legs.py`: its
+# index in LEGS, its key (`leg_keys`), its scope and its package, then its `@env` words, its feature
+# arguments, its filter arguments and its `--skip` arguments, each list joined by the unit separator
+# (0x1f, which no argument of a row holds), and its label. A leg out of scope is named in
+# `deferred` instead. A row check that refuses ends the gate; a leg whose arguments cannot be
+# spelled is left out and the function returns 1, as the leg failed in the run loop.
+legs_us_join() {
+    local IFS=$'\x1f'
+    printf '%s' "$*"
+}
+emit_leg_records() {
+    local out="$1" all="$2" leg pkg scope feats filter handoff idx=-1 failed=0
+    : >"$out" || return 1
+    leg_keys
+    for leg in "${LEGS[@]}"; do
+        idx=$((idx + 1))
+        IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
+        feats="$(leg_feats "$feats")"
+        handoff="${handoff//[[:space:]]/}"
+        if [[ -z "$pkg" || -z "$feats" ]]; then
+            echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
+            exit 1
+        fi
+        leg_filter_check "$pkg" "$filter"
+        if [[ $all -eq 0 && "$scope" != "hook" ]]; then
+            deferred+=("$pkg ${filter:-<whole crate>}")
+            continue
+        fi
+        leg_all_features_check "$pkg" "$feats"
+        leg_skip_args "$pkg" "$handoff"
+        leg_feature_args "$feats" || { failed=1; continue; }
+        leg_filter_args "$pkg" "$filter" || { failed=1; continue; }
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "${LEG_KEYS[$idx]}" "$scope" "$pkg" \
+            "$(legs_us_join ${LEG_ENV[@]+"${LEG_ENV[@]}"})" \
+            "$(legs_us_join ${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})" \
+            "$(legs_us_join ${LEG_FILTER_ARGS[@]+"${LEG_FILTER_ARGS[@]}"})" \
+            "$(legs_us_join ${LEG_SKIP_ARGS[@]+"${LEG_SKIP_ARGS[@]}"})" \
+            "$(leg_label "$pkg" "$feats" "$filter")" >>"$out" || return 1
+    done
+    return "$failed"
 }
 
 # Every row's scope must be one of two words. A typo would otherwise read as
@@ -3495,8 +3582,8 @@ for leg in "${LEGS[@]}"; do
     fi
 done
 
-# Each leg's KEY, the name a hosted C1bnl shard plans it by (`census_shard_plan.py` over
-# `c1bnl_leg_weights.tsv`): its package, its filter (`*` for the whole crate) and the CRC of its
+# Each leg's KEY, the name its weight is kept by in `c1bnl_leg_weights.tsv`, which the weight of
+# its build key a hosted C1bnl shard is planned by sums (`nondefault_legs.py`): its package, its filter (`*` for the whole crate) and the CRC of its
 # feature field, `~<n>` after a key an earlier row already took. A position in the table is no
 # name for a leg: a row inserted above would hand every row after it another row's weight. A key
 # moves only when its own row's package, filter or features change, and a row whose key the table
@@ -3538,6 +3625,24 @@ if [[ "${1:-}" == "--list" ]]; then
         echo "  $pkg SKIPS $spath"
     done
     exit 0
+fi
+
+# ─── --plan: the build keys and their legs, running nothing ───
+#
+# `nondefault_legs.py` groups the legs by what cargo builds for them
+# (docs/design/nondefault-build-once.md). This prints that plan for the whole table, as `--all-legs`
+# reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
+# keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
+# and a new table diff line by line.
+if [[ "${1:-}" == "--plan" ]]; then
+    deferred=()
+    plan_records="$(mktemp)" || exit 1
+    trap 'rm -f -- "$plan_records"' EXIT
+    emit_leg_records "$plan_records" 1 || exit 1
+    python3 "$here/nondefault_legs.py" plan --records "$plan_records" \
+        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
+        --build-weights "$here/c1bnl_build_weights.tsv"
+    exit $?
 fi
 
 # ─── --census (R2156, open-debt item 543) ───────────────────────────
@@ -3872,6 +3977,11 @@ want_all=0
 # leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
 # Every shard computes the same plan from the same tree, so the plan is a partition whatever the
 # weights say: they decide the balance, never which legs run.
+#
+# Since the build keys (docs/design/nondefault-build-once.md) a shard takes KEYS, not legs: the legs
+# that one build serves run in one shard, so no key is compiled by two shards, and a key weighs the
+# sum of its legs' weights. `nondefault_legs.py` plans, builds and runs; this file keeps the tables
+# and the row checks, and hands it one record per leg.
 legs_shards="${WZ_LEGS_SHARDS:-1}"
 legs_shard="${WZ_LEGS_SHARD:-0}"
 if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
@@ -3881,30 +3991,34 @@ if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
     exit 1
 fi
 [[ $want_all -eq 1 && "$legs_shards" -gt 1 ]] && echo "  legs: shard $legs_shard of $legs_shards"
+
+rc=0
+deferred=()
+records="$(mktemp)" || exit 1
+# The feature sets cargo resolves for the legs' spellings, asked once and read by both calls below.
+resolved="$(mktemp)" || exit 1
+trap 'rm -f -- "$records" "$resolved"' EXIT
+emit_leg_records "$records" "$want_all" || rc=1
+legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
+    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
+    --resolved "$resolved")
+shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
+    echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
+         "$legs_shard of $legs_shards" >&2
+    exit 1
+}
 declare -A shard_legs=()
-leg_keys
-if (( legs_shards > 1 )); then
-    planned_legs="$(printf '%s\n' "${LEG_KEYS[@]}" |
-        python3 "$here/census_shard_plan.py" --shards "$legs_shards" --shard "$legs_shard" \
-            --weights "$here/c1bnl_leg_weights.tsv")" || {
-        echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan legs shard" \
-             "$legs_shard of $legs_shards" >&2
-        exit 1
-    }
-    while IFS= read -r key; do
-        [[ -n "$key" ]] && shard_legs[$key]=1
-    done <<<"$planned_legs"
-fi
+while IFS= read -r key; do
+    [[ -n "$key" ]] && shard_legs[$key]=1
+done <<<"$shard_list"
 # Whether the leg at table index $1 is this shard's.
 in_shard() {
-    (( legs_shards == 1 )) || [[ -n "${shard_legs[${LEG_KEYS[$1]}]:-}" ]]
+    [[ -n "${shard_legs[$1]:-}" ]]
 }
 # Whether this invocation runs the leg at table index $1, of scope $2.
 leg_runs() {
     [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
 }
-
-rc=0
 
 # ── R2163: PROVISION what a leg's features need, before running any leg ──
 #
@@ -3961,152 +4075,10 @@ if [[ ${#uring_legs[@]} -gt 0 ]]; then
     fi
 fi
 
-# The last leg of each build this invocation runs, whose end gives the build's units back.
-declare -A last_leg_of_build=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r _p _s _f _ _ <<<"$leg"
-    leg_runs "$leg_idx" "$_s" || continue
-    leg_feature_args "$(leg_feats "$_f")" 2>/dev/null || continue
-    last_leg_of_build["$(leg_build "$_p")"]=$leg_idx
-done
-reap_dir="$(mktemp -d)" || exit 1
-trap 'reap_ready end; rm -rf -- "$reap_dir"' EXIT
-
-deferred=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
-    feats="$(leg_feats "$feats")"
-    handoff="${handoff//[[:space:]]/}"
-    if [[ -z "$pkg" || -z "$feats" ]]; then
-        echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
-        exit 1
-    fi
-    # R2714b — A FILTER'S COVERAGE MUST BE STRUCTURAL, NOT A HABIT.
-    #
-    # A leg's filter decides which tests the leg runs, so a filter whose
-    # coverage rests on how someone NAMES the next test silently drops that
-    # test: the leg still passes and still prints a count, and only comparing
-    # the count against the file says so. MEASURED: the
-    # `session-close-ingress` row filtered on the bare name
-    # `session_close_ingress`, R2714 added a test to that file whose name did
-    # not carry it, and the leg reported `-> 8 test(s)` over a file of 9. The
-    # test was executed by nothing.
-    #
-    # Four spellings carry their coverage by construction and are the only
-    # ones admitted:
-    #   * `--test=<target>`  -- the whole integration-test binary;
-    #   * `--test-target=<target>` -- a whole test target by its Cargo name,
-    #     every file of a merged one; admitted only when the package declares
-    #     that target (a `[[test]]` of that name, or `tests/<target>.rs`), so a
-    #     misspelled target is refused here rather than run as nothing;
-    #   * a path containing `::` -- a module path, and every test under a
-    #     module has it as a prefix by construction;
-    #   * a bare name that IS a module of the package, for the same reason
-    #     (`multicast_glue` is `src/multicast_glue.rs`, so every test inside
-    #     it has `multicast_glue::` in its path).
-    # A bare name that is NOT a module is a name prefix, and that is the one
-    # this refuses -- by shape, so the next row cannot reintroduce it.
-    if [[ "$filter" == --test-target=* ]]; then
-        leg_target="${filter#--test-target=}"
-        if [[ ! -f "$repo/crates/$pkg/tests/$leg_target.rs" ]] \
-            && ! grep -A4 -F '[[test]]' "$repo/crates/$pkg/Cargo.toml" \
-                | grep -qE "^name *= *\"$leg_target\""; then
-            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', but" >&2
-            echo "  '$pkg' declares no test target '$leg_target' (no [[test]] of that" >&2
-            echo "  name and no tests/$leg_target.rs): the leg would run nothing." >&2
-            exit 1
-        fi
-    elif [[ -n "$filter" && "$filter" != --test=* && "$filter" != *"::"* ]]; then
-        if [[ ! -f "$repo/crates/$pkg/src/$filter.rs" \
-              && ! -f "$repo/crates/$pkg/src/$filter/mod.rs" ]]; then
-            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', which is" >&2
-            echo "  a NAME PREFIX: it covers whatever the next test happens to be" >&2
-            echo "  called, and a test named otherwise is run by nothing while this" >&2
-            echo "  leg still reports a count and still passes." >&2
-            echo "  Use \`--test=$filter\` for an integration-test file, or a module" >&2
-            echo "  path -- both cover their tests by construction." >&2
-            exit 1
-        fi
-    fi
-    if [[ $want_all -eq 0 && "$scope" != "hook" ]]; then
-        deferred+=("$pkg ${filter:-<whole crate>}")
-        continue
-    fi
-    # Another shard's leg: it runs there, and the row checks above have already held it.
-    in_shard "$leg_idx" || continue
-    # Refused BY NAME, not merely absent. `--all-features` in a leg would make
-    # `--census` vacuous -- the population is DEFINED as what all-features lists,
-    # so such a leg covers it by construction and the check could never fire
-    # again. The header carries the argument; this is the guard that enforces it.
-    if [[ "$feats" == *"all-features"* ]]; then
-        echo "nondefault-tests: FAIL -- leg '$pkg' asks for all-features." >&2
-        echo "  Name the features instead. A leg built with every feature on" >&2
-        echo "  covers the census population BY CONSTRUCTION, which turns the" >&2
-        echo "  census into a check that can never fail again." >&2
-        exit 1
-    fi
-
-    # What this leg must not run: the package's SKIPS (nothing runs these) plus
-    # this leg's own handoffs (another leg runs these).
-    skip_args=()
-    for row in "${SKIPS[@]}"; do
-        IFS='|' read -r sp spath _ <<<"$row"
-        [[ "$sp" == "$pkg" ]] || continue
-        skip_args+=(--skip "$spath")
-    done
-    if [[ -n "$handoff" ]]; then
-        while IFS= read -r h; do
-            [[ -n "$h" ]] && skip_args+=(--skip "$h")
-        done < <(tr ',' '\n' <<<"$handoff")
-    fi
-
-    leg_feature_args "$feats" || { rc=1; continue; }
-    cargo_args=(test -p "$pkg" ${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})
-    leg_filter_args "$pkg" "$filter" || { rc=1; continue; }
-    cargo_args+=(${LEG_FILTER_ARGS[@]+"${LEG_FILTER_ARGS[@]}"})
-    cargo_args+=(--quiet)
-    [[ ${#skip_args[@]} -gt 0 ]] && cargo_args+=(-- "${skip_args[@]}")
-
-    build="$(leg_build "$pkg")"
-    leg_started=$SECONDS
-    out="$(cd "$repo/crates" && env ${LEG_ENV[@]+"${LEG_ENV[@]}"} python3 "$here/artifact_reap.py" \
-        run-tests --profile "$test_profile" \
-        --messages "$reap_dir/${last_leg_of_build[$build]:-$leg_idx}.json" \
-        -- "${cargo_args[@]}" 2>&1)"
-    status=$?
-    reap_ready "$leg_idx" || rc=1
-    label="${LEG_ENV[*]+${LEG_ENV[*]} }$pkg --features <$(awk -F, '{print NF}' <<<"$feats")> ${filter:-<whole crate>}"
-    if [[ $status -ne 0 ]]; then
-        echo "nondefault-tests: FAIL -- $label (exit $status)" >&2
-        echo "$out" >&2
-        rc=1
-        continue
-    fi
-    # A filter that selects nothing still prints `ok`. Read the COUNT, which is
-    # the only line that distinguishes "passed" from "ran". SUMMED across test
-    # binaries rather than maxed: a whole-crate leg produces one line per binary,
-    # and reporting the largest would under-report what the leg actually ran.
-    ran="$(grep -oE '^test result: ok\. [0-9]+ passed' <<<"$out" |
-        grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')"
-    if [[ -z "$ran" || "$ran" -lt 1 ]]; then
-        echo "nondefault-tests: FAIL -- $label matched NO test." >&2
-        echo "  The leg passed and ran nothing, which is the shape a renamed or" >&2
-        echo "  moved module leaves behind. Re-point the leg in LEGS." >&2
-        echo "$out" >&2
-        rc=1
-        continue
-    fi
-    # The leg's key and its own cost, so that `c1bnl_leg_weights.tsv` can be refreshed from a
-    # run log.
-    echo "  nondefault-tests: $label -> $ran test(s)" \
-         "[${LEG_KEYS[$leg_idx]}, $((SECONDS - leg_started))s]"
-done
-
-reap_ready end || rc=1
+# The build keys of this shard, each built once in this process's target slot, then their legs.
+python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
+    --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}" \
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

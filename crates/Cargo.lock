@@ -4013,6 +4013,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-msvc-runtime",
  "wz-node-time",
  "wz-runtime-posix",
  "wz-runtime-tokio-test-support",
@@ -4037,7 +4038,6 @@ version = "0.1.0"
 dependencies = [
  "wz-capi-pico",
  "wz-cdylib-build",
- "wz-msvc-runtime",
 ]
 
 [[package]]

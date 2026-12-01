@@ -323,6 +323,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
+      # dump of this build is read against them.
+      - name: Upload the symbols kept apart
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
+          path: |
+            ${{ steps.package.outputs.symbols }}/*.zip
+            ${{ steps.package.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 90
+
   # The packages attached to the release the release job made (a draft), after the checks a
   # recipient can repeat: `pico_windows_package.py --release` holds the downloaded set to this tag
   # and its commit (one package of every width in the form a release carries, each matching its

@@ -9,7 +9,8 @@
 //! holds, so the table owns the word and lends it to the link at the link's making ([`DueLend`],
 //! handed to the making of the link's halves, `HalvesMaking::lend_due`): the wait reads the
 //! table's words with nothing of a link held. A driver with no such table lends nothing, and the
-//! link keeps a word of its own.
+//! link keeps a word of its own. A link whose form is lent no word at all (a slot's, made in
+//! place) keeps it as [`OwnDue`], the plain word, with no room for a lend.
 //!
 //! The lend ends with the link: the row takes its word back as it lets the link go ([`end_lend`]),
 //! and a link reaches the word only while the lend it was made with is the word's. Each lend is
@@ -38,6 +39,8 @@ pub const DUE_READING: u64 = VALUE - 1;
 
 /// Where a word's lend mark starts: the bits below it hold the value.
 const MARK_SHIFT: u32 = 48;
+/// The mark of a word no table lends: its holder's alone, so every write of the holder's holds.
+const OWN_MARK: u64 = 0;
 /// The bits of a word's value: milliseconds for 8,900 years and more.
 const VALUE: u64 = (1 << MARK_SHIFT) - 1;
 /// The value of a word with no due.
@@ -163,29 +166,17 @@ impl<W: WordCell> DueWord<W> {
     #[inline(always)]
     fn parts(&self) -> (&W, u64) {
         match self {
-            Self::Own(word) => (word, 0),
+            Self::Own(word) => (word, OWN_MARK),
             // SAFETY: the lender keeps the word valid while the link lives (`DueLend::new`).
             Self::Lent { word, mark } => (unsafe { word.as_ref() }, *mark),
         }
     }
 
-    /// Write `value` where the word holds `from` (any value, `None`) and is marked with this
-    /// link's lend: nothing once the lend ended. One body for every door that re-arms, reads or
-    /// holds the due, which a door reaches off the per-sample path: inlined, each door carried
-    /// the compare loop again.
-    #[inline(never)]
+    /// [`write_marked`] on this link's word, under its lend's mark.
+    #[inline(always)]
     fn write(&self, from: Option<u64>, value: u64) {
         let (word, mark) = self.parts();
-        let mut seen = word.load(Ordering::Acquire);
-        loop {
-            if mark_of(seen) != mark || from.is_some_and(|from| seen & VALUE != from) {
-                return;
-            }
-            match word.compare_exchange(seen, mark | value, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return,
-                Err(now) => seen = now,
-            }
-        }
+        write_marked(word, mark, from, value);
     }
 
     /// Have the due read anew at the next step.
@@ -213,15 +204,76 @@ impl<W: WordCell> DueWord<W> {
     #[inline]
     pub fn held(&self) -> Option<u64> {
         let (word, mark) = self.parts();
-        let seen = word.load(Ordering::Acquire);
-        if mark_of(seen) != mark {
-            return None;
+        held_marked(word, mark)
+    }
+}
+
+/// A link's due in a word of its own, where the link's form is lent none (a slot's): what
+/// [`DueWord::Own`] holds, read and written as it is, in the word alone.
+pub struct OwnDue<W>(W);
+
+impl<W: WordCell> Default for OwnDue<W> {
+    /// A word whose due is to be read anew, as [`DueWord::of`] makes a link's own.
+    fn default() -> Self {
+        Self(W::new(DUE_READ_ANEW))
+    }
+}
+
+impl<W: WordCell> OwnDue<W> {
+    /// [`DueWord::rearm`].
+    #[inline]
+    pub fn rearm(&self) {
+        write_marked(&self.0, OWN_MARK, None, DUE_READ_ANEW);
+    }
+
+    /// [`DueWord::begin_read`].
+    #[inline]
+    pub fn begin_read(&self) {
+        write_marked(&self.0, OWN_MARK, None, DUE_READING);
+    }
+
+    /// [`DueWord::hold`].
+    #[inline]
+    pub fn hold(&self, due_ms: u64) {
+        write_marked(&self.0, OWN_MARK, Some(DUE_READING), due_ms.min(NONE));
+    }
+
+    /// [`DueWord::held`].
+    #[inline]
+    pub fn held(&self) -> Option<u64> {
+        held_marked(&self.0, OWN_MARK)
+    }
+}
+
+/// Write `value` where `word` holds `from` (any value, `None`) and is marked with `mark`: nothing
+/// once the lend ended. One body for every door that re-arms, reads or holds the due, which a door
+/// reaches off the per-sample path: inlined, each door carried the compare loop again.
+#[inline(never)]
+fn write_marked<W: WordCell>(word: &W, mark: u64, from: Option<u64>, value: u64) {
+    let mut seen = word.load(Ordering::Acquire);
+    loop {
+        if mark_of(seen) != mark || from.is_some_and(|from| seen & VALUE != from) {
+            return;
         }
-        match seen & VALUE {
-            DUE_READ_ANEW | DUE_READING => None,
-            NONE => Some(u64::MAX),
-            due => Some(due),
+        match word.compare_exchange(seen, mark | value, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return,
+            Err(now) => seen = now,
         }
+    }
+}
+
+/// The due `word` holds under `mark` as the timers last held it (`u64::MAX`: no duty armed),
+/// `None` where it is to be read anew or is no longer the mark's.
+#[inline]
+fn held_marked<W: WordCell>(word: &W, mark: u64) -> Option<u64> {
+    let seen = word.load(Ordering::Acquire);
+    if mark_of(seen) != mark {
+        return None;
+    }
+    match seen & VALUE {
+        DUE_READ_ANEW | DUE_READING => None,
+        NONE => Some(u64::MAX),
+        due => Some(due),
     }
 }
 
@@ -307,6 +359,54 @@ mod tests {
             "the next link's due is not the old link's to move"
         );
         assert_eq!(next.held(), Some(5_000));
+    }
+
+    /// A link whose form is lent no word keeps its due as a link's own word does, in the word
+    /// alone: to be read anew from its making, held only after a read begun, and a hold after a
+    /// re-arm not taken.
+    ///
+    /// # Control
+    ///
+    /// A [`DueWord`] of its own reads the same at each step.
+    #[test]
+    fn an_own_due_is_the_plain_word_and_reads_as_a_links_own() {
+        use core::cell::Cell;
+        assert_eq!(
+            core::mem::size_of::<OwnDue<Cell<u64>>>(),
+            core::mem::size_of::<u64>(),
+            "the word and no tag"
+        );
+        let own: OwnDue<Cell<u64>> = OwnDue::default();
+        let control: DueWord<Cell<u64>> = DueWord::of(None);
+        assert_eq!(
+            (own.held(), control.held()),
+            (None, None),
+            "to be read anew"
+        );
+        own.hold(400);
+        control.hold(400);
+        assert_eq!(
+            (own.held(), control.held()),
+            (None, None),
+            "a hold with no read begun is not taken"
+        );
+        own.begin_read();
+        control.begin_read();
+        own.hold(1_500);
+        control.hold(1_500);
+        assert_eq!((own.held(), control.held()), (Some(1_500), Some(1_500)));
+        own.rearm();
+        control.rearm();
+        own.hold(2_000);
+        control.hold(2_000);
+        assert_eq!(
+            (own.held(), control.held()),
+            (None, None),
+            "a hold after a re-arm is not taken"
+        );
+        own.begin_read();
+        own.hold(u64::MAX);
+        assert_eq!(own.held(), Some(u64::MAX), "no duty armed");
     }
 
     /// A word its holder owns outright holds a due in the form a lent word does: its wait reads

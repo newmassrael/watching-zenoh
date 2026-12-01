@@ -1457,6 +1457,10 @@ pub struct Round<C: RoundCalls> {
     dropped: AtomicU64,
     held_over: AtomicU64,
     unplaced: AtomicU64,
+    /// The messages the session's links dropped on receive for want of a reassembly buffer
+    /// ([`Self::count_chain_refused`]): the session's count, which outlives the link that dropped
+    /// one, as the round outlives its links.
+    chains_refused: AtomicU64,
     /// Whether what is offered now is a record a link's gate let through
     /// ([`Self::offering_gated`]), which a debug build's check of the gate's bound reads.
     #[cfg(debug_assertions)]
@@ -1551,6 +1555,7 @@ impl<C: RoundCalls> Round<C> {
                 dropped: _,
                 held_over: _,
                 unplaced: _,
+                chains_refused: _,
                 #[cfg(debug_assertions)]
                     gated: _,
                 tally: _,
@@ -1611,6 +1616,7 @@ impl<C: RoundCalls> Round<C> {
             ptr::write(addr_of_mut!((*at).dropped), AtomicU64::new(0));
             ptr::write(addr_of_mut!((*at).held_over), AtomicU64::new(0));
             ptr::write(addr_of_mut!((*at).unplaced), AtomicU64::new(0));
+            ptr::write(addr_of_mut!((*at).chains_refused), AtomicU64::new(0));
             #[cfg(debug_assertions)]
             ptr::write(addr_of_mut!((*at).gated), AtomicBool::new(false));
             ptr::write(addr_of_mut!((*at).tally), <C::Tally as Default>::default());
@@ -2757,6 +2763,17 @@ impl<C: RoundCalls> Round<C> {
     #[cfg(debug_assertions)]
     pub fn offering_gated(&self, gated: bool) {
         self.gated.store(gated, Ordering::Release);
+    }
+
+    /// Count a message one of the session's links dropped on receive because its first fragment
+    /// found no reassembly buffer free: by the link's dispatch into the session, whichever link.
+    pub fn count_chain_refused(&self) {
+        self.chains_refused.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The messages counted by [`Self::count_chain_refused`] since the round was made.
+    pub fn chains_refused(&self) -> u64 {
+        self.chains_refused.load(Ordering::Relaxed)
     }
 
     /// What the round did not hand a callback.

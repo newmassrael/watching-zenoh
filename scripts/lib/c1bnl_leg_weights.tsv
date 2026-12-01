@@ -1,15 +1,18 @@
 # The cost of each leg of Layer C1bnl in seconds, by the leg's key (`nondefault-tests-gate.sh
-# --list-legs`): what `census_shard_plan.py` deals the legs to the hosted C1bnl shards by,
-# heaviest first to the least loaded shard. The weights decide balance only, never which legs run:
-# a leg with no row is planned at the median and named on stderr, and a row whose key no leg has is
-# named and ignored.
+# --list-legs`). A build key weighs these rows of its legs plus its build in
+# `c1bnl_build_weights.tsv`, and `nondefault_legs.py` deals the keys to the hosted C1bnl shards by
+# that weight, heaviest first to the least loaded shard. The weights decide balance only, never
+# which legs run: a leg with no row is planned at the median and named on stderr, and a row whose
+# key no leg has is ignored.
 #
 # Measured on hosted run 46228081925 (7d2724080), its five shards that finished read in full
 # (275 legs), and where a leg printed no time there (it failed, or its shard did not finish) on
 # run 46209853410 (f11f705c5, 54 legs), else the row before (5 legs). A leg that failed on both
 # and had no row carries none and is planned at the median. Each leg's cost is the time the gate
-# prints after it, its build included. Refresh from a run log: the gate prints `[<key>, <N>s]`
-# after every leg. The comment after a row is the leg's label.
+# prints after it; a row measured before the build keys holds its build too, one measured since holds
+# the run alone. Refresh from a run log: `python3 scripts/lib/nondefault_legs.py weights-from-log
+# <log>... --weights <this file> --build-weights scripts/lib/c1bnl_build_weights.tsv` reads the
+# `[<key>, <N>s]` the gate prints after every leg. The comment after a row is the leg's label.
 lwip-sys:tcp_smoke:::7c44ebf4 9  # lwip-sys --features <1> tcp_smoke::
 wz-admin:*:cbabfdf7 11  # wz-admin --features <8> <whole crate>
 wz-admin:*:ed73d755 11  # wz-admin --features <17> <whole crate>

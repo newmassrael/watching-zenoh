@@ -185,17 +185,36 @@ pub struct RemoteSubscriberTable<
 >(RemoteDeclTable<D, U, P, M>);
 
 /// What ONE peer has declared as subscribers to this session: the table a peer
-/// writes. See [`RemoteSubscriberRegistry`].
-pub struct RemoteSubscriberPeer<P: Storage = Profile>(RemoteDeclPeer<P>);
+/// writes, and whether the peer has ended its initial declarations. See
+/// [`RemoteSubscriberRegistry`].
+pub struct RemoteSubscriberPeer<P: Storage = Profile>(RemoteDeclPeer<P>, InitialFinal);
+
+/// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the initial
+/// interest (`crate::extbound::INITIAL_INTEREST_ID`). Until then the rows are what has ARRIVED, not
+/// what the peer holds. One fact of the peer's, kept by the one kind a reader waits on it for (a
+/// write filter reads an absent subscriber as none only after it), so the tables of the other
+/// kinds keep no word for it; cleared with the rows when the link is lost.
+#[cfg(feature = "storage-profile")]
+type InitialFinal = bool;
+/// Nothing a build without the session machinery reads.
+#[cfg(not(feature = "storage-profile"))]
+type InitialFinal = ();
+
+/// A peer that has not ended its initial declarations.
+#[cfg(feature = "storage-profile")]
+const NOT_FINAL: InitialFinal = false;
+#[cfg(not(feature = "storage-profile"))]
+const NOT_FINAL: InitialFinal = ();
 
 impl<P: Storage> Default for RemoteSubscriberPeer<P> {
     fn default() -> Self {
-        Self(RemoteDeclPeer::default())
+        Self(RemoteDeclPeer::default(), NOT_FINAL)
     }
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
+// the one peer side is (`RemoteDeclPeer`'s), the kind is no byte of it, and a zero initial final
+// is a peer that has not ended them.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
 #[cfg(feature = "storage-profile")]
@@ -211,7 +230,7 @@ impl RemoteSubscriberPeer<Static> {
     /// A peer of the static policy that has declared nothing. `const`, so a session
     /// slot that holds one can be a `static`.
     pub const fn new_static() -> Self {
-        Self(RemoteDeclPeer::new_static())
+        Self(RemoteDeclPeer::new_static(), NOT_FINAL)
     }
 }
 
@@ -256,7 +275,47 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// subscriber mean no subscriber: before it, a declaration may simply not have arrived.
     #[cfg(feature = "storage-profile")]
     pub fn initial_declarations_final(&self) -> bool {
-        self.0.initial_declarations_final()
+        self.1
+    }
+
+    /// A `DeclareFinal` of interest `interest_id` arrived, in either form a frame's records take:
+    /// only the initial interest's ends the peer's first declarations. The counter moves, because
+    /// an answer kept against it (a write filter's) changes with this.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn final_arrived(&mut self, interest_id: Option<u64>) {
+        if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.1 {
+            self.1 = true;
+            self.0.changed();
+        }
+    }
+
+    /// [`Self::final_arrived`] for each `DeclareFinal` among `messages`.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    fn finals_in(&mut self, messages: &[NetworkMessage]) {
+        for message in messages {
+            if let NetworkMessage::Declare(decl) = message {
+                if matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
+                    self.final_arrived(decl.interest_id);
+                }
+            }
+        }
+    }
+
+    /// [`Self::final_arrived`] for `record`, when it is a `DeclareFinal`.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn final_in(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
+        if let Some(declare) = record
+            .declare()
+            .filter(|declare| matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)))
+        {
+            self.final_arrived(declare.interest_id);
+        }
+    }
+
+    /// The link was lost: the peer declares again from the start, and ends it again.
+    #[cfg(feature = "storage-profile")]
+    fn final_forgotten(&mut self) {
+        self.1 = false;
     }
 
     /// Count of currently-declared peer subscribers (those whose inbound `DeclSubscriber` has
@@ -375,6 +434,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
     pub fn forget(&mut self) -> usize {
+        self.final_forgotten();
         self.0.forget(KIND)
     }
 }
@@ -785,6 +845,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: &mut RemoteSubscriberPeer<Q>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
+        peer.final_forgotten();
         self.0
             .flush_declarations_on_link_loss(KIND, &mut peer.0, &publisher_half(local_matching))
     }
@@ -892,6 +953,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
+        peer.finals_in(messages);
         self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
@@ -911,6 +973,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
+        peer.finals_in(messages);
         self.0
             .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
     }
@@ -923,6 +986,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: &mut RemoteSubscriberPeer<Q>,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
+        peer.final_forgotten();
         self.0
             .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
     }
@@ -937,6 +1001,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
+        peer.final_in(record);
         self.0
             .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
     }
@@ -1787,6 +1852,43 @@ mod tests {
         // The peer's link was lost: it declares again from the start, and ends it again.
         reg.flush_declarations_on_link_loss(&|_| false);
         assert!(!reg.peer().initial_declarations_final());
+    }
+
+    /// The forms a dispatch that tells each record's kind takes end the peer's first declarations
+    /// as the registry's do: the initial interest's final moves the counter a write filter keeps
+    /// its answer by, a repeat of it moves nothing, and the link's loss clears it.
+    #[cfg(all(
+        feature = "declare-final",
+        not(feature = "bounded-heapless"),
+        target_has_atomic = "64"
+    ))]
+    #[test]
+    fn the_kind_forms_end_the_first_declarations_once_and_a_link_loss_clears_it() {
+        use crate::declare_build::build_declare_final_reply;
+        use core::sync::atomic::Ordering::Acquire;
+        let mut reg = RemoteSubscriberRegistry::new();
+        let counter = reg.peer.epoch();
+        let initial = vec![NetworkMessage::Declare(Box::new(
+            build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+        ))];
+        let start = counter.load(Acquire);
+
+        reg.table
+            .dispatch_messages_of_kind(&mut reg.peer, &initial, &HashMap::new(), &|_| false);
+        assert!(reg.peer().initial_declarations_final());
+        let ended = counter.load(Acquire);
+        assert!(ended > start, "the final moves the counter");
+
+        reg.table
+            .dispatch_messages_of_kind(&mut reg.peer, &initial, &HashMap::new(), &|_| false);
+        assert_eq!(counter.load(Acquire), ended, "a repeat of it moves nothing");
+
+        reg.table
+            .flush_declarations_on_link_loss_of_kind(&mut reg.peer, &|_| false);
+        assert!(
+            !reg.peer().initial_declarations_final(),
+            "the link's loss clears it"
+        );
     }
 
     // ── R290 declared / has_matching membership surface ──

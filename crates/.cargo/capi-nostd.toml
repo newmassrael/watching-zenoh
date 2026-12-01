@@ -53,3 +53,44 @@ rustflags = ["-C", "linker-flavor=lld-link"]
 [target.i686-pc-windows-msvc]
 linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=lld-link"]
+
+# THE PROFILE. Defined here and not in crates/Cargo.toml, so a repository that pins wz and builds
+# its own library over `wz-capi-pico` names this one file and builds with the same profile: cargo
+# applies the profiles of the root workspace's manifest alone, and reads a profile from a
+# configuration file wherever the file is. A library without `std` has no unwinder, so a panic
+# aborts the process. It is linked as one program (fat LTO, one codegen unit): what none of its
+# exports reaches is not carried, and no landing pad of the prebuilt `core` is kept to name the
+# personality routine `std` would define. It inherits `release`, which every workspace has, and
+# states each key the library depends on, so the inheriting workspace's `release` reaches none of
+# them. `debug` is not stated: every build that measures or ships the library asks for its debug
+# information in `CARGO_PROFILE_CAPI_NOSTD_DEBUG` (the size gate and the size ledger for line
+# tables, the packages for the symbols they keep apart), and a key of a file named with `--config`
+# outranks that variable, so a `debug` here would take the line tables the size ledger reads.
+# `strip` and `split-debuginfo` are left to cargo's defaults for the same kind of reason: a
+# package takes debug information off itself, and stating `strip` would change what a build that
+# asks for none receives.
+[profile.capi-nostd]
+inherits = "release"
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+lto = "fat"
+panic = "abort"
+incremental = false
+codegen-units = 1
+rpath = false
+
+# The code that runs once (the schema's reader, the handshake's auth methods, the PEM reader) and
+# SHA-256, whose one caller in the C library is the acceptor's cookie MAC, built for size
+# (crates/Cargo.toml says why for each profile a release library is built with).
+[profile.capi-nostd.package.wz-app-schema]
+opt-level = "s"
+
+[profile.capi-nostd.package.wz-auth]
+opt-level = "s"
+
+[profile.capi-nostd.package.wz-tls-pem]
+opt-level = "s"
+
+[profile.capi-nostd.package.sha2]
+opt-level = "s"

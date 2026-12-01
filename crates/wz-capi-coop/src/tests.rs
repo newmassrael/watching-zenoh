@@ -163,6 +163,10 @@ enum Command {
     ))]
     UndeclareQueryable(u64),
     Push(&'static str, &'static [u8]),
+    /// [`Command::Push`] on the best-effort channel. Sent only by the tests of the faces' Routers
+    /// (`tests::face_routers`), and compiled where they are.
+    #[cfg(all(not(wz_round), feature = "listen"))]
+    PushBestEffort(&'static str, &'static [u8]),
     /// Push `.1` samples on the key in one batch window, so that one frame carries them all; the
     /// payload of each is its index.
     PushBatch(&'static str, u8),
@@ -267,7 +271,12 @@ enum Command {
     StrayToken(u64, &'static str),
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     PushSequenced(&'static str, &'static [u8], u32),
     /// Ask the session, as Interest `.0`, for its subscribers on the key, those it holds now and
     /// those it declares later. Sent by the tests of a link's answer, with and without this
@@ -982,6 +991,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Push(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, true);
             }
+            #[cfg(all(not(wz_round), feature = "listen"))]
+            Command::PushBestEffort(key, value) => {
+                let _ = self.actions.send_push_literal(key, value, false);
+            }
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
@@ -1194,7 +1207,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.silent.set(true);
                 self.seen.lock().unwrap().settled = true;
             }
-            #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
             Command::PushSequenced(key, value, sn) => {
                 let meta = wz_session_core::metadata::PushMetadata {
                     source_info: Some(wz_session_core::sample::SourceInfo::new(
@@ -1421,9 +1439,10 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     use wz_session_core::qos::Priority;
     let batch = params(WhatAmI::Router, ROUTER_ZID).batch_size;
-    let OpenedLink { sink, .. } = router_links(batch)
+    let sink = router_links(batch)
         .open_acceptor(0)
-        .expect("bind the router's end");
+        .expect("bind the router's end")
+        .into_sink();
     let grant = sink
         .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
         .expect("the stand-in's link lends its session a slot");
@@ -1447,9 +1466,10 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let OpenedLink { sink: plain, .. } = RouterLinks::new(LOOPBACK, PosixTcpDial)
+    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial)
         .open_acceptor(0)
-        .expect("bind a plain end");
+        .expect("bind a plain end")
+        .into_sink();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
             .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)

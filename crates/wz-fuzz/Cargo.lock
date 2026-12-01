@@ -1235,6 +1235,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-msvc-runtime",
  "wz-node-time",
  "wz-runtime-posix",
  "wz-session-core",
@@ -1381,6 +1382,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "wz-msvc-runtime"
+version = "0.1.0"
 
 [[package]]
 name = "wz-node-time"

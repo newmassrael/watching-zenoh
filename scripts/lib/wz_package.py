@@ -13,7 +13,9 @@ describe what was built.
     wz_package.py --selftest
 
 `package` (the default) builds the named artifacts for the platform with cargo, copies each into
-`DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`),
+`DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`, and a
+shared library its symbol table too; a C library is built by the ship rule and held to
+`shipped_names.py`),
 measures every file from its own bytes (`elf_facts`) and writes `DIR/wz-target-manifest.json`: the
 one file a deployment tool reads. `--verify` is the gate on it: it re-measures every artifact the
 manifest names and compares, so a manifest that no longer says what the files are is a finding.
@@ -97,7 +99,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
 import elf_facts  # noqa: E402
+import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
 
@@ -1159,7 +1163,8 @@ def through_dependency(row: dict, args: list[str]) -> list[str]:
 
 
 def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
-               extra_args: list[str] | None = None, node: dict | None = None) -> list[str]:
+               extra_args: list[str] | None = None, node: dict | None = None,
+               ship_config: pathlib.Path | None = None) -> list[str]:
     """The cargo command that builds one artifact. A platform whose `std` is `build-std` has no
     prebuilt standard library, so the command builds it (`-Z` needs a nightly cargo, which is the
     caller's to put first, as it is the caller's to provide the SDK). An artifact built from a node
@@ -1178,6 +1183,10 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     own_profile = row.get("cargo_profile")
     if own_profile is not None:
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
+        # The ship rule's configuration (`build_normalization.ship_remap`), which names the target's
+        # table and so reaches the library's crates alone, the target being named below.
+        if ship_config is not None:
+            argv += ["--config", str(ship_config)]
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
     if cross or own_profile is not None:
@@ -1189,7 +1198,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
 
 def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
                 extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None,
-                node: dict | None = None
+                node: dict | None = None, ship_config: pathlib.Path | None = None
                 ) -> tuple[pathlib.Path, list[str], dict[str, list[str]]]:
     """Build one artifact; the file, the features cargo enabled in the artifact's package, and the
     features it enabled in every package of the build (`read_build`).
@@ -1199,7 +1208,7 @@ def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
     includes and the budgets it states. That build runs in its package's own directory, so the
     cargo config there (the image's budgets) applies and the declaration's override it.
     """
-    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node)
+    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node, ship_config)
     env = {**os.environ, **(extra_env or {})}
     if cargo_profile == "release":
         env.update(ship_debug_env("release" if row.get("input") == "node"
@@ -1285,16 +1294,18 @@ def code_moved(before: dict[str, tuple[int, str]], after: dict[str, tuple[int, s
 
 
 def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path | None,
-                objcopy: pathlib.Path) -> list[str]:
+                objcopy: pathlib.Path, strip_all: bool = False) -> list[str]:
     """Write `built` without its debug information to `shipped`, with `built`'s mode, and its
-    debug information alone to `debug` when one is given. Returns the executable sections
+    debug information alone to `debug` when one is given. With `strip_all` its symbol table goes
+    too (`--strip-all`; the exports, `.dynsym`, stay): a shared library ships no symbol table
+    (owner, 2026-12-01), and the debug file keeps one. Returns the executable sections
     `shipped` does not hold as `built` does (`code_moved`): taking debug sections off moves no
     code, and a caller refuses a file where it did, since the line tables would describe other code
     than the file holds."""
     if debug is not None:
         subprocess.run([str(objcopy), "--only-keep-debug", str(built), str(debug)],
                        capture_output=True, check=True)
-    subprocess.run([str(objcopy), "--strip-debug", str(built), str(shipped)],
+    subprocess.run([str(objcopy), "--strip-all" if strip_all else "--strip-debug", str(built), str(shipped)],
                    capture_output=True, check=True)
     shutil.copymode(built, shipped)
     return code_moved(elf_facts.code_digests(built.read_bytes()),
@@ -1383,11 +1394,17 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         entries = []
         for row in rows:
             build = builds[row["id"]]
+            # A C library's release build is made by the ship rule and its file held to the check
+            # of what it may hold (docs/design/capi-library-shipping.md section 3).
+            ship = (build_normalization.ship_remap(ROOT / "crates" / "Cargo.toml", build_package(row),
+                                                   platform["triple"])
+                    if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             built, features, resolved = cargo_build(
                 platform, cross, row, cargo_profile,
                 build[0] if build else None,
                 build[1] if build else None,
-                node if row.get("input") == "node" else None)
+                node if row.get("input") == "node" else None,
+                ship[0] if ship else None)
             want = f"lib{row['file']}.so" if row["kind"] == "shared-library" else row["file"]
             if built.name != want:
                 raise RuntimeError(f"cargo built {built.name} for {row['id']}, the declaration says {want}")
@@ -1397,13 +1414,21 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
                 shutil.copyfile(built, out / sub / want)
             else:
                 moved = strip_debug(built, out / sub / want, built.with_name(built.name + DEBUG_SUFFIX),
-                                    objcopy)
+                                    objcopy, strip_all=row["kind"] == "shared-library")
                 if moved:
                     raise RuntimeError(f"taking the debug information off {built.name} changed its "
                                        f"executable sections {', '.join(moved)}")
             # The file a tool runs or loads is the one cargo made, mode and all: an executable
             # copied without its execute bit is a package that cannot be started.
             shutil.copymode(built, out / sub / want)
+            if ship is not None:
+                _, maps, metadata = ship
+                rule = shipped_names.Rule(
+                    forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
+                    internal=shipped_names.internal_names(metadata, build_package(row)), own=(row["file"],))
+                found = shipped_names.path_findings(out / sub / want, rule, out)
+                if found:
+                    raise RuntimeError(f"{sub}/{want} holds what a shipped file must not: " + "; ".join(found))
             blob = (out / sub / want).read_bytes()
             entries.append(artifact_entry(decl, platform, row, f"{sub}/{want}", blob, features, resolved,
                                           declarations))
@@ -2319,6 +2344,12 @@ def _selftest() -> int:
                and lib.count("--target") == 1 and lib[lib.index("--target") + 1] == plat["triple"]
                and "--release" not in lib
                and lib[-3:] == ["--no-default-features", "--features", "abi/os-host,abi/peer"])
+    shipped_lib = cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
+                             pathlib.Path("/t/ship.toml"))
+    expect("the ship rule's configuration is named after the library's own, before the features",
+           shipped_lib[shipped_lib.index("--config") + 2:shipped_lib.index("--config") + 4]
+           == ["--config", str(pathlib.Path("/t/ship.toml"))]
+           and shipped_lib.count("--config") == 2 and shipped_lib[-2:] == ["--features", "abi/os-host"])
     expect("the pico C library's configuration is a file of the tree",
            (ROOT / pico_row["cargo_config"]).is_file())
     expect("an artifact its own package builds names its features as they are",

@@ -4772,13 +4772,13 @@ mod build_numbers {
             |limits| {
                 let memory = memory_basis(None, true, &tx_queue(&limits), &limits).report();
                 let reassembly = memory_row(&memory, c"link reassembly");
-                // Two for the dial's link on the tokio engine; the session's one table on the
+                // Two for the dial's link on the tokio engine; the session's one pool on the
                 // cooperative engine.
                 #[cfg(feature = "engine-tokio")]
                 let chains = 2;
                 #[cfg(not(feature = "engine-tokio"))]
                 let chains =
-                    wz_capi_coop::arena::link_buffers(1, 0, pico_unicast_batch(&limits), &limits)
+                    wz_capi_coop::arena::link_buffers(1, pico_unicast_batch(&limits), &limits)
                         .expect("the snapshot's batch")
                         .chains;
                 assert_eq!(

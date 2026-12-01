@@ -68,7 +68,7 @@ pub use crate::stream_activation::StreamActivationState as Phase;
 
 /// The id the activation machine is built under (SCE ADR 0045: the host gives a machine its id).
 /// A constant, so the generated constructor never refuses it.
-const ACTIVATION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-stream-activation");
+const ACTIVATION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("stream-activation");
 
 /// The longest deadline a stream can have. A deadline is passed when MORE than it has elapsed,
 /// which is the generated comparison of at least one tick more, so one tick is kept below the

@@ -135,9 +135,10 @@ pub const LENT_CHAINS: usize = crate::reassembly_pool_mcu::PER_PEER_QUOTA as usi
 /// kept out of the table meanwhile
 /// ([`ChainStaging::keep`]). Without the one
 /// more, a chain that starts while that buffer is kept would find none free and be refused, which
-/// a chain whose message was read before its buffer went back is not. The table holds what the
-/// session's `REASSEMBLY_CHAINS` states, whose default is this count; a session that states fewer
-/// has a chain refused and counted where this many would have rejoined it.
+/// a chain whose message was read before its buffer went back is not. The session's one pool,
+/// which all its faces' Routers share whatever their number, holds what the session's
+/// `REASSEMBLY_CHAINS` states, whose default is this count; a session that states fewer has a
+/// chain refused and counted where this many would have rejoined it.
 pub const SESSION_CHAIN_BUFFERS: usize = LENT_CHAINS + 1;
 
 /// The staging of a Router whose chains lie in buffers a session's arena lent
@@ -1432,10 +1433,139 @@ mod tests {
         }
     }
 
-    /// The build's default of a session's `REASSEMBLY_CHAINS` is the count of buffers at which no
-    /// chain the Router admits is refused for want of one, so a session whose config states
-    /// nothing rejoins every chain it did before the count was the config's. Read only where the
-    /// build states no value of its own. Turned red by a declared default off this count.
+    /// Two faces' Routers claim their chains from the session's one pool: over a pool of one
+    /// buffer, the second face's first fragment finds it held, is refused as pool exhaustion and
+    /// counted by that face's staging, while the first face's chain completes; the buffer given
+    /// back, the second face's next message begins. Turned red by a Router that stages into a
+    /// buffer of its own rather than the pool's, or by a refusal its staging does not count.
+    #[test]
+    fn two_faces_over_a_pool_of_one_rejoin_one_message_and_count_the_other() {
+        use core::ptr::NonNull;
+        use wz_session_core::bounded::Arena;
+        use wz_session_core::reassembly_dispatch::RefuseReason;
+
+        #[repr(C, align(16))]
+        struct Memory([u8; 256]);
+
+        let mut memory = Memory([0; 256]);
+        // SAFETY: the memory is aligned as an arena's spans start, 256 bytes long, used by nothing
+        // else, and outlives the pool and both Routers, which are dropped before it.
+        let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 256) };
+        let cells = arena
+            .lend_byte_cells(16, 1)
+            .expect("the memory holds the pool");
+        let pool = LentChainTable::over(cells, LENT_CHAINS);
+        let policy = SessionPolicy::defaults();
+        let mut first =
+            session_reassembly::<OnePeer, _>(&policy, <Lent as ChainStore>::chains(&pool));
+        let mut second =
+            session_reassembly::<OnePeer, _>(&policy, <Lent as ChainStore>::chains(&pool));
+
+        assert_eq!(
+            first.ingest(frag(1, 1, b"one "), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert_eq!(
+            second.ingest(frag(1, 1, b"two "), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "the pool's one buffer is the first face's"
+        );
+        assert_eq!(
+            second.staging().refused(),
+            1,
+            "the dropped message is counted"
+        );
+        let mut got = None;
+        assert_eq!(
+            first.ingest(frag(2, 0, b"whole"), MASK, 0, |message| {
+                got = Some(message.to_vec())
+            }),
+            IngestOutcome::Reassembled
+        );
+        assert_eq!(got.as_deref(), Some(&b"one whole"[..]));
+        assert_eq!(
+            first.staging().refused(),
+            0,
+            "a chain served counts nothing"
+        );
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "the completed chain gave its buffer back"
+        );
+        assert_eq!(
+            second.ingest(frag(3, 1, b"next "), MASK, 0, |_| {}),
+            IngestOutcome::Begun,
+            "the buffer given back serves the other face"
+        );
+        assert_eq!(second.staging().refused(), 1);
+    }
+
+    /// A face that departs gives its chains back to the session's pool: its Router ends them as
+    /// the face's read does when it loses its link (`abort_peer`), and another face's chain begins
+    /// in the buffer; a face's Router dropped with a chain open gives the buffer back too. The
+    /// CONTROL is the other face refused while the departing face holds the buffer. Turned red by
+    /// a departed face's chain that keeps its buffer.
+    #[test]
+    fn a_departed_faces_chain_returns_to_the_sessions_pool() {
+        use core::ptr::NonNull;
+        use wz_session_core::bounded::Arena;
+        use wz_session_core::reassembly_dispatch::RefuseReason;
+
+        #[repr(C, align(16))]
+        struct Memory([u8; 256]);
+
+        let mut memory = Memory([0; 256]);
+        // SAFETY: as in `two_faces_over_a_pool_of_one_rejoin_one_message_and_count_the_other`.
+        let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 256) };
+        let cells = arena
+            .lend_byte_cells(16, 1)
+            .expect("the memory holds the pool");
+        let pool = LentChainTable::over(cells, LENT_CHAINS);
+        let policy = SessionPolicy::defaults();
+        let router =
+            || session_reassembly::<OnePeer, _>(&policy, <Lent as ChainStore>::chains(&pool));
+        let (mut departing, mut staying) = (router(), router());
+
+        assert_eq!(
+            departing.ingest(frag(1, 1, b"gone "), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert_eq!(
+            staying.ingest(frag(1, 1, b"wait "), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "CONTROL: the departing face holds the pool's one buffer"
+        );
+        assert_eq!(
+            departing.abort_peer(&[]),
+            1,
+            "its open chain ends with its link"
+        );
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "the ended chain's buffer is the pool's again"
+        );
+        let mut late = router();
+        assert_eq!(
+            late.ingest(frag(1, 1, b"late "), MASK, 0, |_| {}),
+            IngestOutcome::Begun,
+            "another face's chain begins in it"
+        );
+        assert_eq!(cells.in_use(), 1);
+        drop(late);
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "a Router dropped with a chain open gives it back"
+        );
+    }
+
+    /// The build's default of a session's `REASSEMBLY_CHAINS`, the one pool its faces share, is
+    /// the count of buffers at which no chain one face's Router admits is refused for want of one,
+    /// so a session of one peer whose config states nothing rejoins every chain it did before the
+    /// count was the config's; faces past the first share the pool. Read only where the build
+    /// states no value of its own. Turned red by a declared default off this count.
     #[test]
     fn the_builds_reassembly_chains_are_the_buffers_no_chain_is_refused_for() {
         if option_env!("WZ_LIMIT_REASSEMBLY_CHAINS").is_none() {

@@ -343,8 +343,20 @@ impl QueryView for OwnGet<'_> {
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
 /// ask one, which a build that plans at the open runs, or one whose tables take their memory on
-/// use.
-#[cfg(all(test, any(wz_lent, wz_on_use)))]
+/// use, and only with the queryables a plane holds Finals for (`registry::tests::state_of`).
+#[cfg(all(
+    test,
+    feature = "queryable",
+    any(
+        wz_lent,
+        all(
+            wz_on_use,
+            feature = "std",
+            feature = "liveliness",
+            any(feature = "listen", feature = "group")
+        )
+    )
+))]
 pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
     let holds = leaked_holds(rows);
     let mut place = Box::<QueryPlane>::new_uninit();
@@ -359,7 +371,7 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 }
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
-#[cfg(all(test, wz_lent))]
+#[cfg(all(test, wz_lent, feature = "queryable"))]
 fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
@@ -378,7 +390,14 @@ fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
 }
 
 /// The Finals of at most `rows` queries, counted, taking their rows at the first query held.
-#[cfg(all(test, wz_on_use))]
+#[cfg(all(
+    test,
+    wz_on_use,
+    feature = "queryable",
+    feature = "std",
+    feature = "liveliness",
+    any(feature = "listen", feature = "group")
+))]
 fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     use wz_session_core::bounded::BoundedVec;
     FinalHolds::over(BoundedVec::counted(rows), BoundedVec::counted(rows))

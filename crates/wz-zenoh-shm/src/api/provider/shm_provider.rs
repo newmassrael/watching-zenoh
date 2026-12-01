@@ -433,9 +433,14 @@ where
         provider: &ShmProvider<Backend>,
     ) -> ChunkAllocResult {
         loop {
+            // Read before the attempt: an inner policy that collects may let go of every chunk
+            // it holds while it tries, so whether anything is left to free is known only of the
+            // provider as the attempt found it. One that held nothing then had all its memory
+            // and will never have more; one that held something is tried again, as upstream's.
+            let held_nothing = provider.holds_nothing();
             match self.inner_policy.alloc(layout, provider) {
                 result @ (Err(ZAllocError::NeedDefragment) | Err(ZAllocError::OutOfMemory)) => {
-                    if provider.holds_nothing() {
+                    if held_nothing {
                         return result;
                     }
                     // NOTE (debt-910): implement provider's async signalling instead of this!
@@ -456,9 +461,11 @@ where
 {
     fn alloc(&self, layout: &MemoryLayout, provider: &ShmProvider<Backend>) -> ChunkAllocResult {
         loop {
+            // Read before the attempt, as the asynchronous form reads it.
+            let held_nothing = provider.holds_nothing();
             match self.inner_policy.alloc(layout, provider) {
                 result @ (Err(ZAllocError::NeedDefragment) | Err(ZAllocError::OutOfMemory)) => {
-                    if provider.holds_nothing() {
+                    if held_nothing {
                         return result;
                     }
                     // NOTE (debt-910): implement provider's async signalling instead of this!
@@ -1068,5 +1075,43 @@ where
         let wrapped = self.wrap(chunk, size, allocated_metadata, confirmed_metadata);
         // SAFETY: `wrapped` is guaranteed to be valid as it represents an allocated chunk.
         Ok(unsafe { ZShmMut::new_unchecked(wrapped) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::provider::types::AllocAlignment;
+
+    /// A blocking allocation that collects is tried again when its collection let go of chunks
+    /// each smaller than the request, which together leave room: the chunks were held when the
+    /// attempt began, so the provider waits as upstream's does, and the next attempt takes the room.
+    /// A request no free memory holds is refused once nothing is left to free. Turned red by a
+    /// `BlockOn` that reads whether the provider holds anything after the attempt, when the
+    /// collection inside it has just let go of everything.
+    #[test]
+    fn a_blocking_allocation_is_tried_again_after_a_collection_made_room() {
+        let layout = MemoryLayout::new(4096usize, AllocAlignment::ALIGN_8_BYTES).unwrap();
+        let p = ShmProviderBuilder::default_backend(layout).wait().unwrap();
+        drop(p.alloc(1500usize).wait().unwrap());
+        drop(p.alloc(1500usize).wait().unwrap());
+        let made = p
+            .alloc(2500usize)
+            .with_policy::<BlockOn<GarbageCollect>>()
+            .wait()
+            .map(|buffer| buffer.len());
+        assert_eq!(
+            made.ok(),
+            Some(2500),
+            "the collected room is taken on the next attempt"
+        );
+        let refused = p
+            .alloc(8192usize)
+            .with_policy::<BlockOn<GarbageCollect>>()
+            .wait();
+        assert!(
+            refused.is_err(),
+            "no release can make room past the whole segment"
+        );
     }
 }
