@@ -10312,6 +10312,26 @@
         "pico-client-coop-nostd does not build on main (dead code in wz-capi-pico under os-host,link-udp); U2's standalone fix follows.",
         "What lending still costs: +27 B per non-droppable Put (plain) and the pubsub-ts-stack copy."
       ]
+    },
+    "Round 4782": {
+      "decision_summary": "Owner ruling 2026-12-01 adds one release-blocking debt and closes one stale debt: the one-file configuration must also state end-to-end protection per key (format and synthetic examples only in this public tree), and debt-pf-5 is closed by refutation because the caller-supplied E2E profile format and the published CRC definitions with check values now exist with tests.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: active row debt-pico-config-file-e2e-member added, source open-debt register, OPEN, RELEASE-BLOCKING.",
+        "docs/.atomic/workspace.atomic.json: debt-pf-5 set deprecated with a CLOSED by refutation reason naming its witnesses."
+      ],
+      "verification_bullets": [
+        "validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both; T3 warn 4, T4 info 15 unchanged; inventory 380 to 381.",
+        "Witnesses read on origin/main: e2e_crc.rs published() lists CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ with check values; e2e_profile.rs holds the caller-supplied format; zext.h exports zext_e2e_sender_* and zext_e2e_receiver_*.",
+        "git grep of the E2E sources and zext.h for customer, product and tool names: none."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-12-codec",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "debt-pico-config-file-e2e-member goes to the config-file lane (cfg-file-1201) and closes in the round that pays it."
+      ]
     }
   },
   "inventory_entries": {
