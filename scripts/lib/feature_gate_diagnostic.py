@@ -292,6 +292,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `InPlaceRecord::kind`, the record's kind a sink switches on, is a `pub` method
             # behind an `any(..)` that names both.
             "rx-push",
+            # `rx-lent-only` LEFT `DEFERRED` for this list once a frame's outcome held no owned
+            # record in any build: it is a selector a final build names, which takes the owned
+            # projection of a lent record out of the in-place receives (`reply/in_place.rs`,
+            # `query/in_place.rs`, private items and arms), and appears in public only as `cfg!` in
+            # the constant `driver_loop::RX_LENT_ONLY`, which exists in every build.
+            "rx-lent-only",
             # `limits-lent-at-open` is a selector a final build names: it appears only as `cfg!` in the
             # constant `limit_binding::LIMITS_LENT_AT_OPEN`, which exists in every build, and what
             # it changes is the capacity, so the domain, of each limit bound at the open.
