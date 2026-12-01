@@ -1070,7 +1070,6 @@ mod tests {
         assert_eq!(place.resolve().map(|link| link.name), Some(4));
         assert_eq!(table.live(), 1);
         assert!(place.retire());
-        drop(table);
         drop(owner);
         assert_eq!(drops.get(), 0);
     }
