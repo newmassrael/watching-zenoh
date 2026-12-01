@@ -1171,6 +1171,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
     /// face ends. What an operation sends through the kept hold reaches the link's send part only
     /// as `LinkTx`, a shared borrow that ends before the hold, and what it sends is made of the
     /// session's state.
+    // Where the build writes plans an operation keeps the group rows' places alone, and the
+    // tests every face's place through `CoopEngine::hold_faces`.
+    #[cfg(any(feature = "group", not(wz_plans), all(test, feature = "std")))]
     unsafe fn keep(&self, site: &DirectSite<L, C>, mark: usize) {
         // SAFETY: the operation reaches the send part only as `LinkTx` (the caller's contract):
         // no handle on a cell of the link leaves the parts and none comes into them.
@@ -1473,6 +1476,31 @@ struct LegRefused {
     row: Option<DeclaredRow>,
     told: bool,
     owes_final: bool,
+}
+
+/// An operation's own message as a plan's write tells it a face: whether that face's link took it,
+/// for the operation to be told once the leg is written (`SendTo::told`).
+#[cfg(wz_plans)]
+struct Noted<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
+    own: &'a dyn SendTo<C, D>,
+    took: core::cell::Cell<bool>,
+}
+
+#[cfg(wz_plans)]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C, D> {
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        let took = self.own.send_to(actions);
+        self.took.set(took);
+        took
+    }
+}
+
+/// Whether the entries `entries` of `plan` tell the operation's own message.
+#[cfg(wz_plans)]
+fn tells_own(plan: &Plan, entries: u16) -> bool {
+    (0..plan::PLAN_ENTRIES)
+        .filter(|index| entries & (1 << index) != 0)
+        .any(|index| plan.entry(index).is_some_and(|entry| entry.told.is_own()))
 }
 
 /// Write the entries `entries` of `plan` to the link whose actions are `actions`, in the plan's
@@ -3359,6 +3387,44 @@ pub(super) type FaceSlots<L, C> = OnceRows<DirectFace<L, C>, { crate::arena::MAX
 /// sends never wait on another face's; and none moves, so the session's record of a face reaches
 /// its place by a handle.
 pub(super) type DirectRows<L, C> = PumpRows<FaceSlots<L, C>>;
+
+/// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
+/// is largest: every place of the face table holds one, laid out at the open. Read with
+/// `--ignored --nocapture`.
+#[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+#[test]
+#[ignore = "a measurement: prints the fields of a face's row"]
+fn print_the_fields_of_a_face_row() {
+    use core::mem::{offset_of, size_of};
+    type Row = DirectFace<crate::tests::PosixLinks, wz_runtime_posix::PosixClock>;
+    let mut fields = std::vec![
+        ("row", offset_of!(Row, row)),
+        ("slot (read half)", offset_of!(Row, slot)),
+        ("site (send part)", offset_of!(Row, site)),
+        ("end", offset_of!(Row, end)),
+        ("actions", offset_of!(Row, actions)),
+        ("read", offset_of!(Row, read)),
+        ("gate", offset_of!(Row, gate)),
+    ];
+    #[cfg(feature = "threads")]
+    fields.push(("actions_placed", offset_of!(Row, actions_placed)));
+    #[cfg(wz_face_places)]
+    fields.extend([
+        ("kept", offset_of!(Row, kept)),
+        ("up_at_take", offset_of!(Row, up_at_take)),
+    ]);
+    #[cfg(wz_plans)]
+    fields.push(("legs (plans)", offset_of!(Row, legs)));
+    fields.push(("due_word", offset_of!(Row, due_word)));
+    fields.sort_by_key(|(_, at)| *at);
+    let total = size_of::<Row>();
+    std::println!("face row: {total} B");
+    for (index, (name, at)) in fields.iter().enumerate() {
+        let end = fields.get(index + 1).map_or(total, |(_, next)| *next);
+        std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
+    }
+    assert!(fields.iter().all(|(_, at)| *at < total));
+}
 
 /// A walk of the rows reads a face's marks off its read half.
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -6274,8 +6340,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`Self::on_face_legs`), so no two holders wait on each other. A
     /// place that holds no link is not held, and its face is reached by a try, as no send is owed
     /// a face with no link. `f` runs in the caller's own body, as an operation of the dial role's
-    /// face alone does. `None` once the session is closed.
-    #[cfg(wz_face_places)]
+    /// face alone does. `None` once the session is closed. Where the build writes plans, every
+    /// operation decides through one (`Self::planned_with`), and only the tests take this hold.
+    #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
     #[inline(always)]
     pub(super) fn live_on_link<U>(
         &self,
@@ -6293,7 +6360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// hold's mark, then the session's lock: what an operation holds where each face keeps its own
     /// place. `None` once the session is closed, the places let go of first.
     // Out of line: every operation but a publish holds the faces through this one body.
-    #[cfg(wz_face_places)]
+    #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
     #[inline(never)]
     fn hold_faces(&self) -> Option<FacesHeld<'_, L, C>> {
         let faces = FacesMark::new(self);
@@ -6611,10 +6678,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         // Read with the place held: a refusal on the face leaves entries of the leg untold, under
         // the place (`Self::leg_refused`).
-        let leg = face
-            .legs
-            .leg(slot.at())
-            .filter(|leg| face.legs.on_its_link(*leg));
+        let planned = face.legs.leg(slot.at());
+        let leg = planned.filter(|leg| face.legs.on_its_link(*leg));
+        // The operation's own message is told its outcome on the face whatever it is, a leg
+        // written on no link among them, so an operation that asked the face takes it back.
+        let own = own.map(|own| Noted {
+            own,
+            took: core::cell::Cell::new(false),
+        });
+        let tells_own =
+            own.is_some() && planned.is_some_and(|leg| tells_own(slot.plan(), leg.entries));
+        let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
         if let (Some(leg), Some(wire)) = (leg, wire) {
             #[cfg(test)]
             {
@@ -6626,12 +6700,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     );
                 }
             }
-            if let Some(refused) = write_entries(slot.plan(), leg.entries, &wire.actions, own) {
+            if let Some(refused) = write_entries(slot.plan(), leg.entries, &wire.actions, noted) {
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
             #[cfg(test)]
             self.takes.legs_off_link.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(own) = own.filter(|_| tells_own) {
+            own.own.told(at, own.took.get());
         }
         face.legs.written(slot.at());
     }
