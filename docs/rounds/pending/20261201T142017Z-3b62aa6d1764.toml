@@ -1,0 +1,28 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "watching-zenoh/local-ci-gates"]
+decision = '''
+Fix the defect Round 4806 found and could not fix: on a busy host the cooperative engine lost puts it answered as sent on a reliable stream under congestion control block, on Linux and on Windows alike, while zenoh-pico 1.10.2 lost none in the same cells.
+
+A face's read step served the session's time (the lease judgement and the keep-alive it owes) only where its walk began or where it took nothing. A side reading a run of input that did not end, the listener under a saturating publisher, therefore sent no keep-alive for as long as the run lasted, and the publisher's lease ran out; the publisher then lost its subscriber and answered every later put as sent with no face awake. While the publisher's reading thread lost the session lock to a put loop that took it again at once, no lease judgement ran at all on that side, which hid the defect on an idle host and turned a busy one into a 9-second cliff (the 10 s lease after the last read before the loop).
+
+Three changes pay it. The due walk reads the first unit the link holds before it judges the lease. A run of input reads the session clock at every unit and serves the session's time when it comes, as the transport's own turn does. And the session lock is taken in turns once a take waits, so a put that releases the lock and takes it again does not pass a waiting reader; a take that finds no one waiting costs one atomic load more than before. A handoff on every lock of the library (wz-host-sync) was tried first and withdrawn: the library's owe-then-try pattern reads a failed try as a holder that will see the debt, which a handed lock breaks.
+
+The landing of Round 4806 merged its item with a conflict in the store and kept the tip's side, so the four debts that round filed never reached main. This round files them again, files the busy-host loss as paid, and files the dropping merge as a debt of its own.
+'''
+changes = '''
+crates/wz-session-core/src/face_read/walk.rs: a Due walk reads its first held unit before serve; a run of input reads FaceRx::time_now at every unit and serves the session's time when it is due.
+crates/wz-runtime-coop/src/session_drive.rs: SessionPump and LinkSession now_ms, the clock a face read asks between units.
+crates/wz-capi-coop/src/engine.rs: SessionTurns on CoreLock, takes in turns once one waits, try_lock refused while a take waits; engine/direct.rs LinkRx::time_now.
+crates/wz-capi-coop/src/tests/listen_host.rs: a client putting back to back for 3 s at a 1 s lease keeps its link and every put answered as sent is heard; on failure it names why each side ended and the keep-alives each sent.
+Inventory: debt-pico-rss-above-zenoh-pico, debt-pico-multicast-round-trip-and-receive-cost, debt-windows-perf-unicast-throughput-unmeasured filed again; debt-coop-reliable-puts-lost-on-a-busy-host filed as paid; debt-land-merge-drops-store-entries.
+'''
+verification = '''
+wz-session-core face_read 15 passed with storage-profile and session-unicast, including the run-of-input test that fails before the change; clippy -D warnings.
+wz-capi-coop 386 passed by default, session_turns 2 passed, listen_host 14 passed in 20 of 20 runs with listen, query, queryable and threads; clippy -D warnings with those features; wz-runtime-coop lib and clippy; wz-capi-pico 625 passed and clippy.
+Without the fixes the back-to-back test passes 20 of 20 on an idle host, so it holds the read turn, not the original loss; with the lock turns alone it failed 1 of 20 (client Lease(Expired), 1,416,711 sent and 10,224 heard), which located the keep-alive defect.
+Busy host, one Linux machine, four nice-5 CPU hogs on the pinned CPUs, scripts/pico-compare.sh perf 5 64 with tcp, batching on, thr: before, puts lost in 2 of 5 repetitions (481 and 629); with the walk order alone, 3 of 5 (up to 26,855,980); after, 0 of 5 at 6.10 to 6.71 M msg/s.
+'''
+carry = '''
+Windows x64 and x86 matrices re-read the busy-host cells with a package built after this landing.
+The landing queue integrator: merge a store conflict entry by entry (debt-land-merge-drops-store-entries), owned by the bx queue.
+Multicast lane mcast-lane-1201: receive 3,372 Ir against 3,527, its rtt matrix is being measured before it lands.
+'''
