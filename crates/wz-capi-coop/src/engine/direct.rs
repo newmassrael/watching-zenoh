@@ -4450,9 +4450,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The session's due as its last hold left it (`SessionDue`), in the links' milliseconds:
-    /// what a test of the word reads.
+    /// what a test of the word reads (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -4462,9 +4463,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.1.due_ms()
     }
 
-    /// How many reads wait behind the read that leads the session's reads now (`HandBack`).
+    /// How many reads wait behind the read that leads the session's reads now (`HandBack`): what
+    /// the read task's tests read (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -4475,9 +4478,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
-    /// of the word moves.
+    /// of the word moves (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -5993,13 +5997,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 };
                 let core = &mut held.0;
-                let Some((opened, endpoint)) = core.transport.next_accepted(&mut port) else {
+                let Some((opened, endpoint, row)) = core.transport.next_accepted(&mut port) else {
                     return;
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
                 // closed unread, as one past `max_faces` is.
-                let Some(at) = core.take_face(|core, at| self.make_row(core, at)) else {
+                let Some(at) = core.take_face(row, |core, at| self.make_row(core, at)) else {
                     continue;
                 };
                 (opened, endpoint, at)
@@ -6123,13 +6127,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// Number the take of a publish that holds `core`, and mark each face whose link is up with
-    /// that number (`DirectFace::up_at_take`): the faces the publish's legs go to, read once under
-    /// the take that decides it (`Self::put_on_faces`), as a column of the face table.
+    /// Number the take of a publish that holds `core`, and mark each face whose link is up and
+    /// whose link `links` admits with that number (`DirectFace::up_at_take`): the faces the
+    /// publish's legs go to, read once under the take that decides it (`Self::put_on_faces`), as a
+    /// column of the face table.
     #[cfg(wz_face_places)]
-    pub(super) fn mark_faces_up(&self, core: &Core<L, C>) -> u64 {
+    pub(super) fn mark_faces_up(&self, core: &Core<L, C>, links: RowLinks) -> u64 {
         let take = self.direct.next_put();
-        for (at, _) in core.up_wires_at() {
+        for (at, _) in core.up_wires_on(links) {
             if let Some(face) = self.direct.face_at(at) {
                 face.up_at_take.store(take, Ordering::Relaxed);
             }
@@ -6389,9 +6394,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many times a send reached a group's send part through its row's send place
-    /// (`FaceTx::tell_group`), which a test of an operation on a group counts.
+    /// (`FaceTx::tell_group`), which a test of an operation on a group counts (`tests::group`,
+    /// `std`).
     #[cfg(all(
         test,
+        feature = "std",
         feature = "group",
         feature = "app-transport",
         feature = "threads"
@@ -6724,8 +6731,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         words
     }
 
-    /// How many records the face table holds, and whether each lies in its face's row of the
-    /// read's table (`DirectFace::record`).
+    /// How many records the face table holds, and whether each lies in its own place of the
+    /// session's face table (`FacePlace::record`), the one home of a face's record.
     #[cfg(all(
         test,
         feature = "std",
@@ -6737,12 +6744,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn records_in_rows(&self) -> (usize, bool) {
         let core = self.core.lock();
         let mut records = 0;
-        let all = core.0.transport.links.placed().all(|(at, record)| {
+        let faces = &core.0.session.faces;
+        let all = faces.placed_faces().all(|(at, record)| {
             records += 1;
-            self.direct.face_at(at).is_some_and(|row| {
-                let start = core::ptr::from_ref(row) as usize;
+            faces.get(at).is_some_and(|place| {
+                let start = core::ptr::from_ref(place) as usize;
                 let addr = core::ptr::from_ref(record) as usize;
-                addr >= start && addr < start + core::mem::size_of::<DirectFace<L, C>>()
+                addr >= start && addr < start + core::mem::size_of_val(place)
             })
         });
         (records, all)
@@ -6816,7 +6824,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let take = self
                 .live()
-                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0));
+                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, RowLinks::ANY));
             let _ = self.on_face_legs(false, take, &mut { leg });
         }
         #[cfg(not(wz_face_places))]

@@ -296,7 +296,7 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	  the dialling role is one and each listener is one, and the faces a listener
 	  accepts share its slot. A set is never empty. A restricted entity does not use
 	  a link that has no slot, and a link that comes up later is used if its slot
-	  is named. Only the tokio engine reads this policy.
+	  is named.
 	  Upstream: Lets every entity use every link of the session: a put reaches every
 	  link that wants it, a declaration is made to every link, a query goes to every
 	  link.

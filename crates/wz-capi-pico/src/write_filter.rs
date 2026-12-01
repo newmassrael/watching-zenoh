@@ -267,7 +267,9 @@ impl WriteFilter {
     }
 
     /// The entity's key as the filter's record on `engine` lends it, with the declaration the
-    /// record holds that it begins with; absent once the filter is gone.
+    /// record holds that it begins with; absent once the filter is gone. Read by an advanced
+    /// publisher's key.
+    #[cfg(feature = "advanced")]
     pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
         match self.key_loan(engine) {
             // SAFETY: the words are the standing filter's own, as the engine answered them.

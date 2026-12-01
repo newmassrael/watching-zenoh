@@ -10312,6 +10312,105 @@
         "pico-client-coop-nostd does not build on main (dead code in wz-capi-pico under os-host,link-udp); U2's standalone fix follows.",
         "What lending still costs: +27 B per non-droppable Put (plain) and the pubsub-ts-stack copy."
       ]
+    },
+    "Round 4782": {
+      "decision_summary": "Owner ruling 2026-12-01 adds one release-blocking debt and closes one stale debt: the one-file configuration must also state end-to-end protection per key (format and synthetic examples only in this public tree), and debt-pf-5 is closed by refutation because the caller-supplied E2E profile format and the published CRC definitions with check values now exist with tests.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: active row debt-pico-config-file-e2e-member added, source open-debt register, OPEN, RELEASE-BLOCKING.",
+        "docs/.atomic/workspace.atomic.json: debt-pf-5 set deprecated with a CLOSED by refutation reason naming its witnesses."
+      ],
+      "verification_bullets": [
+        "validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both; T3 warn 4, T4 info 15 unchanged; inventory 380 to 381.",
+        "Witnesses read on origin/main: e2e_crc.rs published() lists CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ with check values; e2e_profile.rs holds the caller-supplied format; zext.h exports zext_e2e_sender_* and zext_e2e_receiver_*.",
+        "git grep of the E2E sources and zext.h for customer, product and tool names: none."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-12-codec",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "debt-pico-config-file-e2e-member goes to the config-file lane (cfg-file-1201) and closes in the round that pays it."
+      ]
+    },
+    "Round 4783": {
+      "decision_summary": "Repay the Layer Vtsan reds on main (hosted run 46476344114 and the reds behind them): row_placed and place_held become unsafe fns, since a Copy RowPlace whose gate cell only the hold keeps is sound only while the hold stands; GroupTxCore keeps its transmit half in ManuallyDrop and lets it go in its own Drop before the driver, so the order no longer rests on field order. A pooled gate cell was rejected: a place outliving the pool repeats the defect. The declaration watches walk the session's face table, which a remote-declaration-watch build needs since the supervisor holds no face; take_on, Owed::len and seven test accessors are built where their std readers are; the refused-declaration test is gated on outbound-key-canon. Closes debt-rowplace-outlives-gate-use-after-free and debt-coop-arena-take-on-dead-in-tsan-build.",
+      "changes_bullets": [
+        "wz-runtime-coop owned_session.rs: row_placed and place_held are unsafe fns with a # Safety contract; row_placed_on takes a gate cell handle the caller may also keep.",
+        "wz-session-mcu tx_state.rs: GroupTxCore.tx is ManuallyDrop and its Drop lets it go before the driver hold; placed and joined are unsafe fns carrying the pairing contract; lent_tx, stage and driver callers state it.",
+        "wz-capi-coop group.rs place_group unsafe; engine.rs tell_decl_watches_owed and next_decl_watch_call walk self.session.faces.placed() instead of the removed LinkSupervisor::placed().",
+        "wz-capi-coop arena.rs take_on cfg(all(test, std, runtime-plan)); registry/owed.rs lent Owed::len and is_empty built under test; face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told gated on std as their readers in crate::tests are.",
+        "wz-capi-pico entity_handle.rs: a_refused_declaration_leaves_the_block_null requires outbound-key-canon, whose gate makes the refusal.",
+        "docs/.atomic: debt-rowplace-outlives-gate-use-after-free and debt-coop-arena-take-on-dead-in-tsan-build set deprecated with CLOSED reasons."
+      ],
+      "verification_bullets": [
+        "bash scripts/run-ci.sh --layer Vtsan through bx on pc2 after the rebase onto origin/main: Layer Vtsan pass; library pico 731, coop 131, runtime-coop 513; coop-threads pico 584; host-lock coop 379, runtime-coop 406; 13 of 13 C programs.",
+        "Per crate test and clippy -D warnings: wz-runtime-coop (alloc,session-unicast) 386 passed, the four owned_session hold tests among them; wz-session-mcu (group,multicast-send-hold) 121; wz-capi-coop default 380 and group 423 to 424; wz-capi-pico default 620 and remote-declaration-watch 629.",
+        "The new hold tests count the gate cell handles (2 while the hold stands, 1 after) and resolve the retired place through the test's own handle, in a plain build; the old tests were red only under TSan, on the hosted run.",
+        "validate-workspace before and after the inventory writes: T1 orphan total 14 (new +0), T3 warn 4, T4 info 15, entries 4775 unchanged."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "debt-vtsan-soft-step-hides-reds stays open: promote the Vtsan step out of deploy/soft_jobs.json after two consecutive green main runs (docs/verification.md), closing the row in that commit.",
+        "Outside this round, red in combinations no lane builds: wz-session-mcu group clippy large_enum_variant on PumpTx; wz-capi-coop no-default std,group unused slot in direct.rs."
+      ]
+    },
+    "Round 4784": {
+      "decision_summary": "Main stopped compiling it_zenoh_pico_sys once the SCE pin c195a42bf6a gave the SceBytes alias a storage parameter; the serial byte-parity test names Inline storage for its two buffers, as wz-codecs' twin serial test already does.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_serial_framing.rs: SceBytes<N, Inline> for the stuffer and destuffer buffers."
+      ],
+      "verification_bullets": [
+        "it_zenoh_pico_sys layer3_serial: 6 passed on bx (the target did not compile on main before; hosted run 46551940768 C1, B and E failed on E0107 there)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Run 46551940768 has other reds with other causes (C1bzr no-alloc docs, C1bf clippy, C1cn unused imports, Z8 AsyncFd, C1cs rows, Windows checkout of a long ADR name); this item pays only the E0107 build break."
+      ]
+    },
+    "Round 4785": {
+      "decision_summary": "Build part A of docs/design/entity-link-sets.md for unicast faces: the cooperative engine numbers each face's link (the dial role slot 0, a port 1 + its configured row, a port past 31 none) and honours an entity's set of links on every send, declaration, replay, retraction, get and receive, in each of its build forms; groups and attached faces name no slot yet.",
+      "changes_bullets": [
+        "wz-session-core: cargo feature link-sets (shared-application-half includes it) gives FaceLink and RowLinks their bytes; rows of the session tables keep an entity's RowLinks and the receive, the interest answer and liveliness check them against the face's link.",
+        "wz-runtime-coop: a port carries its configured row from listen through the accepted link.",
+        "wz-capi-coop: cargo feature link-sets; engine/link_sets.rs numbers faces and tests sets; puts (put_on_faces, send_on_links, alone_run, fan_out_leg), declarations (announce_on), replay (emit), retraction (retract_at), gets (next_face_on) and group sends follow the set; declare_entity_on_link_set and get_on_link_set are the engine's own; a set is refused by name without the feature or while entity-link-restriction is off.",
+        "deploy/wz-config.toml: the policy's help no longer says only the tokio engine reads it. docs/design/entity-link-sets.md names its rows under zext/. The two debts of this lane say what is paid and what is owed."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check; cargo fmt --check.",
+        "wz-capi-coop tests and clippy -D warnings in each build form: face places (link-sets,listen,query,queryable,liveliness,liveliness-get,threads,std: 575 passed), one send place (--no-default-features std,link-sets,listen,query,queryable: link_sets 12 passed), dial only (link-sets: link_sets 7 passed), round (WZ_COOP_VALUE_LOCKS=off with the first set: link_sets 17 passed), default features (379 passed).",
+        "wz-session-core session_tables and link_restriction 170 passed, clippy with and without link-sets; wz-runtime-coop 3 passed and clippy; wz-capi-pico 620 passed and clippy; wz-capi-c and wz-capi-core check."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "A group's slot (32 + k) once the multicast group work lands its link names; the pico doors zext_*_on_links, zext_link_set_from_ids, zext_config_link_name and zext/entity-links; link-sets in the release DLL's build; the cooperative engine's reading of write-filter-scope."
+      ]
+    },
+    "Round 4786": {
+      "decision_summary": "The effect of the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) is measured on the release pico library (cooperative engine) as a table of policy rows against scenarios S0-S5 in client and peer mode, with the standard row and the real zenoh-pico 1.10.2 as controls; until it lands the register owes it, and owes the release library a door and an engine reading for the retry and a reopen after a gap.",
+      "changes_bullets": [
+        "docs/link-policy-effects.md: the measurement design (rows, scenarios, what each run records, how it runs).",
+        "Register: debt-congestion-reliability-policies-unmeasured and debt-coop-reads-no-retry-or-gap-reconnect, both OPEN, RELEASE-BLOCKING."
+      ],
+      "verification_bullets": [
+        "validate-workspace rc=0 after the two inventory entries (two entries added, nothing else moved).",
+        "The engine reach column cites what the code shows: the retry refusal and the missing pico door, drive.rs refuse_by_sn for the gap; the two deadline policies are left to S1 and S2 because the cooperative send path is not settled by reading."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The harness (pico_link_policy_effects.rs, the shared probe and relays, scripts/measure-link-policies.sh) and the table follow in the next item; its round closes debt-congestion-reliability-policies-unmeasured."
+      ]
     }
   },
   "inventory_entries": {
@@ -11007,20 +11106,28 @@
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (docs/upstream-parity.md D11, deploy/completeness_ratchet.json a.pico-api.shortfall = 2). Two of zenoh-pico's own API tests pass against the original and not against wz: z_api_source_info_test and z_api_admin_space_test, which call internal `_z_*` functions wz does not export. Closed when both pass on wz (the export or the equivalent public path) and the row is locked at 0."
     },
+    "debt-congestion-reliability-policies-unmeasured": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) have no measured effect on the release pico library, so a deployment cannot choose their values from evidence. Paid when docs/link-policy-effects.md carries the table of each policy row against each of its scenarios (control, stall within and beyond the deadline, cut and re-dial, two faces, lossy group), in client and peer mode, at least three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls and the command that reproduced it."
+    },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: in the D12 form `Core::_admission` (wz-capi-coop engine.rs) is a field held only for its drop under an underscore name, the shape the on-use rooms had until 7f05e7df93 gave them one owner (`OwnPlaced` in engine/state_places.rs) that drops the value in place and frees its allocation. A value held for its drop states its owner by type, not by a name the compiler is told to ignore. Closes when the admission has one owner whose type frees it and no field of Core is held for its drop alone."
     },
     "debt-coop-arena-take-on-dead-in-tsan-build": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the same Vtsan job failed to build wz-capi-coop: method take_on in src/arena.rs is never used under -D warnings in the feature set that job builds (its cfg admits builds without std that have no caller). Paid when the cfg matches its callers and that build compiles."
+      "reason": "CLOSED in the round that lands 'fix(capi-coop): Build the test form the Vtsan library unit runs': take_on is cfg(all(test, std, runtime-plan)) as its callers (lay_region_plan, tests::arena) are; the same commit matches Owed::len/is_empty and seven test accessors (face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told) to their std readers. Layer Vtsan pass (library wz-capi-coop 131, host-lock 380)."
     },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) is read by the tokio engine alone (\"Only the tokio engine reads this policy\", deploy/wz-config.toml); the release DLL runs the cooperative engine, so a deployment that assigns each stream to chosen links or groups cannot be served. Paid when the cooperative engine honours link sets on every fan-out and the pico doors and zext/entity-links land (design docs/design/entity-link-sets.md, c23e694d3f)."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) was read by the tokio engine alone; the release DLL runs the cooperative engine. PARTLY PAID by the landing of branch link-sets (2026-12-01): the cooperative engine honours a set on the unicast faces in every build form (crates/wz-capi-coop/src/engine/link_sets.rs, cargo feature link-sets: dial role slot 0, a port 1 + its configured row). Still owed: a group's slot (32 + k, from the multicast group work's link names), the pico doors (zext_*_on_links) and zext/entity-links, and link-sets in the release DLL's build (design docs/design/entity-link-sets.md)."
+    },
+    "debt-coop-reads-no-retry-or-gap-reconnect": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
@@ -11140,9 +11247,14 @@
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
     },
     "debt-pf-5": {
+      "status": "deprecated",
+      "source": "open-debt register",
+      "reason": "CLOSED 2026-12-01 by refutation with witnesses, not by a fix to this item: its premise (no e2e format; the AUTOSAR CRC polynomial absent from the sources) no longer holds. The format is a caller-supplied profile description (crates/wz-app-schema/src/e2e_profile.rs: mechanism here, constants with the caller, nothing invented, as the item required), and the CRC engine carries the published definitions with their check values as tests, CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ among them (crates/wz-app-frame/src/e2e_crc.rs published()). Protected frames are built and judged by wz_app_frame e2e_frame and e2e_judge, exported through zext_e2e_sender_* and zext_e2e_receiver_* (crates/wz-capi-core/include/zext.h), exercised by crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs and crates/wz-app-frame/src/e2e_rules_tests.rs. No deployment's fixed constants in this tree is the intended state, not a regression."
+    },
+    "debt-pico-config-file-e2e-member": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN (M): no e2e format. The AUTOSAR profile CRC polynomial is not in this machine's sources (grep for 0x1021 / crc16 finds nothing). Inventing one is forbidden; open as a seam only."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the one-file configuration (docs/design/pico-config-file.md, branch cfg-file-1201) reads mode, endpoints, scouting and the zext member, but nothing about end-to-end protection, so a program must build each key's profile and header values in code and hand them to zext_e2e_sender_new / zext_e2e_receiver_new. Paid when the document and file can state, per key expression, the E2E profile description and its fixed values (sender and receiver sides, supervision), the library protects and judges those keys from that configuration, the member follows the same four rules (call order, unknown names refused, all or nothing), and the repository carries only the member format and synthetic example values (real deployment values stay outside it, as crates/wz-app-schema/src/e2e_profile.rs states)."
     },
     "debt-pico-config-from-file": {
       "status": "active",
@@ -11195,9 +11307,9 @@
       "reason": "OPEN, CONDITIONAL: publisher timestamp defaults OFF, so the one-way case is conditional; the round-trip half is closed."
     },
     "debt-rowplace-outlives-gate-use-after-free": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): Layer Vtsan FAIL on hosted run 46476344114 (head 59ffdd1271): heap-use-after-free in wz_runtime_coop owned_session test a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes (and a_row_placed_link_resolves_until_its_hold_lets_it_go): row_placed and place_held are safe fns that hand out a Copy RowPlace while the RowGate cell is freed when the hold goes, so RowPlace::resolve reads freed memory. The tests pass in a plain build by reading freed memory. Paid when a stale place cannot reach freed memory by construction (or the contract is unsafe and confined to one owning type), and the tests count the gate cell handles in a plain build, red on the old code first."
+      "reason": "CLOSED in the round that lands 'fix(runtime-coop): Make a place apart from its hold an unsafe contract': row_placed and place_held are unsafe fns whose contract is that no copy of the place is read after the hold; GroupTxCore holds its transmit half in ManuallyDrop and drops it before the driver hold in its own Drop, so its safety no longer rests on field order, and its constructors (placed, joined) carry the pairing contract. Tests count the gate cell's handles (2 while the hold stands, 1 after) and resolve the retired place through a handle the test keeps, in a plain build; Layer Vtsan pass. Differs from the prescription: the counting tests use row_placed_on, which the old code lacks, so their red-first control is the old tests' TSan red on hosted run 46476344114; a pooled gate cell was not taken, as a place outliving the pool repeats the defect."
     },
     "debt-rp-5": {
       "status": "active",
@@ -11276,7 +11388,7 @@
     "debt-write-filter-per-link-scope": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decides per session whether a matching subscriber exists (as zenoh-pico does), not per link or group, so a put is sent on every link once any peer anywhere declared a match, and a deployment with no declarations needs the filter off explicitly. Paid when the write-filter-scope policy (session, link, off) lands in both engines with tests that a put reaches only the links whose peers declared a match and that off sends without asking interest."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decided per session whether a matching subscriber exists (as zenoh-pico does), not per link or group. PARTLY PAID by cec0822970 (item 337): the policy write-filter-scope (session, link, off) and the tokio engine's reading of it, with tests that a put and a querier's get reach only the faces whose peers declared a match, that a group declaring nothing takes every put without opening the unicast faces, and that off sends without asking interest (crates/wz-capi-core/src/faces.rs write_filter_scope_tests). Still owed: the cooperative engine's reading (its link fan-out, groups and gets) with the same tests, and a Mapped group whose member declared."
     },
     "debt-writer-queue-permit-in-link-driver-trait": {
       "status": "active",
