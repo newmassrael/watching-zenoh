@@ -3514,8 +3514,9 @@ pub struct UdpDriver {
     /// ([`Self::own_datagrams_read_past`]).
     own_read_past: u64,
     /// How many datagrams sent to no group of this group link's it has read past
-    /// ([`Self::foreign_datagrams`]).
-    foreign_read_past: u64,
+    /// ([`Self::foreign_datagrams`]). Counted as each is read past, by the receive future, which
+    /// a cancelled poll drops: an atomic since that future must be `Send` and only reads the link.
+    foreign_read_past: core::sync::atomic::AtomicU64,
     peer: Option<SocketAddr>,
     /// Open-debt item 902 — what the send halves taken from this driver
     /// ([`Self::group_sender`]) trip when a write fails, and what
@@ -3579,7 +3580,7 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(peer),
             write_latch: Default::default(),
             #[cfg(all(
@@ -3678,7 +3679,7 @@ impl UdpDriver {
                 .as_ref()
                 .and_then(|socket| socket.local_addr().ok()),
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             send_socket: write.socket,
             peer,
             write_latch: Default::default(),
@@ -3876,7 +3877,7 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(bound.peer),
             write_latch: Default::default(),
             #[cfg(all(
@@ -3957,7 +3958,7 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(bound.peer),
             write_latch: Default::default(),
             #[cfg(all(
@@ -4007,7 +4008,7 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: None,
             write_latch: Default::default(),
             #[cfg(all(
@@ -4036,8 +4037,8 @@ impl UdpDriver {
 
     /// Receive one datagram off a group link's `socket` with where it was sent, past every one
     /// sent to no group of the link's, which `told`'s destinations do not keep: a host may hand a
-    /// link on a port another group shares that group's datagrams too. With it, how many were
-    /// read past, for the link to count.
+    /// link on a port another group shares that group's datagrams too; each read past is counted
+    /// in `foreign` as it is, so a poll cancelled while it waits for the next loses no count.
     #[cfg(all(
         feature = "transport-multicast",
         any(
@@ -4053,11 +4054,11 @@ impl UdpDriver {
             wz_host_net::dgram_dest::Receiver,
             wz_host_net::dgram_dest::Destinations,
         ),
-    ) -> io::Result<(RxFrame, u64)> {
+        foreign: &core::sync::atomic::AtomicU64,
+    ) -> io::Result<RxFrame> {
         let (receiver, keeps) = told;
         let raw = Self::raw_socket(socket);
         let mut buf = vec![0u8; 65507];
-        let mut dropped = 0u64;
         loop {
             let arrival = socket
                 .async_io(tokio::io::Interest::READABLE, || {
@@ -4070,9 +4071,9 @@ impl UdpDriver {
                 .await?;
             if keeps.keeps(&arrival) {
                 buf.truncate(arrival.len);
-                return Ok((RxFrame::with_src(buf, arrival.from), dropped));
+                return Ok(RxFrame::with_src(buf, arrival.from));
             }
-            dropped = dropped.saturating_add(1);
+            foreign.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -4099,6 +4100,7 @@ impl UdpDriver {
     /// other driver.
     pub fn foreign_datagrams(&self) -> u64 {
         self.foreign_read_past
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether this build's group links keep the datagrams sent to their own group alone, by the
@@ -4285,7 +4287,7 @@ impl LinkDriver for UdpDriver {
                 windows
             )
         ))]
-        let told = self.told.as_ref();
+        let (told, foreign) = (self.told.as_ref(), &self.foreign_read_past);
         // Item 902 — a write the link's send half could not make is the link's
         // loss too. The latch is read FIRST (`biased`) and its error is the
         // same `Err` a failed receive is, so both reach the one arm below.
@@ -4298,15 +4300,11 @@ impl LinkDriver for UdpDriver {
                 received = async {
                     #[cfg(all(feature = "transport-multicast", any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
                     if let Some(told) = told {
-                        return Self::receive_told(socket, told).await;
+                        return Self::receive_told(socket, told, foreign).await;
                     }
-                    Self::receive_datagram(socket).await.map(|frame| (frame, 0))
+                    Self::receive_datagram(socket).await
                 } => received,
             };
-            let received = received.map(|(frame, read_past)| {
-                self.foreign_read_past = self.foreign_read_past.saturating_add(read_past);
-                frame
-            });
             // What this member's send socket sent comes back on the joined socket while the
             // loopback is on, and is read past here, before the session reads or counts it.
             match &received {
@@ -5076,7 +5074,7 @@ mod udp_multicast_config_tests {
             send_socket: Some(std::sync::Arc::new(send)),
             own_source: Some(own),
             own_read_past: 0,
-            foreign_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(at),
             write_latch: Default::default(),
             #[cfg(all(
