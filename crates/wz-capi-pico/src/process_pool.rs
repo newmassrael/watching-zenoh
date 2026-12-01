@@ -2012,7 +2012,7 @@ mod tests {
         } else {
             assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
         }
-        if cfg!(any(feature = "query", feature = "advanced")) {
+        if cfg!(feature = "query") {
             assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
             assert_eq!(objects.gets, 0, "a build that asks nothing holds none");
