@@ -1,0 +1,14 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"]
+decision = '''
+Repay the round form's step report red that 4b reproduced on main (WZ_COOP_VALUE_LOCKS=off, app-transport,group,listen,liveliness,local-subscriber,query,queryable,advanced,ticker,connectivity): a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused read next_due_ms u32::MAX with a link up. Where links run as tasks their keep-alive and lease deadlines lie in the task, which polls them at each pass and registers no timer, so Core::dues never sees them and the round's own wait bounds itself by idle_wait_ms instead; Round 4787's report read left_ms with no bound at all. The report now takes the round's idle bound, narrowed by the tasks' timers and by the wake time of a face that is not up (Core::step_left_ms). The round's wait is unchanged; a wait that read each link's deadline would need the pump's wake budget on every pass, a cost the round form declines today.
+'''
+changes = '''
+crates/wz-capi-coop/src/engine.rs: Core::step_left_ms (wz_round) = min(left_ms, idle_wait_ms) narrowed by local.runtime().timers().next_deadline_us() and each face's life wake_at outside Up, Idle, Held, Closed; CoopEngine::next_due_ms (wz_round) reads it; StepReport::next_due_ms documents the idle bound.
+'''
+verification = '''
+WZ_COOP_VALUE_LOCKS=off cargo test wz-capi-coop with the reported features through bx: red before (next_due_ms 4294967295) and red with timers and dial wakes alone; 634 passed with the idle bound, 9 step tests among them; clippy -D warnings rc 0 in that set.
+wz-capi-coop default 382 and group 426, clippy default rc 0, wz-capi-pico app-transport 640, cargo fmt --check clean.
+'''
+carry = '''
+A round wait that sees each link task's deadline (the pump's wake budget, uses_wake_budget) would let the round sleep past idle_wait_ms; not taken here, as it costs a clock read and a deadline walk per pass.
+'''

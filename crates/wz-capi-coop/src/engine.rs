@@ -724,7 +724,8 @@ struct Dues {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
     /// How long the session can go unstepped, in milliseconds of its clock: 0 with input held for
-    /// the next step, `u32::MAX` with nothing due.
+    /// the next step, `u32::MAX` with nothing due. Where the links run as tasks, at most the
+    /// session's idle wait, after which the round looks at its links again.
     pub next_due_ms: u32,
     /// How many of the session's links are up.
     pub faces_up: usize,
@@ -9286,6 +9287,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
+    /// [`Self::left_ms`] as the round's own wait bounds it, where each link runs as a task of the
+    /// session's set and its deadlines (a keep-alive, a lease check) lie in the task, out of the
+    /// wait's sight: the round looks at its links again after [`CoopConfig::idle_wait_ms`] at
+    /// most (`Self::idle_wait`), and a program that steps the session sleeps no longer. Within
+    /// that bound, the timers the tasks sleep on and the time a face that is not up is to be
+    /// looked at again (a dial, its handshake, a wait to dial again) bring it nearer
+    /// ([`CoopEngine::step_reported`]).
+    #[cfg(wz_round)]
+    fn step_left_ms(&mut self) -> u32 {
+        let own = self.left_ms().min(self.config.idle_wait_ms);
+        let now_us = self.now_us();
+        let timer_us = self.local.runtime().timers().next_deadline_us();
+        let wake_us = self
+            .session
+            .faces
+            .placed()
+            .filter_map(|(_, place)| {
+                let life = place.face.life(place.row)?;
+                match life.phase() {
+                    LinkPhase::Up | LinkPhase::Idle | LinkPhase::Held | LinkPhase::Closed => None,
+                    _ => life.wake_at(now_us),
+                }
+            })
+            .min();
+        match timer_us.into_iter().chain(wake_us).min() {
+            Some(due_us) => Self::wait_until(own, due_us.div_ceil(1000), now_us),
+            None => own,
+        }
+    }
+
     /// What is due other than input, the earliest of it in milliseconds of the session's clock,
     /// and whether a group's socket may hold a datagram not yet read. `faces_due_us` as
     /// [`Self::idle_wait`] takes it.
@@ -11141,13 +11172,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// [`StepReport::next_due_ms`] as the round's wait reads it: 0 with input held.
+    /// [`StepReport::next_due_ms`] where the links run as tasks: 0 with input held, else the
+    /// earliest of the session's dues and its links' own ([`Core::step_left_ms`]).
     #[cfg(wz_round)]
     fn next_due_ms(&self) -> u32 {
         if self.holds_input() {
             return 0;
         }
-        self.live().map_or(u32::MAX, |mut held| held.0.left_ms())
+        self.live()
+            .map_or(u32::MAX, |mut held| held.0.step_left_ms())
     }
 
     /// How many faces have a link that is up, whose handshake has completed.
