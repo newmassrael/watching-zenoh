@@ -14974,13 +14974,29 @@ mod face_reception_tests {
     /// (`before`, the face's replay) or after it (the walk over the faces). The peer puts
     /// twice; the count is read once the face's drive has handled both frames.
     async fn heard_through(face: u64, dialled: bool, before: bool) -> usize {
-        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x11; 16].into(),
-            SessionPolicy::defaults(),
+        heard_under(
+            SessionResources::under(SessionPolicy::defaults()),
+            face,
+            dialled,
+            before,
+            None,
         )
-        .expect("test host entropy");
+        .await
+    }
+
+    /// [`heard_through`] of a node opened with `resources`, whose peer names [`KEY`] by
+    /// `by_id`, an id of the sender's mapping, or literally where it is `None`.
+    async fn heard_under(
+        resources: SessionResources,
+        face: u64,
+        dialled: bool,
+        before: bool,
+        by_id: Option<wz_session_core::wire_id::ExprId>,
+    ) -> usize {
+        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
         let heard = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&heard);
         let sink: SubscriberSink = Arc::new(move || {
@@ -15036,9 +15052,11 @@ mod face_reception_tests {
         );
         let script = async {
             for put in [b"one".as_slice(), b"two".as_slice()] {
-                pair.init_actions
-                    .send_push_literal(KEY, put, true)
-                    .expect("the peer sends a put");
+                match by_id {
+                    Some(id) => pair.init_actions.send_push_aliased(id, None, put, true),
+                    None => pair.init_actions.send_push_literal(KEY, put, true),
+                }
+                .expect("the peer sends a put");
                 let bytes = pair
                     .init_driver
                     .snapshot()
@@ -15085,5 +15103,66 @@ mod face_reception_tests {
     #[tokio::test(start_paused = true)]
     async fn a_subscription_hears_its_peers_puts_on_the_dialled_face() {
         assert_eq!(heard_through(DIAL_FACE_ID, true, true).await, 2);
+    }
+
+    /// The listener every node of these tests is opened on, which its accepted faces are named by.
+    #[cfg(feature = "shared-key-ids")]
+    const LISTEN_AT: &str = "tcp/127.0.0.1:7447";
+
+    /// The resources of a node that holds a dictionary naming [`KEY`] by id 1 and names keys in
+    /// the `shared` form on its listener, as a deployment of fixed key ids opens one.
+    #[cfg(feature = "shared-key-ids")]
+    fn with_dictionary() -> SessionResources {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        let at_open = KeyIdsAtOpen {
+            ids: Some(Arc::new(
+                KeyIds::new([(1, KEY)]).expect("a valid dictionary"),
+            )),
+            links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
+        };
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        resources.key_ids = KeyIdPlan::new(
+            &at_open,
+            KeyWireForm::Declared,
+            &resources.session_limits,
+            &[],
+            &[LISTEN_AT.to_owned()],
+        )
+        .expect("the plan is admitted");
+        resources
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names literally.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_literal_put_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(with_dictionary(), face, false, true, None).await,
+            2
+        );
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names by the
+    /// dictionary's id, which nobody declared.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_put_by_id_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(with_dictionary(), face, false, true, Some(1)).await,
+            2
+        );
+    }
+
+    /// A node that ends its push to a peer with the initial interest's Final, as the pico ABI's
+    /// does, hears on an accepted face as well.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_ends_its_push_hears_on_an_accepted_face() {
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        resources.initial_interest = true;
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(heard_under(resources, face, false, true, None).await, 2);
     }
 }
