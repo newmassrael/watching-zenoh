@@ -271,12 +271,14 @@ stop_relay() {
     fi
 }
 
-# party <who> <variant> <args...>: one party, wz's against its variant's library copy.
+# party <who> <variant> <args...>: one party, wz's against its variant's library copy. wz's
+# library writes why an open failed to its standard error, the run's *.err, when WZ_CAPI_LOG is
+# set: a refused open answers the C caller one code, which names no cause.
 party() {
     local who="$1" variant="$2"
     shift 2
     if [ "$who" = wz ]; then
-        LD_LIBRARY_PATH="$scratch/wz-$variant${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        WZ_CAPI_LOG=1 LD_LIBRARY_PATH="$scratch/wz-$variant${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             timeout 120 "$scratch/wz-$variant/wz_party" "$@"
     else
         timeout 120 "$peer_exe" "$@"
