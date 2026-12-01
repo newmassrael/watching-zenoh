@@ -21,18 +21,24 @@
 //!
 //! # The remainder
 //!
-//! This engine's stream seam takes every byte or fails ([`StreamSocket::write`] of a stream that
-//! does not write without waiting), where the program may take part of them or none
-//! (would-block). Part of them taken is not a would-block: the program takes bytes now and will
-//! say nothing more, so the rest is offered again at once, until it has taken all of it or takes
-//! none. What it would not take is held in
-//! the transport's table ([`AppLinkTable::hold_remainder`](wz_session_core::app_link_table::AppLinkTable::hold_remainder)),
+//! The program may take part of what it is offered or none (would-block). Part of them taken is
+//! not a would-block: the program takes bytes now and will say nothing more, so the rest is
+//! offered again at once, until it has taken all of it or takes none. What it would not take is
+//! held in the transport's table
+//! ([`AppLinkTable::hold_remainder_within`](wz_session_core::app_link_table::AppLinkTable::hold_remainder_within)),
 //! behind anything held before, and offered to the program again at the start of every send and
 //! every turn of the link's loop (each read and wait), so the stream's bytes leave in order once
 //! the program is writable. The remainder is bounded by the link's queue bound, the
-//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]); past it the send
-//! fails, as a socket whose peer stopped reading does. Only this engine copies a remainder:
-//! the tokio engine's writer keeps its own offset.
+//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
+//! what the program takes and what the bound leaves room for behind what is held, and a write past
+//! that room takes less, as a socket's send does when its buffer is full. The writer then waits for
+//! room ([`StreamSocket::wait_writable`]) and writes the rest, so a program slower to take bytes
+//! than the session sends them holds the writer back and does not end the link. A link built
+//! without `tx-stream-owed` (the zenoh-pico preset) writes every frame so, asking no room before
+//! it, as zenoh-pico's link write waits for its socket. Only on a transport bound to a drive thread
+//! does nothing wait, since the program's events come on that thread after the call: there a write
+//! is held whole up to the bound and refused past it (zext.h, THE DRIVE OF A SESSION). Only this
+//! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
 //! frame has room while the remainder leaves room for the largest frame within the bound, whether
@@ -65,8 +71,8 @@ use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramRead, LinkHandle, LinkInterest, OpenProgress, SendGate,
-    SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramRead, InboundRefusal, LinkHandle, LinkInterest, OpenProgress,
+    SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -106,7 +112,8 @@ pub enum AppLinkError {
     Failed,
     /// The program could not take a datagram now; it was not sent.
     WouldBlock,
-    /// The remainder held for the program would pass the transport's queue bound.
+    /// On a transport bound to a drive thread, where nothing waits for the program, the remainder
+    /// held for it would pass the link's queue bound.
     Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
@@ -553,8 +560,14 @@ impl Held {
     }
 
     /// Send `bytes` behind what is held, offered on from where the program stopped while it
-    /// takes part of them: what it takes none of is held for it.
-    fn send_all(&self, bytes: &[u8]) -> Result<(), AppLinkError> {
+    /// takes part of them, and hold for it what it takes none of as far as the link's bound leaves
+    /// room: how many of `bytes` were taken, sent or held. What is held is the stream's send
+    /// buffer, and a send past its room takes less, as a socket's send does when its buffer is
+    /// full: the writer waits for room ([`Self::wait_room`]) and sends the rest. On a transport
+    /// bound to a drive thread nothing waits for the program, whose events come on that thread
+    /// after this call: there the rest is held whole up to the bound and refused past it
+    /// ([`AppLinkError::Full`]), as zext.h states of a session the application drives.
+    fn send_all(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         self.flush()?;
         let held = self
             .transport
@@ -570,12 +583,23 @@ impl Held {
                 rest = rest.get(taken..).unwrap_or_default();
             }
         }
-        if !rest.is_empty() {
+        if rest.is_empty() {
+            return Ok(bytes.len());
+        }
+        if self.transport.waits_are_looks() {
             self.transport
                 .with(|table| table.hold_remainder(self.handle, rest))
                 .map_err(|_| AppLinkError::Full)?;
+            return Ok(bytes.len());
         }
-        Ok(())
+        let kept = self
+            .transport
+            .with(|table| table.hold_remainder_within(self.handle, rest))
+            .map_err(|refusal| match refusal {
+                InboundRefusal::Full => AppLinkError::Full,
+                _ => AppLinkError::Closed,
+            })?;
+        Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
 
     /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
@@ -802,9 +826,14 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // Every byte is taken: what the program does not take now is held for it.
+    // What the program does not take now is held for it as far as the link's bound leaves room,
+    // and a write past that room takes less: the caller waits for room (`wait_writable`) and
+    // writes the rest, as it does over a socket whose send buffer is full. The write itself never
+    // waits. A link that asks for room before every frame (`WRITES_NOW` left false: what the
+    // write took into the remainder says nothing of the program taking bytes) meets a short take
+    // only when another writer filled the remainder after the question.
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.held.send_all(bytes).map(|()| bytes.len())
+        self.held.send_all(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -2100,8 +2129,14 @@ mod tests {
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
     }
 
+    /// A write past the room the link's bound leaves takes what fits and no more, and the link
+    /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
+    /// socket. `write_all`, the send of a link built without `tx-stream-owed` (the zenoh-pico
+    /// preset's), then writes every byte in order once the program is writable again. Turned red
+    /// by a write that fails past the bound, which ended a session over the program's transport
+    /// whenever its peer read more slowly than it sent.
     #[test]
-    fn a_remainder_past_the_bound_fails_the_send() {
+    fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = AppStreamDial {
@@ -2111,7 +2146,31 @@ mod tests {
         }
         .dial(PEER)
         .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Err(AppLinkError::Full));
+        let handle = stream.held.handle;
+        assert_eq!(
+            stream.write(b"abcdef"),
+            Ok(4),
+            "the bound's room, not a failure"
+        );
+        assert_eq!(held(&transport, handle), b"abcd");
+        assert_eq!(
+            stream.write(b"ef"),
+            Ok(0),
+            "no room behind a full remainder"
+        );
+        assert_eq!(
+            transport.with(|table| table.state(handle)),
+            Some(wz_session_core::app_link::AppLinkState::Blocked),
+            "the link lives, blocked"
+        );
+        let written = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| stream.write_all(b"efgh"));
+            transport.event(handle, ProgramEvent::Writable).unwrap();
+            writer.join().expect("the writer")
+        });
+        assert_eq!(written, Ok(()));
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
+        assert!(!transport.with(|table| table.holds_remainder(handle)));
     }
 
     #[test]
@@ -3580,6 +3639,34 @@ mod tests {
             0,
             "CONTROL: the drive thread's datagram is not counted"
         );
+        transport.release_drive(word);
+    }
+
+    /// On a transport bound to a drive thread nothing waits for the program, whose events come on
+    /// that thread after the call: a write is held whole up to the link's bound and refused past
+    /// it, as zext.h states of a session the application drives. The CONTROL is a write on the same
+    /// link before the transport is bound, which takes what fits. Turned red by a bound transport's
+    /// write that takes part, which its writer would retry on the drive thread with no event able
+    /// to come.
+    #[test]
+    fn a_write_past_the_bound_of_a_bound_transport_is_refused() {
+        let (script, transport) = bindable();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let stream = AppStreamDial {
+            transport: session(&transport, 4),
+            waits: AppWaits::new(Arc::clone(&transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        assert_eq!(
+            stream.write(b"abcdef"),
+            Ok(4),
+            "CONTROL: unbound, the bound's room is taken"
+        );
+        let word = transport.bind_drive().expect("the test's thread binds");
+        assert_eq!(stream.write(b"g"), Err(AppLinkError::Full));
+        assert_eq!(held(&transport, stream.held.handle), b"abcd");
         transport.release_drive(word);
     }
 
