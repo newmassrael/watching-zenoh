@@ -36,6 +36,22 @@ python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer
 script to its one call and the root to its three items: a profile, a patch table, a cargo
 configuration or a linker script here would be a second definition of wz's, which drifts.
 
-`Cargo.lock` is generated, and it resolves the versions `crates/Cargo.lock` resolves:
-`capi_library_build.py` refuses a graph whose versions differ, since the library is wz's only
-when its graph is.
+## The lock
+
+The library is wz's only when its graph is, so `Cargo.lock` holds the versions wz's own
+`crates/Cargo.lock` holds. A pinning repository starts its lock from wz's, and starts it again the
+same way whenever it moves its pin:
+
+```sh
+cp "$wz/crates/Cargo.lock" Cargo.lock
+cargo metadata --format-version 1 > /dev/null
+```
+
+cargo keeps the version the seeded lock gives every package the crate reaches and drops the rest.
+It resolves the lock with the crate's own features alone, which is why the manifest's `wz-lock`
+feature reaches every feature of `wz-capi-pico`: it is never built, and without it the packages a
+preset's features bring would be missing from the lock and resolved at their newest versions on
+every build, with nothing written down. The printed build is `--locked`, so a lock that has drifted
+fails the build; `capi_library_build.py` also refuses a crate whose `wz-lock` misses a feature, and
+a graph whose registry versions are not wz's. A package wz patches (`[patch.crates-io]`) cannot
+reach a pinning repository, and a build that needs one is refused.

@@ -213,6 +213,10 @@ def git_fixture(work: pathlib.Path) -> pathlib.Path:
     (work / "Cargo.toml").write_text(text, encoding="utf-8")
     for name in ("build.rs", "src/lib.rs", "Cargo.lock"):
         shutil.copyfile(FIXTURE / name, work / name)
+    # wz's packages now come from a git source, which the lock names: cargo writes their entries
+    # again and keeps the version of every other package, so the build that follows is locked.
+    subprocess.run(["cargo", "metadata", "--format-version", "1", "--manifest-path", str(work / "Cargo.toml")],
+                   cwd=work, capture_output=True, text=True, check=True)
     return work / "Cargo.toml"
 
 

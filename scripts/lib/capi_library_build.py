@@ -70,6 +70,11 @@ SCRIPT_PATH_RE = re.compile(r"(-T,)(wz-capi-pico/link/[A-Za-z0-9_.-]+)")
 TOOLCHAIN_FILE = ROOT / "rust-toolchain.toml"
 #: Where the build's rendered files go, under the repository's target directory.
 RENDERED_DIR = "wz-capi-build"
+#: The feature of a pinning repository's crate that reaches every feature of the ABI crate, never
+#: built: cargo resolves the lockfile with the crate's own features alone, so without it the
+#: packages a preset's features bring are missing from the lock and resolved at their newest
+#: versions on every build, which nothing writes down.
+LOCK_FEATURE = "wz-lock"
 
 
 class Refusal(Exception):
@@ -114,6 +119,23 @@ def dependency_key(pkg: Mapping) -> str:
     if not keys:
         raise Refusal(f"{pkg['name']} does not depend on {ABI_CRATE}, whose library it builds")
     return keys[0]
+
+
+def lock_feature_findings(pkg: Mapping, key: str, abi_features: list[str]) -> list[str]:
+    """What keeps the crate's lockfile from holding every package a preset's build can bring: no
+    `LOCK_FEATURE`, or one that misses a feature of the ABI crate (each named through `key`)."""
+    reached = pkg.get("features", {}).get(LOCK_FEATURE)
+    if reached is None:
+        return [f"{pkg['name']} has no feature {LOCK_FEATURE} reaching every feature of {ABI_CRATE}, so its "
+                "lock cannot hold what a preset's build brings"]
+    missing = [f for f in abi_features if f"{key}/{f}" not in reached]
+    return [f"{pkg['name']}'s {LOCK_FEATURE} misses {', '.join(missing)}"] if missing else []
+
+
+def abi_features(metadata: Mapping) -> list[str]:
+    """The features of the ABI crate, `default` apart, in name order."""
+    found = [p for p in metadata.get("packages", []) if p["name"] == ABI_CRATE]
+    return sorted(f for f in (found[0].get("features", {}) if found else {}) if f != "default")
 
 
 def wz_checkout(metadata: Mapping) -> pathlib.Path:
@@ -218,7 +240,7 @@ def rendered_config(text: str, crates: pathlib.Path) -> str:
 def command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathlib.Path],
             feature_args: list[str]) -> list[str]:
     """The cargo command of the library."""
-    argv = ["cargo", "build", "--manifest-path", str(manifest), "-p", crate, "--lib",
+    argv = ["cargo", "build", "--manifest-path", str(manifest), "-p", crate, "--lib", "--locked",
             "--profile", PROFILE]
     for config in configs:
         argv += ["--config", str(config)]
@@ -248,6 +270,11 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
     finding = toolchain_finding(run(["rustc", "-vV"], workspace), pinned_channel(TOOLCHAIN_FILE.read_text("utf-8")))
     if finding:
         raise Refusal(finding)
+    # wz's own workspace has the ABI crate as a member, whose every feature its lock resolves.
+    if workspace.resolve() != CRATES.resolve():
+        findings = lock_feature_findings(pkg, key, abi_features(metadata))
+        if findings:
+            raise Refusal("; ".join(findings))
     try:
         args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
     except wz_config.PresetError as err:
@@ -361,8 +388,16 @@ def selftest() -> int:
     argv = command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
                    [pathlib.Path("/w/a.toml"), pathlib.Path("/w/b.toml")],
                    ["--no-default-features", "--features", "abi/os-host"])
+    expect("a crate's lock feature reaches every feature of the ABI crate, or the build is refused",
+           lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", ["a", "b"])
+           == []
+           and "misses b" in lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a"]}},
+                                                   "abi", ["a", "b"])[0]
+           and "has no feature" in lock_feature_findings({"name": "p", "features": {}}, "abi", ["a"])[0]
+           and abi_features({"packages": [{"name": ABI_CRATE, "features": {"default": [], "b": [], "a": []}}]})
+           == ["a", "b"])
     expect("the command builds the crate's library by wz's profile and configurations, for the target",
-           argv == ["cargo", "build", "--manifest-path", "/p/Cargo.toml", "-p", "pinned-lib", "--lib",
+           argv == ["cargo", "build", "--manifest-path", "/p/Cargo.toml", "-p", "pinned-lib", "--lib", "--locked",
                     "--profile", PROFILE, "--config", str(pathlib.Path("/w/a.toml")),
                     "--config", str(pathlib.Path("/w/b.toml")), "--target", "x86_64-unknown-linux-gnu",
                     "--no-default-features", "--features", "abi/os-host"])
