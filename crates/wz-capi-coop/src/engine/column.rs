@@ -12,6 +12,15 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
+
+// The engine's holds of a column's place are let go of after the session's lock (a row's drop, a
+// job's let-go), so the last release cannot rely on the lock: the hold word is an atomic
+// read-modify-write of a word, which a target without one cannot build columns on.
+#[cfg(not(target_has_atomic = "ptr"))]
+compile_error!(
+    "the cooperative engine's columns (feature `advanced`) let their holds go after the \
+     session's lock, which needs an atomic read-modify-write of a word"
+);
 #[cfg(all(not(wz_round), feature = "threads"))]
 use core::sync::atomic::Ordering;
 
