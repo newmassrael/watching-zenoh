@@ -12,9 +12,10 @@
 #
 #   bx -- bash scripts/measure-link-policies.sh
 #
-# For each row it builds the cooperative engine's pico C library (the release form, the words
-# crates/wz-integration-tests/src/lib.rs gives for WZ_PICO_ENGINE=coop) with the row's policy
-# values in the build's environment, into a target directory of the row's own
+# For each row it builds the pico C library as Layer S builds the subject of the link legs: the
+# crate's default build, which is the cooperative engine's and the reference header arm's (the
+# arm the probe is compiled against), with no `std` (`pico_nostd_args` of run-ci.sh). The row's
+# policy values are in the build's environment, into a target directory of the row's own
 # (crates/target/link-policy/<row> under the artifact root), and runs the measurement
 # files::pico_link_policy_effects::link_policy_effects_measurement against that library. Row R0
 # measures the real zenoh-pico 1.10.2 beside it, as row P.
@@ -137,17 +138,13 @@ PY
 # against.
 bash "$ROOT/scripts/build-zenoh-pico-cli.sh"
 
-coop_args="$(cd "$ROOT/crates" && python3 ../scripts/lib/wz_config.py --build-cargo-args coop)" \
-    || refuse "wz_config.py did not give the cooperative engine's build words"
-read -r -a coop_words <<<"$coop_args"
-
 failed=()
 for row in "${row_list[@]}"; do
     mapfile -t policy < <(row_env "$row")
     target="$WZ_ARTIFACTS/crates/target/link-policy/$row"
     library="$target/$host/capi-nostd/libwz_capi_pico.so"
     say "row $row: building the pico C library (${policy[*]:-every policy at its default})"
-    if ! (cd "$ROOT/crates" && env "${policy[@]}" cargo build -p wz-capi-pico-lib "${coop_words[@]}" \
+    if ! (cd "$ROOT/crates" && env "${policy[@]}" cargo build -p wz-capi-pico-lib \
         --profile capi-nostd --config .cargo/capi-nostd.toml --target "$host" --target-dir "$target"); then
         say "row $row: the library did not build" >&2
         failed+=("$row")
