@@ -10927,6 +10927,48 @@
         "The landing queue integrator: merge a store conflict entry by entry (debt-land-merge-drops-store-entries), owned by the bx queue.",
         "Multicast lane mcast-lane-1201: receive 3,372 Ir against 3,527, its rtt matrix is being measured before it lands."
       ]
+    },
+    "Round 4812": {
+      "decision_summary": "Step B of the owner's limits decision of 2026-12-01: no preset table lives in code (SessionLimits::PICO_PRESET is no longer generated), the pico preset's Kconfig states only bounds zenoh-pico itself has (MAX_FACES, UDP_PORT_SLOTS, MAX_TASKS, MAX_ACCEPT_PENDING, RX_POOL_BUFFERS, TX_POOL_SLOTS, APP_LINK_QUEUE_BYTES), each reason citing zenoh-pico, which wz_config.py now refuses a preset without; the two MCU images state the other values in their own Kconfig, unchanged value for value. With the tables walked as one body over a slice (Round of item 372), the larger capacities this moves the size cases to cost no code: the Windows twin's session text falls 1,768 bytes. The capacity text gate prints a row a landing tightened and refuses nothing for it.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: [limit.pico_preset] kept on 7 limits with zenoh-pico citations; scripts/lib/wz_config.py: the rule, the citation check and its selftest, PICO_PRESET no longer emitted; regenerated limits_generated.rs, Kconfig.limits, Kconfig.capabilities, zenoh-pico_defconfig.",
+        "deploy/zephyr-capi-pico/prj.conf and zephyr-mcu-speed/arm_w.conf state their own 25 and 24 values.",
+        "Code and tests that read PICO_PRESET read BUILD or a stated snapshot (session-core limits, limit_corpus, limit_binding; capi-coop arena tests; capi-pico session_memory_door); docs/c-abi-engine-and-memory.md notes Q3 superseded.",
+        "scripts/lib/capacity_text_gate.py: a tighter row is printed, not refused; deploy/capacity_text.json: the carry now read.",
+        "Register: debt-pico-preset-table-in-code paid by this item."
+      ],
+      "verification_bullets": [
+        "Every limit of the two MCU images and of the zenoh-pico defconfig compared before and after with kconfiglib: the MCU images unchanged (122 values each); the defconfig moves only the 37 values zenoh-pico bounds by no count, to the build's.",
+        "wz_config.py --check, --selftest (580 arms) and --check-presets pass; Layer C1pc passes; wz-session-core limit tests, wz-capi-coop arena tests, clippy of both pass.",
+        "Layer C1cs against main at the same base: sessions text of every pico coop case falls (Windows twin 244,739 to 242,971; peer 80,192 to 80,017; client 60,989 to 60,786; on-use 68,543 to 68,372), connectivity 7,082 to 7,039; its other failing legs are main's and each failed at the base too.",
+        "capacity_text_gate.py --selftest passes; --measure reads 55, 22 and 17 functions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "94 functions still move with a capacity; CoopEngine::look grew on main (34 to 58 B) before this item: its frame holds a value sized by a table.",
+        "Main's C1cs ratchets (sessions, connectivity, inline copies) are red at the base; this item lowers each it touches."
+      ]
+    },
+    "Round 4813": {
+      "decision_summary": "Merge the atomic store key by key when the landing queue merges an item whose store conflicts with the tip, so an item's store mutations can no longer vanish on landing.\n\nRound 4806's item lost its four inventory entries: the integrator took the tip's side of a conflict in docs/.atomic/workspace.atomic.json because the file is declared a derive output, and re-deriving a cumulative store does not bring an item's own entries back. bx (484209fa) now refuses such an item instead, and runs a merge program a repository declares per path. This round gives the store its program: every keyed collection of the AtomicStore merges entry by entry against the common ancestor, one side's change is taken, and a key both sides changed differently, a deletion against an edit, or a schema generation or scalar both sides changed is refused by name, which the queue reports as the conflict. Entries merge whole, not field by field, because a section's fields carry invariants together. The ledger's sealed segments are not cumulative files and stay out of the declaration; their rows in the main file merge by file. A copy that is not in the store's own serialization is refused rather than rewritten, so a merge that changes nothing reproduces the file byte for byte. It lands on its own, as the queue merges with the base's version of the program.",
+      "changes_bullets": [
+        "scripts/lib/atomic_store_merge.py: the three-way merge of the store, driver form O A B P and --selftest.",
+        "bx.toml: [land.merge.atomic-store] declares the driver for docs/.atomic/workspace.atomic.json.",
+        "scripts/run-ci.sh: Layer C0 runs the merge selftest.",
+        "Inventory: debt-land-merge-drops-store-entries says both halves are in place and what pays it in full."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/atomic_store_merge.py --selftest: 27 cases ok, including refusals by key and byte-for-byte round trips of the main file and the 9 ledger segments.",
+        "Item 368 three-way (ancestor e359527c85, tip 33a46681ac, item 0c035d5821): rc 0, 396 inventory entries (387 + 5 + 4), and mnemosyne-cli validate-workspace on the tip tree with the merged store: T1 new +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "An item whose store conflicts with the tip, landed through the queue, pays the debt in full."
+      ]
     }
   },
   "inventory_entries": {
@@ -11752,7 +11794,7 @@
     "debt-land-merge-drops-store-entries": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the landing queue's integrator merged item 368 (ba3a1f0f50, Round 4806) onto 33a46681ac with a conflict in docs/.atomic/workspace.atomic.json and resolved it by keeping the tip's side: the merge ab06596e17 lands every code and document file of the item but none of the four inventory entries its commits 1302a525c5 and 0c035d5821 added through add-inventory-entry, and no gate refused it (validate-workspace sees a consistent store, only a smaller one). An item's store mutations can therefore vanish on landing while its ledger round cites them. Re-registered by hand in the next round. Paid when a store conflict is merged entry by entry (the union of both sides' inventory, sections and changelog, refused where one key differs on both sides), or the item is refused back to its author, and a test lands an item whose store conflicts with the tip and finds every entry of both sides after it."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release), PARTLY PAID: the landing queue's integrator merged item 368 (ba3a1f0f50, Round 4806) onto 33a46681ac with a conflict in docs/.atomic/workspace.atomic.json and kept the tip's side, so the four inventory entries the item's commits 1302a525c5 and 0c035d5821 added never reached main (merge ab06596e17), and no gate refused it. The bx half is paid (bx 484209fa, RFC 0024 4.5b): a derive output taken from the base is derived again from the item's copy and the item is refused as a conflict when the two differ. The wz half is paid: scripts/lib/atomic_store_merge.py merges the store key by key (one side's change taken, a key both sides changed differently, a deletion against an edit, a schema or scalar both changed refused by name; the ledger layout's segments by file), declared to the queue as [land.merge.atomic-store] in bx.toml and held by its selftest in Layer C0; run on item 368's three copies (ancestor e359527c85) it keeps all 396 entries and the result validates. Paid in full when an item whose store conflicts with the tip lands through the queue and every entry of both sides is on main after it."
     },
     "debt-link-restriction-c-abi-liveliness-get": {
       "status": "deprecated",
@@ -11841,8 +11883,8 @@
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's."
     },
     "debt-pico-preset-table-in-code": {
-      "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the pico C ABI still carries a preset table of its own in code (SessionLimits::PICO_PRESET, generated from [limit.pico_preset] of deploy/wz-config.toml), and of its 44 values most are reductions of what zenoh-pico bounds by no count (its examples or tests hold N: MAX_PENDING_QUERIES 2, MAX_QUERIERS 2, HELD_* and the payload pools, CONFIG_*, MAX_ADVANCED_* and others), which CONFIG_WZ_LIMITS_ZENOH_PICO=y puts into the pico preset Kconfig. Owner decision 2026-12-01: a session opens at its build's Kconfig values, no separate preset table lives in code, the pico preset defconfig states only bounds zenoh-pico itself has (Z_LISTEN_MAX_CONNECTION_NB=10 for MAX_FACES, UDP_PORT_SLOTS and MAX_TASKS; one accept at a time for MAX_ACCEPT_PENDING; and any other with a cited zenoh-pico constant or structure), each with its zenoh-pico source cited, and size is saved only through an MCU build's Kconfig. Paid when PICO_PRESET is gone from code and tests, [limit.pico_preset] holds only cited zenoh-pico bounds, and the size gates read the result."
+      "status": "deprecated",
+      "reason": "PAID 2026-12-01: SessionLimits::PICO_PRESET is no longer generated and no code reads it; [limit.pico_preset] holds only the seven bounds zenoh-pico itself has, each with its zenoh-pico citation, which wz_config.py refuses a preset without; the two MCU images state their own values in their Kconfig, unchanged value for value; the size gates read the result (the coop cases' session text falls)."
     },
     "debt-pico-rss-above-zenoh-pico": {
       "status": "active",
