@@ -472,6 +472,14 @@ object-pool|files::ext_handles_across_threads::"
     # short of its struct refused untouched, run over the same build.
     "wz-capi-pico|hook|segment-sender,peer,object-pool|--test=segment_sender_doors"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|segment_sender::tests::"
+    # An entity, a get or a put limited to a set of the session's links
+    # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
+    # sessions over loopback on the cooperative engine, the default one (a door refused while the
+    # policy is off, and the dialled link's slot that reaches the peer where another slot does
+    # not), and the set a door hands the body it shares with its upstream twin (`door_links`).
+    # Off by default, as zenoh-pico states no such set.
+    "wz-capi-pico|hook|switch-doors|link_sets::"
+    "wz-capi-pico|hook|switch-doors|door_links::"
     # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
     # tests of the module and the file that drives the doors on a model clock, its task half with
     # the default `multi-thread` (`stream_supervision_doors`, whose module is behind the feature).
