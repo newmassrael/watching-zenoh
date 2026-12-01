@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/current-status"]
+decision = '''
+Lane orw-s5-1201 lands its second part alone: a router's droppable relayed Put is sent the fan-out's one shared encoding instead of a copy (fallback to the message send when the link has no room, a chain, or shm), the mcu-session-acceptor host e2e counts the records the lent walk hands, and rx-lent-only is recorded as gating no public path. With it lands a main red's fix: look_input takes its read slot only in threads builds, where it is read, so the no-threads coop forms (the pico client image among them) build again.
+'''
+changes = '''
+- crates/wz-runtime-tokio: a droppable relayed Put without interceptor or shm is sent as the fan-out's one encoding; hot path budget re-recorded.
+- crates/wz-mcu-session-acceptor: e2e counts lent records at the data SN (an OAM split across two fragments).
+- crates/wz-capi-coop: look_input's read slot and debt parameter only under threads.
+- scripts/lib/feature_gate_diagnostic.py: rx-lent-only in NO_PUBLIC_PATH, out of DEFERRED.
+- docs/c-abi-migration/one-receive-walk.md: the cost of lending, measured, as a table.
+'''
+verification = '''
+- Landing check on 0e6dcf5334 through bx: session-core all-features 4725, tokio all-features 2742 and it 303, clippy of both, coop group+connectivity 489 and round 631, pico 620, capi-core advanced 321, mcu, lwip, replay, feature_gate_diagnostic; pico-api size unchanged against main (597,995).
+- On b070b891ed: census, diagnostic and citation gates green. On 6583974671 (with the slot fix): coop clippy no-default std green.
+- router_hot_path_cost per forward, plain Drop: k1 2 alloc / 98 B (was 7/460 lent-with-copy), k16 17/728.
+'''
+carry = '''
+- main still holds the size red of a4655f3c3d (pico-api-coop-nostd sessions 4.4949 over 4.0833); the four lanes' fixes measured about -21 KB so far against +29.5 KB, ledger in the coordinator's scratchpad.
+- pico-client-coop-nostd does not build on main (dead code in wz-capi-pico under os-host,link-udp); U2's standalone fix follows.
+- What lending still costs: +27 B per non-droppable Put (plain) and the pubsub-ts-stack copy.
+'''
