@@ -2393,11 +2393,38 @@ unsafe fn declare_transport_listener_row(
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let options = options.cast::<z_transport_events_listener_options_t>();
-    let history = !options.is_null() && (*options).history;
+    let history = transport_listener_history(options.cast());
     let plane = ListenerPlane::Transports;
     Connectivity::declare(hub, engine_held(handle), plane, history, None, closure)
         .map(|object| object.cast::<c_void>())
+}
+
+/// Whether a transport listener's options ask for the transports already up first. NULL options
+/// ask for what `z_transport_events_listener_options_default` writes. Typed, so the read is of
+/// the options type and not of the type-erased row's pointer.
+///
+/// # Safety
+/// `options` null or a transport listener's options.
+unsafe fn transport_listener_history(
+    options: *const z_transport_events_listener_options_t,
+) -> bool {
+    !options.is_null() && (*options).history
+}
+
+/// What a link listener's options ask for: the links already up first, and the moved transport
+/// it hears alone (null: every transport). NULL options ask for what
+/// `z_link_events_listener_options_default` writes. Typed, as `transport_listener_history`.
+///
+/// # Safety
+/// `options` null or a link listener's options.
+unsafe fn link_listener_asks(
+    options: *const z_link_events_listener_options_t,
+) -> (bool, *mut z_moved_transport_t) {
+    if options.is_null() {
+        (false, core::ptr::null_mut())
+    } else {
+        ((*options).history, (*options).transport)
+    }
 }
 
 /// The link listener's kind of the declaration body: a NULL session refused before the closure is
@@ -2424,14 +2451,7 @@ unsafe fn declare_link_listener_row(
         },
         |c| c._this = z_owned_closure_link_event_t::null_value(),
     );
-    let options = options
-        .cast_mut()
-        .cast::<z_link_events_listener_options_t>();
-    let (history, transport) = if options.is_null() {
-        (false, core::ptr::null_mut())
-    } else {
-        ((*options).history, (*options).transport)
-    };
+    let (history, transport) = link_listener_asks(options.cast());
     let filter = take_filter(transport).map_err(|()| Z_EINVAL)?;
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
@@ -4656,6 +4676,36 @@ mod history_tests {
 #[cfg(test)]
 mod listener_door_tests {
     use super::*;
+
+    /// A listener's options are read for what they ask: NULL asks for no history and every
+    /// transport, and a filled struct's `history` and moved transport reach the declaration.
+    /// Turned red by a reader that drops `history` or the transport.
+    #[test]
+    fn a_listeners_options_are_read_for_what_they_ask() {
+        // SAFETY: null options.
+        assert!(!unsafe { transport_listener_history(core::ptr::null()) });
+        let transport = z_transport_events_listener_options_t { history: true };
+        // SAFETY: options of this frame.
+        assert!(unsafe { transport_listener_history(&transport) });
+
+        // SAFETY: null options.
+        let (history, moved) = unsafe { link_listener_asks(core::ptr::null()) };
+        assert!(!history);
+        assert!(moved.is_null(), "NULL options hear every transport");
+        let mut target = core::mem::MaybeUninit::<z_moved_transport_t>::uninit();
+        let link = z_link_events_listener_options_t {
+            history: true,
+            transport: target.as_mut_ptr(),
+        };
+        // SAFETY: options of this frame; the transport is only named, never read.
+        let (history, moved) = unsafe { link_listener_asks(&link) };
+        assert!(history, "the caller's history flag is read");
+        assert_eq!(
+            moved,
+            target.as_mut_ptr(),
+            "the caller's transport is the one taken"
+        );
+    }
 
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
