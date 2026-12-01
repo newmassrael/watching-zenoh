@@ -425,11 +425,19 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "transport-multilink"
     ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // The machine's one answer for this message: the establishment message its current step
+    // takes, `None` outside the establishment. Every check below that belongs to one step keys
+    // on it, and a handshake message reaches those checks only as that awaited message or
+    // outside the establishment (`handshake_stray::judge`).
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let state = engine.get_current_state();
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let awaited = awaited_in(state);
     // A handshake message out of its step is judged first, before any admission,
     // check or merge below can take anything from it.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     if let Some(message) = facts.handshake_message() {
-        if let Some(outcome) = judge_handshake_step(message, to_engine, actions, engine) {
+        if let Some(outcome) = judge_handshake_step(message, state, awaited, to_engine, actions) {
             return outcome;
         }
     }
@@ -536,8 +544,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, s, ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::SentInitSyn {
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) {
             if !actions.init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size)) {
                 *to_engine = Some(E::FramingError);
                 return DriverLoopOutcome::InitAckCapsRejected;
@@ -603,8 +610,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::AwaitingInitSyn
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitSyn)
             && *version != wz_codecs::wire_const::PROTOCOL_VERSION
         {
             *to_engine = Some(E::FramingError);
@@ -932,8 +938,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, zid, ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::SentInitSyn
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck)
             && !actions.init_ack_zid_acceptable(zid.as_deref().unwrap_or_default())
         {
             *to_engine = Some(E::FramingError);
@@ -969,17 +974,13 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
                 is_ack: true,
                 zid,
                 ..
-            }) if engine.get_current_state()
-                == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitSyn =>
-            {
+            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) => {
                 actions.link_admitted(zid.as_ref())
             }
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
-            }) if engine.get_current_state()
-                == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck =>
-            {
+            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn) => {
                 // The zid is the one the InitSyn named. It is read by the
                 // method, not here with `peer_zid()`: that copies it into a
                 // `Vec`, one allocation per accepted handshake of every
@@ -1016,11 +1017,10 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "handshake-regions"
     ))]
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
         let sends_an_open = match facts {
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
-            }) => engine.get_current_state() == S::SentInitSyn,
+            }) => awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck),
             // The acceptor's Open, which only a build with the accepting role is handed here.
             #[cfg(feature = "session-unicast-accept")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
@@ -1071,7 +1071,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 
 /// [`decide_unit_in`]'s first judgement of a handshake message, under the session's
 /// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
-/// dispatch goes no further with. A message out of the establishment step the machine is in ends
+/// dispatch goes no further with, judged by the machine's `state` and the message its step takes
+/// (`awaited`, [`awaited_in`] of it). A message out of the establishment step the machine is in ends
 /// the attempt under `fail` (the event handed back is `framing.error`) and is dropped under
 /// `ignore`; under `ignore` an Init or Open that reaches an established session is dropped too,
 /// before it is admitted or merged.
@@ -1083,19 +1084,19 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
     message: crate::handshake_stray::HandshakeMessage,
+    state: crate::session_fsm_unicast::SessionFsmUnicastState,
+    awaited: Option<crate::handshake_stray::HandshakeMessage>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
-    engine: &SessionEngine<R, T>,
 ) -> Option<DriverLoopOutcome> {
     use crate::handshake_stray::{established_drops_silently, judge, StrayVerdict};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::session_fsm_unicast::SessionFsmUnicastState as S;
     let policy = actions.params.policy.handshake_stray_message();
-    let state = engine.get_current_state();
     if state == S::Established && established_drops_silently(policy) {
         return Some(DriverLoopOutcome::HandshakeStrayIgnored);
     }
-    match judge(awaited_in(state), message, policy) {
+    match judge(awaited, message, policy) {
         StrayVerdict::Pass => None,
         StrayVerdict::Reject => {
             *to_engine = Some(E::FramingError);
