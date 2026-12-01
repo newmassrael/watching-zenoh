@@ -95,6 +95,11 @@ owned-key-rests = []
 # sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
 # the event. An engine whose ABI hosts the advanced plane names it; a build without it has no table.
 ext-listeners = []
+# A side subscription of a subscriber whose callbacks share one machine (`SubscriberSink::Column`,
+# `LivelinessSink::Column`, `ColumnRoute`): what it is handed is walked through that subscriber's
+# column, by the route its engine's form has, and no callback is called. An engine whose ABI hosts
+# the advanced plane names it; a build without it keeps each sink to its callback forms.
+column-sides = []
 # A listener that may retract itself, or be retracted, from inside its own call: the table counts
 # each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
 # table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss

@@ -193,7 +193,7 @@ impl Finisher {
 
 /// The life of a column's place, which lies in the place itself: the let-go its maker gave, and
 /// how many of the engine's own reaches of the place stand ([`ColumnHold`]): the subscriber's row,
-/// each side row tied to it ([`crate::SessionEngine::tie_to_column`]), each get and each job the
+/// each side row that carries the column (`SubscriberSink::Column`), each get and each job the
 /// column owns. The engine is the one owner of the place: only it takes a hold, at the site where
 /// it makes a reach, and each hold is let go of by its own drop, where the engine lets that reach
 /// go, so every take has one release. The last release runs the engine's finisher once, which

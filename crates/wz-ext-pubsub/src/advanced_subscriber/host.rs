@@ -369,10 +369,9 @@ unsafe fn end_get<E: EngineHolder>(owner: *mut c_void, tag: u64) {
     unsafe { held::<E>(owner) }.walk(Entry::GetEnd { tag });
 }
 
-/// A subscription callback of the subscriber's own, in the engine's raw form over the subscriber's
-/// part, which the engine's column holds while the row's callback stands: the subscription's own
-/// row is the column's, and a side row is tied to it ([`SessionEngine::tie_to_column`]). No
-/// memory is taken for it, and it holds nothing.
+/// The subscription's callback, in the engine's raw form over the subscriber's part, which the
+/// engine's column holds while the row's callback stands, the subscription's own row being the
+/// column's. No memory is taken for it, and it holds nothing.
 fn own_sink<E: EngineHolder>(
     shared: &Shared<E>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
@@ -423,27 +422,6 @@ unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
     shared.walk(Entry::Sample(view));
-}
-
-/// The heartbeat subscription's callback: walked through the machine.
-///
-/// # Safety
-/// As [`held`]'s.
-unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
-    // SAFETY: the caller's.
-    let shared = unsafe { held::<E>(context) };
-    shared.walk(Entry::Side(Side::Heartbeat, view));
-}
-
-/// The late-publisher liveliness subscription's callback, in the engine's raw form over the
-/// subscriber's part, as [`own_sink`]'s: walked through the machine.
-///
-/// # Safety
-/// As [`held`]'s.
-unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: LivelinessSample<'_>) {
-    // SAFETY: the caller's.
-    let shared = unsafe { held::<E>(context) };
-    shared.walk(Entry::Token(&sample));
 }
 
 /// A program's miss callback as a listener row holds it: called by the column's hand-outs alone
@@ -1020,25 +998,18 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
             let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
-            // SAFETY: the context is the part, which stands while the row's callback does: the row
-            // is tied to the subscription's column below; a call reads it through a shared borrow,
-            // which it admits from any thread.
-            let sink = unsafe { LivelinessSink::raw(on_late_publisher::<E>, shared.place(), None) };
+            // Each token, the ones its history replays among them, is walked through the
+            // subscription's column; the row calls no callback of the host's.
             let row = declarer.entity(
                 engine,
                 keyexpr,
                 EntityRole::LatePublishers,
                 EntityOrder::LivelinessSubscriber {
                     history: true,
-                    sink,
+                    sink: LivelinessSink::column(subscriber),
                 },
             )?;
             rows.late_publishers = Some(row);
-            engine
-                .tie_to_column(row, subscriber)
-                .map_err(HostError::of(
-                    "the engine ties no side subscription to a column",
-                ))?;
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
@@ -1052,15 +1023,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     EntityRole::Heartbeat,
                     EntityOrder::Subscriber {
                         allowed_origin: options.allowed_origin,
-                        sink: own_sink(shared, on_heartbeat::<E>),
+                        sink: SubscriberSink::column(subscriber, Side::Heartbeat),
                     },
                 )?;
                 rows.heartbeat = Some(row);
-                engine
-                    .tie_to_column(row, subscriber)
-                    .map_err(HostError::of(
-                        "the engine ties no side subscription to a column",
-                    ))?;
             } else {
                 wz_session_core::diag_warn!(
                     "advanced subscriber on '{base}': heartbeat recovery was REQUESTED \

@@ -189,7 +189,7 @@ advanced-cache = []
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
 # (`SessionEngine::attach_column`), walked under the session's lock, what it hands on held in the
 # round beside the samples. A build with no advanced plane has no row for them.
-advanced = ["advanced-cache", "wz-capi-port/ext-listeners"]
+advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
 # (`wz_session_core::scouting_host`). A window needs no session, so this is a plane beside the

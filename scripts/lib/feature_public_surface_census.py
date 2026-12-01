@@ -523,7 +523,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
         "`time-base` gates `time_base`, the time base a program supplies made from the C calls "
         "both ABIs' doors are handed, which this crate's own test and each ABI's door tests run; "
-        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared` and "
+        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, "
+        "`LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, "
+        "`SharedLiveliness`, `SharedLivelinessFn` and "
         "`SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a "
         "Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. "
         "`key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an "
@@ -544,6 +546,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
         "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
         "run each form. "
+        "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
+        "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
+        "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
+        "plane names, the advanced subscriber's host declares and the cooperative engine's and the "
+        "core's `column` tests run; without it each sink keeps its callback forms alone. "
         "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
         "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
         "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
@@ -551,6 +558,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         frozenset(
             {
                 "clock-source",
+                "column-sides",
                 "event-ring",
                 "ext-listeners",
                 "ext-listeners-reentrant",

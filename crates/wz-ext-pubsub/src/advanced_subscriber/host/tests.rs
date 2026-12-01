@@ -49,6 +49,8 @@ const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
 /// What a subscription's sink mints.
 type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
+/// A liveliness subscription's callback as a test calls it.
+type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 
 /// A subscriber with what its callbacks collected: the payloads delivered and the sizes of the
 /// holes reported.
@@ -130,8 +132,6 @@ struct Script {
     walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
     /// The jobs stopped, which run no more.
     stopped: Mutex<Vec<TickerId>>,
-    /// The side rows tied to a column, by their rows' words and the column's.
-    ties: Mutex<Vec<(u64, u64)>>,
     /// The holds of the columns that own the jobs started, by job.
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
     /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
@@ -206,10 +206,33 @@ impl Script {
         self.events.lock().unwrap().clone()
     }
 
-    /// The `n`th subscription's callback, called as an engine calls it.
-    fn callback(&self, n: usize) -> SampleFn {
+    /// The `n`th subscription's callback, called as an engine calls it: a side subscription's is
+    /// walked through the column its route names, as an engine walks it.
+    fn callback(self: &Arc<Self>, n: usize) -> SampleFn {
         let sink = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
-        Box::new(move |sample: &dyn wz_session_core::sink::SampleView| sink.call(sample))
+        let script = Arc::clone(self);
+        Box::new(
+            move |sample: &dyn wz_session_core::sink::SampleView| match sink.column_route() {
+                Some(route) => script.walk_column(
+                    route.row,
+                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
+                ),
+                None => sink.call(sample),
+            },
+        )
+    }
+
+    /// The `n`th liveliness subscription's callback, called as an engine calls it, a side
+    /// subscription's walked through its column as [`Self::callback`] walks one.
+    fn token_callback(self: &Arc<Self>, n: usize) -> TokenFn {
+        let sink = Arc::clone(&self.liveliness.lock().unwrap()[n].3);
+        let script = Arc::clone(self);
+        Box::new(
+            move |sample: LivelinessSample<'_>| match sink.column_route() {
+                Some(row) => script.walk_column(row, Entry::Token(&sample)),
+                None => sink.call(sample),
+            },
+        )
     }
 
     /// The column whose place is `owner`, if one stands: what an owned get or job holds.
@@ -669,14 +692,6 @@ impl SessionEngine for Script {
     }
     fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
         Some(&self.ext.0)
-    }
-    // The script records each tie; its tests keep the part themselves.
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
-        self.ties
-            .lock()
-            .unwrap()
-            .push((row.bits(), column_row.bits()));
-        Ok(())
     }
     fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
         let found = self
@@ -1636,8 +1651,8 @@ fn a_late_publisher_has_its_cache_recovered() {
     // The startup get ends with nothing; then a publisher's token arrives.
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
-    let sink = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
-    sink.call(LivelinessSample {
+    let mut sink = script.token_callback(0);
+    sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &token,
         token_id: 1,
@@ -1653,7 +1668,7 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
 
     // The same token again while it is in no get asks again; a departure asks nothing.
-    sink.call(LivelinessSample {
+    sink(LivelinessSample {
         kind: LivelinessSampleKind::Delete,
         keyexpr: &token,
         token_id: 1,
@@ -1679,10 +1694,10 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         format!("demo/data/@adv/pub/{}", publisher_hex()),
         format!("demo/data/@adv/pub/{}/seven/_", publisher_hex()),
     ];
-    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let mut tokens = script.token_callback(0);
     let mut heartbeat = script.callback(1);
     for keyexpr in &refused {
-        tokens.call(LivelinessSample {
+        tokens(LivelinessSample {
             kind: LivelinessSampleKind::Put,
             keyexpr: keyexpr.as_str(),
             token_id: 1,
@@ -1705,7 +1720,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         "the beacon asks for its range"
     );
     let numbered = format!("demo/data/@adv/pub/{}/8/_", publisher_hex());
-    tokens.call(LivelinessSample {
+    tokens(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &numbered,
         token_id: 2,
@@ -2907,27 +2922,33 @@ fn a_form_named_in_place_reads_as_its_builders_and_gives_up_its_keep() {
     assert_eq!(Arc::strong_count(&anchor), 1);
 }
 
-/// The late-publisher subscription's callback is the engine's plain form over the subscriber's
-/// part, so declaring it takes no closure of its own and no count: the row is tied to the
-/// subscription's column, which holds the part. Turned red by a callback that takes a count of the
-/// part, or a row the host does not tie (`tie_to_column`).
+/// Both side subscriptions are routed through the subscription's column: each one's sink names
+/// the subscription's row, so the engine walks what reaches them through the machine and calls no
+/// callback of the host's. Turned red by a side row declared with a callback, or routed to
+/// another row.
 #[test]
-fn the_late_publisher_callback_is_plain_and_tied_to_the_column() {
+fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
         .with_history(HistoryConfig::new().detect_late_publishers());
     let _subscriber = EngineSubscriber::declare(&engine(&script), "demo/data", options, |_| {})
-        .expect("a late-publisher subscriber declares");
-    let sink = script.liveliness.lock().unwrap().remove(0).3;
-    assert!(
-        matches!(*sink, LivelinessSink::Plain(_)),
-        "the callback is the plain form, which allocates no closure"
-    );
-    drop(sink);
+        .expect("a subscriber with both side subscriptions declares");
+    let subscription = EntityRow::by_id(script.subscriptions.lock().unwrap()[0].0);
+    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
     assert_eq!(
-        script.ties.lock().unwrap().len(),
-        1,
-        "its row is tied to the subscription's column"
+        tokens.column_route(),
+        Some(subscription),
+        "the late publishers' tokens are walked through the subscription's column"
+    );
+    let heartbeat = Arc::clone(&script.subscriptions.lock().unwrap()[1].3);
+    assert_eq!(
+        heartbeat.column_route(),
+        Some(wz_capi_port::ColumnRoute {
+            row: subscription,
+            side: wz_capi_port::column::Side::Heartbeat,
+        }),
+        "the heartbeats are walked through it as its heartbeat side"
     );
 }
 

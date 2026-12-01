@@ -97,6 +97,8 @@ engine-host = [
     "wz-capi-port/liveliness",
     # The sample-miss listeners, rows of the engine's listener rows owned by the subscription.
     "wz-capi-port/ext-listeners",
+    # The side subscriptions, routed through the subscription's column.
+    "wz-capi-port/column-sides",
     "wz-capi-port/key-anchors",
     "wz-capi-port/owned-key-rests",
     "wz-session-core/query-get",
