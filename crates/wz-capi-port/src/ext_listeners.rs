@@ -226,8 +226,8 @@ pub struct ExtListenerRows {
     book: Mutex<Book>,
     #[cfg(feature = "ext-listeners-reentrant")]
     vacated: Condvar,
-    /// The table's own rows, every one of its storage made: their count is read from where they
-    /// lie, so a walk of them is one body whatever the build's count is.
+    /// The table's own rows, every one of its storage made where it lies: their count is read from
+    /// where they lie, so a walk of them is one body whatever the build's count is.
     rows: PlacedRows<Row, EXT_LISTENER_ROWS>,
 }
 
@@ -248,8 +248,7 @@ impl ExtListenerRows {
     pub unsafe fn write_in(place: NonNull<Self>, grows: bool) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is made once through a pointer to it, not null as it is
-        // inside the place; the rows are whole once `init_at` has made them, before they are
-        // borrowed to make each row.
+        // inside the place; the rows are made where they lie, with no frame of their size.
         unsafe {
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).book)), |book| {
                 book.write(Book {
@@ -263,9 +262,11 @@ impl ExtListenerRows {
             });
             #[cfg(feature = "ext-listeners-reentrant")]
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
-            let rows = NonNull::new_unchecked(addr_of_mut!((*at).rows));
-            PlacedRows::init_at(rows);
-            (*rows.as_ptr()).make_with(usize::MAX, |_| Row::vacant());
+            PlacedRows::write_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).rows)),
+                usize::MAX,
+                |_| Row::vacant(),
+            );
         }
     }
 
