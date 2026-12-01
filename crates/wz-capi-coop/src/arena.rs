@@ -561,9 +561,13 @@ const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 6 + ROW_GATE_ROWS;
-/// The gates of the links that run as tasks, one for each link, in the session's gate table
-/// (`TransportState::row_gates`): only where links run as tasks and the arena lends them.
-const ROW_GATE_ROWS: usize = (cfg!(wz_round) && !cfg!(wz_on_use)) as usize;
+/// The gates of the links, one for each link the session may hold, in the session's gate table
+/// (`TransportState::row_gates`): every link sends through one, whatever form steps it, where
+/// the arena lends the tables.
+const ROW_GATE_ROWS: usize = !cfg!(wz_on_use) as usize;
+/// The place of the session's gate table among the tables a plan holds for its links
+/// (`TransportRows::cells_held`), after the three of [`LinkCells`].
+const ROW_GATES_AT: usize = 3;
 /// The ABI's handle's flag and place ([`ArenaPlan::holding`]): none where the tables take their
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
@@ -1644,7 +1648,6 @@ pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>:
 
 /// A gate of the session's gate table: a word of the session's lock kind
 /// (`wz_runtime_coop::sync::LockKind::Word`).
-#[cfg(wz_round)]
 pub(crate) type RowGateOf = wz_session_core::row_link::RowGate<
     <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word,
 >;
@@ -1689,9 +1692,9 @@ pub(crate) struct TransportTables {
     /// tables take their memory on use, its own, counted to the plan's.
     #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
     pub(crate) handed: HandedTable,
-    /// The session's gate table, one gate for each link that runs as a task: lent after the links'
-    /// cells where the plan laid out the table of their actions, empty otherwise.
-    #[cfg(all(wz_round, not(wz_on_use)))]
+    /// The session's gate table, one gate for each link the session may hold: lent after the
+    /// links' cells.
+    #[cfg(not(wz_on_use))]
     pub(crate) row_gates: wz_session_core::row_link::GateTable<
         <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
     >,
@@ -1734,7 +1737,6 @@ impl TransportRows {
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
             cells: self.cells_from(lend),
-            #[cfg(wz_round)]
             row_gates: self.row_gates_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
@@ -1824,15 +1826,14 @@ impl TransportRows {
     }
 
     /// The session's gate table, lent by `lend` after the links' cells: a gate for each link the
-    /// session may hold where the plan laid out the table of their actions, which a link that runs
-    /// as a task is made with; no gate where it laid out none.
-    #[cfg(all(wz_round, not(wz_on_use)))]
+    /// session may hold; no gate where the plan laid out none.
+    #[cfg(not(wz_on_use))]
     fn row_gates_from(
         &self,
         lend: &mut TableLender<'_>,
     ) -> wz_session_core::row_link::GateTable<<SessionLock as wz_runtime_coop::sync::LockKind>::Word>
     {
-        if !self.cells_held.places().any(|at| at == 2) {
+        if !self.cells_held.holds(ROW_GATES_AT) {
             return wz_session_core::row_link::GateTable::EMPTY;
         }
         // SAFETY: the rows are the arena's, lent for the session's life to the gate table alone,
@@ -2091,6 +2092,11 @@ const _: () = assert!(
 );
 
 impl HeldBits {
+    /// Whether these places hold `at`; none past the mask's bits.
+    const fn holds(self, at: usize) -> bool {
+        self.0 & Self(0).with(at).0 != 0
+    }
+
     /// These places and `at`; a place past the mask's bits adds none.
     const fn with(self, at: usize) -> Self {
         // A place past the bits shifts by the width itself, which `checked_shl` refuses.
@@ -3146,10 +3152,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             gate: self.lay_cell_table(1, gate, laid.gate, bytes.gate),
             actions: self.lay_cell_table(2, actions, laid.actions, bytes.actions),
         };
-        // A link that runs as a task sends through a gate of the session's gate table, laid out
-        // with the table of the actions it sends: one for each link the session may hold.
-        #[cfg(wz_round)]
-        if laid.actions == 0 && bytes.actions != 0 {
+        // Every link sends through a gate of the session's gate table, laid out once with the
+        // links' cells: one for each link the session may hold.
+        if !self.transport.cells_held.holds(ROW_GATES_AT) {
+            self.transport.cells_held = self.transport.cells_held.with(ROW_GATES_AT);
             let rows = self.sized(Arena::table_bytes::<RowGateOf>(self.transport.links));
             self.put(ArenaPart::LinkRowGates, 1, rows);
         }
