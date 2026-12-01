@@ -163,7 +163,12 @@ anything (each job's own log read; run `46290543292` at `0a65e6315a` quoted):
 These are the batch's prerequisites (section 4.1): a cell cannot be read while its image does not
 build. The integration base of this note (`def2719abe`) has not been through these layers.
 
-## 2. What the lanes in flight change
+## 2. What the lanes change, as they landed
+
+Read against `origin/main` at `3101ff64a1` (2026-12-01). The lanes this section named in flight have
+landed or closed; each paragraph says what of it is on main, and what it changes in each cell. No
+cell below was re-read on an MCU after them: the estimates stay estimates until the batch of
+section 4.
 
 ### 2.1 Which code each MCU image links
 
@@ -183,8 +188,11 @@ every image.
 
 ### 2.2 Lane by lane
 
-**U1, one session core** (branch `u1-core-1130`, `docs/design/u1-one-session-core.md` there; K4a,
-K4b and K4c built on the branch, not on the base).
+**U1, one session core** (`docs/design/u1-one-session-core.md`). K4a to K4e are recorded as built
+(`25545f0b1e`, `b07b0dde7e`, `72f236c7fe`), and P1 is closed as read, with no bytes to take
+(`9f122cd685`): the doors reach the engine as its own type through E5's one declaration already,
+so no dispatch is left for P1 to delete. The client's 284 B of `EntityOrder` drop glue go with the
+port's features instead.
 
 - *K4a and RAM.* Every `LinkTx` holds its link's facts from the placement on
   (`wz_session_core::link_facts::PlacedFacts`): `FactWords`, seven words of the runtime's
@@ -210,7 +218,7 @@ K4b and K4c built on the branch, not on the base).
 - *K4b, K4c on the kit.* The intents and the per-send resolve: 0 bytes per link (K4c: the place is the
   type the sink was). Text: the `link_driver` calls go and the hold and its resolve come in; an
   estimate of +0.5 to -1 KB per kit image, read by Layer Qzk against a text margin of about 5.9 KB.
-- *S1, S3, K3, R1, P on arm W.* These collapse the engine's bodies into the core: the twin's
+- *S1, S3, K3, R1 on arm W.* These collapse the engine's bodies into the core: the twin's
   estimate is about -85 KB (sessions -74 KB, driver -8 KB). Arm W links the same bodies
   (`CoopEngine::read_faces`, `assemble`, `lend_session`, `Registry::init_at`, `drive_link`) under a
   smaller feature set, so most of it applies to arm W's text, unmeasured on the MCU. R1 (the open as one
@@ -223,8 +231,10 @@ K4b and K4c built on the branch, not on the base).
   against P's 4,016: 1.15 to 1.4, a LOSS still; mt adds the read task at 2.5 to 3.5 KB against P's
   1,420.
 
-**U3, the closed link set** (`docs/design/u3-closed-link-set.md`, branch `u3-links-1130`; G1, L1 and G2
-landed, its section 6). Its own section 5: the slot profile's `IpDriver` is a closed enum already and
+**U3, the closed link set** (`docs/design/u3-closed-link-set.md`; the step closed as the lane left
+it, `023a2d34b8`). Every cooperative link is held by one owner, the session's sink, and read through
+references that count nothing; the counted handles and sets and the seams that named their kind
+are deleted. Its own section 5: the slot profile's `IpDriver` is a closed enum already and
 `SessionLinks` is absent there, so **nothing changes on the kit clients or nodes** (0 bytes in every
 cell of 1.2 to 1.4). On arm W (Zephyr's `IpLinks` with `NoGroups`): TL1, TL3, TL4 change what a
 face holds of its link (a face's link in the face's place, opened once from its plan); the twin's
@@ -232,19 +242,18 @@ estimate for them is -4,800 to -9,000 bytes in the driver area. Arm W has the di
 driver and no group or listener, so an estimate of -2 to -6 KB of text, and a few hundred bytes
 of heap per face where the link's copies (the datagram driver about 176 bytes) go.
 
-**heap-parity, a region allocator** (branch `heap-parity-1130`, no commit on the base yet). The kit
-fixed clients have no heap: 0. The heap client takes one storage block from the kernel heap at start
-(7,712 at 2026-11-21): a region allocator changes how the block is taken, not its size, so 0 to the
-allocator's own header. On arm W, the session's allocations become one region: the allocator's
-per-object headers and its fragmentation leave the heap peak, and the peak becomes the region's
-high-water mark. It does not change what the region holds: the reserved tables are sized by the
-engine's limits at open, while zenoh-pico takes each thing when it first exists
-(`docs/win-budget/heap.md` section 2). So the `heap_peak_bytes` rows fall by the headers and the
-fragmentation (a few percent, estimate) and the large share of their 1.6 to 4.1 stays until the
-region holds no more than zenoh-pico touches (step 6). The fragmenting cells (null today) are the
-fair ones: both libraries hold a defragmentation buffer there.
+**heap-parity** (`docs/design/heap-parity.md`; merged through `e2e70317e0`, with `53f10826ec`).
+The lane reads the size ledger's `heap` area: the text of the no-heap cells' own code (the cells'
+accessors, scans, moves and destructors and the process pools' reservation; the twin 11,131 B and
+the pico client 5,663 B against zenoh-pico's allocator, 1,521 B), not the heap a run takes. On main:
+H6b, the runtime's placed values written where they stay (`53f10826ec`), and H12, the process pools
+reserved once. So it moves text, on arm W and on the pico client, and no `heap_peak_bytes` row: the
+region allocator this paragraph assumed before is not the lane's design, and the peak's gap stays
+step 6's (what the region holds against what zenoh-pico touches). The kit fixed clients link none of
+the five owners it reads and stay at 0.
 
-**codec-parity** (branch `codec-parity-1130`, no commit on the base yet). The kit clients' codec
+**codec-parity** (`docs/design/codec-parity.md`; merged in steps, `88f40dc058` to `f4e6ebd6f2`, its
+section 10 listing each landed step, C1 to C3 and C13 among them). The kit clients' codec
 owners are small: `wz_codecs` 2,906 and `sce_forge_runtime` 1,156 bytes in the fixed client,
 3,832 and 1,738 in the get client (`deploy/text_budget.json`). At parity with zenoh-pico's codec
 the kit gains at most 1 to 2 KB of text; the twin's codec job (64.0 KB against 36.9 KB) is arm W's,
@@ -264,11 +273,11 @@ as the kit client's `parse_unit_into` does, removes it.
 | kit fixed and heap: stack_used | 5,652 vs 5,820 (2026-10-31) | WIN, thin | K4a 0 to +150 B against about 280; K4a placed in place (2.2) keeps it; step 8 makes the margin structural |
 | kit: turnaround | 0.9586 / 0.9696 | WIN | none; re-read with the batch |
 | kit batching, get, tls clients: every cell | no reference | none | step 9 (zenoh-pico arms) |
-| kit W (`zephyr-wz-pico-queryable`, `-st`): all 14 cells | never read | LOSS by configuration in ram and stack_reserved | U1, U3, codec-parity for text; steps 2 to 7 for stack, heap and RAM |
+| kit W (`zephyr-wz-pico-queryable`, `-st`): all 14 cells | never read | LOSS by configuration in ram and stack_reserved | U1, U3, codec-parity and heap-parity for text; steps 2 to 7 for stack, heap and RAM |
 | mps2 W/P `stack_bytes`, 18 rows | 3.09 to 3.66 (2026-11-22, stale) | LOSS | U1 (R1, S1) to 1.15 to 1.4 (st); steps 2 to 5 to under 1 |
-| mps2 W/P `heap_peak_bytes`, 18 rows | 1.58 to 4.13 (stale) | LOSS | heap-parity removes the headers and fragmentation; step 6 closes |
+| mps2 W/P `heap_peak_bytes`, 18 rows | 1.58 to 4.13 (stale) | LOSS | none of the lanes (heap-parity moves text, not the peak); step 6 closes |
 | mps2 frag-rel and frag-be stack and heap, 8 rows | null | never read | first read by the batch; steps 2 to 6 |
-| mps2 W/P text, flash, static RAM | not held | never read | step 7 holds them; U1, U3, codec-parity move them |
+| mps2 W/P text, flash, static RAM | not held | never read | step 7 holds them; U1, U3, codec-parity and heap-parity move them |
 | arm-W stack row `zephyr-mcu-speed-w` | no peak | no reading | the batch commits its first peak; step 1 caps its frames |
 | FreeRTOS `frt`, `frt2`, footprint, multicast | 7,652; 2,512; baselines | no reference | steps 10 and 11 |
 | no-heap probe stack peak | not committed | no reference possible | step 12 |
@@ -312,7 +321,7 @@ test red.
 | 1 | **A frame cap per image.** `stack_frame_gate.py`'s `Image` gains `frame_cap` beside the half-stack rule: a frame over the cap fails, naming the function. Mechanism with no cap set (one commit), then the cap set at the first reading of arm W (second commit, after step 2). | none | `scripts/lib/stack_frame_gate.py` | selftest: a frame of `cap + 4` fails and names its function, one of `cap` passes, an image with no cap keeps only the half-stack rule. Red if the comparison is `>=` or the cap is read for every image. |
 | 2 | **The engine's open as a walk.** After U1 R1: each table of the region written in place by its `init_in` (`FaceTables::rowless_in`, `PeerTables::init_in`, `SampleLane::over_in` exist); the remaining by-value builds on the open (`CoopEngine::assemble`'s config and core, 1.5 to 2.5 KB estimated after finding 3) written into the region; the copying receive decodes into a lent slot (finding 7). | U1 R1 | `wz-capi-coop` (`engine/`), `wz-session-core` (`network_message`) | a decode into a lent slot equals the by-value decode for every record kind of the corpus (red if a field is left unwritten); `RegionPlan::of` at compile time equals its run-time evaluation (U1 section 7); the frame gate on arm W with the cap of step 1 (red if a frame over the cap comes back). |
 | 3 | **A turn arena in the engine.** One `TurnArena` per session, its size a constant of the plan (the largest of the turn's temporaries, checked by a `const` assertion), lent to the step and reset at its end; the step's decoded unit, actions and reply builders placed in it. | step 2, U1 S1 | `wz-capi-coop`, `wz-session-core` (`drive`) | a turn's placement past the arena's size is refused at compile time (a `const` test that a plan with a larger temporary does not build); the arena is empty after every step (red if a value outlives its turn, which the borrow checker refuses); the kit client's `RunArena` tests unchanged. |
-| 4 | **No executor in the single-thread preset.** `wz-runtime-coop`'s executor behind a feature the st preset leaves off; `spin_once(now) -> next_due` steps the session; `zp_spin_once` and the kit client's loop call it. Two commits: the step function beside the executor, then the executor out of the st builds. | U1 S1 (the one step) | `wz-runtime-coop`, `wz-capi-pico` (`zp_spin_once`), `wz-session-mcu` (`slot_node`) | a spin with nothing due does no I/O and answers the earliest due time; timers fire in the executor's order (its timer tests ported, red if ties break otherwise); an st image links no `poll_erased`, `CoopLocalSet` or timer queue symbol (an `nm` check in Layer Qzp and Qzk, red if one is linked). |
+| 4 | **No executor in the single-thread preset.** `wz-runtime-coop`'s executor behind a feature the st preset leaves off; `spin_once(now) -> next_due` steps the session; `zp_spin_once` and the kit client's loop call it. Two commits: the step function beside the executor, then the executor out of the st builds. The executor lane (`docs/c-abi-migration/mcu-executor-diet.md`) went first on the QEMU image: its step 3 reserves that image's runtime for its one task (one cell of the task's size, one timer entry, no table that grows), the form decided on 2026-12-01 that a single-task image carries no executor it does not use. That reserved form is the image's until this step, and this step ends it: once the session is stepped by `spin_once`, the st builds link no executor at all, so the two are one direction and not two end states. | U1 S1 (the one step); the executor lane's step 3 on the QEMU image | `wz-runtime-coop`, `wz-capi-pico` (`zp_spin_once`), `wz-session-mcu` (`slot_node`) | a spin with nothing due does no I/O and answers the earliest due time; timers fire in the executor's order (its timer tests ported, red if ties break otherwise); an st image links no `poll_erased`, `CoopLocalSet` or timer queue symbol (an `nm` check in Layer Qzp and Qzk, red if one is linked). |
 | 5 | **The read task runs the step.** In the mt preset the read task calls `spin_once` under the session's lock; no second body. | step 4 | `wz-capi-pico` (`session.rs`, `start_read_task`), `wz-capi-coop` | the mt image's read task's chain equals the step's chain plus the task's entry (a frame gate row for the read task's entry, red if a second body appears); the existing mt tests of `wz-capi-pico`. |
 | 6 | **The pico preset's region sized by its limits, taken on use.** The region plan of the pico preset computed from its limit values (`configs/zenoh-pico_defconfig`); one transmit and one receive batch, a defragmentation buffer per reliability taken from the region on its first fragment and given back at the message's end, the peer's tables on the peer's first declaration. | heap-parity's region allocator; the on-use policy of `docs/c-abi-migration/heap-native.md` (R1b switch) | `wz-capi-coop`, `wz-session-core` (`object_slot`, `row_pool`) | the region's high-water mark after an open with no fragment equals the plan's base (red if a defragmentation buffer is taken at open); after a fragmented sample it is the base plus one buffer, and back to the base after; a refusal past a limit names the limit. |
 | 7 | **Arm W's build cells held.** `mcu_speed.py` reads text, flash, static RAM and the stack objects of the four images with `pico_ceiling_gate.py`'s readers (`Size`, the stack objects by type) into rows `mps2-an385/<threads>/image/<cell>` of `deploy/pico_perf_ceiling_mcu.json`, ratchet and debt like the speed rows. | the batch's first run of the matrix (null rows fail) | `scripts/host-bench/mcu_speed.py`, `deploy/pico_perf_ceiling_mcu.json` | selftest on synthetic `size` and `readelf` outputs (red if flash is text alone or static RAM leaves out bss); `--check-table` holds the new rows' population (red if a row is missing). |
