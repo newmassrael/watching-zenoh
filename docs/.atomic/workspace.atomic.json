@@ -10605,6 +10605,27 @@
       "carry_forward_bullets": [
         "Of run 46551940768, still open for this session: C1cf (wz_app_frame e2e imports), C1cs rows and inline copies, C1bk pub-field NEG set, C1c/C1ak/C1m counts, C1bz wz-capi-c doc links, Vmiri, Qz/Qzb; a fleet rerun of those lanes on current main reads them first. ff owns C1bzr, C1bf, C1cn/C4/adminspace imports, C1g/Vcov dead code and the test failures E5/E18/C1cc/C1p32/C1bnl."
       ]
+    },
+    "Round 4797": {
+      "decision_summary": "The qemu-demo reserves its runtime instead of growing it, and the footprint table holds the rows that form reads. Layer Q on mcu-1201 15e18a507a against main efd365871c, read the same hour: main is 1,768 to 1,796 B over the old rows on the three async targets, mcu-1201 is 2,772 / 2,772 / 2,740 B under main (thumbv7m / thumbv7em-hf / thumbv8m.main). The footprint caveat of design section 6.7 now reads against these rows.",
+      "changes_bullets": [
+        "deploy/mcu-qemu-demo: the reserved runtime (1c642fd4d9).",
+        "crates/wz-runtime-coop: table tests for the reserved form.",
+        "scripts/check-footprint.sh: qemu-demo text rows thumbv6m 19928, thumbv7m 23872, thumbv7em-hf 23924, thumbv8m.main 24864; mps2 bss 270120 (info); data 4.",
+        "docs/design/mcu-parity.md and docs/c-abi-migration/mcu-executor-diet.md: the design and its measurements."
+      ],
+      "verification_bullets": [
+        "Layer Q on 15e18a507a: mcu-qemu-demo builds and QEMU runs PASS on microbit, mps2-an385, mps2-an386, mps2-an500 (an505 known skip); footprint read as the new rows.",
+        "Main efd365871c Layer Q the same hour fails the same Q.0n, Q.0s and Q.frt2 checks as this branch; those are main reds handled apart.",
+        "wz-runtime-coop alloc clippy --all-targets clean; table_tests 32/32.",
+        "bash -n scripts/check-footprint.sh clean on e52a6bb599."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "Layer Q main reds Q.0n (verus_only cfg), Q.0s (session-slot-bytes record) and Q.frt2 (two-session FreeRTOS run) are on reds2-1201."
+      ]
     }
   },
   "inventory_entries": {
