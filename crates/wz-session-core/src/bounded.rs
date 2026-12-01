@@ -3144,6 +3144,20 @@ impl Arena {
         Ok(at)
     }
 
+    /// [`Self::lend_span`], every byte of the span zero: as the memory lies where this arena is
+    /// zeroed ([`Self::over_zeroed`]), so a page of it no row is written to stays unwritten, and
+    /// written zero otherwise. What a table whose empty rows are all zero bytes is laid out in.
+    /// Refused as `lend_span` refuses, taking nothing.
+    pub fn lend_zeroed_span(&mut self, bytes: Option<usize>) -> Result<NonNull<u8>, LendRefused> {
+        let span = bytes.and_then(Self::span).unwrap_or(0);
+        let at = self.lend_span(bytes)?;
+        if !self.zeroed {
+            // SAFETY: `lend_span` lent the `span` bytes from `at` to this call alone.
+            unsafe { at.as_ptr().write_bytes(0, span) };
+        }
+        Ok(at)
+    }
+
     /// The next span of the arena, of `bytes` bytes rounded up to [`ARENA_ALIGN`], as an arena of
     /// its own, none of it lent: what a table set lent after the open is lent from, its bytes
     /// counted and taken now and written by nothing until then. Over zeroed memory where this
@@ -4040,6 +4054,50 @@ mod tests {
         assert!(
             written[flags..flags + 30].iter().all(|byte| *byte == 0),
             "CONTROL: bytes zero"
+        );
+    }
+
+    /// A zeroed span is lent as the memory lies where the arena is zeroed, written by nothing, and
+    /// written zero where it is not. Turned red by a lend that writes a zeroed arena's span, or
+    /// by one that leaves another arena's span as it lay.
+    #[test]
+    fn a_zeroed_span_is_written_only_where_the_arena_is_not_zeroed() {
+        const MARK: u8 = 0x5a;
+        let asked = 3 * ARENA_ALIGN;
+        let lent_over = |zeroed: bool| {
+            let region: &'static mut [Block] = std::vec![
+                Block {
+                    _bytes: [MARK; ARENA_ALIGN]
+                };
+                3
+            ]
+            .leak();
+            let base = NonNull::from(region).cast::<u8>();
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds `asked` bytes and is leaked;
+            // the zeroed arena is told it is to show what its lend writes.
+            let mut arena = unsafe {
+                if zeroed {
+                    Arena::over_zeroed(base, asked)
+                } else {
+                    Arena::over(base, asked)
+                }
+            };
+            let at = arena
+                .lend_zeroed_span(Some(2 * ARENA_ALIGN))
+                .expect("the arena holds the span");
+            assert_eq!(at, base, "the first span starts the arena");
+            // SAFETY: the region's `asked` bytes, leaked, read after the lend.
+            unsafe { core::slice::from_raw_parts(base.as_ptr(), asked) }.to_vec()
+        };
+        assert!(
+            lent_over(true).iter().all(|byte| *byte == MARK),
+            "the zeroed arena's span was written"
+        );
+        let written = lent_over(false);
+        assert!(written[..2 * ARENA_ALIGN].iter().all(|byte| *byte == 0));
+        assert!(
+            written[2 * ARENA_ALIGN..].iter().all(|byte| *byte == MARK),
+            "CONTROL: past the span nothing is written"
         );
     }
 

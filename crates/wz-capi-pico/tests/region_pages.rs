@@ -12,16 +12,17 @@
 //!
 //! ```text
 //! region-pages: range start=<hex> bytes=<b>          (each range the peer's open mapped)
-//! region-pages: <point> faces=<n> reserved=<b> resident=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
+//! region-pages: <point> faces=<n> reserved=<b> resident=<b> read=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
 //! region-pages: map <point> pages=<runs>             (the held pages by index, `a-b,c`)
 //! ```
 //!
 //! The points are `open` (the peer open, its read task running, no face), `one-face`,
-//! `max-faces` (clients dialled until the peer refuses one, at most `caps::MAX_FACES`), `all-left`
+//! `max-faces` (clients dialled until the peer refuses one, at most ten), `all-left`
 //! (every client closed) and `closed`.
-//! `resident` is the reservation's pages the system holds, read from `/proc/self/pagemap` page by
-//! page over the reservation's own range, so a mapping the kernel joined to it beside adds
-//! nothing; `vma_rss_kib` is the `Rss` of the `/proc/self/smaps` mapping that holds the
+//! `resident` is the reservation's pages the process holds as its own (written), read from
+//! `/proc/self/pagemap` page by page over the reservation's own range, so a mapping the kernel
+//! joined to it beside adds nothing; `read` is its pages only read, each the system's shared page
+//! of zeros, which no process pays for; `vma_rss_kib` is the `Rss` of the `/proc/self/smaps` mapping that holds the
 //! reservation's first byte, which is that mapping whole. `vm_hwm_kib` is the peer's process's
 //! peak.
 //!
@@ -62,6 +63,11 @@ const CLIENT_OF: &str = "WZ_REGION_PAGES_CLIENT_OF";
 /// The line a client prints once its session is open.
 #[cfg(target_os = "linux")]
 const CLIENT_OPEN: &str = "region-pages-client: open";
+
+/// The clients a run dials at most: each is a process with its links' files open, so a run of
+/// a build's thousand faces would meet the host's bound of open files first.
+#[cfg(target_os = "linux")]
+const MOST_CLIENTS: usize = 10;
 
 /// The test's own name, which a client is run as.
 #[cfg(target_os = "linux")]
@@ -119,8 +125,10 @@ fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usi
     parts
 }
 
-/// The pages of `[start, end)` the system holds for this process: the present bit (63) of each
-/// page's entry of `/proc/self/pagemap`, which an unprivileged reader is given.
+/// The pages of `[start, end)` the system holds for this process alone: present (bit 63 of each
+/// page's entry of `/proc/self/pagemap`) and mapped exclusively (bit 56), as a page the process
+/// wrote is. A page only read is the system's shared page of zeros, present and not exclusive:
+/// counted apart (`read_pages`), as `Rss` does not count it.
 #[cfg(target_os = "linux")]
 fn resident_pages(start: usize, end: usize) -> usize {
     present_pages(start, end)
@@ -129,9 +137,28 @@ fn resident_pages(start: usize, end: usize) -> usize {
         .count()
 }
 
-/// Whether the system holds each page of `[start, end)`, in page order.
+/// The pages of `[start, end)` mapped and not the process's own: pages read and never written,
+/// each the system's shared page of zeros.
+#[cfg(target_os = "linux")]
+fn read_pages(start: usize, end: usize) -> usize {
+    page_entries(start, end)
+        .into_iter()
+        .filter(|word| word >> 63 == 1 && (word >> 56) & 1 == 0)
+        .count()
+}
+
+/// Whether the process holds each page of `[start, end)` as its own, in page order.
 #[cfg(target_os = "linux")]
 fn present_pages(start: usize, end: usize) -> Vec<bool> {
+    page_entries(start, end)
+        .into_iter()
+        .map(|word| word >> 63 == 1 && (word >> 56) & 1 == 1)
+        .collect()
+}
+
+/// The `/proc/self/pagemap` entry of each page of `[start, end)`, in page order.
+#[cfg(target_os = "linux")]
+fn page_entries(start: usize, end: usize) -> Vec<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
     let first = start / PAGE;
@@ -142,10 +169,7 @@ fn present_pages(start: usize, end: usize) -> Vec<bool> {
     map.read_exact(&mut entries).expect("the page map reads");
     entries
         .chunks_exact(8)
-        .map(|entry| {
-            let word = u64::from_le_bytes(entry.try_into().expect("eight bytes"));
-            word >> 63 == 1
-        })
+        .map(|entry| u64::from_le_bytes(entry.try_into().expect("eight bytes")))
         .collect()
 }
 
@@ -214,9 +238,10 @@ fn report(point: &str, faces: usize, (start, end): (usize, usize)) {
     let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the process's mappings");
     let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
     println!(
-        "region-pages: {point} faces={faces} reserved={} resident={} vma_rss_kib={} vm_hwm_kib={}",
+        "region-pages: {point} faces={faces} reserved={} resident={} read={} vma_rss_kib={} vm_hwm_kib={}",
         end - start,
         resident_pages(start, end) * PAGE,
+        read_pages(start, end) * PAGE,
         vma_rss_kib(&smaps, start).map_or(-1, |kib| kib as i64),
         vm_hwm_kib(&status).map_or(-1, |kib| kib as i64),
     );
@@ -355,7 +380,7 @@ fn a_listening_sessions_resident_pages_measured() {
     std::thread::sleep(SETTLE);
     report("open", 0, reservation);
     let mut clients = Vec::new();
-    while clients.len() < wz_session_core::caps::MAX_FACES {
+    while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
         let Some(client) = dial(&endpoint) else {
             break;
         };

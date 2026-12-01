@@ -4578,8 +4578,8 @@ impl SessionArena {
     /// holder (`Self::keep`), so the region's owner drops the `T` in place and gives back nothing.
     /// Refused as an arena alone is, having taken nothing.
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    pub(crate) fn reserve_after<T: ZeroEmpty>(
-        plan: &ArenaPlan,
+    pub(crate) fn reserve_after<T: ZeroEmpty, const ROWS: usize>(
+        plan: &ArenaPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
     ) -> Result<(Self, NonNull<T>), ArenaRefused> {
         let bytes = plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?;
@@ -5421,7 +5421,7 @@ mod tests {
         plan.holding_runtime(64).expect("the span fits");
         let bytes = plan.reserved_bytes().expect("within the address space");
         let (arena, head) =
-            SessionArena::reserve_after::<Head>(&plan, &BLOCK).expect("the host has it");
+            SessionArena::reserve_after::<Head, _>(&plan, &BLOCK).expect("the host has it");
         // SAFETY: the head is the block's first bytes, which nothing else reaches.
         let zeroed = unsafe { head.as_ref() }.0.iter().all(|byte| *byte == 0);
         assert!(zeroed, "the region is zero in every byte");

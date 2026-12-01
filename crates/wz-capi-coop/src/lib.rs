@@ -179,8 +179,8 @@ const _: () = assert!(
     "the session's tables take their memory at their first row"
 );
 // A session that takes faces beside its dial role's lends its faces' sets their rows from its
-// arena and what their peers write from its pools, whether its tables lie in the region or are lent
-// at the open, held by name: `runtime-plan` alone chooses the second.
+// arena and what their peers write from its pools, its tables in the region whether its plan is
+// laid out when the build is compiled or at the open, held by name.
 #[cfg(all(
     test,
     any(feature = "listen", feature = "group"),
@@ -190,21 +190,19 @@ mod faces_lend_tests {
     use core::any::TypeId;
 
     /// A build that takes faces beside its dial role's lends its faces' sets (`FacePolicy` is the
-    /// lent policy), and places its tables in the region unless it lays its plan out at the open.
-    /// Turned red by a build script that lets `listen` or `group` choose the lent tables, or by
-    /// one that keeps a region's faces' rows in its head.
+    /// lent policy) and places its tables in the region, whether or not it lays its plan out at
+    /// the open. Turned red by a build script that lets `listen`, `group` or `runtime-plan`
+    /// choose the lent tables, or by one that keeps a region's faces' rows in its head.
     #[test]
     fn a_build_that_takes_faces_lends_its_faces_sets() {
         assert_eq!(
             TypeId::of::<crate::FacePolicy>(),
             TypeId::of::<wz_session_core::bounded::Lent>()
         );
-        let tables = if cfg!(feature = "runtime-plan") {
-            TypeId::of::<wz_session_core::bounded::Lent>()
-        } else {
+        assert_eq!(
+            TypeId::of::<crate::RowPolicy>(),
             TypeId::of::<wz_session_core::bounded::Region>()
-        };
-        assert_eq!(TypeId::of::<crate::RowPolicy>(), tables);
+        );
     }
 }
 // The policy of a build that names both features, held by name: where the counts come from and

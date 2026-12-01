@@ -1356,7 +1356,7 @@ fn lend_session<Rec: 'static>(
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let (mut arena, state) = SessionArena::reserve_after::<StateRegion<Rec>>(plan, memory)?;
+    let (mut arena, state) = SessionArena::reserve_after::<StateRegion<Rec>, _>(plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
     // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose
@@ -4432,11 +4432,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// the open ([`HeldPlaces`]), or each taken of the allocator as it is claimed where the tables
     /// take their memory on use, and to the ABI under this lock ([`PlaceLender::claim_place`]).
     places: EntityPlaces,
-    /// What the Routers of the faces past the dial role's stage their chains as: where the tables
-    /// take their memory on use, a face's read slot is made at its place's first face or its
-    /// group's join (`direct`'s `make_face_row`), its Router over this, as the open made every
-    /// face's Router over the chains in a build that lends the slots.
-    #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
+    /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
+    /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
+    /// Router over this, as the open made the dial role's.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
     face_chains: ChainSource,
 }
 
@@ -10624,7 +10623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at)._steps).write(core::ptr::read(&lent.steps));
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at)._admission).write(admission);
-            #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
+            #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
             addr_of_mut!((*at).engine.face_chains)
                 .write(core::ptr::read(&lent.transport.reassembly));
             #[cfg(not(wz_lent))]
@@ -10719,11 +10718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         #[cfg(feature = "ticker")]
                             tickers: _,
                         places: _,
-                        #[cfg(all(
-                            wz_on_use,
-                            any(feature = "listen", feature = "group"),
-                            not(wz_round)
-                        ))]
+                        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
                             face_chains: _,
                     },
                 session:
@@ -10775,7 +10770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The handle of the reassembly table no part of the engine keeps, each Router holding one
         // of its own, is let go of where it lies.
         // SAFETY: the field is let go of once, here, and nothing reads it after.
-        #[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round))))]
+        #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
         unsafe {
             core::ptr::drop_in_place(&mut lent.transport.reassembly)
         };

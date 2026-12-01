@@ -57,12 +57,6 @@ mod tests {
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::reply_stage::FinalStaging;
-    #[cfg(all(
-        feature = "query",
-        feature = "liveliness",
-        any(feature = "listen", feature = "group")
-    ))]
-    use wz_session_core::slot_observer::RequesterRows;
 
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
     /// rows the plan of the build's client counts and its dial face's one set, counted from the
