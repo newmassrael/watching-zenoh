@@ -311,7 +311,9 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         Some(unsafe { &mut *place.as_ptr() })
     }
 
-    /// The value of the face place `at` holds.
+    /// The value of the face place `at` holds. Out of line, as each lookup below: every reach of a
+    /// face by its place, in every caller, steps through one body of the store's lookup.
+    #[inline(never)]
     pub fn get(&self, at: usize) -> Option<&Pl> {
         self.kind(at)?;
         // SAFETY: a held place holds a whole value (`Self::take`), borrowed as the table.
@@ -319,6 +321,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     }
 
     /// The value of the face place `at` holds, to write.
+    #[inline(never)]
     pub fn get_mut(&mut self, at: usize) -> Option<&mut Pl> {
         self.kind(at)?;
         // SAFETY: as `Self::get`, borrowed alone as the table is.
@@ -327,6 +330,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// The face of place `at` goes: its value is dropped where it lies and the place is free.
     /// Whether the place held one.
+    #[inline(never)]
     pub fn let_go(&mut self, at: usize) -> bool {
         let Some(slot) = self.kinds.get_mut(at) else {
             return false;
@@ -347,6 +351,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     /// The value of the face place `at` holds, to write, with the values of every other place
     /// held, to read, in place order: what one face's dispatch writes while it counts the faces
     /// beside it.
+    #[inline(never)]
     pub fn split_mut(&mut self, at: usize) -> Option<(&mut Pl, Beside<'_, Pl, S, N>)> {
         self.kind(at)?;
         let place = self.store.made(at)?;

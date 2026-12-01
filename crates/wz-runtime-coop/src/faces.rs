@@ -2371,22 +2371,18 @@ where
         FaceTable::places(self)
     }
 
-    #[inline(always)]
     fn face(&self, at: usize) -> Option<&F> {
         FaceTable::get(self, at)?.record.get()
     }
 
-    #[inline(always)]
     fn face_mut(&mut self, at: usize) -> Option<&mut F> {
         FaceTable::get_mut(self, at)?.record.get_mut()
     }
 
-    #[inline(always)]
     fn place(&self, at: usize) -> Option<PlaceRef<'_, F, D, N>> {
         place_ref(FaceTable::get(self, at)?)
     }
 
-    #[inline(always)]
     fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, D, N>> {
         place_mut(FaceTable::get_mut(self, at)?)
     }
@@ -2437,7 +2433,6 @@ where
         Self: 'a,
         F: 'a;
 
-    #[inline(always)]
     fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
         let (place, beside) = FaceTable::split_mut(self, at)?;
         let face = place.record.get_mut()?;
