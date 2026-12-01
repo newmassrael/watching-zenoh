@@ -5249,51 +5249,74 @@ mod place_tests {
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state
     /// was not made closes its transport and leaves the join before's state and cells, a join
-    /// made replaces them, which a handle of the join before then reaches, and the row lets the
-    /// transmit state, whose driver sends on the transport, go before the transport. Turned red by
-    /// a row that lets its transport go first (`GroupRow`'s drop), lets the join before go ahead
-    /// of the transmit state made, or leaves a refused join's transport open (`GroupRow::place`).
+    /// made replaces them, which a handle of the join before then reaches, and the row lets its
+    /// transport go before the cells the join's session reads. The driver holds the session's pace
+    /// by a handle that counts nothing, so its own drop leaves no mark here. Turned red by a row
+    /// that lets its cells go ahead of its transport (`GroupRow`'s drop), lets the join before go
+    /// ahead of the transmit state made, or leaves a refused join's transport open
+    /// (`GroupRow::place`).
     #[test]
-    fn a_groups_row_replaces_a_join_in_place_and_lets_its_driver_go_before_its_transport() {
+    fn a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport() {
         let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
         let noted = |gone, closed| Noted {
             log: Rc::clone(&log),
             gone,
             closed,
         };
+        /// A join's cells, which note their drop.
+        struct Cells {
+            join: u32,
+            gone: &'static str,
+            log: Rc<RefCell<alloc::vec::Vec<&'static str>>>,
+        }
+        impl Drop for Cells {
+            fn drop(&mut self) {
+                self.log.borrow_mut().push(self.gone);
+            }
+        }
+        let cells = |join, gone| {
+            JoinCells::new(Cells {
+                join,
+                gone,
+                log: Rc::clone(&log),
+            })
+        };
         let row =
-            GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted, u32>::vacant();
+            GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted, Cells>::vacant();
         // SAFETY: the row lies on this frame past every handle the test makes of it, and no
         // reference made through one is live across a placement.
         let (_, _, first) = unsafe {
             row.place(
                 noted("first transport", "first closed"),
-                JoinCells::new(1),
-                joined_over(noted("first driver", "")),
+                cells(1, "first cells"),
+                joined_over(noted("first pace", "")),
             )
         }
         .expect("the heap takes the driver");
-        assert_eq!(*first.host(), 1);
+        assert_eq!(first.host().join, 1);
         assert!(log.borrow().is_empty(), "CONTROL: nothing went");
 
         // SAFETY: as above.
         let refused = unsafe {
             row.place(
                 noted("second transport", "second closed"),
-                JoinCells::new(2),
+                cells(2, "second cells"),
                 |_link| None,
             )
         };
         assert!(refused.is_none());
-        assert_eq!(*log.borrow(), ["first transport", "second closed"]);
-        assert_eq!(*first.host(), 1, "the join before stays");
+        assert_eq!(
+            *log.borrow(),
+            ["first transport", "second closed", "second cells"]
+        );
+        assert_eq!(first.host().join, 1, "the join before stays");
 
         // SAFETY: as above.
         let (_, _, third) = unsafe {
             row.place(
                 noted("third transport", ""),
-                JoinCells::new(3),
-                joined_over(noted("third driver", "")),
+                cells(3, "third cells"),
+                joined_over(noted("third pace", "")),
             )
         }
         .expect("the heap takes the driver");
@@ -5302,18 +5325,19 @@ mod place_tests {
             [
                 "first transport",
                 "second closed",
+                "second cells",
                 "second transport",
-                "first driver"
+                "first cells"
             ]
         );
         assert_eq!(
-            (*first.host(), *third.host()),
+            (first.host().join, third.host().join),
             (3, 3),
             "a handle of the join before reaches the join that replaced it"
         );
         log.borrow_mut().clear();
         drop(row);
-        assert_eq!(*log.borrow(), ["third driver", "third transport"]);
+        assert_eq!(*log.borrow(), ["third transport", "third cells"]);
     }
 
     /// A group's driver waits for its socket's room with the stack's waits, which the session's
