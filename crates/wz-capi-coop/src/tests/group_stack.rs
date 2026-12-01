@@ -225,8 +225,9 @@ pub(super) fn open_member(
     Engine::open(links, PosixClock, PosixEntropy, config)
 }
 
-/// [`open_member`] under `policy`, the session's policies in place of the build's defaults.
-#[cfg(feature = "threads")]
+/// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
+/// the write filter's scope tests open a member with (`tests/filter_scope.rs`, a listen build's).
+#[cfg(all(feature = "threads", feature = "listen"))]
 pub(super) fn open_member_under(
     network: &Arc<Network>,
     member: u8,

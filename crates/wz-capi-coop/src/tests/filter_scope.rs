@@ -112,7 +112,7 @@ fn filtered_write_reaches(
         || !engine.write_filter_active(filter),
     );
     assert!(
-        matches!(write(&*engine, filter), FilteredPut::Sent(Ok(_))),
+        matches!(write(&engine, filter), FilteredPut::Sent(Ok(_))),
         "{scope:?}: the filter lets the write through"
     );
     barrier(&engine);
