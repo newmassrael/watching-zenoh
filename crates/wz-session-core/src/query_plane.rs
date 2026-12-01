@@ -70,6 +70,10 @@ use crate::wire_id::RequestId;
 pub struct FinalHold {
     generation: u64,
     rid: RequestId,
+    /// Where the query's replies and Final go, as its engine resolved it when the Request arrived:
+    /// the place of the face or of the group it came by ([`FinalHolds::place_of`]). The
+    /// generation names the session of that place the Request came on, which its answer is for.
+    at: usize,
     /// The calls of queryables and the keeps of programs that hold the query.
     holds: usize,
     /// Whether the dispatch the Request arrived by still holds the query.
@@ -145,11 +149,11 @@ impl<P: Storage> FinalHolds<P> {
             .find(|h| h.generation == generation && h.rid == rid)
     }
 
-    /// The Request `rid` of link `generation` arrives, before any queryable is asked: whether it
-    /// holds its row, held by its dispatch, `false` when every row is taken. A Request that arrives
-    /// again (its owned projection dispatched after its lent form was refused) holds the row it
-    /// holds already, and nothing more.
-    pub fn arrive(&mut self, generation: u64, rid: RequestId) -> bool {
+    /// The Request `rid` of link `generation` arrives at place `at` of its engine, before any
+    /// queryable is asked: whether it holds its row, held by its dispatch, `false` when every row
+    /// is taken. A Request that arrives again (its owned projection dispatched after its lent form
+    /// was refused) holds the row it holds already, and nothing more.
+    pub fn arrive(&mut self, generation: u64, rid: RequestId, at: usize) -> bool {
         if let Some(row) = self.row(generation, rid) {
             row.arriving = true;
             return true;
@@ -158,12 +162,21 @@ impl<P: Storage> FinalHolds<P> {
             .push(FinalHold {
                 generation,
                 rid,
+                at,
                 holds: 0,
                 arriving: true,
                 due: None,
                 kept: None,
             })
             .is_ok()
+    }
+
+    /// The place of the engine the query of `rid` on link `generation` came by, which its replies
+    /// and its Final go to while that place holds the session of `generation`: `None` for a query
+    /// that holds no row.
+    pub fn place_of(&self, generation: u64, rid: RequestId) -> Option<usize> {
+        let at = self.at(generation, rid)?;
+        self.holds.get(at).map(|row| row.at)
     }
 
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
@@ -326,18 +339,23 @@ impl<P: Storage> FinalHolds<P> {
     }
 }
 
-/// The queries of link `generation` as a dispatch tells of their Finals ([`RequestFinals`]):
-/// each Request takes its row as it arrives, or is refused and counted, and owes its Final, or
-/// none, in its row ([`QueryPlane::arrivals`]).
+/// The queries of link `generation` that come by place `at` of the engine, as a dispatch tells of
+/// their Finals ([`RequestFinals`]): each Request takes its row as it arrives, its place kept in
+/// it, or is refused and counted, and owes its Final, or none, in its row
+/// ([`QueryPlane::arrivals`]).
 pub struct Arrivals<'a, C: PlaneCalls> {
     plane: &'a QueryPlane<C>,
     generation: u64,
+    at: usize,
 }
 
 impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
     fn arrive(&mut self, rid: RequestId) -> bool {
-        let generation = self.generation;
-        if self.plane.with_holds(|holds| holds.arrive(generation, rid)) {
+        let (generation, at) = (self.generation, self.at);
+        if self
+            .plane
+            .with_holds(|holds| holds.arrive(generation, rid, at))
+        {
             return true;
         }
         self.plane.refused.fetch_add(1, Ordering::Relaxed);
@@ -361,6 +379,10 @@ impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
 /// the get's pending entry and never to a link.
 pub const LOCAL_QUERY: u64 = 0;
 
+/// The place the session's own get's queries come by: no face's or group's, as its answer goes to
+/// the get's pending entry.
+pub const OWN_PLACE: usize = usize::MAX;
+
 /// The row of the plane's held Finals a get of the session's own takes before any of its legs is
 /// issued, so the session's queryables are asked all or none: a session with no row free refuses
 /// the get before anything is sent. Let go of at drop unless [`Self::release`] lets go of it.
@@ -377,7 +399,7 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
         // taken: a hold's drop locks the table to give its row back, so one dropped under the
         // lock would wait on it, and one made for a refused row would give back a row it never
         // took.
-        let taken = plane.with_holds(|holds| holds.arrive(LOCAL_QUERY, rid));
+        let taken = plane.with_holds(|holds| holds.arrive(LOCAL_QUERY, rid, OWN_PLACE));
         taken.then(|| Self {
             plane: Some(plane),
             rid,
@@ -461,6 +483,8 @@ pub struct QueryPlane<C: PlaneCalls> {
     /// The Requests refused for want of a row, and the calls refused for want of a hold on the
     /// query's row: none of their callbacks ran.
     refused: AtomicU64,
+    /// The replies and Finals dropped for a place that no longer holds their query's session.
+    stale: AtomicU64,
     /// The get of the session's own being asked, where its own queryables answer its gets.
     local: <C::LocalAnswers as Presence>::Table<LocalAsking<C>>,
 }
@@ -483,6 +507,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
                 held.write(holds)
             });
             addr_of_mut!((*at).refused).write(AtomicU64::new(0));
+            addr_of_mut!((*at).stale).write(AtomicU64::new(0));
             <C::LocalAnswers as Presence>::init_at::<LocalAsking<C>>(
                 NonNull::new_unchecked(addr_of_mut!((*at).local)),
                 |local| LocalAsking::init_at(local),
@@ -521,12 +546,26 @@ impl<C: PlaneCalls> QueryPlane<C> {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// The queries of link `generation`, as its dispatch tells of their Finals.
-    pub fn arrivals(&self, generation: u64) -> Arrivals<'_, C> {
+    /// The queries of link `generation` that come by place `at` of the engine, as its dispatch
+    /// tells of their Finals.
+    pub fn arrivals(&self, generation: u64, at: usize) -> Arrivals<'_, C> {
         Arrivals {
             plane: self,
             generation,
+            at,
         }
+    }
+
+    /// One reply or Final of a query was dropped: the place it came by now holds a session other
+    /// than the one its request id lives in.
+    pub fn note_stale(&self) {
+        self.stale.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many replies and Finals were dropped for a place that no longer holds the session their
+    /// query came on ([`Self::note_stale`]).
+    pub fn stale(&self) -> u64 {
+        self.stale.load(Ordering::Relaxed)
     }
 
     /// Let go of every query of link `generation` whose dispatch owes its Final, each handed to

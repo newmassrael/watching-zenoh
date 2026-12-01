@@ -776,7 +776,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             face,
             record,
             &mut room,
-            &mut self.engine.plane.arrivals(self.records.generation),
+            &mut self
+                .engine
+                .plane
+                .arrivals(self.records.generation, self.records.face.at()),
         );
         match pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this

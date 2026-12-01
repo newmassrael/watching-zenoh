@@ -119,7 +119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             records.face(),
             request,
             &mut room,
-            &mut self.plane.arrivals(records.generation()),
+            &mut self
+                .plane
+                .arrivals(records.generation(), records.face().at()),
         );
         let Some(query) = pinned else {
             records.end_arrivals();

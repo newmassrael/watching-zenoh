@@ -6342,7 +6342,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
             match event {
                 IterationEvent::InPlace(record) => {
                     hand.dispatch_record(face, &record);
-                    hand.dispatch_query_record(face, &record, &mut plane.arrivals(generation));
+                    hand.dispatch_query_record(
+                        face,
+                        &record,
+                        &mut plane.arrivals(generation, face.at()),
+                    );
                 }
                 event => hand.dispatch_event(face, event),
             }
@@ -8682,17 +8686,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .count()
     }
 
-    /// The link of the face a query that came in under `generation` came over, while it is up:
-    /// where the query's answer goes. Found by the face's record of the link, as a lend of the
-    /// link may find it held by the face's own read.
+    /// The link of the face at place `at` a query came over under `generation`, while it is up
+    /// and still the link of that session: where the query's answer goes. Read off the face's
+    /// record of the link, as a lend of the link may find it held by the face's own read. `None`
+    /// once the place holds another session, whose peer never asked the query.
     #[cfg(feature = "queryable")]
-    fn answer_wire(&self, generation: u64) -> Option<&FaceLink<C, L>> {
-        self.session.faces.placed().find_map(|(_, place)| {
-            match (place.face.up(place.row), &place.face.facts) {
-                (Some(wire), Some(facts)) if facts.generation == generation => Some(wire),
-                _ => None,
-            }
-        })
+    fn answer_wire(&self, at: usize, generation: u64) -> Option<&FaceLink<C, L>> {
+        let place = self.session.faces.place(at)?;
+        match (place.face.up(place.row), &place.face.facts) {
+            (Some(wire), Some(facts)) if facts.generation == generation => Some(wire),
+            _ => None,
+        }
     }
 
     /// The place in the replay's order of the declaration `prefix` names, when the entity going is
@@ -15325,6 +15329,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             return Ok(());
         }
+        // The place the query came by, kept in its row as it arrived: a reply goes there while the
+        // place holds the session the query came on, and is dropped and counted once it holds
+        // another, whose peer never asked it.
+        let Some(at) = self
+            .plane
+            .with_holds(|holds| holds.place_of(generation, parts.rid))
+        else {
+            self.plane.note_stale();
+            return Ok(());
+        };
         // The query's link's place is taken before the session, as every send on it takes them.
         // Held from the first reply, so the rest and the Final join its frame and the answer
         // leaves in one send. A hold another turn raised is that turn's to let go of.
@@ -15333,11 +15347,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A query that came in on a group is answered through the group's row's send place,
             // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
-            if let Some(group) = core
-                .transport
-                .groups()
-                .find(|group| group.answers_as(generation))
-            {
+            if let Some(group) = core.transport.group_at(at) {
+                if !group.answers_as(generation) {
+                    self.plane.note_stale();
+                    return Ok(());
+                }
                 let mut answer = Some(parts);
                 through_group::<L, C>(group, tx, |push| {
                     push.answer(&mut |sink| {
@@ -15351,16 +15365,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 });
                 return Ok(());
             }
-            if let Some(link) = core.answer_wire(generation) {
-                let hold = !*raised;
-                let held = send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    let held = hold && actions.hold_replies();
-                    wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
-                    held
-                });
-                if held == Some(true) {
-                    *raised = true;
-                }
+            let Some(link) = core.answer_wire(at, generation) else {
+                self.plane.note_stale();
+                return Ok(());
+            };
+            let hold = !*raised;
+            let held = send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                let held = hold && actions.hold_replies();
+                wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
+                held
+            });
+            if held == Some(true) {
+                *raised = true;
             }
             Ok(())
         })
@@ -15381,14 +15397,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         release: query::Release,
         replies: bool,
     ) {
-        // Let go of the hold under the session's lock.
-        let due = || match release {
-            query::Release::Hold => self
-                .plane
-                .with_holds(|holds| holds.release(generation, rid)),
-            query::Release::Kept => self
-                .plane
-                .with_holds(|holds| holds.release_kept(generation, rid)),
+        // Let go of the hold under the session's lock, the place the query came by read before,
+        // as the last hold takes the row with it.
+        let due = || {
+            self.plane.with_holds(|holds| {
+                let at = holds.place_of(generation, rid);
+                let due = match release {
+                    query::Release::Hold => holds.release(generation, rid),
+                    query::Release::Kept => holds.release_kept(generation, rid),
+                };
+                (at, due)
+            })
         };
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
@@ -15396,7 +15415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.live() else {
                 return;
             };
-            if due().is_some() {
+            if due().1.is_some() {
                 core.0.hand().end_local_leg(rid);
                 // The Final may have ended its get: the delivery below hands it out.
                 self.note_ended_gets(&core.0);
@@ -15407,15 +15426,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // The query's link's place is taken before the session, as every send on it takes them.
         let _ = self.live_on_link(|core, tx| {
-            let due = due();
+            let (at, due) = due();
+            // A query with no row was answered already: its turn holds no reply of the link.
+            let Some(at) = at else {
+                return;
+            };
             // A query that came in on a group is ended through the group's row's send place,
-            // which the operation holds (`through_group`).
+            // which the operation holds (`through_group`); one whose place holds another session
+            // since sends nothing, its Final counted as dropped.
             #[cfg(feature = "group")]
-            if let Some(group) = core
-                .transport
-                .groups()
-                .find(|group| group.answers_as(generation))
-            {
+            if let Some(group) = core.transport.group_at(at) {
+                if !group.answers_as(generation) {
+                    if due.is_some() {
+                        self.plane.note_stale();
+                    }
+                    return;
+                }
                 through_group::<L, C>(group, tx, |push| {
                     push.answer(&mut |sink| {
                         if let Some(qos) = due {
@@ -15428,15 +15454,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // The Final joins the frame the turn's replies were held in, and the hold the turn
             // raised is let go of after it, so the replies and the Final leave in one send.
-            if let Some(link) = core.answer_wire(generation) {
-                send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    if let Some(qos) = due {
-                        actions.send_response_final(rid, qos);
-                    }
-                    actions.release_replies(replies);
-                    true
-                });
-            }
+            let Some(link) = core.answer_wire(at, generation) else {
+                if due.is_some() {
+                    self.plane.note_stale();
+                }
+                return;
+            };
+            send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                if let Some(qos) = due {
+                    actions.send_response_final(rid, qos);
+                }
+                actions.release_replies(replies);
+                true
+            });
         });
         #[cfg(test)]
         if replies {

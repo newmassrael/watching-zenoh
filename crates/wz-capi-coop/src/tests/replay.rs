@@ -716,3 +716,66 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     ids.dedup();
     assert_eq!(ids.len(), 2, "two subscribers, neither told twice");
 }
+
+/// A query a callback keeps on one link, whose link is lost and dialled again, is answered on no
+/// link: its request id lives in the lost link's session, so its late reply and its Final are
+/// dropped and counted, where a put follows its face onto the new link. Turned red by an answer
+/// that follows the face to its new link, or a drop that is not counted.
+#[cfg(all(feature = "std", feature = "queryable"))]
+#[test]
+fn a_query_kept_across_a_redial_is_answered_on_no_link() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{HeldQueryId, QueryableSink};
+
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+    let slot = kept.clone();
+    engine
+        .declare_entity_on_wire(
+            "demo/stale/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: QueryableSink::shared(move |query, _out, holder| {
+                    *slot.lock().unwrap() =
+                        holder.keep_query(query).expect("room to keep the query");
+                }),
+            },
+        )
+        .expect("the engine has queryables in this build");
+    until(&engine, "the router to see the queryable", || {
+        told(&first) >= 1
+    });
+    first.send(Command::Query(31, "demo/stale/a"));
+    until(&engine, "the callback to keep the query", || {
+        kept.lock().unwrap().is_some()
+    });
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the new link", || {
+        !engine.peer_identities().is_empty()
+    });
+    let held = kept.lock().unwrap().take().expect("the kept query");
+    engine.reply_held(held, "demo/stale/a", &mut |out| {
+        let _ = out.reply_keyed("demo/stale/a", b"late");
+    });
+    engine.release_held(held);
+    step_for(&engine, Duration::from_millis(200));
+    assert!(
+        second.seen(|s| s.answers.is_empty()),
+        "the new link's peer never asked the query"
+    );
+    assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
+}

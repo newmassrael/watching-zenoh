@@ -470,6 +470,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.plane.refused()
     }
 
+    /// How many replies and Finals were dropped for a place that holds another session than their
+    /// query came on.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn queries_stale(&self) -> u64 {
+        self.plane.stale()
+    }
+
     /// Keep the query `view` describes, which this thread's callback answers under link
     /// `generation` and whose row its call holds: the row keeps what its replies are built from
     /// beside its key, which the caller keeps, and one hold more of its Final. A query kept already

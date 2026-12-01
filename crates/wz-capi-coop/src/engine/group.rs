@@ -3691,7 +3691,11 @@ pub(super) fn dispatch<
             match event {
                 IterationEvent::InPlace(record) => {
                     hand.dispatch_record(face, &record);
-                    hand.dispatch_query_record(face, &record, &mut plane.arrivals(generation));
+                    hand.dispatch_query_record(
+                        face,
+                        &record,
+                        &mut plane.arrivals(generation, face.at()),
+                    );
                 }
                 event => hand.dispatch_event(face, event),
             }
