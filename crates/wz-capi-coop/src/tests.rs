@@ -261,6 +261,10 @@ enum Command {
     /// tokens alive.
     #[cfg(feature = "liveliness")]
     HoldToken(u64, &'static str),
+    /// Answer each Interest that reaches the stand-in also with token `.0` on the key `.1`,
+    /// whatever key the Interest asks: a peer that keeps no rule of the protocol's.
+    #[cfg(feature = "liveliness-get")]
+    StrayToken(u64, &'static str),
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -653,7 +657,15 @@ struct StandInSession<C: ClockSource + 'static> {
     /// Whether a frame that carries an Interest is dropped.
     #[cfg(feature = "liveliness-get")]
     muted: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The token each Interest is answered with besides those it asks for
+    /// ([`Command::StrayToken`]).
+    #[cfg(feature = "liveliness-get")]
+    stray: StrayCell,
 }
+
+/// The token a stand-in answers each Interest with besides those it asks for.
+#[cfg(feature = "liveliness-get")]
+type StrayCell = std::rc::Rc<std::cell::Cell<Option<(u64, &'static str)>>>;
 
 impl<C: ClockSource + 'static> StandInSession<C> {
     /// The stand-in `node` over the link `opened`, which its session owns, recording what reaches
@@ -701,6 +713,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let muted = std::rc::Rc::new(std::cell::Cell::new(false));
         #[cfg(feature = "liveliness-get")]
         let muting = muted.clone();
+        #[cfg(feature = "liveliness-get")]
+        let stray: StrayCell = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "liveliness-get")]
+        let (strayed, stray_sink) = (stray.clone(), actions.clone());
         #[cfg(feature = "liveliness")]
         {
             let declared = seen.clone();
@@ -842,6 +858,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if muted.get() && record.interest().is_some() {
                         return;
                     }
+                    // A stray token goes out before the answer the Interest is owed, ahead of
+                    // its DeclareFinal.
+                    #[cfg(feature = "liveliness-get")]
+                    if let (Some((id, key)), Some(interest)) = (strayed.get(), record.interest()) {
+                        use wz_session_core::response_sink::DeclareReplySink as _;
+                        stray_sink.send_declare_token_reply(id, key, interest.interest_id);
+                    }
                 }
                 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
                 answer_token_interests(&token_answers.borrow(), event, &*token_answer_sink);
@@ -861,6 +884,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             silent,
             #[cfg(feature = "liveliness-get")]
             muted: muting,
+            #[cfg(feature = "liveliness-get")]
+            stray,
         }
     }
 
@@ -949,6 +974,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .with_app(|app| app.local_tokens.unregister(id));
                 self.actions.send_undeclare_token(id);
             }
+            #[cfg(feature = "liveliness-get")]
+            Command::StrayToken(id, key) => self.stray.set(Some((id, key))),
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {
                 let _ = self
@@ -1301,6 +1328,7 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
+        reply_keys: Default::default(),
     }
 }
 

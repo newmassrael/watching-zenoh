@@ -412,10 +412,13 @@ fn every_handshake_message_is_encoded_without_the_heap() {
     );
 
     // InitAck, the acceptor's, once it has been told the InitSyn.
-    acceptor
-        .actions
-        .handle_inbound(&init_syn)
-        .expect("the acceptor reads the InitSyn");
+    acceptor.actions.admit_init(
+        &acceptor
+            .actions
+            .handle_inbound(&init_syn)
+            .expect("the acceptor reads the InitSyn")
+            .control_facts(),
+    );
     let ((), n) = m.count(|| acceptor.fsm().send_init_ack_with_cookie());
     costs.check("InitAck (cookie minted)", n);
     let init_ack = initiator.one();
@@ -440,10 +443,13 @@ fn every_handshake_message_is_encoded_without_the_heap() {
 
     // OpenSyn, the initiator's, once it has read the InitAck (which is where it
     // learns the cookie it echoes and the peer's zid its ring origin derives from).
-    initiator
-        .actions
-        .handle_inbound(&init_ack)
-        .expect("the initiator reads the InitAck");
+    initiator.actions.admit_init(
+        &initiator
+            .actions
+            .handle_inbound(&init_ack)
+            .expect("the initiator reads the InitAck")
+            .control_facts(),
+    );
     let ((), n) = m.count(|| initiator.fsm().send_open_syn());
     costs.check("OpenSyn (cookie echoed)", n);
     let open_syn = acceptor.one();
@@ -458,10 +464,13 @@ fn every_handshake_message_is_encoded_without_the_heap() {
 
     // OpenAck, the acceptor's. Its identity of the peer is the InitSyn's, told
     // again, as the OpenSyn's admission restores it from the cookie.
-    acceptor
-        .actions
-        .handle_inbound(&init_syn)
-        .expect("the acceptor reads the InitSyn again");
+    acceptor.actions.admit_init(
+        &acceptor
+            .actions
+            .handle_inbound(&init_syn)
+            .expect("the acceptor reads the InitSyn again")
+            .control_facts(),
+    );
     let ((), n) = m.count(|| acceptor.fsm().send_open_ack());
     costs.check("OpenAck", n);
     let open_ack = initiator.one();

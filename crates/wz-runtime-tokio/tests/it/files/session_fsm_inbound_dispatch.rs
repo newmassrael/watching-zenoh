@@ -86,6 +86,7 @@ fn inbound_initack_routes_through_parser_to_fsm_advancing_state() {
     let frame = actions
         .handle_inbound(&wire)
         .expect("handle_inbound on synthetic InitAck");
+    actions.admit_init(&frame.control_facts());
     let event = inbound_to_fsm_event(&frame)
         .expect("InitAck must project to a typed FSM event (non-KeepAlive)");
     assert_eq!(
@@ -133,9 +134,12 @@ fn r311kb_initack_capture_tightens_negotiated_sn_mask() {
     // The fixture InitAck carries sn_res byte 0x00 (seq_num_res = 0,
     // 7-bit ring) — the acceptor's stricter final value.
     let wire = craft_initack_wire(&[0xCA, 0xFE]);
-    actions
-        .handle_inbound(&wire)
-        .expect("handle_inbound on synthetic InitAck");
+    actions.admit_init(
+        &actions
+            .handle_inbound(&wire)
+            .expect("handle_inbound on synthetic InitAck")
+            .control_facts(),
+    );
 
     assert_eq!(
         actions.negotiated_sn_mask(),
@@ -397,7 +401,12 @@ fn handle_inbound_stamps_rx_activity_for_a_non_keepalive_frame() {
     let cookie = vec![0xAB, 0xCD];
     let wire = craft_initack_wire(&cookie);
     let pre = actions.clock.now_monotonic_ms();
-    let _ = actions.handle_inbound(&wire).expect("InitAck parses");
+    actions.admit_init(
+        &actions
+            .handle_inbound(&wire)
+            .expect("InitAck parses")
+            .control_facts(),
+    );
     let post = actions.clock.now_monotonic_ms();
 
     let after = actions
@@ -855,6 +864,7 @@ fn r86_handle_inbound_initsyn_captures_peer_zid() {
     ];
 
     let frame = actions.handle_inbound(&wire).expect("InitSyn parses");
+    actions.admit_init(&frame.control_facts());
     assert!(
         matches!(frame, InboundFrame::Init { is_ack: false, .. }),
         "wire decodes to InitSyn (is_ack=false)"
@@ -907,6 +917,7 @@ fn r86_handle_inbound_init_ack_does_not_overwrite_peer_zid() {
     ];
 
     let frame = actions.handle_inbound(&wire).expect("InitAck parses");
+    actions.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
 
     let after = actions.fact_inbound_peer_zid(|slot| *slot);
@@ -944,6 +955,7 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
         0x00, // sn_res, batch_size
     ];
     let frame = acc.handle_inbound(&initsyn).expect("InitSyn parses");
+    acc.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: false, .. }));
     assert_eq!(
         acc.peer_zid(),
@@ -975,6 +987,7 @@ fn r311qh_peer_zid_captures_the_remote_zid_both_directions() {
         0xEF, // cookie
     ];
     let frame = ini.handle_inbound(&initack).expect("InitAck parses");
+    ini.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
     assert_eq!(
         ini.peer_zid(),
@@ -1015,6 +1028,7 @@ fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
         0x00, // sn_res, batch_size
     ];
     let frame = acc.handle_inbound(&initsyn).expect("InitSyn parses");
+    acc.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: false, .. }));
     assert_eq!(
         acc.peer_whatami_wire(),
@@ -1045,6 +1059,7 @@ fn r311td_peer_whatami_captures_the_remote_role_both_directions() {
         0xEF, // cookie
     ];
     let frame = ini.handle_inbound(&initack).expect("InitAck parses");
+    ini.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
     assert_eq!(
         ini.peer_whatami_wire(),
