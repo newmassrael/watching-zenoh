@@ -4858,6 +4858,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         }
     }
 
+    // The side the link's establishment says this node took (`SessionLinkActions::link_accepted`).
+    fn dialled(&self) -> bool {
+        !self.actions.link_accepted()
+    }
+
     fn end(&self) {
         self.actions.send_close_with_reason(CloseReason::Generic);
     }

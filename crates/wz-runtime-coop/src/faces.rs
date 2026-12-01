@@ -71,6 +71,11 @@ pub trait FaceSession {
     /// place: a link is taken, and its node asked, after the session's open.
     fn node(&self) -> Option<SessionZid>;
 
+    /// Whether this node dialled the link, as opposed to taking it off a port: what two links to
+    /// one node are told apart by (`LinkSupervisor::read_node`). Read once the link names its
+    /// node.
+    fn dialled(&self) -> bool;
+
     /// The link ends: an established peer is told so.
     fn end(&self);
 
@@ -487,6 +492,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn node(&self) -> Option<SessionZid> {
         self.session.node()
+    }
+
+    fn dialled(&self) -> bool {
+        self.session.dialled()
     }
 
     fn end(&self) {
@@ -1089,6 +1098,8 @@ pub struct SiteFacts {
     node_len: AtomicU32,
     /// The node's bytes, zero past its length.
     node_bytes: [AtomicU32; NODE_WORDS],
+    /// Whether this node dialled the link, told with its node.
+    dialled: core::sync::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: core::sync::atomic::AtomicBool,
@@ -1104,6 +1115,7 @@ impl SiteFacts {
             node_seq: AtomicU32::new(0),
             node_len: AtomicU32::new(0),
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
+            dialled: core::sync::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             telling: core::sync::atomic::AtomicBool::new(false),
         }
@@ -1150,12 +1162,18 @@ impl SiteFacts {
         self.node_len.load(Ordering::Relaxed) != 0
     }
 
-    /// Tell the node the link reached: by the holder of the face's read alone, once for each
-    /// link the place is given.
-    pub fn tell_node(&self, node: &SessionZid) {
+    /// Tell the node the link reached, and whether this node `dialled` the link: by the holder
+    /// of the face's read alone, once for each link the place is given.
+    pub fn tell_node(&self, node: &SessionZid, dialled: bool) {
         let _one = self.one_teller();
         debug_assert!(!self.has_node(), "a link's node is told once");
+        self.dialled.store(dialled, Ordering::Relaxed);
         self.write_node(node.as_slice());
+    }
+
+    /// Whether this node dialled the link, as told with its node; `false` before.
+    pub fn dialled(&self) -> bool {
+        self.dialled.load(Ordering::Relaxed)
     }
 
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
@@ -1208,6 +1226,7 @@ impl SiteFacts {
         if self.has_node() {
             self.write_node(&[]);
         }
+        self.dialled.store(false, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -1434,6 +1453,10 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
 
     fn node(&self) -> Option<SessionZid> {
         self.site().facts().node()
+    }
+
+    fn dialled(&self) -> bool {
+        self.site().facts().dialled()
     }
 
     /// Told as a close ([`FaceWire::close`]): the end of an established link, owed to the
@@ -1917,6 +1940,18 @@ pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenEr
 /// ([`LinkSupervisor::answer_face_dial`]): the link it made or the refusal, with the endpoint it
 /// dialled.
 pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenError>, DialEndpoint);
+
+/// The other link to a node a face's link reached (`LinkSupervisor::rival_link`): the place of
+/// its face, the node, and which way each of the two links went.
+#[cfg(feature = "listen")]
+struct Rival {
+    at: usize,
+    node: SessionZid,
+    /// Whether this node dialled the other link.
+    dialled: bool,
+    /// Whether this node dialled the link being judged.
+    own_dialled: bool,
+}
 
 /// What a session reads of a face at a step ([`LinkSupervisor::read_face`]): its role, where its
 /// link stands, and what it did since. The answer of its dial, kept for the link it made, is
@@ -3088,15 +3123,15 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// What the node a face reached makes of what was read of its link (`read`: its input, and
-    /// whether its handshake is over). Two links to one node, the dial role's and one taken off a
-    /// port, are two nodes that dialled each other at once, and each end keeps the one the lower
-    /// zid dialled, in the order of the session's `link-tie-order`
-    /// (`link_admission::judge_second_link_by`), whichever handshake ended first: a face whose
-    /// handshake ends at a node the other one reaches is held elsewhere when the rule keeps the
-    /// other's link, and when it keeps this one the other's link is ended, its peer told. Read
-    /// alike at both ends, the two keep one link. A dial role's face that stands by dials again
-    /// once no other face holds the node. Only a table that takes faces besides the dial role's has
-    /// another face to hold a node; two taken faces are judged by nothing here.
+    /// whether its handshake is over). A session holds one link to each node, and a second one is
+    /// judged as `link_admission::judge_second_link_by` judges it, the same rule at both ends:
+    /// two links that went opposite ways are two nodes that dialled each other at once, and each
+    /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
+    /// whichever handshake ended first; of two that went the same way the one up first is kept. A
+    /// face whose handshake ends at a node another face's link reaches is held elsewhere when the
+    /// rule keeps the other link, and when it keeps this one the other link is ended, its peer
+    /// told. A dial role's face that stands by dials again once no other face holds the node. Only
+    /// a table that takes faces besides the dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     fn read_node<P: FacePlaces<F, N>>(
         &mut self,
@@ -3112,7 +3147,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return input;
         }
         if over {
-            if let Some((node, rival)) = self.rival_link(faces, at, id, role) {
+            if let Some(rival) = self.rival_link(faces, at, id) {
                 let tie = self.tie;
                 let (local, order) = match &tie {
                     Some((zid, order)) => (zid.as_slice(), *order),
@@ -3121,21 +3156,28 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         wz_session_core::policy::SessionPolicy::defaults().link_tie_order(),
                     ),
                 };
-                let dialled = role == LinkRole::Dial;
-                match judge_second_link_by(order, !dialled, dialled, local, node.as_slice()) {
+                let node = rival.node;
+                match judge_second_link_by(
+                    order,
+                    rival.dialled,
+                    rival.own_dialled,
+                    local,
+                    node.as_slice(),
+                ) {
                     SecondLink::Refuse => {
-                        if dialled {
+                        if role == LinkRole::Dial {
                             self.stood_by = Some(node);
                         }
                         return LinkInput::HeldElsewhere;
                     }
-                    // This link is the one kept: the other's goes, and the dial role's face, if it
-                    // was the other, stands by for the node once its link has ended.
+                    // This link is the one kept: the other goes, and the dial role's face, if it
+                    // held the other, stands by for the node once its link has ended.
                     SecondLink::Replace => {
-                        if !dialled {
+                        if rival.at == 0 {
                             self.stood_by = Some(node);
                         }
-                        if let Some(wire) = faces.face(rival).and_then(|face| face.link().wire()) {
+                        if let Some(wire) = faces.face(rival.at).and_then(|face| face.link().wire())
+                        {
                             wire.end();
                         }
                     }
@@ -3153,36 +3195,31 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         input
     }
 
-    /// The node the link of the face at `at`, numbered `id`, in `role`, reached, and the place of
-    /// the face of the other role whose link reaches it too, up or in its handshake: the dial
-    /// role's face for a taken one, a taken face for the dial role's. `None` when no such face
-    /// holds the node.
+    /// The other link to the node the link of the face at `at`, numbered `id`, reached, which
+    /// the rule judges this one against (`Self::read_node`): one that went the other way, up or
+    /// in its handshake, or one that went the same way and is up. `None` when no face holds such
+    /// a link, or the face's own link names no node yet.
     #[cfg(feature = "listen")]
-    fn rival_link<P: FacePlaces<F, N>>(
-        &self,
-        faces: &P,
-        at: usize,
-        id: FaceId,
-        role: LinkRole,
-    ) -> Option<(SessionZid, usize)> {
-        let node = faces.face(at)?.link().wire()?.node()?;
-        let rival = faces.placed().find_map(|(place_at, place)| {
-            let other_role = if place_at == 0 {
-                LinkRole::Dial
-            } else {
-                LinkRole::Taken
-            };
-            (other_role != role
-                && place.face.id(place.row) != Some(id)
-                && place
-                    .face
-                    .link()
-                    .wire()
-                    .and_then(|wire| wire.node())
-                    .is_some_and(|held| same_zid(held.as_slice(), node.as_slice())))
-            .then_some(place_at)
-        })?;
-        Some((node, rival))
+    fn rival_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize, id: FaceId) -> Option<Rival> {
+        let own = faces.face(at)?.link().wire()?;
+        let node = own.node()?;
+        let own_dialled = own.dialled();
+        faces.placed().find_map(|(place_at, place)| {
+            if place.face.id(place.row) == Some(id) {
+                return None;
+            }
+            let wire = place.face.link().wire()?;
+            let held = wire.node()?;
+            let dialled = wire.dialled();
+            (same_zid(held.as_slice(), node.as_slice())
+                && (dialled != own_dialled || wire.established()))
+            .then_some(Rival {
+                at: place_at,
+                node,
+                dialled,
+                own_dialled,
+            })
+        })
     }
 
     /// The reading of the node a face's link reached that [`Self::read_face`] makes, for an
@@ -3591,6 +3628,8 @@ mod tests {
     struct Session {
         established: bool,
         node: Option<SessionZid>,
+        /// Whether this node dialled the link.
+        dialled: bool,
         ended: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -3607,6 +3646,10 @@ mod tests {
 
         fn node(&self) -> Option<SessionZid> {
             self.node
+        }
+
+        fn dialled(&self) -> bool {
+            self.dialled
         }
 
         fn end(&self) {
@@ -4447,6 +4490,7 @@ mod tests {
         Session {
             established,
             node: node.map(|zid| SessionZid::new(zid).expect("a zid")),
+            dialled: false,
             ended: Rc::new(Cell::new(0)),
             closed: None,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -4668,6 +4712,10 @@ mod tests {
 
         fn node(&self) -> Option<SessionZid> {
             None
+        }
+
+        fn dialled(&self) -> bool {
+            false
         }
 
         fn end(&self) {
@@ -5235,7 +5283,7 @@ mod tests {
             waits_for_buffer: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
-        site.facts().tell_node(&node);
+        site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
@@ -5457,7 +5505,8 @@ mod tests {
         site.hold_made(numbered(1, &first));
         assert_eq!(number(&site), Some(1), "the parts made in the place");
         assert_eq!(first.load(Ordering::SeqCst), 0, "placed, not dropped");
-        site.facts().tell_node(&SessionZid::from_array([1; 16]));
+        site.facts()
+            .tell_node(&SessionZid::from_array([1; 16]), false);
 
         site.hold_made(numbered(2, &second));
         assert_eq!(number(&site), Some(2), "the next parts are the ones read");
@@ -5542,7 +5591,8 @@ mod tests {
 
         let in_place = Ended::default();
         assert!(site.hold(trying(&in_place)).is_none());
-        site.facts().tell_node(&SessionZid::from_array([4; 16]));
+        site.facts()
+            .tell_node(&SessionZid::from_array([4; 16]), false);
         site.drop_parts();
         assert_eq!(
             in_place.load(Ordering::SeqCst),
@@ -5578,11 +5628,11 @@ mod tests {
         );
         assert!(site.facts().node().is_none(), "CONTROL: none told");
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
-        site.facts().tell_node(&first);
+        site.facts().tell_node(&first, false);
         assert!(site.facts().node() == Some(first), "the node told");
         assert!(site.hold(held_parts(&aborted, &ended)).is_some());
         assert!(site.facts().node().is_none(), "a new link names none yet");
-        site.facts().tell_node(&second);
+        site.facts().tell_node(&second, false);
         assert!(site.facts().node() == Some(second), "the new link's node");
         assert!(site.take().is_some());
         assert!(site.facts().node().is_none(), "an emptied place names none");
@@ -5912,8 +5962,8 @@ mod tests {
     fn a_links_node_told_twice_fails_a_debug_build() {
         let facts = SiteFacts::new();
         let node = SessionZid::from_array([3]);
-        facts.tell_node(&node);
-        facts.tell_node(&node);
+        facts.tell_node(&node, false);
+        facts.tell_node(&node, false);
     }
 
     /// A face whose link lies in a face's place, kept by the supervisor.
@@ -6587,13 +6637,24 @@ mod tests {
         );
     }
 
+    /// `session`, as the half of a link this node dialled.
+    #[cfg(feature = "listen")]
+    fn dialled(session: Session) -> Session {
+        Session {
+            dialled: true,
+            ..session
+        }
+    }
+
     /// A node whose zid orders above `[7, 1]`, the node these tests reach, in either
     /// `link-tie-order`: its first byte is higher and so is its number.
+    #[cfg(feature = "listen")]
     fn above_the_node() -> SessionZid {
         SessionZid::new(&[9, 9]).expect("a zid")
     }
 
     /// A node whose zid orders below `[7, 1]` in either `link-tie-order`.
+    #[cfg(feature = "listen")]
     fn below_the_node() -> SessionZid {
         SessionZid::new(&[3]).expect("a zid")
     }
@@ -6620,7 +6681,10 @@ mod tests {
         // The dial role's link and a taken face's, both to `node`, both in their handshakes, and
         // the counts of the Close each link's peer was told.
         let pair = |local_zid: SessionZid| {
-            let (dial, taken) = (session(false, Some(&node)), session(false, Some(&node)));
+            let (dial, taken) = (
+                dialled(session(false, Some(&node))),
+                session(false, Some(&node)),
+            );
             let ended = (dial.ended.clone(), taken.ended.clone());
             let mut faces = supervisor(Link::Wire(wire(&local, dial, false, true)), 2);
             faces.links.tie_links_by(local_zid, order);
@@ -6713,7 +6777,12 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let node = [7u8, 1];
         let mut faces = supervisor(
-            Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
+            Link::Wire(wire(
+                &local,
+                dialled(session(false, Some(&node))),
+                false,
+                true,
+            )),
             2,
         );
         // The session's own node orders above the one reached, so the rule keeps the link the
@@ -6771,7 +6840,12 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let node = [7u8, 1];
         let mut faces = supervisor(
-            Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
+            Link::Wire(wire(
+                &local,
+                dialled(session(false, Some(&node))),
+                false,
+                true,
+            )),
             2,
         );
         // The session's own node orders above the one reached, so the rule keeps the link the

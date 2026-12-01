@@ -2326,7 +2326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
                 .peer_session_zid()
                 .or_else(|| actions.link_admission_node())
             {
-                facts.tell_node(&node);
+                facts.tell_node(&node, !actions.link_accepted());
             }
         }
     }
