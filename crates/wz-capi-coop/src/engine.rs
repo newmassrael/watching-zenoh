@@ -4950,7 +4950,7 @@ type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<C, D>
 
 /// What the end of a link that runs as a task owns, dropped in this order after the task: what
 /// keeps its gates' cell (`GateKeeper`), as the gates read the link, then the link's hold, its
-/// owner with the gate its actions send through.
+/// owner with the gate its actions send through, and the owner of the actions and that gate.
 #[cfg(wz_round)]
 type RoundOwners<C, D> = (
     GateKeeper<C, D>,
@@ -4958,6 +4958,14 @@ type RoundOwners<C, D> = (
         D,
         LinkCount,
         <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+        CellOwner<
+            TaskActionsCell<
+                wz_runtime_coop::CoopRuntime<C, D, SessionLock>,
+                wz_runtime_coop::CoopTime<C>,
+                <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+            >,
+            LinkCount,
+        >,
     >,
 );
 

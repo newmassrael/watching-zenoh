@@ -312,29 +312,28 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
     }
 }
 
-/// A link's owner with its gate's place on it ([`RowCell`]), and a handle on the cell the gate
-/// lies in where that cell is not a row that outlives the hold: a link that runs as a task, a
-/// session whose link one owner holds. There the gate lies beside the actions, in the cell the
-/// last handle on them gives back, and the session's pump holds one of those handles and goes
-/// before the hold; the hold's own handle on the cell keeps the gate where the owner's retire
-/// finds it, whichever of the actions' handles went first. Dropped in the order declared: the
-/// gate retired and the link let go, then the cell's handle.
+/// A link's owner with its gate's place on it ([`RowCell`]), and what keeps the cell the gate
+/// lies in (`G`) where that cell is not a row that outlives the hold: a link that runs as a task,
+/// whose hold owns the cell of its actions and their gate, or a session whose link one owner
+/// holds, whose hold keeps a handle on the cell the last handle on the actions gives back. Either
+/// way the gate stays where the owner's retire finds it. Dropped in the order declared: the gate
+/// retired and the link let go, then what keeps the cell.
 #[cfg(not(feature = "session-slot"))]
-pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
+pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, G = CellRc<RowGate<W>, N>> {
     row: RowCell<D, N, W>,
     /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
-    _gate: Option<CellRc<RowGate<W>, N>>,
+    _gate: Option<G>,
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> GatedHold<D, N, W> {
-    /// The hold of `row`, with `gate`, a handle on the cell its gate lies in, or `None` where
+impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, G> GatedHold<D, N, W, G> {
+    /// The hold of `row`, with `gate`, what keeps the cell its gate lies in, or `None` where
     /// the gate lies in a row that outlives the hold.
     ///
     /// # Safety
-    /// `gate`, where given, is a handle on the gate `row`'s place names; where `None`, that gate
-    /// stays where it lies until the hold is dropped.
-    pub unsafe fn new(row: RowCell<D, N, W>, gate: Option<CellRc<RowGate<W>, N>>) -> Self {
+    /// `gate`, where given, keeps the gate `row`'s place names where it lies until it is dropped;
+    /// where `None`, that gate stays where it lies until the hold is dropped.
+    pub unsafe fn new(row: RowCell<D, N, W>, gate: Option<G>) -> Self {
         Self { row, _gate: gate }
     }
 
