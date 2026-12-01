@@ -20131,3 +20131,100 @@ fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
         assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
     }
 }
+
+/// A session held to one row of the queries it answers (`MAX_PENDING_FINALS`): a peer's query a
+/// handler keeps takes the row; the next peer's query finds none and is refused as it arrives, its
+/// handler never run and no Final sent, as zenoh-pico refuses a query it cannot build; the
+/// session's own get is refused before any of its queryables runs, and its caller told; and once
+/// the kept query is let go, its Final leaves and the next query is admitted. Turned red by a
+/// query admitted past the row, a refused query whose handler runs or that is sent a Final, or a
+/// row not given back by the release.
+#[cfg(all(
+    feature = "query-get",
+    feature = "query-queryable",
+    feature = "codec-response-final"
+))]
+#[test]
+fn a_session_held_to_one_row_of_finals_refuses_queries_past_it() {
+    use wz_session_core::limit_binding::{LimitSpec, Quota};
+    use wz_session_core::limits::{MaxPendingFinals, SessionLimits};
+
+    if MaxPendingFinals::DOMAIN.is_singleton() {
+        return;
+    }
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_max_pending_finals(Quota::at_most(1))
+        .expect("one is inside the domain");
+    let (actions, driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::with_limits(&limits),
+    ));
+    let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+    let held: Arc<Mutex<Vec<HeldQuery>>> = Arc::new(Mutex::new(Vec::new()));
+    let fired = Arc::new(AtomicUsize::new(0));
+    let (keep, count) = (held.clone(), fired.clone());
+    let holder = session.clone();
+    let _queryable = session
+        .declare_queryable(
+            "home/full/**",
+            QueryableOptions::default(),
+            move |query, _out| {
+                count.fetch_add(1, Ordering::SeqCst);
+                keep.lock().unwrap().push(holder.hold_query(query));
+            },
+        )
+        .expect("query-queryable is ON in this test build");
+    let base = driver.frame_count();
+    let ask = |rid| {
+        let outcome = query_frame_outcome(make_request_query(rid, "home/full/a"));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
+    };
+    ask(21);
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "the first query's handler ran"
+    );
+    assert_eq!(
+        driver.frame_count(),
+        base,
+        "its Final waits for the kept query"
+    );
+    ask(22);
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "a refused query's handler never runs"
+    );
+    assert_eq!(driver.frame_count(), base, "and no Final answers it");
+    let own = session.query(
+        "home/full/b",
+        QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
+        |_| {},
+        |_| {},
+    );
+    assert!(
+        own.is_err(),
+        "the session's own get is refused, its caller told"
+    );
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "before any of its queryables runs"
+    );
+    held.lock().unwrap().clear();
+    assert_eq!(
+        driver.frame_count(),
+        base + 1,
+        "the kept query's Final leaves"
+    );
+    ask(23);
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        2,
+        "the given-back row admits the next"
+    );
+}

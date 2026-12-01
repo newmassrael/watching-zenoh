@@ -1121,6 +1121,11 @@ impl<P: Storage> FinalStage<P> {
         self.refused_requests
     }
 
+    /// The most `Final`s the table owes, as its creator stated it ([`Self::limit_to`]).
+    pub const fn quota(&self) -> crate::limit_binding::Quota {
+        self.quota.get()
+    }
+
     /// Drop every owed `Final`; the count is kept.
     pub fn clear(&mut self) {
         self.rows.clear();

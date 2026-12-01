@@ -114,12 +114,15 @@ pub struct HoldsFull;
 /// before the arena is given back ([`QueryPlane::let_go`]); or taking its rows at its first value.
 pub struct FinalHolds<P: Storage> {
     holds: HeldFinals<P>,
+    /// The Requests refused as they arrived, for want of a row.
+    refused: u32,
 }
 
 impl<P: Storage> Default for FinalHolds<P> {
     fn default() -> Self {
         Self {
             holds: BoundedVec::default(),
+            refused: 0,
         }
     }
 }
@@ -132,7 +135,12 @@ impl<P: Storage> FinalHolds<P> {
     /// session's arena lent or its region placed, or a count of them the table takes at its first
     /// value.
     pub fn over(holds: HeldFinals<P>) -> Self {
-        Self { holds }
+        Self { holds, refused: 0 }
+    }
+
+    /// How many Requests were refused as they arrived, for want of a row ([`Self::arrive`]).
+    pub fn refused(&self) -> u32 {
+        self.refused
     }
 
     /// Where the row of `rid` on link `generation` lies.
@@ -150,15 +158,16 @@ impl<P: Storage> FinalHolds<P> {
     }
 
     /// The Request `rid` of link `generation` arrives at place `at` of its engine, before any
-    /// queryable is asked: whether it holds its row, held by its dispatch, `false` when every row
-    /// is taken. A Request that arrives again (its owned projection dispatched after its lent form
+    /// queryable is asked: whether it holds its row, held by its dispatch, `false`, counted
+    /// ([`Self::refused`]), when every row is taken. A Request that arrives again (its owned projection dispatched after its lent form
     /// was refused) holds the row it holds already, and nothing more.
     pub fn arrive(&mut self, generation: u64, rid: RequestId, at: usize) -> bool {
         if let Some(row) = self.row(generation, rid) {
             row.arriving = true;
             return true;
         }
-        self.holds
+        let taken = self
+            .holds
             .push(FinalHold {
                 generation,
                 rid,
@@ -168,7 +177,11 @@ impl<P: Storage> FinalHolds<P> {
                 due: None,
                 kept: None,
             })
-            .is_ok()
+            .is_ok();
+        if !taken {
+            self.refused = self.refused.saturating_add(1);
+        }
+        taken
     }
 
     /// The place of the engine the query of `rid` on link `generation` came by, which its replies
@@ -352,14 +365,8 @@ pub struct Arrivals<'a, C: PlaneCalls> {
 impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
     fn arrive(&mut self, rid: RequestId) -> bool {
         let (generation, at) = (self.generation, self.at);
-        if self
-            .plane
+        self.plane
             .with_holds(|holds| holds.arrive(generation, rid, at))
-        {
-            return true;
-        }
-        self.plane.refused.fetch_add(1, Ordering::Relaxed);
-        false
     }
 
     fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
@@ -480,8 +487,8 @@ pub struct QueryPlane<C: PlaneCalls> {
     /// own turn, so a query cannot be told its link by the last one dialled.
     arriving: AtomicU64,
     holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy>>,
-    /// The Requests refused for want of a row, and the calls refused for want of a hold on the
-    /// query's row: none of their callbacks ran.
+    /// The calls refused for want of a hold on the query's row: none of their callbacks ran. The
+    /// Requests refused as they arrived are counted by the rows themselves.
     refused: AtomicU64,
     /// The replies and Finals dropped for a place that no longer holds their query's session.
     stale: AtomicU64,
@@ -541,9 +548,13 @@ impl<C: PlaneCalls> QueryPlane<C> {
         C::Queues::with(&self.holds, f)
     }
 
-    /// How many Requests were refused for want of a row, and how many calls for want of a hold.
+    /// How many Requests were refused for want of a row (counted by the rows,
+    /// [`FinalHolds::refused`]), and how many calls for want of a hold.
     pub fn refused(&self) -> u64 {
-        self.refused.load(Ordering::Relaxed)
+        let arrivals = self.with_holds(|holds| holds.refused());
+        self.refused
+            .load(Ordering::Relaxed)
+            .saturating_add(u64::from(arrivals))
     }
 
     /// The queries of link `generation` that come by place `at` of the engine, as its dispatch

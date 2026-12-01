@@ -227,6 +227,7 @@ fn a_request_that_finds_no_row_is_refused_and_admits_no_call() {
         "CONTROL: the one row holds the first"
     );
     assert!(!holds.arrive(1, 8, 0), "every row taken: refused");
+    assert_eq!(holds.refused(), 1, "and counted by the rows");
     assert!(
         !holds.admit(1, 8),
         "no call of the refused query is admitted"

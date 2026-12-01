@@ -1102,11 +1102,12 @@ where
     /// requester's pending entry and every later reply is dropped by the
     /// querier.
     ///
-    /// So a handler may take a HOLD before its dispatch's staged Final job runs
-    /// (the job runs after every handler job in the same drain batch, which is
-    /// what makes "before" well defined). The job then marks the terminator DUE
-    /// instead of emitting it, and the last hold's release emits it
-    /// ([`HeldQuery`]).
+    /// So each query holds a row of these, from its arrival until its Final
+    /// leaves ([`QueryFinals`]): its dispatch holds it until the staged Final job
+    /// lets go (the job runs after every handler job in the same drain batch), and
+    /// a handler job or a handler that keeps the query holds it too; the last
+    /// release emits the Final ([`HeldQuery`]). A query that finds no row free is
+    /// refused as it arrives, as many rows as the session's `MAX_PENDING_FINALS`.
     ///
     /// R2953 (open-debt item 836) — keyed by rid AND origin. A query this
     /// session made of ITSELF is held the same way — upstream's local query is a
@@ -1116,8 +1117,8 @@ where
     /// (a wire rid is the PEER's, a local one this session's own), which is why
     /// the origin is part of the key rather than a property of the entry.
     ///
-    /// A `std::sync::Mutex` rather than the runtime-projected `R::Mutex`: this
-    /// map is touched from the application thread (a C `z_drop` on an escaped
+    /// A `std::sync::Mutex` rather than the runtime-projected `R::Mutex`: the
+    /// rows are touched from the application thread (a C `z_drop` on an escaped
     /// query) as well as the drive thread, it is never held across a callback,
     /// and it must not share the observer's lock — a holder releasing under the
     /// observer mutex is exactly the re-entrancy the deferred-fire queue exists
@@ -1125,9 +1126,9 @@ where
     ///
     /// `query-queryable`-gated, unlike its sibling fields: a build with no
     /// queryable dispatch emits no `ResponseFinal` at all, so there is nothing
-    /// to hold and the map would be a field no code path can reach.
+    /// to hold and the rows would be a field no code path can reach.
     #[cfg(feature = "query-queryable")]
-    final_holds: Arc<std::sync::Mutex<std::collections::HashMap<FinalKey, FinalHold>>>,
+    final_holds: Arc<QueryFinals>,
     /// R2577 — the SUBSCRIBERS Interest a publisher owns, REFCOUNTED by
     /// keyexpr: `keyexpr -> (interest_id, live publisher handles)`.
     ///
@@ -1464,9 +1465,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Clone for WeakS
     }
 }
 
-/// R2953 (open-debt item 836) — which query a [`FinalHold`] is for: its rid,
-/// and whether this session asked it of itself. See
-/// [`SessionInner::final_holds`] for why the origin is part of the key.
+/// R2953 (open-debt item 836) — which query a hold of the session's rows of its queries' Finals
+/// is for: its rid, and whether this session asked it of itself, which a peer's query of the same
+/// id is not.
 #[cfg(feature = "query-queryable")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FinalKey {
@@ -1474,45 +1475,114 @@ pub(crate) struct FinalKey {
     pub(crate) local: bool,
 }
 
-/// R2953 — the terminator gate every owed `ResponseFinal` passes, wire and
-/// local alike: `true` when a holder has the query, in which case the Final is
-/// now DUE to that holder (with the query's QoS, when it has one) and the
-/// caller must NOT emit it. `false` when nothing holds it and the caller emits.
 #[cfg(feature = "query-queryable")]
-pub(crate) fn defer_final_to_holder(
-    holds: &std::sync::Mutex<std::collections::HashMap<FinalKey, FinalHold>>,
-    key: FinalKey,
-    qos: Option<wz_session_core::sample::QosLevel>,
-) -> bool {
-    let Ok(mut map) = holds.lock() else {
-        return false;
-    };
-    let Some(hold) = map.get_mut(&key) else {
-        return false;
-    };
-    hold.due = true;
-    if let Some(qos) = qos {
-        hold.qos = qos;
+impl FinalKey {
+    /// The generation the session's rows key the query by: the session's own get's
+    /// ([`wz_session_core::query_plane::LOCAL_QUERY`]), or its transport's, the one link or group
+    /// every peer's query of the session came over.
+    pub(crate) fn generation(self) -> u64 {
+        if self.local {
+            wz_session_core::query_plane::LOCAL_QUERY
+        } else {
+            WIRE_QUERIES
+        }
     }
-    true
 }
 
-/// R311y531 — one request whose `ResponseFinal` is deferred; see
-/// [`SessionInner::final_holds`].
+/// The generation the session's rows key a peer's query by: the transport is the session's one
+/// link or group, so every query that came over it is of one generation.
 #[cfg(feature = "query-queryable")]
-#[derive(Default)]
-pub(crate) struct FinalHold {
-    /// Live escapes of this request's query. The terminator is owed once this
-    /// reaches zero.
-    holds: u32,
-    /// The dispatch's staged Final job already ran and found a hold, so the
-    /// terminator is now the last holder's to emit.
-    due: bool,
-    /// R2595 — the QUERY's QoS, recorded by the staged job together with
-    /// `due`. The release path is reached from a C program's drop and knows
-    /// only the rid, so without this the escaped query's terminator would be
-    /// the one final in the tree that read as DEFAULT.
-    qos: wz_session_core::sample::QosLevel,
+const WIRE_QUERIES: u64 = 1;
+
+/// The rows of the queries a session answers, one from a query's arrival until its Final leaves,
+/// held by the dispatch it arrived by, by each handler job and by each query a handler keeps
+/// ([`wz_session_core::query_plane::FinalHolds`]), as many as the session's `MAX_PENDING_FINALS`.
+/// Touched from the application thread (a C `z_drop` on a kept query) as well as the drive
+/// thread, never held across a callback, and apart from the observer's lock: a holder releasing
+/// under the observer mutex is the re-entrancy the deferred-fire queue exists to avoid.
+#[cfg(feature = "query-queryable")]
+pub(crate) type QueryFinals =
+    std::sync::Mutex<wz_session_core::query_plane::FinalHolds<wz_session_core::bounded::OnUse>>;
+
+/// The rows of a session's queries, held to `most`, the session's `MAX_PENDING_FINALS` its
+/// observer was stated, under the build's bound; taken at the first query.
+#[cfg(feature = "query-queryable")]
+pub(crate) fn query_finals(most: wz_session_core::limit_binding::Quota) -> Arc<QueryFinals> {
+    let bound = wz_session_core::caps::MAX_PENDING_FINALS;
+    let rows = most.most().map_or(bound, |most| most.min(bound));
+    Arc::new(std::sync::Mutex::new(
+        wz_session_core::query_plane::FinalHolds::over(
+            wz_session_core::bounded::BoundedVec::counted(rows),
+        ),
+    ))
+}
+
+/// The session's own get `rid` lets go of its row of the session's Finals: whether its Final goes
+/// now, nothing else holding the query. A get that holds no row (one its egress refused before
+/// anything was asked) ends at once.
+#[cfg(feature = "query-queryable")]
+pub(crate) fn end_own_query(holds: &QueryFinals, rid: wz_session_core::wire_id::RequestId) -> bool {
+    holds.lock().map_or(true, |mut holds| {
+        holds
+            .end_owing(
+                wz_session_core::query_plane::LOCAL_QUERY,
+                rid,
+                wz_session_core::sample::QosLevel::DEFAULT,
+            )
+            .is_some()
+    })
+}
+
+/// The queries a dispatch of the session's transport hands the queryables, as the dispatch tells
+/// of their Finals: each takes its row as it arrives, or is refused and counted, and the one it
+/// owes is let go of by a job staged right after the handler jobs of the query, in the same window
+/// of the queue, which sends it through `send` once no handler or kept query holds the query.
+#[cfg(feature = "query-queryable")]
+pub(crate) struct ArrivingQueries<'a, R: Runtime, S> {
+    pub(crate) holds: &'a Arc<QueryFinals>,
+    pub(crate) fires: &'a wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    pub(crate) send: S,
+}
+
+#[cfg(feature = "query-queryable")]
+impl<R: Runtime, S> wz_session_core::reply_stage::RequestFinals for ArrivingQueries<'_, R, S>
+where
+    S: Fn(wz_session_core::wire_id::RequestId, wz_session_core::sample::QosLevel)
+        + Clone
+        + Send
+        + 'static,
+{
+    fn arrive(&mut self, rid: wz_session_core::wire_id::RequestId) -> bool {
+        self.holds
+            .lock()
+            .is_ok_and(|mut holds| holds.arrive(WIRE_QUERIES, rid, 0))
+    }
+
+    fn owe_final(
+        &mut self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
+        if let Ok(mut holds) = self.holds.lock() {
+            holds.owe(WIRE_QUERIES, rid, qos);
+        }
+        let (holds, send) = (Arc::clone(self.holds), self.send.clone());
+        self.fires.stage(Box::new(move || {
+            let due = holds
+                .lock()
+                .ok()
+                .and_then(|mut holds| holds.end_arrival(WIRE_QUERIES, rid));
+            if let Some(qos) = due {
+                send(rid, qos);
+            }
+        }));
+    }
+
+    fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        if let Ok(mut holds) = self.holds.lock() {
+            holds.close(WIRE_QUERIES, rid);
+        }
+    }
 }
 
 // R267 cascade — manual Clone impl avoids the derive(Clone) auto-added
@@ -1574,7 +1644,7 @@ where
             // copy it (see the field doc).
             node_hlc: self.node_hlc.clone(),
             policy: self.policy,
-            // Shared, for the same reason: a fork that copied the hold map
+            // Shared, for the same reason: a fork that copied the rows
             // would let one handle emit a terminator another still holds.
             #[cfg(feature = "query-queryable")]
             final_holds: self.final_holds.clone(),
@@ -3122,10 +3192,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// the batch before the `on_final` this one stages. FIFO does the rest.
     ///
     /// R2953 (open-debt item 836) — and the Final is the HOLDER's when a
-    /// handler kept the query ([`HeldQuery`]): the same terminator gate the
-    /// wire dispatch's Final passes ([`defer_final_to_holder`]), consulted
-    /// after the handlers ran under either policy, so the get stays open until
-    /// the last holder drops the query, as upstream's does.
+    /// handler kept the query ([`HeldQuery`]): the get lets go of its row of the
+    /// session's Finals ([`end_own_query`]) after the handlers ran under either
+    /// policy, so the get stays open until the last holder drops the query, as
+    /// upstream's does.
     /// Its one caller is the shared query body, which exists with `transport-unicast`.
     #[cfg(all(feature = "transport-unicast", feature = "query-get"))]
     fn finalize_local_query(&self, rid: wz_session_core::wire_id::RequestId) {
@@ -3133,7 +3203,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             LocalDeliveryDrain::Caller => {
                 self.drain_deferred_fires_settled();
                 #[cfg(feature = "query-queryable")]
-                if defer_final_to_holder(&self.final_holds, FinalKey { rid, local: true }, None) {
+                if !end_own_query(&self.final_holds, rid) {
                     return;
                 }
                 R::with_mutex_mut(&self.observer, |observer| {
@@ -3147,7 +3217,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 let holds = self.final_holds.clone();
                 self.fires.stage(Box::new(move || {
                     #[cfg(feature = "query-queryable")]
-                    if defer_final_to_holder(&holds, FinalKey { rid, local: true }, None) {
+                    if !end_own_query(&holds, rid) {
                         return;
                     }
                     R::with_mutex_mut(&observer, |observer| {
@@ -3506,6 +3576,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         });
         let querier_max_pending_queries =
             R::with_mutex_mut(&observer, |o| o.querier_max_pending_queries());
+        #[cfg(feature = "query-queryable")]
+        let final_holds = query_finals(R::with_mutex_mut(&observer, |o| o.max_pending_finals()));
         #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
         let reply_bounds = R::with_mutex_mut(&observer, |o| o.reply_bounds());
         let declaration_order = Arc::new(R::new_mutex_held_across_waits(
@@ -3622,7 +3694,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             // Finals here exactly as a unicast session's do (open-debt item 913; until then the
             // hold API was unicast-only and this map stayed empty).
             #[cfg(feature = "query-queryable")]
-            final_holds: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            final_holds,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
             matching_interests: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             // R311y450 — a multicast session is handshake-free, so it has
@@ -4155,22 +4227,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 ))]
                 {
                     let route = <Multicast as TransportState<R, T>>::reply_route(&self.transport);
-                    obs.dispatch_event_staging_finals(event, |finals| {
-                        for (rid, qos) in finals {
-                            let route = route.clone();
-                            let holds = self.final_holds.clone();
-                            self.fires.stage(Box::new(move || {
-                                if defer_final_to_holder(
-                                    &holds,
-                                    FinalKey { rid, local: false },
-                                    Some(qos),
-                                ) {
-                                    return;
-                                }
-                                route.send_final(rid, qos);
-                            }));
-                        }
-                    });
+                    let mut arriving = ArrivingQueries {
+                        holds: &self.final_holds,
+                        fires: &self.fires,
+                        send: move |rid, qos| route.send_final(rid, qos),
+                    };
+                    obs.dispatch_event_with_finals(event, &mut arriving);
                     obs.take_owed_reply_bodies(owed);
                 }
             });
@@ -4369,6 +4431,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         });
         let querier_max_pending_queries =
             R::with_mutex_mut(&observer, |o| o.querier_max_pending_queries());
+        #[cfg(feature = "query-queryable")]
+        let final_holds = query_finals(R::with_mutex_mut(&observer, |o| o.max_pending_finals()));
         #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
         let reply_bounds = R::with_mutex_mut(&observer, |o| o.reply_bounds());
         let session = Self::from_inner(SessionInner {
@@ -4399,7 +4463,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             node_hlc,
             policy,
             #[cfg(feature = "query-queryable")]
-            final_holds: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            final_holds,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
             matching_interests: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             // R2690 — empty until the first dispatch refreshes it, which is
@@ -5211,8 +5275,19 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 .face_ref()
                 .remote_subscribers
                 .initial_declarations_final();
+            // Each query takes its row of the session's Finals as it arrives, and the job that lets
+            // go of the dispatch's hold is staged behind its handler jobs, in the dispatch's hold of
+            // the application half: one window of the queue, which a half several faces share needs.
             #[cfg(feature = "query-queryable")]
-            obs.dispatch_event_staging_finals(event, |finals| self.stage_finals(finals));
+            {
+                let actions = self.actions().clone();
+                let mut arriving = ArrivingQueries {
+                    holds: &self.final_holds,
+                    fires: &self.fires,
+                    send: move |rid, qos| actions.send_response_final(rid, qos),
+                };
+                obs.dispatch_event_with_finals(event, &mut arriving);
+            }
             #[cfg(not(feature = "query-queryable"))]
             obs.dispatch_event(event);
             #[cfg(feature = "declarations-synced-event")]
@@ -5251,45 +5326,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             obs.take_owed_replies(owed, self.actions().as_ref());
             under_lock(obs);
         });
-    }
-
-    /// The `Final`s a dispatch left owed, each staged behind the handler jobs the same dispatch
-    /// queued: called in the dispatch's hold of the application half
-    /// ([`ApplicationLayerObserver::dispatch_event_staging_finals`]), so the jobs and their
-    /// `Final`s are one window of the queue whoever drains it.
-    #[cfg(feature = "query-queryable")]
-    fn stage_finals(&self, finals: wz_session_core::reply_stage::FinalStage)
-    where
-        SessionLinkActions<R, T>: Send + Sync + 'static,
-    {
-        let actions = self.actions();
-        for (rid, qos) in finals {
-            let actions = actions.clone();
-            // R311y531 — the hold map is consulted INSIDE the job, not
-            // here: a handler job takes its hold while running, and
-            // every handler job of this batch runs before this one.
-            let holds = self.final_holds.clone();
-            self.fires.stage(Box::new(move || {
-                // A handler escaped this query: the terminator is now
-                // the last holder's to emit. Emitting it here would
-                // close the requester's pending entry and silently
-                // discard every reply the escaped query is about to
-                // make. R2595 — the holder gets the query's QoS with
-                // the debt; its release knows only the key.
-                if defer_final_to_holder(&holds, FinalKey { rid, local: false }, Some(qos)) {
-                    return;
-                }
-                // `actions` is the concrete `Arc<SessionLinkActions>`,
-                // so call its inherent `send_response_final` directly —
-                // the `ResponseSink` trait method (session_actions.rs)
-                // is a pure forward to this same inherent fn, so the
-                // `use ResponseSink as _` seam added nothing here and
-                // went unused under feature-unification builds where
-                // the trait method's `codec-response-final` arm is
-                // absent (the `--all-targets` deny-warnings break).
-                actions.send_response_final(rid, qos);
-            }));
-        }
     }
 
     /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the
@@ -6548,6 +6584,23 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     return Err(SendWireError::Codec(e).into());
                 }
             };
+            // The session's own leg takes the get's row of the session's Finals before anything is
+            // sent, as a peer's query takes one as it arrives: with no row free the get is refused
+            // whole, counted by the rows, and its caller told, so none of its own queryables runs
+            // for it and no Request leaves.
+            #[cfg(feature = "query-queryable")]
+            if loopback.is_some()
+                && !self.final_holds.lock().is_ok_and(|mut holds| {
+                    holds.arrive(wz_session_core::query_plane::LOCAL_QUERY, rid, 0)
+                })
+            {
+                R::with_mutex_mut(&self.observer, |observer| {
+                    observer.face().replies.unregister(rid);
+                });
+                return Err(QueryAliasError::Refused(
+                    wz_session_core::registry_error::RegisterError::TableFull,
+                ));
+            }
 
             if allows_remote {
                 // R240 — thread QueryOptions metadata (target /

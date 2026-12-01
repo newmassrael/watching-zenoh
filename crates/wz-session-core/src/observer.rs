@@ -621,6 +621,14 @@ impl ApplicationLayerObserver {
         self.querier_max_pending_queries.get()
     }
 
+    /// The most queries the session answers at once, each owing its Final
+    /// (`MAX_PENDING_FINALS`), as the session's creator stated it ([`Self::with_limits`]): what a
+    /// runtime that keeps its queries' Finals itself sizes their rows by
+    /// (`crate::query_plane::FinalHolds`).
+    pub const fn max_pending_finals(&self) -> crate::limit_binding::Quota {
+        self.peers.finals.quota()
+    }
+
     /// The bounds the session's replies are staged under (`MAX_PENDING_REPLIES`,
     /// `MAX_REPLY_PAYLOAD_BYTES`) as the session's creator stated them ([`Self::with_limits`]),
     /// the build's for an observer made by [`Self::new`]. A runtime that stages the replies of

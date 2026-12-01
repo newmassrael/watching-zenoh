@@ -43,6 +43,9 @@ pub struct HeldQuery<
 > {
     session: Session<R, T, Tp>,
     key: FinalKey,
+    /// Whether the query's row took this hold: one a hold could not be counted on holds nothing,
+    /// and its drop lets go of nothing.
+    held: bool,
     keyexpr: String,
     accept: ReplyKeyExpr,
     qos: QosLevel,
@@ -67,12 +70,11 @@ where
             rid: view.rid(),
             local: view.is_local(),
         };
-        if let Ok(mut map) = self.final_holds.lock() {
-            map.entry(key).or_default().holds += 1;
-        }
+        let held = self.hold_query_row(key);
         HeldQuery {
             session: self.clone(),
             key,
+            held,
             keyexpr: view.keyexpr().to_owned(),
             // The same derivation the in-dispatch responder makes, from the
             // same parameters, so a held reply is admitted exactly as an
@@ -105,23 +107,31 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         rid: wz_session_core::wire_id::RequestId,
     ) -> HandlerJobHold<R, T, Tp> {
         let key = FinalKey { rid, local: true };
-        if let Ok(mut map) = self.final_holds.lock() {
-            map.entry(key).or_default().holds += 1;
-        }
+        let held = self.hold_query_row(key);
         HandlerJobHold {
             session: self.downgrade(),
             key,
+            held,
             settled: false,
         }
+    }
+
+    /// One hold more on the row of the query `key` names, which its dispatch took as it arrived:
+    /// whether it was counted, `false` for a query that holds no row or whose holds are as many as
+    /// a count holds.
+    fn hold_query_row(&self, key: FinalKey) -> bool {
+        self.final_holds
+            .lock()
+            .is_ok_and(|mut holds| holds.admit(key.generation(), key.rid))
     }
 
     /// Release one hold, and emit the query's `ResponseFinal` if this was the
     /// last one and the dispatch already owed it.
     ///
-    /// Callable from ANY thread: the map is never held across the emit. If the
-    /// Final was not yet DUE (the release beat the terminator job), the entry
-    /// is simply gone and that job finds no hold and emits normally — both
-    /// orders end with exactly one Final.
+    /// Callable from ANY thread: the rows are never held across the emit. A
+    /// release before the dispatch let go of its own hold leaves the Final to
+    /// that hold's job, and one after it sends the Final itself — both orders
+    /// end with exactly one Final.
     fn release_query_final(&self, key: FinalKey) {
         self.release_query_final_in(key, true);
     }
@@ -145,21 +155,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// The release itself; `drain` says whether the fires it stages are run before it returns
     /// (under a [`LocalDeliveryDrain::Caller`] session) or are left to the loop that is running.
     fn release_query_final_in(&self, key: FinalKey, drain: bool) {
-        let due = match self.final_holds.lock() {
-            Ok(mut map) => {
-                let Some(hold) = map.get_mut(&key) else {
-                    return;
-                };
-                hold.holds = hold.holds.saturating_sub(1);
-                if hold.holds > 0 {
-                    return;
-                }
-                let due = hold.due.then_some(hold.qos);
-                map.remove(&key);
-                due
-            }
-            Err(_) => return,
-        };
+        let due = self
+            .final_holds
+            .lock()
+            .ok()
+            .and_then(|mut holds| holds.release(key.generation(), key.rid));
         let Some(qos) = due else {
             return;
         };
@@ -259,7 +259,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> HeldQuery<R, T,
 
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Drop for HeldQuery<R, T, Tp> {
     fn drop(&mut self) {
-        self.session.release_query_final(self.key);
+        if self.held {
+            self.session.release_query_final(self.key);
+        }
     }
 }
 
@@ -349,6 +351,8 @@ pub(super) struct HandlerJobHold<
 > {
     session: WeakSession<R, T, Tp>,
     key: FinalKey,
+    /// Whether the query's row took this hold: one that holds no row lets go of nothing.
+    held: bool,
     /// Whether the hold has been released already, by [`Self::release_within_job`].
     settled: bool,
 }
@@ -360,6 +364,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> HandlerJobHold<
     /// runs what it staged, as a held query that is let go of does.
     pub(super) fn release_within_job(mut self) {
         self.settled = true;
+        if !self.held {
+            return;
+        }
         if let Some(session) = self.session.upgrade() {
             session.release_query_final_staged(self.key);
         }
@@ -368,7 +375,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> HandlerJobHold<
 
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Drop for HandlerJobHold<R, T, Tp> {
     fn drop(&mut self) {
-        if self.settled {
+        if self.settled || !self.held {
             return;
         }
         // A session already gone has no GET left to terminate.
