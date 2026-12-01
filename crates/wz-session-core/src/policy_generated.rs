@@ -4267,5 +4267,52 @@ const PROFILE_STANDARD: Profile = Profile {
     ],
 };
 
+/// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
+/// and send no declarations: keys go on the wire by their id, a peer that echoes no
+/// handshake cookie can open, a node's zid starts with its own address and decides crossing
+/// dials by it, the write filter asks no peer, a query on an id nobody declared is answered
+/// at once, and a reconnect replays this node's declarations in turns. Every other policy
+/// is at upstream's behaviour, as in standard. A document that names it also states the key
+/// ids and the node's own address.
+const PROFILE_FIXED_KEYS: Profile = Profile {
+    id: "fixed-keys",
+    statements: &[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "on"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-bytes"),
+        Statement::new("query-unanswerable-final", "empty-final"),
+        Statement::new("zid-derivation", "address-ports"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "fixed"),
+        Statement::new("key-wire-form", "shared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "off"),
+    ],
+};
+
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub static PROFILES: [Profile; 1] = [PROFILE_STANDARD];
+pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS];
