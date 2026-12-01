@@ -111,7 +111,7 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   with one more argument and refuses a set while `entity-link-restriction` is off, as the C ABI
   doors do. They are admitted by the capability `switch-doors`, whose ABIs then include pico.
 - **Configuration document.** A deployment that fixes its sets at design time states them by key
-  expression: rows of `{ key, links }` under `wz/entity-links`, beside `wz/key-ids`, read when an entity is declared without a set. The
+  expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
   first row whose key expression includes the entity's key gives its set; an entity no row names
   keeps `Any`. This is how a program written against the upstream API gets the split without a
   code change.
