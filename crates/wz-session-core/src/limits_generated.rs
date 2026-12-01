@@ -887,7 +887,7 @@ pub type TxPoolSlotsHeld = Limited<TxPoolSlots, { TxPoolSlots::HELD }>;
 
 /// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
 /// a session share to rejoin fragmented messages in when its engine lends them from the
-/// session's memory at open.
+/// session's memory at open: one pool for the session, whatever its faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReassemblyChains;
 
