@@ -129,12 +129,20 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
         ),
     ] {
         assert_eq!(
-            engine.get_on_wire("demo/links/q", &WireKey::literal(), &stated, None, {
-                let into = std::sync::Arc::clone(&called);
-                ReplyCallback::shared(move |_: &dyn ReplyView| {
-                    into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-                })
-            }),
+            engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/links/q",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&stated)
+                },
+                None,
+                {
+                    let into = std::sync::Arc::clone(&called);
+                    ReplyCallback::shared(move |_: &dyn ReplyView| {
+                        into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                    })
+                }
+            ),
             Err(Refusal::NotHonoured(named))
         );
     }
@@ -190,12 +198,14 @@ fn a_limited_liveliness_get_is_refused_by_name() {
     let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
     let into = std::sync::Arc::clone(&called);
     assert_eq!(
-        engine.liveliness_get_on_link_set(
-            wz_capi_port::LivelinessGetAsk {
+        engine.get_on_link_set(
+            wz_capi_port::GetAsk {
                 keyexpr: "demo/links/**",
                 wire: &WireKey::literal(),
-                timeout_ms: 0,
-                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply
+                }
             },
             one_link(),
             None,

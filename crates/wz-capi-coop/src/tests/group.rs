@@ -541,6 +541,217 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
     SessionDrive::close(&*member);
 }
 
+/// A member's put reaches its group through the group row's send place: the group's leg holds
+/// that place, once for the one group, before it takes the session and sends. Turned red by a
+/// leg that sends on the group with the row's place not held
+/// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
+/// send part never reaches the row's place (`CoopEngine::group_turn`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_put_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let held = member.takes.group_places_held.load(Ordering::Relaxed);
+    put(&member, "demo/group/a", b"to-the-group");
+    assert_eq!(
+        member.takes.group_places_held.load(Ordering::Relaxed),
+        held + 1,
+        "the group's leg held its row's send place once"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A batch step reaches each group through the group row's send place, as a put's leg does:
+/// held once for the one group before the session is taken, and the group's window counted.
+/// Turned red by a step written through the join's stage with the row's place not held
+/// (`CoopEngine::batch_group_rows`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    for step in [BatchStep::Start, BatchStep::Flush, BatchStep::Stop] {
+        let held = member.takes.group_places_held.load(Ordering::Relaxed);
+        assert_eq!(
+            member.batch_all(step),
+            1,
+            "the group's window took {step:?}"
+        );
+        assert_eq!(
+            member.takes.group_places_held.load(Ordering::Relaxed),
+            held + 1,
+            "{step:?} held the group's row's send place once"
+        );
+    }
+    SessionDrive::close(&*member);
+}
+
+/// The beacon a group's session owes at its due leaves through the group row's send place: the
+/// read waits for that place before it takes the session, so a beacon that falls due while
+/// another thread holds the place leaves only once that thread lets go of it. Turned red by a
+/// step whose own sends reach the group's stage with the row's place not held
+/// (`CoopEngine::step_group`, `group::SendsHost`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    // The member's beacon is due every 100 ms (`member_config`).
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    let held_at = member
+        .holding_the_group_place(|| {
+            let beacons = network.beacons_of(1);
+            let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // The witness that a beacon fell due: the read's step at the due waits for the place.
+            eventually("the read to wait for the group's place at its due", || {
+                member.takes.group_step_waits.load(Ordering::Relaxed) > waits
+            });
+            assert_eq!(
+                network.beacons_of(1),
+                beacons,
+                "no beacon leaves while the group's place is held"
+            );
+            beacons
+        })
+        .expect("the group's row holds its send part");
+    eventually("the beacon once the place is let go of", || {
+        network.beacons_of(1) > held_at
+    });
+    SessionDrive::close(&*member);
+}
+
+/// A close leaves its group through the group row's send place: the session's stop, whose own
+/// sends end with its Close, waits for whatever holds that place, before the session's lock is
+/// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
+/// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
+/// `CoopEngine::leave_group_row`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_close_leaves_the_group_through_its_rows_send_place() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let engine: &Engine = &member;
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    std::thread::scope(|scope| {
+        let closer = engine
+            .holding_the_group_place(|| {
+                let closer = scope.spawn(move || SessionDrive::close(engine));
+                // The witness that the close reached the group: its leave waits for the place.
+                eventually("the close to wait for the group's place", || {
+                    engine.takes.group_leave_waits.load(Ordering::Relaxed) > 0
+                });
+                assert_eq!(
+                    closes(),
+                    0,
+                    "no Close leaves while the group's place is held"
+                );
+                closer
+            })
+            .expect("the group's row holds its send part");
+        assert!(closer.join().is_ok(), "the close returns");
+    });
+    assert_eq!(closes(), 1, "the Close left once the place was let go of");
+}
+
+/// A session whose link was lost lets the link go, and its group is joined again, under the group
+/// row's send place, which the read takes before the session as it reads the end: while another
+/// thread holds the place, the read waits there and no join again is made. Turned red by an end
+/// read, and a join again placed in the row, with the row's place not held
+/// (`CoopEngine::group_turn`, `GroupFace::changes_send_half`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
+    let network = Arc::new(Network::default());
+    // No beacon falls due while the test runs: the step that finds the link lost waits for
+    // nothing before it reads.
+    // A session that redials nothing joins nothing again: this one redials every 100 ms.
+    let mut config = CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(1, GROUP)
+    };
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    let member = open_member(&network, 1, config).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    member
+        .holding_the_group_place(|| {
+            network.cut(1);
+            eventually("the read to wait for the group's place at the end", || {
+                member.takes.group_end_waits.load(Ordering::Relaxed) > 0
+            });
+            assert_eq!(
+                network.joins_of(1),
+                1,
+                "no join again while the group's place is held"
+            );
+        })
+        .expect("the group's row holds its send part");
+    eventually("the group joined again once the place is let go of", || {
+        network.joins_of(1) == 2
+    });
+    SessionDrive::close(&*member);
+}
+
+/// A put on a group is written with the session free: the group's leg holds the group row's send
+/// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
+/// datagram of the put whether the session's lock could be taken, finds it free every time. The
+/// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
+/// the session's lock (`CoopEngine::group_leg_held`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_put_on_a_group_is_written_with_the_session_free() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let asks = member.clone();
+    *network.probe.lock().unwrap() = Some((1, Box::new(move || asks.session_is_free())));
+    put(&member, "demo/group/a", b"with-the-session-free");
+    let seen = network.probed.lock().unwrap().clone();
+    // The probe holds a count of the engine: it goes before the close.
+    *network.probe.lock().unwrap() = None;
+    assert!(!seen.is_empty(), "CONTROL: the put reached the stack");
+    assert!(
+        seen.iter().all(|free| *free),
+        "every datagram of the put left with the session free: {seen:?}"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// An operation reaches each group through the group row's send place its hold keeps: a member
+/// that declares a subscriber tells its group through that place. Turned red by an operation's
+/// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
+/// arm that reaches the group's transmit state through its join and not through its row
+/// (`through_group`).
+#[cfg(not(wz_round))]
+#[test]
+fn an_operation_tells_the_group_through_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let told = member.groups_told();
+    let _heard = subscribe(&member, "demo/group/a");
+    assert!(
+        member.groups_told() > told,
+        "the subscriber's declaration reached the group through its row's send place"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// Every row of a member's face table past the dial role's rests from its making, the group's
 /// among them: a group's session is stepped by a read's walk, which no look of a face makes,
 /// so its row stays at rest through the group's steps, and a walk of the faces that reaches past
@@ -707,6 +918,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             &WireKey::literal(),
             None,
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -872,7 +1084,15 @@ mod asked {
                 view.payload().to_vec(),
             ));
         });
-        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, callback);
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
+            None,
+            callback,
+        );
         (issued, seen)
     }
 
@@ -928,6 +1148,84 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
+    /// takes the session and writes the query, and the get is answered as before. Turned red by a
+    /// leg written through the join's stage with the row's place not held
+    /// (`CoopEngine::ask_legs`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        serve(&second, "demo/group/**", b"through-the-held-place");
+        until_members_know_each_other(&first, &second);
+
+        let held = first.takes.group_places_held.load(Relaxed);
+        let (issued, seen) = ask(&first, "demo/group/ask");
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        assert_eq!(
+            first.takes.group_places_held.load(Relaxed),
+            held + 1,
+            "the group's leg held its row's send place once"
+        );
+        eventually("the leg to end", || seen.lock().unwrap().ended);
+        assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// The Final a member owes a get it has no queryable for, made by its read while another
+    /// thread holds its group's row's send place, is queued and neither sent nor dropped while
+    /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
+    /// before its deadline would end it. Turned red by a reply sent past the held place, or one
+    /// dropped or left queued once the place is free (`RowReplies`,
+    /// `CoopEngine::drain_group_replies`).
+    #[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+    #[test]
+    fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+        use std::time::{Duration, Instant};
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        let seen = second
+            .holding_the_group_place(|| {
+                let (issued, seen) = ask(&first, "demo/group/unserved");
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                // The second reads the query and queues the Final it owes, which finds the place
+                // this thread holds: the queue is the witness that the Final was made.
+                eventually("the second to queue the Final it owes", || {
+                    second.group_replies_queued() > 0
+                });
+                assert!(
+                    !seen.lock().unwrap().ended,
+                    "no Final leaves while the group's place is held"
+                );
+                seen
+            })
+            .expect("the second's group row holds its send part");
+        let let_go = Instant::now();
+        eventually("the leg to end once the place is let go of", || {
+            seen.lock().unwrap().ended
+        });
+        assert!(
+            let_go.elapsed() < Duration::from_millis(2_000),
+            "the Final ended the leg, not the get's deadline"
+        );
+        assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
@@ -1042,13 +1340,15 @@ mod asked {
 mod watched {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Network, GROUP,
+        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
+        GROUP,
     };
+    use crate::CoopConfig;
 
     #[test]
     fn each_member_is_a_transport_a_watcher_is_told_of_as_it_comes_and_goes() {
@@ -1098,6 +1398,147 @@ mod watched {
                 .any(|(kind, face)| *kind == FaceEventKind::Down && face.zid[..4] == [2; 4])
         });
         assert!(first.face_snapshots().is_empty(), "no member stands");
+        SessionDrive::close(&*first);
+    }
+
+    /// A watcher of `engine`'s faces, and what it was told, each change with the face it names.
+    fn watch(engine: &Engine) -> Told {
+        let told: Told = Arc::default();
+        let into = Arc::clone(&told);
+        engine
+            .watch_faces(FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    into.lock().unwrap().push((kind, face.clone()));
+                },
+            )))
+            .expect("an open session watches its faces");
+        told
+    }
+
+    /// What a watcher was told of its session's faces.
+    type Told = Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>>;
+
+    /// How many times `told` holds `kind` of the member whose zid is four bytes of `member`.
+    fn times(told: &Told, kind: FaceEventKind, member: u8) -> usize {
+        told.lock()
+            .unwrap()
+            .iter()
+            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
+            .count()
+    }
+
+    /// Every reader of the members reads them in the order they came, each a peer row of the
+    /// group's face: the walk of the members by key, the faces that stand, a history of the faces
+    /// and what a watcher is told. The member that came first is read first, though its zid sorts
+    /// after the other's. Turned red by a reader that walks the members by any order but their
+    /// rows' (`Core::face_link_at`, `Core::announced_face_link_at`, `Core::standing_faces`,
+    /// `SessionEngine::next_group_member`).
+    #[test]
+    fn every_reader_reads_the_members_in_the_order_they_came() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        eventually("the first to list the third", || {
+            first.group_member_zids() == [vec![3u8; 4]]
+        });
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        eventually("the first to list both, the third first", || {
+            first.group_member_zids() == [vec![3u8; 4], vec![2u8; 4]]
+        });
+        eventually("the watcher to be told both came", || {
+            times(&told, FaceEventKind::Up, 2) == 1
+        });
+
+        let ups: Vec<u8> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, _)| *kind == FaceEventKind::Up)
+            .map(|(_, face)| face.zid[0])
+            .collect();
+        assert_eq!(ups, [3, 2], "told in the order they came");
+        let standing: Vec<u8> = (0..)
+            .map_while(|at| SessionEngine::face_link_at(&*first, at))
+            .map(|(row, _)| row.zid[0])
+            .collect();
+        assert_eq!(standing, [3, 2], "the rows that stand");
+        let announced: Vec<u8> = (0..)
+            .map_while(|at| SessionEngine::announced_face_link_at(&*first, at))
+            .map(|(row, _)| row.zid[0])
+            .collect();
+        assert_eq!(announced, [3, 2], "the rows as told");
+        let snapshots: Vec<u8> = first
+            .face_snapshots()
+            .iter()
+            .map(|face| face.zid[0])
+            .collect();
+        assert_eq!(snapshots, [3, 2], "the faces that stand");
+
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*first);
+    }
+
+    /// Each member's departure is told once: the member that left on its own, as it left, and the
+    /// member that stood when the group's own link was lost, as the group's session ended, and not
+    /// again when the group is joined anew and that member comes back. Turned red by an end of the
+    /// group's session that tells its members nothing (`Core::members_went` not called), whose
+    /// standing member is then never told gone and is listed twice once it comes back, or one that
+    /// tells a member gone again whose departure was told.
+    #[test]
+    fn each_members_departure_is_told_once() {
+        let network = Arc::new(Network::default());
+        let redialling = |member: u8| CoopConfig {
+            redial_ms: Some(100),
+            ..member_config(member, GROUP)
+        };
+        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+        let third = open_member(&network, 3, redialling(3)).expect("the third joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        eventually("the watcher to be told both came", || {
+            times(&told, FaceEventKind::Up, 2) == 1 && times(&told, FaceEventKind::Up, 3) == 1
+        });
+
+        SessionDrive::close(&*second);
+        eventually("the watcher to be told the second went", || {
+            times(&told, FaceEventKind::Down, 2) == 1
+        });
+
+        network.cut(1);
+        eventually(
+            "the watcher to be told the third went with the group's session",
+            || times(&told, FaceEventKind::Down, 3) == 1,
+        );
+        eventually("the third to come back to the group joined anew", || {
+            times(&told, FaceEventKind::Up, 3) == 2
+        });
+        assert_eq!(
+            first.group_member_zids(),
+            [vec![3u8; 4]],
+            "the third, once, and not the second"
+        );
+        assert_eq!(
+            times(&told, FaceEventKind::Down, 2),
+            1,
+            "the second's, once"
+        );
+        assert_eq!(times(&told, FaceEventKind::Down, 3), 1, "the third's, once");
+        let snapshots: Vec<u8> = first
+            .face_snapshots()
+            .iter()
+            .map(|face| face.zid[0])
+            .collect();
+        assert_eq!(snapshots, [3], "one row for the third");
+
+        SessionDrive::close(&*third);
         SessionDrive::close(&*first);
     }
 }
@@ -1283,10 +1724,12 @@ mod mapped {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
         opts.timeout_ms = 500;
-        let issued = first.get_on_wire(
-            "demo/mapped/q",
-            &WireKey::aliased(id, None),
-            &opts,
+        let issued = first.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/mapped/q",
+                wire: &WireKey::aliased(id, None),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
             None,
             ReplyCallback::shared(|_view: &dyn ReplyView| {}),
         );
@@ -1337,6 +1780,7 @@ mod mapped {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares a filter")
             .id;
@@ -1366,6 +1810,7 @@ mod mapped {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares a filter")
             .id;
@@ -2002,13 +2447,14 @@ mod woken {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, "demo/group/plain", &wire, b"general", None),
+            member.publish_filtered(bare, b"general", None),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way sends nothing itself"
         );
@@ -2024,7 +2470,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, "demo/group/plain", &wire, b"plain", None),
+                member.publish_filtered(filter, b"plain", None),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"
@@ -2355,6 +2801,7 @@ mod in_place {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id
@@ -3077,6 +3524,7 @@ mod member_keyexprs {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id

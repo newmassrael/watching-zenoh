@@ -21932,7 +21932,15 @@ mod tests {
         keyexpr: &str,
         subscribers: usize,
     ) -> (RouterForwarder, Vec<Arc<RecordingLinkDriver>>, FaceId) {
-        let fwd = RouterForwarder::new(zid(0x01));
+        clients_subscribed_on(RouterForwarder::new(zid(0x01)), keyexpr, subscribers)
+    }
+
+    /// [`clients_subscribed_to`] on the router `fwd`.
+    fn clients_subscribed_on(
+        fwd: RouterForwarder,
+        keyexpr: &str,
+        subscribers: usize,
+    ) -> (RouterForwarder, Vec<Arc<RecordingLinkDriver>>, FaceId) {
         let publisher = FaceId(1);
         let (publishing, _) = face(zid(0xAB), WIRE_CLIENT);
         fwd.register(publisher, &publishing);
@@ -22147,6 +22155,20 @@ mod tests {
         }
     }
 
+    /// A router whose role does not stamp the Puts it relays (`timestamping.enabled` off for a
+    /// router), so the Put it relays is the one it received whatever the build. Under the shipped
+    /// map a router of a build with a node clock (`time-hlc`, or `pubsub-ts-stack`, which brings
+    /// one) stamps a bare Put, and the stamped Put is not the message it received.
+    fn router_relaying_as_received() -> RouterForwarder {
+        RouterForwarder::for_node(
+            WhatAmI::Router,
+            zid(0x01),
+            crate::node_clock::TimestampingEnabled::default().with_role(WhatAmI::Router, false),
+            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+    }
+
     /// A Put the receive lends is fanned out with no copy where its subscribers are sent one shared
     /// encoding of it (a literal Put the router may not drop), and is copied once for all of them
     /// where they are not: a Put the router may drop, which leaves outside the credit stage, and,
@@ -22154,9 +22176,14 @@ mod tests {
     /// that names an alias is copied once, re-keyed, for all of its subscribers. Every subscriber
     /// is sent each Put. Turned red by a fan-out that copies a Put it sends as shared bytes, or
     /// that copies once for each face.
+    ///
+    /// Held on a router that does not stamp ([`router_relaying_as_received`]): a Put the router
+    /// stamps needs its copy, which
+    /// [`a_put_the_router_stamps_is_copied_once_for_its_fan_out`] holds.
     #[test]
     fn a_lent_put_is_copied_once_where_its_fan_out_is_not_shared() {
-        let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 3);
+        let (fwd, sinks, publisher) =
+            clients_subscribed_on(router_relaying_as_received(), "demo/fan", 3);
         let copies = fwd.client_carrier_copies();
         forward_one(&fwd, publisher, blocking_put_of("demo/fan"));
         assert_eq!(
@@ -22191,6 +22218,37 @@ mod tests {
         );
         for sink in &sinks {
             assert_eq!(sink.frame_count(), 3, "every subscriber is sent every Put");
+        }
+    }
+
+    /// A router that stamps the Puts it relays, as a router of the shipped
+    /// `timestamping.enabled` map does in a build with a node clock, sends its subscribers the
+    /// stamped Put and not the message it received: a droppable literal Put is copied once for its
+    /// whole fan-out, and every subscriber is sent it. The pair of
+    /// [`a_lent_put_is_copied_once_where_its_fan_out_is_not_shared`], whose router
+    /// does not stamp. Turned red by a stamped Put lent as it was received, or copied for each face.
+    #[cfg(all(
+        any(feature = "time-hlc", feature = "pubsub-ts-stack"),
+        feature = "pubsub-timestamp"
+    ))]
+    #[test]
+    fn a_put_the_router_stamps_is_copied_once_for_its_fan_out() {
+        let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 3);
+        assert!(
+            fwd.node_hlc.is_stamping(),
+            "a router of the shipped map holds the clock that stamps"
+        );
+        let copies = fwd.client_carrier_copies();
+        let droppable = wz_session_core::push_build::build_push_literal("demo/fan", FAN_PAYLOAD)
+            .expect("build push");
+        forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(droppable)));
+        assert_eq!(
+            fwd.client_carrier_copies() - copies,
+            1,
+            "one copy, stamped, for the three subscribers"
+        );
+        for sink in &sinks {
+            assert_eq!(sink.frame_count(), 1, "every subscriber is sent the Put");
         }
     }
 

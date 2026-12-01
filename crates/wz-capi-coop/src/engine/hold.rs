@@ -47,6 +47,26 @@ impl<E> EngineHold<E> {
     }
 }
 
+impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
+    /// Where the engine lies, fixed while it stands: what a record that lies where no holder does
+    /// names the session by, read back by [`Self::hold_at`].
+    pub fn address(this: &Self) -> core::ptr::NonNull<E> {
+        Shared::as_ptr(&this.0)
+    }
+
+    /// A holder of the engine at `engine`, taken while one of its holders is left and its session
+    /// is not closing: `None` once the session closed, or its last holder let go.
+    ///
+    /// # Safety
+    /// `engine` is what [`Self::address`] answered of a holder of an engine of this type, and the
+    /// engine's place stands for the length of the call.
+    pub unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
+        // SAFETY: the caller's: the engine is the value of a `Shared` whose place stands.
+        let held = unsafe { Shared::retain_live(engine) }.map(Self)?;
+        (!wz_capi_port::SessionEngine::is_closed(&*held.0)).then_some(held)
+    }
+}
+
 impl<E> Clone for EngineHold<E> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -147,6 +167,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHolder
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {
         Self::ptr_eq(this, other)
+    }
+
+    fn address(this: &Self) -> core::ptr::NonNull<CoopEngine<L, C>> {
+        Self::address(this)
+    }
+
+    unsafe fn hold_at(engine: core::ptr::NonNull<CoopEngine<L, C>>) -> Option<Self> {
+        // SAFETY: the caller's, which is the inherent body's.
+        unsafe { Self::hold_at(engine) }
     }
 }
 

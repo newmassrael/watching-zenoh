@@ -30,6 +30,28 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
                 aggregate: false,
             }),
             false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id
+}
+
+/// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
+/// names: the filter is declared on that wire, so its row holds the declaration and names the key
+/// by it, as a publisher's is declared on its own declaration (`declare_filtered`).
+fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            wire,
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            false,
+            None,
         )
         .expect("a session with ids left declares")
         .id
@@ -58,13 +80,7 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
 
     let before = takes(&engine);
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -77,13 +93,7 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     let before = takes(&engine);
     for _ in 0..10 {
         assert_eq!(
-            engine.put_plain_filtered(
-                filter,
-                "demo/x",
-                wz_session_core::session_tables::KeyexprRef::by_id(0),
-                b"v",
-                &params
-            ),
+            engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -120,7 +130,7 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
 
     let before = takes(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", Some(&options)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -138,7 +148,7 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
     let before = takes(&engine);
     for _ in 0..3 {
         assert!(matches!(
-            engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&options)),
+            engine.publish_filtered(filter, b"v", Some(&options)),
             FilteredPut::Sent(Ok(_))
         ));
     }
@@ -175,7 +185,7 @@ fn a_put_with_no_link_up_is_answered_under_one_take() {
         .acquire_keyexpr("demo/x")
         .expect("a session with ids left declares");
     let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_on(&engine, "demo/x");
+    let filter = filter_named(&engine, "demo/x", &wire);
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -201,7 +211,7 @@ fn a_put_with_no_link_up_is_answered_under_one_take() {
     for opts in [None, Some(&options)] {
         let before = takes(&engine);
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", opts),
+            engine.publish_filtered(filter, b"v", opts),
             FilteredPut::Suppressed,
             "a filter nothing opened holds the put back"
         );
@@ -231,13 +241,7 @@ fn a_plain_put_for_the_session_alone_reaches_no_link() {
         .expect("a plain put");
     let before = takes(&engine);
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &local
-        ),
+        engine.put_plain_filtered(filter, b"v", &local),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(takes(&engine) - before, 1, "one take for its answer");
@@ -246,13 +250,7 @@ fn a_plain_put_for_the_session_alone_reaches_no_link() {
         .plain_put_params()
         .expect("a plain put");
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &any
-        ),
+        engine.put_plain_filtered(filter, b"v", &any),
         FilteredPut::Sent(Ok(0))
     );
     until(
@@ -297,13 +295,7 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     let before = looks(&engine);
     for _ in 0..10 {
         assert_eq!(
-            engine.put_plain_filtered(
-                filter,
-                "demo/x",
-                wz_session_core::session_tables::KeyexprRef::by_id(0),
-                b"v",
-                &params
-            ),
+            engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -315,13 +307,7 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     });
     let before = looks(&engine);
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -331,13 +317,7 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     );
     for _ in 0..9 {
         assert_eq!(
-            engine.put_plain_filtered(
-                filter,
-                "demo/x",
-                wz_session_core::session_tables::KeyexprRef::by_id(0),
-                b"v",
-                &params
-            ),
+            engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -385,13 +365,7 @@ fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
         .expect("a plain put");
     let before = face_marks(&engine);
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -420,7 +394,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         .acquire_keyexpr("demo/x")
         .expect("a session with ids left declares");
     let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_on(&engine, "demo/x");
+    let filter = filter_named(&engine, "demo/x", &wire);
     until(&engine, "the router to see the Interest", || {
         router.seen(|s| s.interests) > 0
     });
@@ -436,7 +410,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
     let before = planned(&engine);
     for _ in 0..3 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -451,7 +425,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
 
     let before = planned(&engine);
     assert_eq!(
-        engine.put_plain_filtered(filter, "demo/x", wire.declared(), b"v", &params),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -468,7 +442,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         )),
     );
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -495,7 +469,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         .acquire_keyexpr("demo/y")
         .expect("a session with ids left declares");
     let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_on(&engine, "demo/y");
+    let filter = filter_named(&engine, "demo/y", &wire);
     until(&engine, "the router to see the Interest", || {
         router.seen(|s| s.interests) > 0
     });
@@ -512,7 +486,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
     let options = PublishOptions::put();
     for _ in 0..2 {
         assert!(matches!(
-            engine.publish_filtered(filter, "demo/y", &wire, b"v", Some(&options)),
+            engine.publish_filtered(filter, b"v", Some(&options)),
             FilteredPut::Sent(Ok(_))
         ));
     }
@@ -528,7 +502,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         .is_ok());
     let attached = PublishOptions::put().with_attachment(b"a");
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/y", &wire, b"v", Some(&attached)),
+        engine.publish_filtered(filter, b"v", Some(&attached)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
@@ -553,7 +527,7 @@ fn namings(engine: &Engine) -> usize {
 
 /// A publisher's way on the declared key `key` under `demo/`, its filter opened by the router's
 /// subscriber: the declaration's hold, the filter and the key as the publisher names it.
-fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId, WireKey) {
+fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId) {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -570,12 +544,12 @@ fn way_with(
     router: &Router,
     key: &str,
     params: PlainPutParams,
-) -> (KeyHold, FilterId, WireKey) {
+) -> (KeyHold, FilterId) {
     let hold = engine
         .acquire_keyexpr(key)
         .expect("a session with ids left declares");
     let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_on(engine, key);
+    let filter = filter_named(engine, key, &wire);
     until(engine, "the router to see the Interest", || {
         router.seen(|s| s.interests) > 0
     });
@@ -584,7 +558,38 @@ fn way_with(
         !engine.write_filter_active(filter)
     });
     engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
-    (hold, filter, wire)
+    (hold, filter)
+}
+
+/// A publisher's bare put moves no count the session's send epoch adds up: the links, what the
+/// peers declared and the session's subscribers are as they were, so the plan its first put made
+/// stands for the next. Turned red by a put that counts a change of any of the three.
+#[test]
+fn a_bare_put_moves_no_part_of_the_send_epoch() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", None),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(
+        engine.plan_state(filter),
+        (true, true, Some(true)),
+        "(the way keeps a head, the first put planned it, the head names the key)"
+    );
+    let before = engine.epoch_parts();
+    for _ in 0..3 {
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", None),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        engine.epoch_parts(),
+        before,
+        "(links' changes, peers' declarations written, subscribers' epoch)"
+    );
 }
 
 /// The bare puts of a publisher at one send epoch: the first is sent by its filter's answer and
@@ -596,13 +601,13 @@ fn way_with(
 fn the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
 
     let (plans_before, named_before, heads_before) =
         (plans(&engine), namings(&engine), planned(&engine));
     for _ in 0..4 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -628,7 +633,7 @@ fn the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan() {
     let (plans_before, named_before) = (plans(&engine), namings(&engine));
     for _ in 0..2 {
         assert_eq!(
-            engine.put_plain_filtered(filter, "demo/x", wire.declared(), b"v", &params),
+            engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -659,11 +664,11 @@ fn filter_rows(engine: &Engine) -> usize {
 fn a_put_looks_its_write_filters_row_up_once() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (hold, filter) = way_on(&engine, &router, "demo/x");
 
     let before = filter_rows(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -674,7 +679,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
 
     let before = filter_rows(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -686,7 +691,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
     let options = PublishOptions::put();
     let (before, heads) = (filter_rows(&engine), planned(&engine));
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", Some(&options)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
@@ -702,6 +707,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
         );
     }
 
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
     let before = filter_rows(&engine);
     assert!(engine
         .publish_on_wire_all("demo/x", &wire, b"v", &options)
@@ -716,105 +722,35 @@ fn a_put_looks_its_write_filters_row_up_once() {
     });
 }
 
-/// A bare put plans its publisher's way by the key its leg named, the one it is sent on: a
-/// publisher whose filter is on `demo/x` that puts on `demo/z`, under the declaration of
-/// `demo/x`, plans nothing, so the first of its puts on `demo/x` after them is named and plans,
-/// and each put reaches the router on the key it was made on, as the router's catch-all records
-/// them. Turned red by a plan made of the filter's key in place of the key the put's leg named,
-/// which a put on `demo/z` would make and the first put on `demo/x` would be written from.
+/// A write of a filter's entity goes on the key its filter's row keeps, named as the row names
+/// it: its publisher hands the engine no key of its own, with options or without. CONTROL: a
+/// publish no publisher made goes on the key its caller gives. Turned red by a filtered put named
+/// by anything but its filter's row.
 #[test]
-fn a_put_plans_its_way_by_the_key_its_leg_named() {
+fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
-
-    let before = plans(&engine);
-    for _ in 0..2 {
-        assert_eq!(
-            engine.publish_filtered(filter, "demo/z", &wire, b"z", None),
-            FilteredPut::Sent(Ok(0))
-        );
-    }
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    let options = PublishOptions::put();
+    assert!(matches!(
+        engine.publish_filtered(filter, b"o", Some(&options)),
+        FilteredPut::Sent(Ok(_))
+    ));
     assert_eq!(
-        plans(&engine),
-        before,
-        "a put on a key other than its filter's plans nothing"
+        engine.publish_filtered(filter, b"p", None),
+        FilteredPut::Sent(Ok(0))
     );
-    let named_before = namings(&engine);
-    for _ in 0..2 {
-        assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"x", None),
-            FilteredPut::Sent(Ok(0))
-        );
-    }
-    assert_eq!(
-        (namings(&engine) - named_before, plans(&engine) - before),
-        (1, 1),
-        "the first put on its filter's key is named and plans, the second is planned"
-    );
+    assert!(engine
+        .publish_on_wire_all("demo/w", &WireKey::literal(), b"c", &options)
+        .is_ok());
     until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.samples.len()) == 4
+        router.seen(|s| s.samples.len()) == 3
     });
     let on = |key: &str| router.seen(|s| s.samples.iter().filter(|(k, _)| k == key).count());
     assert_eq!(
-        (on("demo/z"), on("demo/x")),
-        (2, 2),
-        "each put reaches the router on the key it was made on"
-    );
-}
-
-/// A plan is its filter's key's alone: once a publisher's way on `demo/x` is planned, a bare put
-/// through its filter on `demo/z` at the same send epoch is sent with its own key named and
-/// reaches the router on `demo/z`, and the plan stands for the put on `demo/x` after it. CONTROL:
-/// the second put on `demo/x` before it is written from the plan. Turned red by a plan taken by
-/// its epoch alone (`WriteFilterRow::planned_put` comparing no key), whose put on `demo/z` is
-/// written on the filter's key, or by a put on another key that drops the plan.
-#[test]
-fn a_plan_is_taken_for_its_filters_key_alone() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
-
-    let before = plans(&engine);
-    for _ in 0..2 {
-        assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"x", None),
-            FilteredPut::Sent(Ok(0))
-        );
-    }
-    assert_eq!(
-        plans(&engine) - before,
-        1,
-        "CONTROL: the second put on its filter's key is written from the plan"
-    );
-
-    let (before, named_before) = (plans(&engine), namings(&engine));
-    assert_eq!(
-        engine.publish_filtered(filter, "demo/z", &wire, b"z", None),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        (plans(&engine) - before, namings(&engine) - named_before),
-        (0, 1),
-        "a put on another key is sent with its key named, not from the plan"
-    );
-    assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"x", None),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        plans(&engine) - before,
-        1,
-        "and the plan stands for the put on its filter's key after it"
-    );
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.samples.len()) == 4
-    });
-    let on = |key: &str| router.seen(|s| s.samples.iter().filter(|(k, _)| k == key).count());
-    assert_eq!(
-        (on("demo/z"), on("demo/x")),
-        (1, 3),
-        "the put on another key reaches the router on its own key"
+        (on("demo/x"), on("demo/w")),
+        (2, 1),
+        "each filtered put on its filter's key, the other on its caller's"
     );
 }
 
@@ -832,11 +768,11 @@ fn epoch_reads(engine: &Engine) -> usize {
 fn a_bare_put_reads_the_send_epoch_once() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
 
     let (before, plans_before) = (epoch_reads(&engine), plans(&engine));
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -846,7 +782,7 @@ fn a_bare_put_reads_the_send_epoch_once() {
     );
     let before = epoch_reads(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -866,11 +802,11 @@ fn a_bare_put_reads_the_send_epoch_once() {
         .expect("a plain put");
     let before = epoch_reads(&engine);
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", Some(&options)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
-        engine.put_plain_filtered(filter, "demo/x", wire.declared(), b"v", &params),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -898,12 +834,12 @@ fn plan_links(engine: &Engine) -> usize {
 fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
 
     let (asked, plans_before) = (plan_links(&engine), plans(&engine));
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -936,12 +872,12 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
         .plain_put_params()
         .expect("a plain put");
     assert!(!params.reliable, "the premise: a best-effort way");
-    let (_hold, filter, wire) = way_with(&engine, &router, "demo/x", params);
+    let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
 
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -968,11 +904,11 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
 fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -988,7 +924,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     });
     let before = plans(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Suppressed,
         "no subscriber is left: the put is held back"
     );
@@ -1013,11 +949,11 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         open_timeout_ms: 300,
         ..config(&router)
     });
-    let (_hold, filter, wire) = way_on(&engine, &router, "demo/x");
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -1043,7 +979,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
     let (plans_before, named_before) = (plans(&engine), namings(&engine));
     for _ in 0..3 {
         assert_eq!(
-            engine.publish_filtered(filter, "demo/x", &wire, b"v", None),
+            engine.publish_filtered(filter, b"v", None),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -1080,7 +1016,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
         PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
     let before = takes(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&local)),
+        engine.publish_filtered(filter, b"v", Some(&local)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -1091,7 +1027,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
     });
     assert!(
         matches!(
-            engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&local)),
+            engine.publish_filtered(filter, b"v", Some(&local)),
             FilteredPut::Sent(Ok(_))
         ),
         "CONTROL: the open filter lets it through"

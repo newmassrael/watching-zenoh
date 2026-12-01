@@ -44,14 +44,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         };
         self.transport.links.advance_face_id();
-        self.transport.links.put_link(at, Link::Wire(wire));
+        self.transport
+            .links
+            .put_link(&mut self.session.faces, at, Link::Wire(wire));
         // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
         let now_us = self.clock.now_us();
-        if let Some(face) = self.transport.links.face_mut(at) {
+        if let Some(place) = self.session.faces.get_mut(at) {
             // A taken link's handshake asks for nothing of the session.
-            let _ = face.row.life.input(LinkInput::Taken, now_us);
+            let _ = place.row.life.input(LinkInput::Taken, now_us);
         }
     }
 
@@ -72,8 +74,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         let id = self.transport.links.next_face_id();
         let held = self.place_for(id)?;
-        // The read's row of the place is made before the place takes a face, whose record lies in
-        // it (`direct::DirectFace::record`): one the allocator has no room for refuses the link.
+        // The read's row of the place is made before the place takes a face: one the allocator has
+        // no room for refuses the link.
         if !make_row(self, held.at()) {
             return None;
         }
@@ -86,12 +88,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// way than `accept_pending`, and room for a face beside the dial role's (`Self::faces_full`).
     fn takes_a_face(&mut self) -> bool {
         let pending = self
-            .transport
-            .links
-            .faces()
-            .filter(|face| {
-                face.row.id != DIAL_FACE
-                    && matches!(face.row.life.phase(), LinkPhase::Handshaking { .. })
+            .session
+            .faces
+            .placed()
+            .filter(|(_, place)| {
+                place.row.id != DIAL_FACE
+                    && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
         pending < self.config.accept_pending && !self.faces_full()
@@ -108,7 +110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.full_for_untold() {
             self.session.note_refused_for_untold();
         }
-        self.transport.links.held() > self.config.max_faces
+        self.session.faces.faces().count() > self.config.max_faces
     }
 
     /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
@@ -117,10 +119,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session refuses as a face past `max_faces`.
     fn place_for(&mut self, id: FaceId) -> Option<HeldFace> {
         #[cfg(feature = "liveliness")]
-        if !self.session.registry.admits_face(&self.transport.links) {
+        if !self.session.departed.admits_face(&self.session.faces) {
             return None;
         }
-        let at = self.transport.links.free_place()?;
+        let at = self.free_place()?;
         Some(HeldFace::new(at, id))
     }
 
@@ -140,30 +142,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Self {
             transport, session, ..
         } = self;
-        let Some(place) = transport.links.vacant_place(held.at()) else {
+        let at = held.at();
+        // The face's row first, its life and its tables where they lie in the session's table of
+        // faces, its record free, then the face, built in its record where it lies.
+        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
+        let row = unsafe {
+            session.faces.take(at, FaceKind::Taken, |row, sets| {
+                registry::make_place(
+                    row,
+                    held.id(),
+                    (times, LinkRole::Taken, endpoints),
+                    |set| sets.make_set(at, set),
+                    // The face's record is built as its link is placed in it.
+                    |record| {
+                        record.write(wz_runtime_coop::faces::TablePlace::free());
+                    },
+                );
+            })
+        };
+        if row.is_none() {
             if let Some(wire) = link.wire() {
                 wire.abort();
             }
             return false;
+        }
+        let Some(place) = transport.links.vacant_place(&mut session.faces, at) else {
+            // The row is the table's taken just above, free of a face, so this is not reached;
+            // were it, the row and the link go as a refused place's do.
+            if let Some(wire) = link.wire() {
+                wire.abort();
+            }
+            session.faces.let_go(at);
+            return false;
         };
-        // The face is built in its place, its life and its tables where they lie
-        // (`Face::make_in`), which lends the place it was given, so the table holds it.
+        // SAFETY: nothing else reaches the place.
         let placed = place
-            .fill(|place| {
-                // SAFETY: the registry's maker writes the set whole into the place it is handed.
-                unsafe {
-                    Face::make_in(
-                        place,
-                        held.id(),
-                        link,
-                        (times, LinkRole::Taken, endpoints),
-                        |set| session.registry.make_set(held.at(), set),
-                    )
-                }
-            })
+            .fill(|place| unsafe { Face::make_in(place, link) })
             .is_some();
         if placed {
-            session.registry.face_came();
+            session.matching.wrote();
+        } else {
+            session.faces.let_go(at);
         }
         placed
     }
@@ -199,9 +218,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(held) = core.place_for(id) else {
             return Err(refused(Refusal::FacesFull));
         };
-        // The read's row of the place is made before the place takes the face, whose record lies
-        // in it, and before anything is dialled: where the tables take their memory on use, one
-        // the allocator has no room for is refused as a face past `max_faces` is.
+        // The read's row of the place is made before the place takes the face, and before anything
+        // is dialled: where the tables take their memory on use, one the allocator has no room for
+        // is refused as a face past `max_faces` is.
         #[cfg(not(wz_round))]
         if !self.make_row(core, held.at()) {
             return Err(refused(Refusal::FacesFull));
@@ -217,16 +236,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
         if core.push_face(held, Link::Idle, 1) {
-            core.transport
-                .links
-                .put_dial(at, Dial::named(DialNamed::apart(named), begun));
+            core.transport.links.put_dial(
+                &mut core.session.faces,
+                at,
+                Dial::named(DialNamed::apart(named), begun),
+            );
             // The read turns the face from its next turn on, which asks the dial where it lies.
             #[cfg(not(wz_round))]
             self.direct.hold_face(at, true);
             let now_us = core.now_us();
-            if let Some(face) = core.transport.links.face_mut(at) {
-                let _ = face.row.life.input(LinkInput::Open, now_us);
-                let _ = face.row.life.input(LinkInput::DialPending, now_us);
+            if let Some(place) = core.session.faces.get_mut(at) {
+                let _ = place.row.life.input(LinkInput::Open, now_us);
+                let _ = place.row.life.input(LinkInput::DialPending, now_us);
             }
         }
         Ok(id)

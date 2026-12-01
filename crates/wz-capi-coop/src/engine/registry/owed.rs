@@ -58,7 +58,7 @@ pub(super) struct Owed(OwedTokens<OWED_ROWS>);
 
 #[cfg(wz_lent)]
 impl Owed {
-    /// The table before the registry's walk lends it its rows (`Registry::new`): of no row.
+    /// The table before the open's walk lends it its rows (`PartsAt::init`): of no row.
     pub(super) fn rowless() -> Self {
         Self(BoundedVec::default())
     }

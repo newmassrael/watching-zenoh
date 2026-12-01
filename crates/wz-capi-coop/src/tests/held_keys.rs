@@ -1331,8 +1331,14 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
             .at_row(hold.row())
             .handing_own(&hold);
         engine.entity_ids_from(None);
-        let refused =
-            engine.declare_write_filter(FilterPlane::Subscribers, "demo/pub/n", &wire, None, false);
+        let refused = engine.declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/pub/n",
+            &wire,
+            None,
+            false,
+            None,
+        );
         assert_eq!(refused.err(), Some(Refusal::NoEntityId));
         hold.release(&*engine);
         assert_eq!(
@@ -1353,5 +1359,6 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         plane: FilterPlane::Subscribers,
         interest: InterestRule::Aggregated,
         count_local: false,
+        schema: None,
     }
 }

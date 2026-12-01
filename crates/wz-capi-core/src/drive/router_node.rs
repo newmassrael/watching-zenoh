@@ -71,7 +71,7 @@ pub struct RouterState {
     /// The node's own face, for liveliness: what the program is told of the tokens of the other
     /// faces, and where its own tokens are counted.
     ///
-    /// Counted, so that what ends a query of the node (the cancellation the port's `get_on_wire`
+    /// Counted, so that what ends a query of the node (the cancellation the port's `get`
     /// records) can hold the face on its own.
     liveliness: Arc<LocalLiveliness>,
     /// What the node keeps to be the port's engine (`SessionEngine`): its clock, its ids, the
@@ -195,9 +195,15 @@ impl RouterState {
         self.liveliness.watch(plane, key, origin, handler)
     }
 
-    /// End the watch `id`.
+    /// End the watch `id`, its handler let go of by the face's thread in its turn.
     pub fn unwatch_matching(&self, id: u64) {
-        self.liveliness.unwatch(id);
+        self.unwatch_matching_then(id, false);
+    }
+
+    /// End the watch `id`; with `wait`, return once its handler is let go of, which the face's
+    /// thread does after any call of it running there has returned.
+    pub(crate) fn unwatch_matching_then(&self, id: u64, wait: bool) {
+        self.liveliness.unwatch(id, wait);
         self.forwarder.unwatch_matching();
     }
 

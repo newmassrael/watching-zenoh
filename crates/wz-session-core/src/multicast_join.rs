@@ -356,9 +356,15 @@ fn join_chain<'e>(
 /// Join halves of one wire fact are read by one rule each way.
 #[cfg(feature = "reassembly")]
 pub fn decode_join_patch(bytes: &[u8]) -> u8 {
-    let Some((join, _)) = crate::join_decode::read_join(bytes) else {
-        return crate::extpatch::NO_PATCH;
-    };
+    crate::join_decode::read_join(bytes)
+        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
+}
+
+/// [`decode_join_patch`] of a JOIN read already ([`crate::join_decode::read_join`]): the receive
+/// arm reads the beacon once and takes its body, its QoS SNs and its patch level off that one
+/// view.
+#[cfg(feature = "reassembly")]
+pub fn join_patch(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> u8 {
     crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_ref()))
 }
 
@@ -375,8 +381,17 @@ pub fn decode_join_patch(bytes: &[u8]) -> u8 {
 pub fn decode_join_qos(
     bytes: &[u8],
 ) -> Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]> {
-    use crate::ext_view::ExtEntryView as _;
     let (join, _) = crate::join_decode::read_join(bytes)?;
+    join_qos(&join)
+}
+
+/// [`decode_join_qos`] of a JOIN read already ([`crate::join_decode::read_join`]), as
+/// the patch level is read off the same view (`join_patch`).
+#[cfg(feature = "transport-qos")]
+pub fn join_qos(
+    join: &wz_codecs::transport_join::TransportJoinView<'_>,
+) -> Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]> {
+    use crate::ext_view::ExtEntryView as _;
     let qos = crate::ext_view::last_by_eid_in(
         crate::ext_view::walked(join.extensions.as_ref()),
         crate::join_decode::JOIN_QOS_EXT_EID,
@@ -444,6 +459,10 @@ pub use crate::join_decode::{decode_join, decode_join_named, decode_join_zid};
 /// The version compared against is the protocol's own, which neither reference
 /// lets a node configure.
 ///
+/// A Join whose role is no role the protocol defines is ignored too: zenoh does not read it as a
+/// Join at all (`commons/zenoh-codec/src/transport/join.rs` @ `_ => return Err(DidntRead),`),
+/// so no member of an unknown role exists, in any walk of the members.
+///
 /// The one judge of a Join, for both rules a node may follow ([`GroupJoinRule`]):
 /// `peer_offers_qos` says whether the Join offers per-priority conduits, which
 /// zenoh's rule refuses a node that offers none. What becomes of a KNOWN member
@@ -457,6 +476,9 @@ pub fn judge_join(
     if join.version != wz_codecs::wire_const::PROTOCOL_VERSION {
         return Err(JoinMismatch::Version);
     }
+    let Some(whatami) = WhatAmI::from_wire(join.whatami()) else {
+        return Err(JoinMismatch::Role);
+    };
     let res_cbyte = join.s.map_or(
         pack_res_cbyte(PROTOCOL_DEFAULT_RESOLUTION, PROTOCOL_DEFAULT_RESOLUTION),
         |s| s.sn_res,
@@ -479,9 +501,9 @@ pub fn judge_join(
         // T-flag seconds form back before this point (R311kr).
         lease_ms: join.lease,
         // The announcer's node role, for the member view and the on-group
-        // Designated-Router election (§5.21 I3b). `from_wire` maps the 2-bit
-        // JOIN whatami (Router=0b00); an unrecognized code yields `None`.
-        whatami: WhatAmI::from_wire(join.whatami()),
+        // Designated-Router election (§5.21 I3b): one of the protocol's, as a
+        // Join of another is refused above.
+        whatami: Some(whatami),
     })
 }
 
@@ -490,6 +512,8 @@ pub fn judge_join(
 pub enum JoinMismatch {
     /// Another protocol version.
     Version,
+    /// A role the protocol does not define.
+    Role,
     /// Another sequence-number or request-id resolution.
     Resolution,
     /// Another batch size.
@@ -1200,6 +1224,37 @@ mod tests {
         });
         join.lease = p.lease_ms;
         assert!(validate_join(&join, &p).is_none(), "req-id mismatch");
+    }
+
+    /// A Join whose role is none the protocol defines (the fourth code of the two bits) is refused
+    /// before anything else is judged, so no member of an unknown role is admitted. The CONTROL is
+    /// the same Join as a peer, which is admitted. Turned red by a judge that admits a Join of an
+    /// unknown role (`judge_join`).
+    #[test]
+    fn a_join_of_a_role_the_protocol_does_not_define_is_refused() {
+        let p = params(&[0x01, 0x02, 0x03, 0x04]);
+        let zid = [0x05, 0x06, 0x07, 0x08];
+        let join_as = |code: u8| {
+            let mut join = Join::new();
+            join.version = wz_codecs::wire_const::PROTOCOL_VERSION;
+            join.set_whatami(code);
+            join.set_zid_len_m1(3);
+            join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+            join.s = Some(JoinS {
+                sn_res: pack_res_cbyte(p.seq_num_res, p.req_id_res),
+                batch_size: p.batch_size,
+            });
+            join.lease = p.lease_ms;
+            join
+        };
+        assert!(
+            judge_join(&join_as(WhatAmI::Peer.to_wire()), &p, false).is_ok(),
+            "CONTROL: a peer"
+        );
+        assert_eq!(
+            judge_join(&join_as(0b11), &p, false).err(),
+            Some(JoinMismatch::Role)
+        );
     }
 
     /// A Join of another protocol version is refused whatever else it agrees

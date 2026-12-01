@@ -126,6 +126,13 @@ impl CountIn {
         KeptIn(self)
     }
 
+    /// Whether the owner still holds its place, for a keep that reads what lies there only while
+    /// the owner does: `false` once the owner let go of it.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn owner_holds(&self) -> bool {
+        self.open().owner_holds()
+    }
+
     /// One hold, or one keep (`kept`), let go of: the last of them let go of after the owner let
     /// go of its place gives the place back. One body for both, out of line, as every drop of a
     /// hold or a keep reaches it.
@@ -391,6 +398,12 @@ impl OpenClosures {
             self.none_open.notify_all();
         }
         state.unheld() && state.retired
+    }
+
+    /// Whether the owner still holds its place: `false` once it let go of it ([`Self::retire`]).
+    #[cfg(feature = "advanced")]
+    fn owner_holds(&self) -> bool {
+        !self.state.lock().retired
     }
 
     /// The owner lets go of its place: `true` when no closure counted here is held and no keep

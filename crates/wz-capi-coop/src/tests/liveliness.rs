@@ -258,6 +258,7 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
     let (_, history) = subscribe(&engine, "demo/**", true);
     // Waited for here rather than by `until`, so a timeout says what each subscriber heard.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let stepped: &Engine = &engine;
     while *history.lock().unwrap() != [put("demo/held")] {
         let (told, told_future) = (
             history.lock().unwrap().clone(),
@@ -268,7 +269,7 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
             "timed out waiting for the history subscriber to be told: it heard {told:?}, the \
              future-only one {told_future:?}"
         );
-        let _ = SessionDrive::read(&*engine, false);
+        let _ = SessionDrive::read(stepped, false);
     }
     assert!(
         future.lock().unwrap().is_empty(),
@@ -439,12 +440,14 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
     );
     let answered: Arc<Mutex<Vec<String>>> = Arc::default();
     let into = answered.clone();
-    let issued = engine.liveliness_get_on_wire(
-        wz_capi_port::LivelinessGetAsk {
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
             keyexpr: "demo/ls/**",
             wire: &WireKey::literal(),
-            timeout_ms: 0,
-            told: DeadlineTold::Reply,
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms: 0,
+                told: DeadlineTold::Reply,
+            },
         },
         None,
         ReplyCallback::shared(move |view: &dyn ReplyView| {

@@ -162,6 +162,7 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // each value where several threads do.
     type Flag = K::Flag;
     type Word = K::Word;
+    type Count = K::Count;
     type Local<T>
         = K::Local<T>
     where

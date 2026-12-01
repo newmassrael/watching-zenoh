@@ -36,11 +36,12 @@
 //!   runs the C `drop(context)`, and a C callback may re-enter the session), then blocks until
 //!   every registered fan has been dropped. A concurrent second `cancel` waits for the first's
 //!   cancels as well as the fans.
-//! * A fan cancels its legs through ONE engine canceller ([`FanCanceller`]), which the engine
-//!   attaches as it issues the legs ([`CancellableFan::attach`]) and which ends every pending
-//!   leg the engine tagged with the fan's key ([`CancellableFan::key`]): no leg carries an undo
-//!   of its own. A fan cancelled before the engine attached refuses the attachment, and the
-//!   engine then ends what it issued itself and issues nothing further.
+//! * A fan cancels its get through ONE engine canceller ([`FanCanceller`]), which the engine
+//!   attaches once it has issued the get ([`CancellableFan::attach`]), naming the fan by the key
+//!   it will know the get by ([`FanKey`]): the get's own row where the engine keeps one, so the
+//!   fan names its get and the get names no fan; no leg carries an undo of its own. A fan
+//!   cancelled before the engine attached refuses the attachment, and the engine then ends what
+//!   it issued itself and issues nothing further.
 //! * [`CancellationToken::is_cancelled`] is true once the fans have been cancelled, which is
 //!   upstream zenoh's `cancel_result.get().is_some()`.
 //!
@@ -253,20 +254,44 @@ impl TokenRef {
     }
 }
 
-/// Which fan a pending leg belongs to: the fan's address where it was first named, and the serial
-/// it was named under. A fan's place is given back with its get's last
-/// leg and may hold the next get's fan, so a cancel still running for the first must not name the
-/// second: the serial tells them apart.
+/// What the engine attached to a fan knows the fan's get by, named by that engine as it attaches
+/// ([`CancellableFan::attach`]) and handed back to it when the fan is cancelled or over: the get's
+/// row where the engine keeps one ([`Self::of_row`]), whose generation tells a later get in the
+/// same row apart, or a serial of its own ([`Self::serial`]). A fan's place is given back with its
+/// get and may hold the next get's fan, so a cancel still running for the first must not name the
+/// second: either form tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FanKey(usize, u64);
+pub struct FanKey(u64);
 
-/// The serials fans are named under, one each, the first time an engine asks a fan's key.
+/// The serials [`FanKey::serial`] hands out, one each.
 static SERIALS: Lock<u64> = Lock::new(0);
 
-/// The engine end of a fan's cancellation: the engine that issued the legs ends them.
+impl FanKey {
+    /// The key of the get the engine keeps as the row `word` names, a handle of its tables as one
+    /// word.
+    pub const fn of_row(word: u64) -> Self {
+        Self(word)
+    }
+
+    /// The row word a key of [`Self::of_row`] holds.
+    pub const fn row(self) -> u64 {
+        self.0
+    }
+
+    /// A key no other serial is, for an engine that keeps no row of the fan's get to name it by.
+    pub fn serial() -> Self {
+        Self(SERIALS.with(|next| {
+            *next = next.wrapping_add(1).max(1);
+            *next
+        }))
+    }
+}
+
+/// The engine end of a fan's cancellation: the engine that issued the get ends it.
 pub trait FanCanceller: Send + Sync {
-    /// End every leg tagged `key` that is still pending. Called with no lock of the fan's or its
-    /// token's held, and possibly more than once for one fan.
+    /// End the get the engine named `key` as it attached the fan, every leg of it still pending.
+    /// Called with no lock of the fan's or its token's held, and possibly more than once for one
+    /// fan.
     fn cancel_fan(&self, key: FanKey);
 
     /// The fan `key` is dropped without having been cancelled: forget whatever is kept for it.
@@ -334,16 +359,16 @@ impl Canceller {
     }
 }
 
-/// What cancels a fan's legs, taken from it as it is cancelled.
+/// What cancels a fan's get, taken from it as it is cancelled: nothing for a fan no engine
+/// attached yet.
 #[derive(Default)]
 struct Cancelling {
-    key: Option<FanKey>,
-    canceller: Option<Canceller>,
+    attached: Option<(Canceller, FanKey)>,
 }
 
 impl Cancelling {
     fn run(self) {
-        if let (Some(key), Some(canceller)) = (self.key, self.canceller) {
+        if let Some((canceller, key)) = self.attached {
             canceller.tell(FanEnd::Cancel(key));
         }
     }
@@ -353,24 +378,9 @@ impl Cancelling {
 struct FanState {
     /// Cancelled: by its token, or by its owner. Nothing further is issued.
     cancelled: bool,
-    /// The engine that ends the legs tagged with the fan's key.
-    canceller: Option<Canceller>,
-    /// The fan's key, named where the fan lies the first time it is asked, so a fan moved after
-    /// it was named is still told apart by the key its engine tagged its legs with.
-    key: Option<FanKey>,
-}
-
-impl FanState {
-    /// The key of the fan at `at`, named now if it was not yet.
-    fn key_at(&mut self, at: usize) -> FanKey {
-        *self.key.get_or_insert_with(|| {
-            let serial = SERIALS.with(|next| {
-                *next = next.wrapping_add(1).max(1);
-                *next
-            });
-            FanKey(at, serial)
-        })
-    }
+    /// The engine that ends the fan's get, and the key it named the get by, both written by its
+    /// attachment.
+    attached: Option<(Canceller, FanKey)>,
 }
 
 /// A fan's place in its token's list, read and written under the token's lock.
@@ -379,14 +389,14 @@ struct Link {
     linked: bool,
 }
 
-/// The legs one get issued across a fan of faces, as one thing to cancel, and the get's
-/// registration on its token.
+/// One get, issued across a fan of faces, as one thing to cancel, and the get's registration on
+/// its token.
 ///
-/// A fan issues ONE query per face, each with its own id, so cancellation is a set operation;
-/// the engine tags each pending leg with the fan's key and cancels the set through the one
-/// canceller it attaches. The fan is registered BEFORE the first face is issued (upstream's
-/// ordering), so a token cancelled mid-fan must be able to stop the loop: a cancelled fan refuses
-/// the engine's attachment, and the engine issues nothing further.
+/// The engine names the get by the key it attaches the fan with (its row, where it keeps one) and
+/// ends it, every leg with it, through the one canceller it attaches. The fan is registered BEFORE
+/// the first face is issued (upstream's ordering), so a token cancelled mid-fan must be able to
+/// stop the loop: a cancelled fan refuses the engine's attachment, and the engine issues nothing
+/// further.
 pub struct CancellableFan {
     state: Lock<FanState>,
     /// The token this fan is registered on; written once by its owner before the fan is handed
@@ -413,8 +423,7 @@ impl CancellableFan {
         Self {
             state: Lock::new(FanState {
                 cancelled: false,
-                canceller: None,
-                key: None,
+                attached: None,
             }),
             token: UnsafeCell::new(None),
             link: UnsafeCell::new(Link {
@@ -422,16 +431,6 @@ impl CancellableFan {
                 linked: false,
             }),
         }
-    }
-
-    /// The key the engine tags this fan's pending legs with.
-    pub fn key(&self) -> FanKey {
-        let at = self.address();
-        self.state.with(|state| state.key_at(at))
-    }
-
-    fn address(&self) -> usize {
-        core::ptr::from_ref(self) as usize
     }
 
     /// Register the fan on `token`, before any leg is issued. `false` when the token has
@@ -469,20 +468,26 @@ impl CancellableFan {
         linked
     }
 
-    /// Attach the engine that ends this fan's legs, as it issues one. `false` when the fan has
-    /// already been cancelled: the engine then ends what it tagged with [`Self::key`] itself
-    /// and issues nothing further. A fan's legs are issued by one engine, so a second attachment
-    /// keeps the first.
-    pub fn attach(&self, canceller: Canceller) -> bool {
+    /// Attach the engine that ends this fan's get, which it knows the get by `key`. `false` when
+    /// the fan has already been cancelled: the engine then ends what it issued itself and issues
+    /// nothing further. A fan's get is issued by one engine, so a second attachment keeps the
+    /// first.
+    pub fn attach(&self, canceller: Canceller, key: FanKey) -> bool {
         self.state.with(|state| {
             if state.cancelled {
                 return false;
             }
-            if state.canceller.is_none() {
-                state.canceller = Some(canceller);
+            if state.attached.is_none() {
+                state.attached = Some((canceller, key));
             }
             true
         })
+    }
+
+    /// The key the engine attached this fan with, while it stands attached and uncancelled: what
+    /// an engine that names its fans itself reads to tag a later leg of the same get.
+    pub fn attached_key(&self) -> Option<FanKey> {
+        self.state.with(|state| state.attached.map(|(_, key)| key))
     }
 
     /// Whether the fan has been cancelled.
@@ -500,15 +505,13 @@ impl CancellableFan {
     /// Mark the fan cancelled and take what ends its legs, to run with no lock held; `None`
     /// when it was cancelled already.
     fn mark_cancelled(&self) -> Option<Cancelling> {
-        let at = self.address();
         self.state.with(|state| {
             if state.cancelled {
                 return None;
             }
             state.cancelled = true;
             Some(Cancelling {
-                key: Some(state.key_at(at)),
-                canceller: state.canceller.take(),
+                attached: state.attached.take(),
             })
         })
     }
@@ -516,12 +519,8 @@ impl CancellableFan {
 
 impl Drop for CancellableFan {
     fn drop(&mut self) {
-        let at = self.address();
         // Not cancelled: its engine is told it is over.
-        let (canceller, key) = self
-            .state
-            .with(|state| (state.canceller.take(), state.key_at(at)));
-        if let Some(canceller) = canceller {
+        if let Some((canceller, key)) = self.state.with(|state| state.attached.take()) {
             canceller.tell(FanEnd::Over(key));
         }
         let Some(token) = self.token.get_mut().take() else {
@@ -716,9 +715,9 @@ mod tests {
         let fan = register_fan(&token)
             .expect("the test's heap")
             .expect("a fresh token registers");
-        assert!(fan.attach(canceller_of(engine)));
+        let key = FanKey::serial();
+        assert!(fan.attach(canceller_of(engine), key));
         assert_eq!(token.active(), 1);
-        let key = fan.key();
         let order = Mutex::new(Vec::new());
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -756,8 +755,8 @@ mod tests {
         let fan = register_fan(&token)
             .expect("the test's heap")
             .expect("a fresh token registers");
-        assert!(fan.attach(canceller_of(engine)));
-        let key = fan.key();
+        let key = FanKey::serial();
+        assert!(fan.attach(canceller_of(engine), key));
         let (done, returned) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -788,13 +787,13 @@ mod tests {
         let fan = CancellableFan::new();
         fan.cancel();
         assert!(fan.is_cancelled());
-        assert!(!fan.attach(canceller));
+        assert!(!fan.attach(canceller, FanKey::serial()));
         drop(fan);
         assert!(engine.taken().is_empty(), "no engine was attached");
 
         let fan = CancellableFan::new();
-        assert!(fan.attach(canceller));
-        let key = fan.key();
+        let key = FanKey::serial();
+        assert!(fan.attach(canceller, key));
         drop(fan);
         assert_eq!(engine.taken(), vec![(key, "over")]);
     }
@@ -808,13 +807,13 @@ mod tests {
         let engine = engine();
         let canceller = canceller_of(engine);
         let mut fans: Vec<Box<CancellableFan>> = (0..3).map(|_| Box::default()).collect();
-        for fan in &fans {
+        let keys: Vec<FanKey> = fans.iter().map(|_| FanKey::serial()).collect();
+        for (fan, key) in fans.iter().zip(&keys) {
             // SAFETY: each fan is its box's and is not moved; the token is dropped after them.
             assert!(unsafe { fan.register(TokenRef::placed(&token)) });
-            assert!(fan.attach(canceller));
+            assert!(fan.attach(canceller, *key));
         }
         assert_eq!(token.active(), 3);
-        let keys: Vec<FanKey> = fans.iter().map(|fan| fan.key()).collect();
         drop(fans.remove(1));
         assert_eq!(token.active(), 2);
         assert_eq!(engine.taken(), vec![(keys[1], "over")]);
@@ -838,8 +837,8 @@ mod tests {
     fn a_fan_cancelled_twice_asks_its_engine_once() {
         let engine = engine();
         let fan = CancellableFan::new();
-        assert!(fan.attach(canceller_of(engine)));
-        let key = fan.key();
+        let key = FanKey::serial();
+        assert!(fan.attach(canceller_of(engine), key));
         fan.cancel();
         fan.cancel();
         assert_eq!(engine.taken(), vec![(key, "cancel")]);
@@ -849,6 +848,30 @@ mod tests {
             vec![(key, "cancel")],
             "a cancelled fan is not over again at its drop"
         );
+    }
+
+    /// A fan is known by the key its engine attached it with, and by nothing of its own: a cancel
+    /// hands the engine the row it named, and a fan cancelled before any engine attached tells
+    /// nobody. The CONTROL is the row word read back off the key. Turned red by a fan that names
+    /// itself (its address or a serial of its own) in place of the engine's key.
+    #[test]
+    fn a_fan_hands_its_engine_back_the_row_it_was_attached_with() {
+        let key = FanKey::of_row(0x0002_0005);
+        assert_eq!(key.row(), 0x0002_0005, "CONTROL: the key holds its row");
+        let engine = engine();
+        let fan = CancellableFan::new();
+        assert!(fan.attach(canceller_of(engine), key));
+        assert!(
+            fan.attach(canceller_of(engine), FanKey::of_row(9)),
+            "a second attachment keeps the first"
+        );
+        fan.cancel();
+        assert_eq!(engine.taken(), vec![(key, "cancel")]);
+
+        let unattached = CancellableFan::new();
+        unattached.cancel();
+        drop(unattached);
+        assert_eq!(engine.taken(), vec![(key, "cancel")], "no engine was told");
     }
     /// What the engine-end canceller was told, with the engine it named.
     static TOLD: Mutex<Vec<(EngineAt, FanEnd)>> = Mutex::new(Vec::new());
@@ -867,12 +890,12 @@ mod tests {
             generation: 8,
         };
         let cancelled = CancellableFan::new();
-        assert!(cancelled.attach(Canceller::Engine { at, ends: told }));
-        let key = cancelled.key();
+        let key = FanKey::of_row(0x0003_0007);
+        assert!(cancelled.attach(Canceller::Engine { at, ends: told }, key));
         cancelled.cancel();
         let dropped = CancellableFan::new();
-        assert!(dropped.attach(Canceller::Engine { at, ends: told }));
-        let over = dropped.key();
+        let over = FanKey::serial();
+        assert!(dropped.attach(Canceller::Engine { at, ends: told }, over));
         drop(dropped);
         assert_eq!(
             *TOLD.lock().unwrap(),

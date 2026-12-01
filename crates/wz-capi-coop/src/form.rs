@@ -14,11 +14,16 @@
 
 mod one_thread_lock;
 
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+use core::ops::Deref;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
 
 use wz_capi_port::os::{Mutex, MutexGuard};
-use wz_runtime_coop::sync::{Confined, ConfinedOwner, LockKind};
+use wz_runtime_coop::sync::{Confined, ConfinedOwner, HoldRank, LockKind, RankHeld};
 use wz_session_core::row_callback::{OneThread, ThreadForm, Threads};
 
 use one_thread_lock::{OneThreadGuard, OneThreadLock};
@@ -172,6 +177,166 @@ pub(crate) type StateLock<T> = <CoopForm as LockForm>::Lock<T>;
 /// A hold of a [`StateLock`].
 pub(crate) type StateGuard<'a, T> = <CoopForm as LockForm>::Guard<'a, T>;
 
+/// The mark of a take of a lock of the form at `rank` that waits for its holder
+/// ([`HoldRank`]): checked before the wait and kept where other threads call in, whose takes
+/// wait; nothing where one thread makes every call, whose takes never wait.
+#[inline]
+pub(crate) fn rank_waited(rank: HoldRank) -> RankHeld {
+    if <CoopForm as ThreadForm>::OTHER_THREADS {
+        RankHeld::waited(rank)
+    } else {
+        RankHeld::none()
+    }
+}
+
+/// The mark of a take of a lock of the form at `rank` that waited for nothing, as
+/// [`rank_waited`] marks one that waits, checked against nothing.
+#[inline]
+pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
+    if <CoopForm as ThreadForm>::OTHER_THREADS {
+        RankHeld::tried(rank)
+    } else {
+        RankHeld::none()
+    }
+}
+
+/// A hold of a [`StateLock`] at its rank in the order a session's locks are taken in
+/// ([`HoldRank`]), marked on the thread from its take to its drop, so a wait made under it on a
+/// lock of an earlier rank fails a debug build at once.
+// Its callers are the faces of the read that steps each face itself (`engine::direct`, a build
+// without the round) and the form's own tests.
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+pub(crate) struct RankedGuard<'a, T: 'a> {
+    guard: StateGuard<'a, T>,
+    /// Dropped after the guard, once the lock is let go of.
+    _rank: RankHeld,
+}
+
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.guard
+    }
+}
+
+/// The value of `lock`, a lock of `rank`, held until the guard drops, waiting while another
+/// holds it: a debug build fails before the wait where the calling thread holds a lock of a later
+/// rank ([`rank_waited`]).
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+#[inline]
+pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> RankedGuard<'a, T> {
+    let rank = rank_waited(rank);
+    RankedGuard {
+        guard: <CoopForm as LockForm>::lock(lock),
+        _rank: rank,
+    }
+}
+
+/// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
+/// while another holds it.
+#[cfg(any(
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
+))]
+#[inline]
+pub(crate) fn try_lock_ranked<'a, T: 'a>(
+    lock: &'a StateLock<T>,
+    rank: HoldRank,
+) -> Option<RankedGuard<'a, T>> {
+    let guard = <CoopForm as LockForm>::try_lock(lock)?;
+    Some(RankedGuard {
+        guard,
+        _rank: rank_tried(rank),
+    })
+}
+
+/// A lock of the form in force made in a place of its own on the heap, where it stays until it is
+/// dropped there: what a test of the order of a session's locks takes in place of a face's slot.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys")
+))]
+pub(crate) struct PlacedLock<T>(alloc::boxed::Box<core::mem::MaybeUninit<StateLock<T>>>);
+
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys")
+))]
+impl<T> PlacedLock<T> {
+    /// A lock nobody holds around `value`.
+    pub(crate) fn new(value: T) -> Self {
+        let mut place = alloc::boxed::Box::new(core::mem::MaybeUninit::<StateLock<T>>::uninit());
+        // SAFETY: the box's place is valid for writes of the lock and aligned for it, and the box
+        // keeps it where it is until the drop below drops it there.
+        unsafe {
+            <CoopForm as LockForm>::init_at(
+                NonNull::from(&mut *place).cast::<StateLock<T>>(),
+                |at: &mut core::mem::MaybeUninit<T>| at.write(value),
+            );
+        }
+        Self(place)
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys")
+))]
+impl<T> Deref for PlacedLock<T> {
+    type Target = StateLock<T>;
+
+    fn deref(&self) -> &StateLock<T> {
+        // SAFETY: made by `Self::new`, and dropped only by `Self`'s drop.
+        unsafe { self.0.assume_init_ref() }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys")
+))]
+impl<T> Drop for PlacedLock<T> {
+    fn drop(&mut self) {
+        // SAFETY: made by `Self::new`, dropped here once, where it was made.
+        unsafe { self.0.assume_init_drop() }
+    }
+}
+
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
 /// (`CoreLock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
@@ -308,6 +473,62 @@ mod tests {
     fn a_stack_of_the_session_locks_count_is_an_engines_stack() {
         fn opens_over<L: crate::CoopLinks>(_: PhantomData<L>) {}
         opens_over(PhantomData::<crate::app_link::AppLinks<super::LinkCount>>);
+    }
+
+    /// The read slot's column across two threads: a read holds its face's slot and waits for the
+    /// session's lock, which a call holds; the call tries the slot and finds it held, and its wait
+    /// on the slot fails at once rather than closing the cycle, after which the read takes the
+    /// lock. Turned red by a take of a slot that is not checked against the later ranks
+    /// (`super::lock_ranked`), which leaves the two threads waiting on each other, or by a try
+    /// under them that fails.
+    #[cfg(all(feature = "threads", debug_assertions, not(feature = "host-sys")))]
+    #[test]
+    fn a_call_holding_the_session_fails_its_wait_on_a_slot_a_read_holds() {
+        use super::{lock_ranked, try_lock_ranked, PlacedLock, StateLock};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::mpsc;
+        use wz_runtime_coop::sync::HoldRank;
+        let slot = PlacedLock::new(0_u32);
+        let session = PlacedLock::new(0_u32);
+        let slot_lock: &StateLock<u32> = &slot;
+        let session_lock: &StateLock<u32> = &session;
+        let (session_held, call_holds) = mpsc::channel();
+        let (slot_held, read_holds) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let read = scope.spawn(move || {
+                call_holds.recv().expect("the call holds the session");
+                let mut held = lock_ranked(slot_lock, HoldRank::ReadSlot);
+                slot_held.send(()).expect("the call waits for the read");
+                let state = lock_ranked(session_lock, HoldRank::Session);
+                *held = *state;
+                *held
+            });
+            let mut state = lock_ranked(session_lock, HoldRank::Session);
+            session_held.send(()).expect("the read waits for the call");
+            read_holds.recv().expect("the read holds its slot");
+            assert!(
+                try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_none(),
+                "the read holds the slot"
+            );
+            let waited = catch_unwind(AssertUnwindSafe(|| {
+                drop(lock_ranked(slot_lock, HoldRank::ReadSlot));
+            }));
+            assert!(
+                waited.is_err(),
+                "a wait on the slot under the session fails before it waits"
+            );
+            *state = 6;
+            drop(state);
+            assert_eq!(
+                read.join().expect("the read ends"),
+                6,
+                "the read took the session once the call let it go"
+            );
+        });
+        assert!(
+            try_lock_ranked(slot_lock, HoldRank::ReadSlot).is_some(),
+            "the read let its slot go"
+        );
     }
 
     /// The form in force is the one the build's `threads` names: other threads call in exactly

@@ -845,6 +845,17 @@ pub mod get_legs;
 // tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
+// The session's table of faces: a place for each face it may hold, its row and what its watchers
+// are still to be told, and the kind of face each place holds, the places laid out by a store of
+// the session's form (arena spans, a region's array, allocations made on use).
+pub mod face_table;
+
+// What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
+pub mod column_out;
+
+// The identity of one entity of a session: allocates nothing, so ungated, and a sample's source
+// and a column's hole name it in every build (`sample::EntityGlobalId` re-exports it).
+pub mod entity_global_id;
 
 // The session's round of deliveries: what the session hands its callbacks under its lock, held
 // until the lock is let go and handed to them after it, with the calls it owes and the kinds of

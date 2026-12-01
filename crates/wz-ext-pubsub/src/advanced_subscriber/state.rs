@@ -13,6 +13,8 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Weak;
 use core::ffi::c_void;
+#[cfg(feature = "advanced-recovery")]
+use core::ptr::NonNull;
 #[cfg(feature = "advanced-retention")]
 use core::time::Duration;
 
@@ -24,9 +26,11 @@ use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleView;
 
 #[cfg(feature = "advanced-recovery")]
-use crate::advanced_cache::ring::{Order, RecordRing};
+use crate::advanced_cache::ring::{Chain, Order, RecordRing};
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
+#[cfg(feature = "engine-host")]
+use wz_capi_port::column::{ColumnOut, Staged};
 
 mod sources;
 
@@ -56,6 +60,12 @@ pub struct Miss {
 }
 
 impl Miss {
+    /// A miss of `nb` samples of `source`, as a host hands on one the machine staged.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn of(source: EntityGlobalId, nb: u32) -> Self {
+        Self { source, nb }
+    }
+
     /// The source whose samples were missed.
     pub fn source(&self) -> EntityGlobalId {
         self.source
@@ -115,6 +125,19 @@ pub struct MissHandlers {
     next_id: usize,
     first: Option<FirstListener>,
     listeners: Option<Box<dyn Listeners>>,
+}
+
+/// Where a hole the machine finds is told: its miss listeners at once, or, where its host walks it
+/// as a column of its subscriber's row, the engine's staging, in order with the samples.
+trait Report {
+    /// Tell `miss`.
+    fn fire(&mut self, miss: Miss);
+}
+
+impl Report for MissHandlers {
+    fn fire(&mut self, miss: Miss) {
+        MissHandlers::fire(self, miss);
+    }
 }
 
 /// What a registry does with the listeners registered after the declaration, in the order of
@@ -195,7 +218,7 @@ impl MissHandlers {
     /// Report one miss to every registered listener. A miss with no listener
     /// is dropped, which is upstream's behaviour: the sample stream never
     /// depends on anyone listening for its holes.
-    fn fire(&mut self, miss: Miss) {
+    pub(crate) fn fire(&mut self, miss: Miss) {
         if let Some(FirstListener { lent, .. }) = self.first.as_ref() {
             // SAFETY: the maker of the listener lets it be called from any thread until its drop,
             // which runs only when this registry lets it go.
@@ -281,7 +304,17 @@ impl OnSample {
         })
     }
 
-    fn call(&mut self, sample: Delivery<'_>) {
+    /// A callback that hands nothing on: what a machine its host walks holds, the host handing
+    /// its samples on itself.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn none() -> Self {
+        /// Hands nothing on.
+        unsafe fn nothing(_context: *mut c_void, _sample: Delivery<'_>) {}
+        // SAFETY: the call reads nothing, and there is nothing to drop.
+        unsafe { Self::lent(nothing, core::ptr::null_mut(), None) }
+    }
+
+    pub(crate) fn call(&mut self, sample: Delivery<'_>) {
         // SAFETY: the maker lets it be called from any thread until its drop (`Self::lent`).
         unsafe { (self.0.call)(self.0.context, sample) }
     }
@@ -559,6 +592,10 @@ struct SourceState {
     /// behind that zero test, so the count is 0 or 1 and a `u32` holds it.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
+    /// The samples this source holds back, in sequence order, as records of the subscriber's
+    /// ring.
+    #[cfg(feature = "advanced-recovery")]
+    held: Chain,
 }
 
 impl SourceState {
@@ -573,6 +610,8 @@ impl SourceState {
             last_delivered: None,
             #[cfg(feature = "advanced-recovery")]
             pending_queries: 0,
+            #[cfg(feature = "advanced-recovery")]
+            held: Chain::default(),
         }
     }
 }
@@ -626,6 +665,8 @@ struct TimestampedState {
     /// Put for the same publisher while its cache GET is still outstanding does
     /// not fan a duplicate. 0 or 1, as [`SourceState::pending_queries`] is.
     pending_queries: u32,
+    /// The samples this source holds back, in time order, as records of the subscriber's ring.
+    held: Chain,
 }
 
 #[cfg(feature = "advanced-history")]
@@ -639,12 +680,18 @@ impl TimestampedState {
             retention: Retention::new(now_ms),
             last_delivered: None,
             pending_queries: 0,
+            held: Chain::default(),
         }
     }
 
     /// How many of this source's history gets are in flight: 0 or 1.
     fn queries_in_flight(&self) -> u32 {
         self.pending_queries
+    }
+
+    /// How many samples this source holds back.
+    fn held_back(&self) -> usize {
+        self.held.held()
     }
 }
 
@@ -684,6 +731,13 @@ impl TimestampedState {
     fn queries_in_flight(&self) -> u32 {
         0
     }
+
+    /// How many samples this source holds back: none, as a build without history holds back no
+    /// timestamped sample.
+    #[cfg(feature = "advanced-recovery")]
+    fn held_back(&self) -> usize {
+        0
+    }
 }
 
 /// The name a source is ordered under, which is also its kind: the subscriber keeps both kinds in
@@ -709,15 +763,27 @@ enum SourceRow {
 }
 
 impl SourceRow {
-    /// Whether this source, in `slot`, may give its row to a new one: it holds no sample back
-    /// and waits on no get.
+    /// Whether this source may give its row to a new one: it holds no sample back and waits on no
+    /// get.
     #[cfg(feature = "advanced-recovery")]
-    fn idle(&self, slot: usize, out: &Outlet<'_>) -> bool {
-        let in_flight = match self {
-            Self::Sequenced(state) => state.pending_queries,
-            Self::Timestamped(state) => state.queries_in_flight(),
-        };
-        in_flight == 0 && out.held(owner(slot)) == 0
+    fn idle(&self) -> bool {
+        match self {
+            Self::Sequenced(state) => state.pending_queries == 0 && state.held.held() == 0,
+            Self::Timestamped(state) => state.queries_in_flight() == 0 && state.held_back() == 0,
+        }
+    }
+
+    /// The samples this source holds back, for a sweep that lets it go: none for a timestamped
+    /// source of a build without history, which holds none back.
+    #[cfg(feature = "advanced-retention")]
+    fn held_mut(&mut self) -> Option<&mut Chain> {
+        match self {
+            Self::Sequenced(state) => Some(&mut state.held),
+            #[cfg(feature = "advanced-history")]
+            Self::Timestamped(state) => Some(&mut state.held),
+            #[cfg(not(feature = "advanced-history"))]
+            Self::Timestamped(_) => None,
+        }
     }
 
     /// The source's retention, whatever its kind.
@@ -742,7 +808,7 @@ fn owner(slot: usize) -> u32 {
 /// subscriber, so holding a sample takes no memory. Zeroed, it is an empty ring.
 #[cfg(feature = "advanced-recovery")]
 #[repr(C, align(8))]
-struct PendingSpan([u8; caps::ADVANCED_SUBSCRIBER_PENDING_BYTES]);
+pub(crate) struct PendingSpan([u8; caps::ADVANCED_SUBSCRIBER_PENDING_BYTES]);
 
 #[cfg(feature = "advanced-recovery")]
 impl PendingSpan {
@@ -750,83 +816,345 @@ impl PendingSpan {
         Self([0; caps::ADVANCED_SUBSCRIBER_PENDING_BYTES])
     }
 
-    /// The ring the span holds; none for a span too short for one record.
-    fn ring(&mut self) -> Option<RecordRing<'_>> {
-        RecordRing::over(&mut self.0)
+    /// The span at `at`, as its address: what a state reads its ring over, and what a host that
+    /// hands on a held record with no lock held reads that record in.
+    pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
+        NonNull::slice_from_raw_parts(at.cast::<u8>(), caps::ADVANCED_SUBSCRIBER_PENDING_BYTES)
     }
 }
 
+/// The owner a record carries that the machine holds for its host to hand on: no source's
+/// (`owner` numbers the sources from 1, far below it).
+#[cfg(feature = "engine-host")]
+const HANDED: u32 = u32::MAX;
+
+/// The most records the span holds at once: every one of them may be held for its host to hand on.
+#[cfg(feature = "engine-host")]
+const SPAN_RECORDS: usize =
+    crate::advanced_cache::ring::most_records(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES);
+
+/// The most outs the engine may leave to the machine at once: a record for each the span holds,
+/// and a hole and a get for each source.
+#[cfg(feature = "engine-host")]
+const KEPT_OUTS: usize = SPAN_RECORDS + 2 * caps::MAX_ADVANCED_SOURCES;
+
+/// A record of a key alone: what the machine keeps of a token's own key for the get its host asks
+/// on it.
+#[cfg(feature = "engine-host")]
+struct KeyOnly<'a>(&'a str);
+
+#[cfg(feature = "engine-host")]
+impl SampleView for KeyOnly<'_> {
+    fn keyexpr(&self) -> &str {
+        self.0
+    }
+
+    fn payload(&self) -> &[u8] {
+        &[]
+    }
+
+    fn kind(&self) -> wz_session_core::sample::SampleKind {
+        wz_session_core::sample::SampleKind::Del
+    }
+
+    fn reliability(&self) -> wz_session_core::reliability::Reliability {
+        wz_session_core::reliability::Reliability::Reliable
+    }
+}
+
+/// A queue of at most `N` values, first in first out, kept in the state.
+#[cfg(feature = "engine-host")]
+struct Fifo<T: Copy, const N: usize> {
+    items: [Option<T>; N],
+    first: usize,
+    len: usize,
+}
+
+#[cfg(feature = "engine-host")]
+impl<T: Copy, const N: usize> Fifo<T, N> {
+    const fn new() -> Self {
+        Self {
+            items: [None; N],
+            first: 0,
+            len: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Put `value` last; `false` when the queue is full.
+    fn push(&mut self, value: T) -> bool {
+        if self.len == N {
+            return false;
+        }
+        if let Some(slot) = self.items.get_mut((self.first + self.len) % N) {
+            *slot = Some(value);
+        }
+        self.len += 1;
+        true
+    }
+
+    /// The first value, left in the queue.
+    fn front(&self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.items.get(self.first).copied().flatten()
+    }
+
+    /// The first value, taken out.
+    fn pop(&mut self) -> Option<T> {
+        let value = self.front()?;
+        if let Some(slot) = self.items.get_mut(self.first) {
+            *slot = None;
+        }
+        self.first = (self.first + 1) % N;
+        self.len -= 1;
+        Some(value)
+    }
+
+    /// The last value, to change.
+    fn back_mut(&mut self) -> Option<&mut T> {
+        let at = (self.first + self.len.checked_sub(1)?) % N;
+        self.items.get_mut(at)?.as_mut()
+    }
+}
+
+/// What a host's walks of the machine leave with it: what the engine had no room for, in the order
+/// it was staged, which a walk for it stages again (`Entry::Owed`), and the records staged to be
+/// handed on, in that order, let go of once their host says they were handed.
+#[cfg(feature = "engine-host")]
+pub(crate) struct Staging {
+    kept: Fifo<ColumnOut, KEPT_OUTS>,
+    handing: Fifo<usize, SPAN_RECORDS>,
+}
+
+#[cfg(feature = "engine-host")]
+impl Staging {
+    const fn new() -> Self {
+        Self {
+            kept: Fifo::new(),
+            handing: Fifo::new(),
+        }
+    }
+}
+
+/// `staged` with its lifetime erased, for the walk it is set for alone ([`State::walk`]), which
+/// clears it before the borrow ends.
+#[cfg(feature = "engine-host")]
+fn erase<'s>(staged: &'s mut (dyn Staged + 's)) -> NonNull<dyn Staged> {
+    // SAFETY: the two differ in the trait object's lifetime alone, so they are laid out alike;
+    // the caller reads the result only while `staged` is borrowed.
+    unsafe {
+        core::mem::transmute::<NonNull<dyn Staged + 's>, NonNull<dyn Staged + 'static>>(
+            NonNull::from(staged),
+        )
+    }
+}
+
+/// A walk's staging, as the outlet stages through it: the engine's, the address of the sample the
+/// walk hands (null for none), and what the state keeps of it.
+#[cfg(feature = "engine-host")]
+struct Stage<'a> {
+    staged: &'a mut dyn Staged,
+    entry: *const (),
+    staging: &'a mut Staging,
+}
+
+#[cfg(feature = "engine-host")]
+impl Stage<'_> {
+    /// Stage `out`, unless something staged before it is still kept: then it is kept behind it.
+    /// `false` when it was neither taken nor kept, the queue full: a record then is the caller's
+    /// to let go of.
+    fn out(&mut self, out: ColumnOut) -> bool {
+        let taken = self.staging.kept.is_empty()
+            && match out {
+                ColumnOut::Held(at) => self.staged.hand_held(at),
+                ColumnOut::Miss { source, nb } => self.staged.tell_miss(source, nb),
+                ColumnOut::Ask(ask) => self.staged.ask(ask),
+            };
+        if !taken {
+            // Two holes of one source in a row are one hole of their sum.
+            if let (
+                ColumnOut::Miss { source, nb },
+                Some(ColumnOut::Miss {
+                    source: last,
+                    nb: told,
+                }),
+            ) = (out, self.staging.kept.back_mut())
+            {
+                if *last == source {
+                    *told = told.saturating_add(nb);
+                    return true;
+                }
+            }
+            return self.staging.kept.push(out);
+        }
+        match out {
+            ColumnOut::Held(at)
+            | ColumnOut::Ask(wz_capi_port::column::Ask {
+                on: wz_capi_port::column::AskOn::Key(at),
+                ..
+            }) => self.staging.handing.push(at),
+            _ => true,
+        }
+    }
+}
+
+#[cfg(feature = "engine-host")]
+impl Report for Stage<'_> {
+    fn fire(&mut self, miss: Miss) {
+        self.out(ColumnOut::Miss {
+            source: miss.source,
+            nb: miss.nb,
+        });
+    }
+}
+
+/// What a drain asks of each held record's key and timestamp, the hole listeners at hand: whether
+/// the record goes on (`Outlet::drain`).
+#[cfg(feature = "advanced-recovery")]
+type Goes<'g> =
+    dyn FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + 'g;
+
 /// What a source's samples go on through: the ring that holds them back, the sample callback and
-/// the miss listeners.
+/// the miss listeners, or, where the machine's host walks it, the engine's staging.
 struct Outlet<'a> {
     #[cfg(feature = "advanced-recovery")]
     ring: Option<RecordRing<'a>>,
     on_sample: &'a mut OnSample,
     miss_handlers: &'a mut MissHandlers,
+    #[cfg(feature = "engine-host")]
+    stage: Option<Stage<'a>>,
 }
 
 impl Outlet<'_> {
-    /// Hand `sample` to the sample callback.
+    /// Hand `sample` to the sample callback, or stage it: the walk's own sample as it lies when
+    /// nothing staged before it waits, any other kept in the ring and handed as held.
+    ///
+    /// An engine that hands a walk's outs only after the walk, from what the machine kept (one
+    /// with no round of deliveries: the runtime's, the cooperative engine's build without a
+    /// round), refuses the walk's own sample, which is then copied into the ring and handed as
+    /// held: the one copy of a delivery the machine makes. A round's engine takes it as it lies.
     fn deliver(&mut self, sample: Delivery<'_>) {
+        #[cfg(feature = "engine-host")]
+        if let Some(stage) = self.stage.as_mut() {
+            let view = sample.view();
+            let entry = core::ptr::eq(core::ptr::from_ref(view).cast::<()>(), stage.entry);
+            if entry && stage.staging.kept.is_empty() && stage.staged.hand_entry() {
+                return;
+            }
+            if let Some(ring) = self.ring.as_mut() {
+                if let Some(at) = ring.place(HANDED, view) {
+                    if !stage.out(ColumnOut::Held(at)) {
+                        ring.let_go(at);
+                    }
+                }
+            }
+            return;
+        }
         self.on_sample.call(sample);
     }
 
-    /// How many samples `owner` holds back.
-    #[cfg(feature = "advanced-recovery")]
-    fn held(&self, owner: u32) -> usize {
-        self.ring.as_ref().map_or(0, |ring| ring.live(owner))
-    }
-
-    /// The record of `owner` held under `key`.
-    #[cfg(feature = "advanced-recovery")]
-    fn find(&self, owner: u32, order: Order, key: u64) -> Option<usize> {
-        self.ring.as_ref()?.find(owner, order, key)
-    }
-
-    /// The record of `owner` held under the least key, with its key.
-    #[cfg(feature = "advanced-recovery")]
-    fn first(&self, owner: u32, order: Order) -> Option<(u64, usize)> {
-        self.ring.as_ref()?.first(owner, order)
-    }
-
-    /// Hold `sample` back as a record of `owner`; `false` when the ring has no room for it.
-    #[cfg(feature = "advanced-recovery")]
-    fn hold(&mut self, owner: u32, sample: &Delivery<'_>) -> bool {
-        self.ring
-            .as_mut()
-            .is_some_and(|ring| ring.place(owner, sample.view()))
-    }
-
-    /// Let the record at `at` go unseen.
-    #[cfg(feature = "advanced-recovery")]
-    fn let_go(&mut self, at: usize) {
-        if let Some(ring) = self.ring.as_mut() {
-            ring.let_go(at);
+    /// Where a hole is told: the miss listeners, or the walk's staging.
+    fn report(&mut self) -> &mut dyn Report {
+        #[cfg(feature = "engine-host")]
+        match self.stage.as_mut() {
+            Some(stage) => stage,
+            None => &mut *self.miss_handlers,
+        }
+        #[cfg(not(feature = "engine-host"))]
+        {
+            &mut *self.miss_handlers
         }
     }
 
-    /// Hand the record at `at` to the sample callback, lent where it lies, and let it go.
+    /// The record of `chain` held under `key`.
     #[cfg(feature = "advanced-recovery")]
-    fn hand_on(&mut self, at: usize) {
+    fn find(&self, chain: &Chain, order: Order, key: u64) -> Option<usize> {
+        self.ring.as_ref()?.chain_find(chain, order, key)
+    }
+
+    /// The first record of `chain`, held under its least key, with its key.
+    #[cfg(feature = "advanced-recovery")]
+    fn first(&self, chain: &Chain, order: Order) -> Option<(u64, usize)> {
+        self.ring.as_ref()?.chain_first(chain, order)
+    }
+
+    /// Hold `sample` back as a record of `owner` in `chain`, in `order`; `false` when the ring
+    /// has no room for it.
+    #[cfg(feature = "advanced-recovery")]
+    fn hold(&mut self, chain: &mut Chain, owner: u32, order: Order, sample: &Delivery<'_>) -> bool {
+        self.ring
+            .as_mut()
+            .is_some_and(|ring| ring.hold_in(chain, owner, order, sample.view()))
+    }
+
+    /// Let the record at `at` of `chain` go unseen.
+    #[cfg(feature = "advanced-recovery")]
+    fn let_go(&mut self, chain: &mut Chain, at: usize) {
         if let Some(ring) = self.ring.as_mut() {
+            ring.chain_let_go(chain, at);
+        }
+    }
+
+    /// Hand the record at `at` of `chain` to the sample callback, lent where it lies, and let it
+    /// go.
+    #[cfg(feature = "advanced-recovery")]
+    fn hand_on(&mut self, chain: &mut Chain, at: usize) {
+        if let Some(ring) = self.ring.as_mut() {
+            // Staged, the record leaves its chain and is kept where it lies until it is handed.
+            #[cfg(feature = "engine-host")]
+            if let Some(stage) = self.stage.as_mut() {
+                ring.chain_unlink(chain, at);
+                if !stage.out(ColumnOut::Held(at)) {
+                    ring.let_go(at);
+                }
+                return;
+            }
             if let Some(view) = ring.view_at(at) {
                 self.on_sample.call(Delivery::Lent(&view));
             }
-            ring.let_go(at);
+            ring.chain_let_go(chain, at);
         }
     }
 
-    /// Hand the record at `at` to the sample callback when `admit` says so of its timestamp,
-    /// and let it go either way.
-    #[cfg(feature = "advanced-history")]
-    fn hand_on_if(&mut self, at: usize, admit: impl FnOnce(Option<&TimestampHint>) -> bool) {
-        if let Some(ring) = self.ring.as_mut() {
+    /// Go through every record of `chain`, least key by `order` first, handing each to the sample
+    /// callback when `goes` says so of its key and its timestamp, and letting each go either way.
+    /// `goes` is handed the miss listeners, to report a hole it gives up. The one walk of a
+    /// source's held records, which the sequenced and the timestamped arms share.
+    // Out of line, over a callback of one type: every flush of either arm is this one body.
+    #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
+    fn drain(&mut self, chain: &mut Chain, order: Order, goes: &mut Goes<'_>) {
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
+        while let Some((key, at)) = ring.chain_first(chain, order) {
+            // Staged, a record that goes on leaves its chain and is kept until it is handed.
+            #[cfg(feature = "engine-host")]
+            if let Some(stage) = self.stage.as_mut() {
+                let goes_on = ring
+                    .view_at(at)
+                    .is_some_and(|view| goes(key, view.timestamp(), stage));
+                if goes_on {
+                    ring.chain_unlink(chain, at);
+                    if !stage.out(ColumnOut::Held(at)) {
+                        ring.let_go(at);
+                    }
+                } else {
+                    ring.chain_let_go(chain, at);
+                }
+                continue;
+            }
             if let Some(view) = ring.view_at(at) {
-                if admit(view.timestamp()) {
+                if goes(key, view.timestamp(), &mut *self.miss_handlers) {
                     self.on_sample.call(Delivery::Lent(&view));
                 }
             }
-            ring.let_go(at);
+            ring.chain_let_go(chain, at);
         }
     }
 }
@@ -965,8 +1293,23 @@ pub struct State {
     /// subscriber's own bytes, each carrying its source's row as its owner. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
     /// every sample of one timestamped row carries that row's timestamp id.
+    ///
+    /// Held by its address and not inside the state, so a host that hands on a held record with no
+    /// lock held reads it where it lies while a walk of the state writes other records
+    /// (`advanced_cache::ring::record_view`): a borrow of the state claims none of the span.
     #[cfg(feature = "advanced-recovery")]
-    pending: PendingSpan,
+    pending: NonNull<[u8]>,
+    /// The span [`Self::new`] made for the state, which [`Self::pending`] names; none where the
+    /// host lends the span (`Self::write_in`).
+    #[cfg(feature = "advanced-recovery")]
+    _own_span: Option<Box<PendingSpan>>,
+    /// What the host's walks left with the machine ([`Staging`]).
+    #[cfg(feature = "engine-host")]
+    staging: Staging,
+    /// The engine's staging of the walk under way and the address of its sample, set for the
+    /// walk alone ([`Self::walk`]); none outside one, where the machine calls its callbacks.
+    #[cfg(feature = "engine-host")]
+    stage: Option<(NonNull<dyn Staged>, *const ())>,
     on_sample: OnSample,
     /// R2814 — every declared sample-miss listener; see [`MissHandlers`].
     miss_handlers: MissHandlers,
@@ -1012,6 +1355,14 @@ pub struct State {
     max_history_depth: usize,
 }
 
+// SAFETY: the span the state names by its address is its own (`State::_own_span`) or one its host
+// lends it for its life (`State::write_in`), reached through the state alone but for the records
+// the state keeps for its host; every other field is `Send` and `Sync` as the state was before
+// it named the span by address.
+unsafe impl Send for State {}
+// SAFETY: as `Send`.
+unsafe impl Sync for State {}
+
 impl State {
     /// A machine that delivers to `on_sample` and reports holes to `miss_handlers`, with
     /// forward gaps reported and delivered past (the plain subscriber) and no history get in
@@ -1025,10 +1376,18 @@ impl State {
 
     /// [`Self::new`] over a sample callback in either of its forms.
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
+        #[cfg(feature = "advanced-recovery")]
+        let mut span = Box::new(PendingSpan::empty());
         Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
-            pending: PendingSpan::empty(),
+            pending: PendingSpan::at(NonNull::from(&mut *span)),
+            #[cfg(feature = "advanced-recovery")]
+            _own_span: Some(span),
+            #[cfg(feature = "engine-host")]
+            staging: Staging::new(),
+            #[cfg(feature = "engine-host")]
+            stage: None,
             on_sample,
             miss_handlers,
             #[cfg(feature = "advanced-recovery")]
@@ -1061,9 +1420,17 @@ impl State {
     /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`: a state
     /// holds the bytes its sources hold samples back in (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so a
     /// host that keeps it in a place of its own writes it there rather than moving it there.
+    ///
+    /// The span the sources hold samples back in is the host's, at `span`, written here as zeroes,
+    /// the empty ring `PendingSpan::empty` is.
+    ///
+    /// # Safety
+    /// `span` is valid for reads and writes, stands while the state does, and nothing but the
+    /// state reaches it but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
-    pub(crate) fn write_in(
+    pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
+        span: NonNull<PendingSpan>,
         on_sample: OnSample,
         miss_handlers: MissHandlers,
         retransmission: bool,
@@ -1072,11 +1439,14 @@ impl State {
     ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: each field is written once through a pointer to it, inside the place; the span
-        // the sources hold samples back in is written as zeroes, the empty ring
-        // `PendingSpan::empty` is.
+        // is the caller's, written whole once.
         unsafe {
+            span.as_ptr().write_bytes(0, 1);
             core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).pending).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*at).pending).write(PendingSpan::at(span));
+            core::ptr::addr_of_mut!((*at)._own_span).write(None);
+            core::ptr::addr_of_mut!((*at).staging).write(Staging::new());
+            core::ptr::addr_of_mut!((*at).stage).write(None);
             core::ptr::addr_of_mut!((*at).on_sample).write(on_sample);
             core::ptr::addr_of_mut!((*at).miss_handlers).write(miss_handlers);
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
@@ -1089,6 +1459,9 @@ impl State {
             let Self {
                 sources: _,
                 pending: _,
+                _own_span: _,
+                staging: _,
+                stage: _,
                 on_sample: _,
                 miss_handlers: _,
                 retransmission: _,
@@ -1100,9 +1473,113 @@ impl State {
         unsafe { place.assume_init_mut() }
     }
 
+    /// Whether `address` lies in the bytes the sources hold samples back in: the span the state
+    /// made or its host lent, apart from the state's own place.
+    #[cfg(feature = "advanced-recovery")]
+    pub fn holds_at(&self, address: usize) -> bool {
+        let start = self.pending.cast::<u8>().as_ptr() as usize;
+        (start..start.saturating_add(self.pending.len())).contains(&address)
+    }
+
     /// The listener registry, for declaring and retracting a listener.
     pub fn miss_handlers(&mut self) -> &mut MissHandlers {
         &mut self.miss_handlers
+    }
+
+    /// Walk the machine as its host does, as a column of its subscriber's row: `step` runs with
+    /// what it hands on, holes and records alike, staged into `staged` in the order it hands them,
+    /// `entry` (the address of the sample the walk hands, null for none) handed as it lies. The
+    /// first `handed` records staged before, which the host has handed on since, are let go of
+    /// first. What `staged` refuses the machine keeps, in order, for [`Self::restage`].
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn walk(
+        &mut self,
+        staged: &mut dyn Staged,
+        entry: *const (),
+        handed: usize,
+        step: impl FnOnce(&mut Self),
+    ) {
+        self.let_go_handed(handed);
+        self.stage = Some((erase(staged), entry));
+        step(self);
+        self.stage = None;
+    }
+
+    /// Stage again what the engine refused of earlier walks, in the order it was staged, until the
+    /// engine refuses one again: the walk of `Entry::Owed`, made inside [`Self::walk`].
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn restage(&mut self) {
+        let Some((staged, _)) = self.stage else {
+            return;
+        };
+        // SAFETY: as `Self::parts`'s: the staging stands for the walk under way.
+        let staged = unsafe { &mut *staged.as_ptr() };
+        while let Some(out) = self.staging.kept.front() {
+            let taken = match out {
+                ColumnOut::Held(at) => staged.hand_held(at),
+                ColumnOut::Miss { source, nb } => staged.tell_miss(source, nb),
+                ColumnOut::Ask(ask) => staged.ask(ask),
+            };
+            if !taken {
+                return;
+            }
+            self.staging.kept.pop();
+            if let ColumnOut::Held(at)
+            | ColumnOut::Ask(wz_capi_port::column::Ask {
+                on: wz_capi_port::column::AskOn::Key(at),
+                ..
+            }) = out
+            {
+                if !self.staging.handing.push(at) {
+                    self.let_go_record(at);
+                }
+            }
+        }
+    }
+
+    /// Let go of the first `handed` records staged to be handed on, which their host handed.
+    #[cfg(feature = "engine-host")]
+    fn let_go_handed(&mut self, handed: usize) {
+        for _ in 0..handed {
+            let Some(at) = self.staging.handing.pop() else {
+                return;
+            };
+            self.let_go_record(at);
+        }
+    }
+
+    /// The first of what the engine left to the machine, taken: what a host whose engine keeps no
+    /// round hands on itself, as its walk's caller lets go of the engine's lock.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn take_kept(&mut self) -> Option<ColumnOut> {
+        self.staging.kept.pop()
+    }
+
+    /// Let go of the record at `at` of the span.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn let_go_record(&mut self, at: usize) {
+        // SAFETY: as `Self::parts`'s.
+        if let Some(mut ring) = unsafe { RecordRing::over_raw(self.pending) } {
+            ring.let_go(at);
+        }
+    }
+
+    /// Stage a get the host asks for the machine, as a hole is staged.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn stage_ask(&mut self, ask: wz_capi_port::column::Ask) {
+        let (_, mut out) = self.parts();
+        if let Some(stage) = out.stage.as_mut() {
+            stage.out(ColumnOut::Ask(ask));
+        }
+    }
+
+    /// Hold `key` as a record the host hands on with the get it asks on it, a token's own key:
+    /// where it lies, kept until the get is asked.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn keep_key(&mut self, key: &str) -> Option<usize> {
+        // SAFETY: as `Self::parts`'s.
+        let mut ring = unsafe { RecordRing::over_raw(self.pending) }?;
+        ring.place(HANDED, &KeyOnly(key))
     }
 
     /// The table of the sources, and what their samples go on through.
@@ -1110,10 +1587,21 @@ impl State {
         (
             &mut self.sources,
             Outlet {
+                // SAFETY: the span stands while the state does, and the state's borrow is the
+                // ring's: nothing else writes the span meanwhile, and what a host reads of it is a
+                // record the state keeps apart from every chain.
                 #[cfg(feature = "advanced-recovery")]
-                ring: self.pending.ring(),
+                ring: unsafe { RecordRing::over_raw(self.pending) },
                 on_sample: &mut self.on_sample,
                 miss_handlers: &mut self.miss_handlers,
+                // SAFETY: the staging was set by `Self::walk` from a borrow that stands for the
+                // walk, and is cleared before the walk returns; the state's borrow is the walk's.
+                #[cfg(feature = "engine-host")]
+                stage: self.stage.map(|(staged, entry)| Stage {
+                    staged: unsafe { &mut *staged.as_ptr() },
+                    entry,
+                    staging: &mut self.staging,
+                }),
             },
         )
     }
@@ -1155,7 +1643,7 @@ impl State {
     /// delivers live rather than storing a single sample to hand straight back.
     fn deliver_unsequenced(&mut self, sample: Delivery<'_>, now_ms: u64) {
         let Some(ts) = sample.view().timestamp().cloned() else {
-            self.on_sample.call(sample);
+            self.parts().1.deliver(sample);
             return;
         };
         #[cfg(feature = "advanced-history")]
@@ -1164,7 +1652,7 @@ impl State {
         let max_history_depth = self.max_history_depth;
         let (sources, mut out) = self.parts();
         #[cfg(feature = "advanced-recovery")]
-        let may_go = |slot: usize, row: &SourceRow| row.idle(slot, &out);
+        let may_go = |_: usize, row: &SourceRow| row.idle();
         #[cfg(not(feature = "advanced-recovery"))]
         let may_go = |_: usize, _: &SourceRow| true;
         let key = SourceKey::Timestamped(ts.zid.clone());
@@ -1280,31 +1768,29 @@ impl State {
 /// own timestamp through [`wz_session_core::sample::timestamp_strictly_newer`]
 /// rather than an open-coded `u64` test.
 #[cfg(feature = "advanced-history")]
-fn flush_timestamped(state: &mut TimestampedState, owner: u32, out: &mut Outlet<'_>) {
+fn flush_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
     if state.pending_queries != 0 {
         return;
     }
-    drain_timestamped(state, owner, out);
+    drain_timestamped(state, out);
 }
 
 /// Hand on every sample `owner` holds back, oldest instant first, each only when it is newer
 /// than the last handed on; the others are let go.
 #[cfg(feature = "advanced-history")]
-fn drain_timestamped(state: &mut TimestampedState, owner: u32, out: &mut Outlet<'_>) {
-    while let Some((_, at)) = out.first(owner, Order::Time) {
-        out.hand_on_if(at, |ts| match ts {
-            Some(ts)
-                if state
-                    .last_delivered
-                    .as_ref()
-                    .is_none_or(|last| timestamp_strictly_newer(ts, last)) =>
-            {
-                state.last_delivered = Some(ts.clone());
-                true
-            }
-            _ => false,
-        });
-    }
+fn drain_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
+    let last_delivered = &mut state.last_delivered;
+    out.drain(&mut state.held, Order::Time, &mut |_, ts, _| match ts {
+        Some(ts)
+            if last_delivered
+                .as_ref()
+                .is_none_or(|last| timestamp_strictly_newer(ts, last)) =>
+        {
+            *last_delivered = Some(ts.clone());
+            true
+        }
+        _ => false,
+    });
 }
 
 /// Hold the timestamped `sample`, stamped `ts`, back as a record of `owner` while the history it
@@ -1323,9 +1809,10 @@ fn hold_timestamped(
     depth: usize,
     out: &mut Outlet<'_>,
 ) {
-    let held = out.find(owner, Order::Time, ts.time).is_some() || out.hold(owner, &sample);
+    let held = out.find(&state.held, Order::Time, ts.time).is_some()
+        || out.hold(&mut state.held, owner, Order::Time, &sample);
     if !held {
-        drain_timestamped(state, owner, out);
+        drain_timestamped(state, out);
         let newer = state
             .last_delivered
             .as_ref()
@@ -1336,8 +1823,8 @@ fn hold_timestamped(
         }
         return;
     }
-    if out.held(owner) >= depth {
-        flush_timestamped(state, owner, out);
+    if state.held.held() >= depth {
+        flush_timestamped(state, out);
     }
 }
 
@@ -1377,7 +1864,7 @@ impl State {
             // Forward gap (no retransmission): report the miss, deliver,
             // advance past it (zenoh advanced_subscriber.rs:521-535).
             Some(last) if sn > last => {
-                out.miss_handlers.fire(Miss {
+                out.report().fire(Miss {
                     source,
                     nb: sn - last - 1,
                 });
@@ -1461,7 +1948,7 @@ impl State {
         let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
             &SourceKey::Sequenced(source),
             || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |slot, row| row.idle(slot, &out),
+            |_, row| row.idle(),
         ) else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
@@ -1503,10 +1990,10 @@ impl State {
                     );
                     return None;
                 }
-                deliver_and_flush(state, owner, sn, sample, &mut out);
+                deliver_and_flush(state, sn, sample, &mut out);
             }
             Some(last) if sn == last.wrapping_add(1) => {
-                deliver_and_flush(state, owner, sn, sample, &mut out)
+                deliver_and_flush(state, sn, sample, &mut out)
             }
             // Forward gap.
             Some(last) if sn > last => {
@@ -1537,7 +2024,7 @@ impl State {
                     );
                 } else {
                     // No retransmission: report the miss, deliver, advance.
-                    out.miss_handlers.fire(Miss {
+                    out.report().fire(Miss {
                         source,
                         nb: sn - last - 1,
                     });
@@ -1552,7 +2039,7 @@ impl State {
         // Sample-driven trigger (zenoh sub_callback advanced_subscriber.rs:
         // 704-712): a live sample that left the buffer non-empty with no GET
         // in flight issues one for `_sn=last_delivered+1..`.
-        if live && retransmission && state.pending_queries == 0 && out.held(owner) != 0 {
+        if live && retransmission && state.pending_queries == 0 && state.held.held() != 0 {
             state.pending_queries += 1;
             let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
             Some(RecoveryRequest {
@@ -1591,7 +2078,7 @@ impl State {
             #[cfg(feature = "advanced-history")]
             let may_flush = may_flush && !history_pending;
             if may_flush {
-                flush_sequenced(state, *source, owner(tag.slot()), &mut out);
+                flush_sequenced(state, *source, &mut out);
             }
         }
     }
@@ -1629,16 +2116,16 @@ impl State {
         let (sources, mut out) = self.parts();
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
-        for (tag, key, row) in sources.iter_mut() {
+        for (_, key, row) in sources.iter_mut() {
             if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
                 if state.pending_queries == 0 {
-                    flush_sequenced(state, *source, owner(tag.slot()), &mut out);
+                    flush_sequenced(state, *source, &mut out);
                 }
             }
         }
-        for (tag, _, row) in sources.iter_mut() {
+        for (_, _, row) in sources.iter_mut() {
             if let SourceRow::Timestamped(state) = row {
-                flush_timestamped(state, owner(tag.slot()), &mut out);
+                flush_timestamped(state, &mut out);
             }
         }
     }
@@ -1687,16 +2174,16 @@ impl State {
         let (sources, mut out) = self.parts();
         // A source that goes lets go of what it holds back with it, as upstream's state takes its
         // buffer when it is popped.
-        let mut sweep = |owner: u32, retention: &mut Retention| {
-            let keep = stays(retention, now_ms, retention_period_ms);
+        let mut sweep = |row: &mut SourceRow| {
+            let keep = stays(row.retention(), now_ms, retention_period_ms);
             if !keep {
-                if let Some(ring) = out.ring.as_mut() {
-                    ring.let_go_all(owner);
+                if let (Some(ring), Some(held)) = (out.ring.as_mut(), row.held_mut()) {
+                    ring.chain_let_go_all(held);
                 }
             }
             keep
         };
-        sources.retain(|slot, row| sweep(owner(slot), row.retention()))
+        sources.retain(|_, row| sweep(row))
     }
 
     /// R2621 — the liveliness token's writer for the retention's `alive` flag, both
@@ -1813,12 +2300,12 @@ impl State {
         let global_pull_in_flight = false;
         let key = SourceKey::Sequenced(source);
         let newly_seen = !self.sources.contains_key(&key);
-        let (sources, out) = self.parts();
+        let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
         let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
             &key,
             || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |slot, row| row.idle(slot, &out),
+            |_, row| row.idle(),
         ) else {
             return None;
         };
@@ -1868,11 +2355,11 @@ impl State {
     ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
         let source = EntityGlobalId::new(zid, eid)?;
-        let (sources, out) = self.parts();
+        let sources = &mut self.sources;
         let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
             &SourceKey::Sequenced(source),
             || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |slot, row| row.idle(slot, &out),
+            |_, row| row.idle(),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
             return None;
@@ -1909,11 +2396,11 @@ impl State {
         now_ms: u64,
     ) -> Option<SourceTag> {
         let id = TimestampZid::new(zid)?;
-        let (sources, out) = self.parts();
+        let sources = &mut self.sources;
         let Some((slot, SourceRow::Timestamped(state))) = sources.entry(
             &SourceKey::Timestamped(id),
             || SourceRow::Timestamped(TimestampedState::new(now_ms)),
-            |slot, row| row.idle(slot, &out),
+            |_, row| row.idle(),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
             return None;
@@ -1964,7 +2451,7 @@ impl State {
         if let Some((_, SourceRow::Timestamped(state))) = sources.tagged_mut(tag) {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             if !history_pending {
-                flush_timestamped(state, owner(tag.slot()), &mut out);
+                flush_timestamped(state, &mut out);
             }
         }
     }
@@ -1977,27 +2464,21 @@ mod tests;
 /// contiguous buffered sample (`last+1`, `last+2`, ...) in order. The wz
 /// mirror of zenoh's `deliver_and_flush` (advanced_subscriber.rs:482-495).
 #[cfg(feature = "advanced-recovery")]
-fn deliver_and_flush(
-    state: &mut SourceState,
-    owner: u32,
-    sn: u32,
-    sample: Delivery<'_>,
-    out: &mut Outlet<'_>,
-) {
+fn deliver_and_flush(state: &mut SourceState, sn: u32, sample: Delivery<'_>, out: &mut Outlet<'_>) {
     out.deliver(sample);
     state.last_delivered = Some(sn);
-    drain_contiguous(state, owner, out);
+    drain_contiguous(state, out);
 }
 
-/// Hand on what `owner` holds back from the sequence number after the last delivered on, for as
-/// long as the run has no hole.
+/// Hand on what the source holds back from the sequence number after the last delivered on, for
+/// as long as the run has no hole.
 #[cfg(feature = "advanced-recovery")]
-fn drain_contiguous(state: &mut SourceState, owner: u32, out: &mut Outlet<'_>) {
+fn drain_contiguous(state: &mut SourceState, out: &mut Outlet<'_>) {
     while let Some(next) = state.last_delivered.map(|sn| sn.wrapping_add(1)) {
-        let Some(at) = out.find(owner, Order::Sn, u64::from(next)) else {
+        let Some(at) = out.find(&state.held, Order::Sn, u64::from(next)) else {
             return;
         };
-        out.hand_on(at);
+        out.hand_on(&mut state.held, at);
         state.last_delivered = Some(next);
     }
 }
@@ -2021,37 +2502,36 @@ fn hold_sequenced(
     depth: usize,
     out: &mut Outlet<'_>,
 ) {
-    if let Some(at) = out.find(owner, Order::Sn, u64::from(sn)) {
-        out.let_go(at);
+    if let Some(at) = out.find(&state.held, Order::Sn, u64::from(sn)) {
+        out.let_go(&mut state.held, at);
     }
-    if !out.hold(owner, &sample) {
-        flush_sequenced(state, source, owner, out);
-        if admit_in_order(state, source, sn, out.miss_handlers) {
+    if !out.hold(&mut state.held, owner, Order::Sn, &sample) {
+        flush_sequenced(state, source, out);
+        if admit_in_order(&mut state.last_delivered, source, sn, out.report()) {
             out.deliver(sample);
         }
         return;
     }
-    if out.held(owner) >= depth {
-        if let Some((first, at)) = out.first(owner, Order::Sn) {
-            out.hand_on(at);
+    if state.held.held() >= depth {
+        if let Some((first, at)) = out.first(&state.held, Order::Sn) {
+            out.hand_on(&mut state.held, at);
             state.last_delivered = u32::try_from(first).ok();
-            drain_contiguous(state, owner, out);
+            drain_contiguous(state, out);
         }
     }
 }
 
-/// Whether the `sn` of `source` goes on now, past what `state` delivered last: the first, the
-/// next, or one past a hole, which is reported to the listeners as a [`Miss`]. One at or before
-/// the last delivered is a duplicate or late, and does not. Moves the last delivered to `sn`
-/// when it goes.
+/// Whether the `sn` of `source` goes on now, past `last_delivered`: the first, the next, or
+/// one past a hole, which is reported to the listeners as a [`Miss`]. One at or before the last
+/// delivered is a duplicate or late, and does not. Moves the last delivered to `sn` when it goes.
 #[cfg(feature = "advanced-recovery")]
 fn admit_in_order(
-    state: &mut SourceState,
+    last_delivered: &mut Option<u32>,
     source: EntityGlobalId,
     sn: u32,
-    miss_handlers: &mut MissHandlers,
+    miss_handlers: &mut dyn Report,
 ) -> bool {
-    match state.last_delivered {
+    match *last_delivered {
         None => {}
         Some(last) if sn == last.wrapping_add(1) => {}
         Some(last) if sn > last => miss_handlers.fire(Miss {
@@ -2060,7 +2540,7 @@ fn admit_in_order(
         }),
         Some(_) => return false,
     }
-    state.last_delivered = Some(sn);
+    *last_delivered = Some(sn);
     true
 }
 
@@ -2069,19 +2549,9 @@ fn admit_in_order(
 /// any hole the recovery did not fill (zenoh `flush_sequenced_source`,
 /// advanced_subscriber.rs:1266-1306). Caller guarantees `pending_queries == 0`.
 #[cfg(feature = "advanced-recovery")]
-fn flush_sequenced(
-    state: &mut SourceState,
-    source: EntityGlobalId,
-    owner: u32,
-    out: &mut Outlet<'_>,
-) {
-    while let Some((key, at)) = out.first(owner, Order::Sn) {
-        let goes =
-            u32::try_from(key).is_ok_and(|sn| admit_in_order(state, source, sn, out.miss_handlers));
-        if goes {
-            out.hand_on(at);
-        } else {
-            out.let_go(at);
-        }
-    }
+fn flush_sequenced(state: &mut SourceState, source: EntityGlobalId, out: &mut Outlet<'_>) {
+    let last_delivered = &mut state.last_delivered;
+    out.drain(&mut state.held, Order::Sn, &mut |key, _, miss_handlers| {
+        u32::try_from(key).is_ok_and(|sn| admit_in_order(last_delivered, source, sn, miss_handlers))
+    });
 }

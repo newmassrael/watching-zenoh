@@ -2102,19 +2102,20 @@ bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * not 0: bytes are no count of blocks of each size.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (publishers to liveliness_subscribers, queriers,
- * keyexprs, gets, liveliness_gets, matching_listeners, decl_watches,
+ * The entity counts (queriers, keyexprs, gets, liveliness_gets, decl_watches,
  * transport_events_listeners and link_events_listeners) are per session and
  * are multiplied by sessions; the rest are for all sessions together. A
- * session's subscribers, queryables, liveliness tokens, liveliness
- * subscribers, queriers, declared key expressions, pending gets and
- * liveliness gets, matching listeners, declaration watches and transport and
- * link events listeners are bounded by the limits it opens under
- * (MAX_SUBSCRIPTIONS, MAX_QUERYABLES, MAX_LOCAL_TOKENS,
- * MAX_LIVELINESS_SUBSCRIPTIONS, MAX_QUERIERS, MAX_DECLARED_KEYEXPRS,
- * MAX_PENDING_QUERIES, MAX_PENDING_LIVELINESS_GETS, MAX_MATCHING_LISTENERS,
- * MAX_DECL_WATCHES, MAX_TRANSPORT_EVENTS_LISTENERS,
- * MAX_LINK_EVENTS_LISTENERS): a count of
+ * publisher, a subscriber, a queryable, a liveliness token, a liveliness
+ * subscriber and a matching listener take no slot: the handle of one is its
+ * engine and its row in its session's table (a publisher's, its write
+ * filter's), which MAX_PUBLISHERS, MAX_SUBSCRIPTIONS, MAX_QUERYABLES,
+ * MAX_LOCAL_TOKENS, MAX_LIVELINESS_SUBSCRIPTIONS and MAX_MATCHING_LISTENERS
+ * bound, so their counts are accepted with any value and have no effect. A
+ * session's queriers, declared key expressions, pending gets and liveliness
+ * gets, declaration watches and transport and link events listeners are
+ * bounded by the limits it opens under (MAX_QUERIERS, MAX_DECLARED_KEYEXPRS,
+ * MAX_PENDING_QUERIES, MAX_PENDING_LIVELINESS_GETS, MAX_DECL_WATCHES,
+ * MAX_TRANSPORT_EVENTS_LISTENERS, MAX_LINK_EVENTS_LISTENERS): a count of
  * one of those left 0 takes its limit's bound, a count above the bound is
  * held to it, and a count left 0 whose limit holds no bound is refused. The
  * other counts are as stated, 0 being none, so a program that reserves its
@@ -2139,9 +2140,7 @@ bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * build's reservation the heap cannot give, refuses the object: the call that
  * wanted it answers _Z_ERR_SYSTEM_OUT_OF_MEMORY having made, opened, declared
  * or held nothing (z_config_default, z_config_clone, z_hello_clone, z_open,
- * z_declare_publisher, z_declare_subscriber, z_declare_queryable,
- * z_declare_querier, z_declare_keyexpr, z_liveliness_declare_token,
- * z_liveliness_declare_subscriber, the clone and
+ * z_declare_querier, z_declare_keyexpr, the clone and
  * take_from_loaned of a sample, reply, reply error or query, and the
  * constructors and copies of a payload, a string, a slice or an encoding,
  * which leave it null; an encoding whose schema is longer than
@@ -2155,11 +2154,12 @@ typedef struct zext_object_pool_counts_t {
   size_t struct_size; /* sizeof(zext_object_pool_counts_t), set by the
                        * program */
   size_t sessions;
-  size_t publishers;
-  size_t subscribers;
-  size_t queryables;
-  size_t liveliness_tokens;
-  size_t liveliness_subscribers;
+  size_t publishers;  /* accepted, any value, and has no effect (THE
+                       * COUNTS) */
+  size_t subscribers; /* as publishers */
+  size_t queryables;  /* as subscribers */
+  size_t liveliness_tokens; /* as subscribers */
+  size_t liveliness_subscribers; /* as subscribers */
   size_t samples;
   size_t replies;
   size_t queries;
@@ -2175,7 +2175,7 @@ typedef struct zext_object_pool_counts_t {
   /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
   size_t gets;
   size_t liveliness_gets;
-  size_t matching_listeners;
+  size_t matching_listeners; /* as subscribers */
   size_t decl_watches;
   size_t transport_events_listeners;
   size_t link_events_listeners;

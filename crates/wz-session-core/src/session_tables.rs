@@ -66,9 +66,9 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    seq_bytes, Arena, BoundedVec, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept,
-    LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace,
-    Static, Storage, TableLender, ZeroEmpty,
+    seq_bytes, Arena, BoundedVec, ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker,
+    KeyUnkept, LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts,
+    SeqPlace, Static, Storage, TableLender, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -1045,6 +1045,76 @@ impl KeyexprCount {
     }
 }
 
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
+/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
+/// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
+/// and an engine reached as a trait object is named by two words). The row the words lie in is
+/// their address's in the one table of entities ([`SessionTables::entity_of_key_loan`]), so they
+/// do not name it; what else the loan names is read from the row's own columns where they lie: the
+/// key's text, and the declaration it is lent with ([`EntityKey`]'s).
+pub const KEY_LOAN_WORDS: usize = 6;
+
+/// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
+/// as the entity is declared and read by it where it lies while the row stands: the loan of the
+/// entity's key a door hands out a pointer to, and what the loan names its session and its
+/// declaration by. The core neither reads nor writes these words, but zeroes them when the row is
+/// put; they stand at one address while the row does, since a row of the slot map never moves.
+#[repr(transparent)]
+pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
+
+impl KeyLoan {
+    /// No loan written yet: every word zero. What an engine that keeps its entities' records apart
+    /// from these tables puts in each record of a kind with a key a door lends.
+    pub const fn zero() -> Self {
+        Self(core::cell::UnsafeCell::new([0; KEY_LOAN_WORDS]))
+    }
+
+    /// The words, where they lie.
+    pub fn words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        // SAFETY: an `UnsafeCell`'s pointer is never null.
+        unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
+    }
+}
+
+impl core::fmt::Debug for KeyLoan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // The words are the ABI's, written through their pointer: nothing of them is read here.
+        f.write_str("KeyLoan")
+    }
+}
+
+/// How many words a write filter's row keeps of its entity's facts for the ABI that declared it
+/// ([`FilterFacts`]).
+pub const FILTER_FACTS_WORDS: usize = 1;
+
+/// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
+/// words: what each write of the entity is sent with (a publisher's QoS and the encoding it was
+/// declared with), written once as the entity is declared and read where they lie while the row
+/// stands, so the ABI keeps no record of the entity of its own. The core neither reads nor writes
+/// them, but zeroes them when the row is put; they hold nothing to let go of.
+#[repr(transparent)]
+pub struct FilterFacts(core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>);
+
+impl FilterFacts {
+    /// No fact written yet: every word zero.
+    pub const fn zero() -> Self {
+        Self(core::cell::UnsafeCell::new([0; FILTER_FACTS_WORDS]))
+    }
+
+    /// The words, where they lie.
+    pub fn words(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
+        // SAFETY: an `UnsafeCell`'s pointer is never null.
+        unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
+    }
+}
+
+impl core::fmt::Debug for FilterFacts {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // The words are the ABI's, written through their pointer: nothing of them is read here.
+        f.write_str("FilterFacts")
+    }
+}
+
 /// A row of the one table of entities: a subscriber of the session's, a liveliness subscriber, a
 /// liveliness token or a queryable, its kind its callback's variant ([`Listener`]). A liveliness
 /// subscriber's entity id is its Interest's.
@@ -1064,6 +1134,8 @@ pub struct SubscriberRow<Key, Cb> {
     /// cell, so the mark is set through a shared row, which a row whose calls read it in place is
     /// only ever reached by.
     history_complete: Cell<bool>,
+    /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
+    loan: KeyLoan,
     callback: Cb,
 }
 
@@ -1274,7 +1346,7 @@ struct KeptName {
 
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
-pub struct WriteFilterRow<Key> {
+pub struct WriteFilterRow<Key: KeyBacking> {
     plane: Plane,
     /// What names it on the wire: the Interest it holds, or the id it spent asking the peers
     /// nothing, or nothing.
@@ -1289,6 +1361,15 @@ pub struct WriteFilterRow<Key> {
     owner: FilterOwner,
     /// How many matching listeners are declared on it: its status is read for them alone.
     listeners: u16,
+    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]): zero until
+    /// that ABI writes them, and at one address while the row stands.
+    loan: KeyLoan,
+    /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
+    facts: FilterFacts,
+    /// The schema of the encoding its entity was declared with, kept as given where the session
+    /// keeps its keys, with the row and let go of with it: bytes no one reads as text. `None`
+    /// for an entity declared with none; an empty schema is kept as no bytes.
+    schema: Option<<Key as KeyBacking>::Bytes>,
     /// Whether it matched when it was last read for its listeners (zenoh-pico's
     /// `ctx->state != WRITE_FILTER_ACTIVE`): each listener told otherwise is owed the change.
     matching: Cell<bool>,
@@ -1422,6 +1503,29 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The key it filters on.
     pub fn key(&self) -> &str {
         self.key.as_str()
+    }
+
+    /// The key it filters on as its row lends it, with the declaration the row holds that the key
+    /// is named by ([`RowKey`]): what a program asking for the entity's key is lent.
+    pub fn lent_key(&self) -> RowKey {
+        self.row_key()
+    }
+
+    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
+    /// they lie: zero until that ABI writes them, and at this address while the row stands.
+    pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
+    pub fn facts(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
+        self.facts.words()
+    }
+
+    /// The schema of the encoding its entity was declared with, its bytes as given; `None` for
+    /// an entity declared with none.
+    pub fn schema(&self) -> Option<&[u8]> {
+        self.schema.as_ref().map(ByteBacking::as_bytes)
     }
 
     /// The declaration the row holds that its key is named by, `None` when it holds none: what a
@@ -2312,6 +2416,9 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
         count_local: bool,
         /// How its Interest is named, `None` for none.
         ask: Option<InterestName<'a>>,
+        /// The schema of the encoding its entity is declared with, kept in its row as given;
+        /// `None` for none.
+        schema: Option<&'a [u8]>,
     },
 }
 
@@ -2576,6 +2683,15 @@ fn includes(superset: &str, subset: &str) -> bool {
 }
 
 /// A key a table refused to keep, as the declaration's refusal.
+/// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
+/// on, whether the session's own entities count, and the schema of its entity's encoding.
+struct FilterAsk<'a> {
+    plane: Plane,
+    key: &'a str,
+    count_local: bool,
+    schema: Option<&'a [u8]>,
+}
+
 fn unkept(why: KeyUnkept) -> RegisterError {
     match why {
         KeyUnkept::TooLong => RegisterError::KeyexprTooLong,
@@ -3164,6 +3280,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
                 complete,
                 history,
                 history_complete: Cell::new(false),
+                loan: KeyLoan::zero(),
                 callback,
             }
         })?;
@@ -3783,12 +3900,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 plane,
                 count_local,
                 ask,
+                schema,
             } => {
+                let filter = FilterAsk {
+                    plane,
+                    key,
+                    count_local,
+                    schema,
+                };
                 return self
                     .put_filter(
-                        plane,
-                        key,
-                        count_local,
+                        filter,
                         ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
                         // A filter's own declaration is the one its key is named by, its hold the
                         // caller's where the caller hands that one.
@@ -3964,6 +4086,57 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some((found.id, found.key.holds()))
     }
 
+    /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
+    /// declaration the row holds that the key is lent with ([`EntityKey::lent`]): read where the
+    /// row holds it, for an ABI that names the entity by its row and keeps no copy of either.
+    /// `None` as [`Self::entity_of`] answers none.
+    pub fn entity_key(&self, row: DeclaredRow) -> Option<RowKey> {
+        Some(self.entity_row(row)?.key.lent())
+    }
+
+    /// The words the ABI that declared the entity `row` names keeps in its row ([`KeyLoan`]),
+    /// where they lie: zero until that ABI writes them, and at this address while the row stands.
+    /// `None` as [`Self::entity_of`] answers none.
+    pub fn entity_key_loan(
+        &self,
+        row: DeclaredRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        Some(self.entity_row(row)?.loan.words())
+    }
+
+    /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
+    /// the row is the one the one table of entities keeps at the place over that address (the
+    /// table's base and stride, or its chunk's, [`SlotMap::handle_over`]), named as its declaration
+    /// named it, by its kind's table. `None` for words of no standing row, and for an address in a
+    /// row that is not its words'.
+    pub fn entity_of_key_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<DeclaredRow> {
+        let handle = self
+            .subscribers
+            .handle_over(words.as_ptr().cast_const().cast())?;
+        let found = self.subscribers.get(handle)?;
+        (found.loan.words() == words).then(|| DeclaredRow {
+            table: DeclaredTable::of_listener(found.callback.kind()),
+            row: handle.to_bits(),
+        })
+    }
+
+    /// The write filter whose row's own words ([`KeyLoan`]) lie at `words`, read back from their
+    /// address as [`Self::entity_of_key_loan`] reads an entity's, in the write filters' table:
+    /// the loan of the key of a publisher or a querier, whose row is its filter's. `None` for
+    /// words of no standing filter's row, an address in a row that is not its words', and tables
+    /// that keep no write filter.
+    pub fn filter_of_key_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<WriteFilterHandle> {
+        let filters = self.kept_write_filters()?;
+        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
+        (filters.get(handle)?.loan.words() == words).then_some(handle)
+    }
+
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
     /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
     /// kind, and a table that holds no entity (the key expressions, the write filters).
@@ -4104,7 +4277,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         let asks = ask.is_some();
         let number = ask.map_or(FilterNumber::Quiet, FilterNumber::Asks);
-        self.put_filter(plane, key, count_local, number, own, owner)
+        let ask = FilterAsk {
+            plane,
+            key,
+            count_local,
+            schema: None,
+        };
+        self.put_filter(ask, number, own, owner)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(OpenedInterest {
@@ -4122,17 +4301,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for each filter, as zenoh-pico adds one for each write filter whatever is open on the same
     /// key already; one that asks none takes an id only where it is numbered all the same
     /// ([`FilterNumber`]). Refused, keeping nothing and spending no id, when the table or its
-    /// owner's bound has no room, or the name of its Interest, its key or its declaration cannot
-    /// be kept.
+    /// owner's bound has no room, or the name of its Interest, its key, its declaration or
+    /// `schema`, the schema of its entity's encoding, cannot be kept.
     fn put_filter(
         &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
+        ask: FilterAsk<'_>,
         number: FilterNumber<'_>,
         own: Option<OwnDeclaration>,
         owner: FilterOwner,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
+        let FilterAsk {
+            plane,
+            key,
+            count_local,
+            schema,
+        } = ask;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
         match self.kept_write_filters() {
@@ -4149,6 +4332,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             FilterNumber::Spends | FilterNumber::Quiet => None,
         };
+        // The schema is kept where the keys are before the admission, which then cannot take back
+        // what it took; a refused admission lets it go with the closure that would have kept it.
+        let schema = schema
+            .map(|bytes| KeyMaker::bytes(&self.keys, bytes))
+            .transpose()
+            .map_err(unkept)?;
         let filters =
             <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
                 .ok_or(RegisterError::TableFull)?;
@@ -4183,6 +4372,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             owner,
             listeners: 0,
+            loan: KeyLoan::zero(),
+            facts: FilterFacts::zero(),
+            schema,
             matching: Cell::new(false),
             verdict: Cell::new(None),
             #[cfg(feature = "alloc")]
@@ -4832,13 +5024,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
         loop {
             let handle = self.next_get_of(cursor, &picks)?;
-            if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
-                mark(&row.callback);
-            }
-            if let Some(removal) = self.retire_get(handle) {
+            if let Some(removal) = self.cancel_get(handle, &mark) {
                 return Some((handle, removal));
             }
         }
+    }
+
+    /// Retire the get `handle` names, standing or ended, `mark` run on its callback first, under
+    /// the same hold, so that no call of it made after reads it unmarked (a cancellation's mark):
+    /// how its row left ([`Self::retire_get`]). `None` for a handle that names no live get, as
+    /// one whose get ended and whose row a later get took names none: the one body a cancellation
+    /// of one get and a walk that ends many share.
+    pub fn cancel_get(
+        &mut self,
+        handle: PendingGetHandle,
+        mark: impl FnOnce(&F::Reply),
+    ) -> Option<Removal<PendingGet<F, P>>> {
+        if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
+            mark(&row.callback);
+        }
+        self.retire_get(handle)
     }
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is

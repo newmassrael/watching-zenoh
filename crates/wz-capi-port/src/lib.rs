@@ -81,6 +81,8 @@ use wz_session_core::sink::{SampleRef, SampleView};
 pub mod cancellation;
 pub mod decl_watch;
 mod declare_request;
+// A subscriber's machine held as a column of its row and walked under the engine's lock.
+pub mod column;
 mod deliveries;
 mod drive;
 mod engine;
@@ -156,7 +158,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
+    RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -183,8 +186,9 @@ pub type SubId = wz_session_core::wire_id::EntityId;
 pub type MatchId = u64;
 
 /// A C-level WRITE FILTER id — zenoh-pico's `_z_write_filter_t`, which a publisher or querier
-/// holds for its whole life.
-pub type FilterId = u64;
+/// holds for its whole life. 32 bits, so an ABI's handle of the entity holds it beside the
+/// entity's facts of its own in the block pico lays out for the entity on every target.
+pub type FilterId = u32;
 
 /// A subscriber's callback, as an ABI hands it to an engine. It is called through a shared borrow
 /// ([`Self::call`]), from any thread and at any depth, a call from inside itself included:
@@ -501,6 +505,8 @@ pub struct RawTick {
     call: unsafe fn(context: *mut core::ffi::c_void) -> bool,
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    /// Whether the context is the job's owner ([`Tick::of_owner`]).
+    owned: bool,
 }
 
 // SAFETY: a raw job is made only by `Tick::raw`, whose caller promises that its function may be
@@ -527,7 +533,35 @@ impl Tick {
             call,
             context,
             drop,
+            owned: false,
         })
+    }
+
+    /// A job of `owner`'s: `call` with `owner` each time it is due, and nothing as it is let go
+    /// of. An engine that holds a column at `owner` ([`crate::SessionEngine::attach_column`])
+    /// holds the column's place for the job until it lets the job go.
+    ///
+    /// # Safety
+    /// `call` may be called with `owner` from any thread, one call at a time, while the job
+    /// stands.
+    pub unsafe fn of_owner(
+        call: unsafe fn(owner: *mut core::ffi::c_void) -> bool,
+        owner: *mut core::ffi::c_void,
+    ) -> Self {
+        Self::Raw(RawTick {
+            call,
+            context: owner,
+            drop: None,
+            owned: true,
+        })
+    }
+
+    /// The owner a job was made for ([`Self::of_owner`]); none for any other job.
+    pub fn owner(&self) -> Option<*const core::ffi::c_void> {
+        match self {
+            Self::Raw(raw) if raw.owned => Some(raw.context.cast_const()),
+            _ => None,
+        }
     }
 
     /// A Rust program's closure, shared.
@@ -807,33 +841,48 @@ impl LivelinessSink {
 /// callback is ([`SubscriberSink`]), and let go of once, after its last call: its drop is the
 /// program's.
 pub enum MatchingSink {
-    /// A C program's closure: its function, its context and its drop, held as they are, with no
-    /// heap ([`Self::raw`]).
-    Raw(RawMatchingCallback),
+    /// A closure given as plain functions over one context, with no heap: a C program's as its
+    /// ABI hands it over ([`Self::c`]), or a Rust function's ([`Self::raw`]), as a subscriber's
+    /// ([`SubscriberSink::Plain`]).
+    Plain(PlainCallback<MatchingMarshal>),
     /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
     /// subscriber's ([`SubscriberSink`]).
     #[cfg(feature = "shared-sinks")]
     Shared(Arc<dyn Fn(bool) + Send + Sync>),
 }
 
-/// The parts of a C program's closure an engine calls ([`MatchingSink::Raw`]): plain values; the
-/// drop runs once, when the [`MatchingSink`] holding them is dropped.
-#[derive(Clone, Copy)]
-pub struct RawMatchingCallback {
-    call: unsafe fn(context: *mut core::ffi::c_void, matching: bool),
-    context: *mut core::ffi::c_void,
-    drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+/// How a plain matching callback is called ([`PlainCallback`]), as a subscriber's
+/// ([`SampleMarshal`]): with the function it holds, its context and the status.
+pub type MatchingMarshal = unsafe fn(call: CCall, context: *mut core::ffi::c_void, matching: bool);
+
+/// A matching callback given as a Rust function over its context ([`MatchingSink::raw`]).
+type RawMatchingFn = unsafe fn(context: *mut core::ffi::c_void, matching: bool);
+
+/// The marshal of a matching closure given no function: it calls nothing.
+fn no_matching_call(_call: CCall, _context: *mut core::ffi::c_void, _matching: bool) {}
+
+/// The marshal of a matching callback given as a Rust function ([`MatchingSink::raw`]).
+///
+/// # Safety
+/// `call` is a `RawMatchingFn` `MatchingSink::raw` erased, and that constructor's contract holds
+/// for this call.
+unsafe fn raw_matching_call(call: CCall, context: *mut core::ffi::c_void, matching: bool) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe { core::mem::transmute::<CCall, RawMatchingFn>(call) };
+    // SAFETY: the caller's: `MatchingSink::raw`'s contract.
+    unsafe { call(context, matching) }
 }
 
-// SAFETY: as `SubscriberSink`'s: a raw callback is made only by `MatchingSink::raw`, whose caller
-// promises what the marker traits ask of it; the shared one is `Send + Sync` itself.
+// SAFETY: as `SubscriberSink`'s: a plain callback is made only by `MatchingSink::raw` or
+// `MatchingSink::c`, whose caller promises what the marker traits ask of it; the shared one is
+// `Send + Sync` itself.
 unsafe impl Send for MatchingSink {}
 // SAFETY: as `Send`.
 unsafe impl Sync for MatchingSink {}
 
 impl MatchingSink {
-    /// A C program's closure: `call` with `context` for each status, and `drop` with `context`
-    /// once, when the engine lets it go.
+    /// A closure given as a Rust function: `call` with `context` for each status, and `drop` with
+    /// `context` once, when the engine lets it go.
     ///
     /// # Safety
     /// As [`SubscriberSink::raw`]'s.
@@ -842,11 +891,40 @@ impl MatchingSink {
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     ) -> Self {
-        Self::Raw(RawMatchingCallback {
+        // SAFETY: two function pointers of one size; `raw_matching_call` alone calls it, as the
+        // type it is erased from here.
+        let call = unsafe { core::mem::transmute::<RawMatchingFn, CCall>(call) };
+        Self::Plain(PlainCallback::<MatchingMarshal> {
+            marshal: raw_matching_call,
+            call,
+            context,
+            drop: None,
+            then: drop.map(|run| LetGo { run, at: context }),
+        })
+    }
+
+    /// A C program's closure as its ABI holds it: `marshal(call, context, matching)` for each
+    /// status while `call` is given, `drop(context)` once when the engine lets it go, and `then`
+    /// after that drop. The engine owns the closure's life: it lets it go once its last call has
+    /// returned, and an undeclaration waits for that, as a subscriber's does.
+    ///
+    /// # Safety
+    /// As [`SubscriberSink::c`]'s.
+    pub unsafe fn c(
+        marshal: MatchingMarshal,
+        call: Option<CCall>,
+        context: *mut core::ffi::c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+    ) -> Self {
+        Self::Plain(PlainCallback::<MatchingMarshal>::new(
+            marshal,
+            no_matching_call,
             call,
             context,
             drop,
-        })
+            then,
+        ))
     }
 
     /// A Rust program's closure, shared.
@@ -858,25 +936,10 @@ impl MatchingSink {
     /// Hand `matching` to the callback.
     pub fn call(&self, matching: bool) {
         match self {
-            // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
-            Self::Raw(raw) => unsafe { (raw.call)(raw.context, matching) },
+            // SAFETY: the constructor's contract: the call may be made from here, now.
+            Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, matching) },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(matching),
-        }
-    }
-}
-
-impl Drop for MatchingSink {
-    fn drop(&mut self) {
-        if let Self::Raw(RawMatchingCallback {
-            context,
-            drop: Some(drop),
-            ..
-        }) = *self
-        {
-            // SAFETY: `Self::raw`'s contract: this is its one drop, after its last call, since a
-            // call borrows the sink and the sink is dropped only once no borrow is left.
-            unsafe { drop(context) };
         }
     }
 }
@@ -1500,6 +1563,44 @@ impl KeyView {
             len: key.len(),
             own,
         }
+    }
+}
+
+/// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
+/// length because they are lent past the engine's lock, the record keeping them at one address
+/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BytesView {
+    /// The first byte.
+    pub start: *const u8,
+    /// How many bytes there are.
+    pub len: usize,
+}
+
+// SAFETY: as `KeyView`'s: the bytes are read only, through shared borrows, where the engine's
+// record of the entity keeps them while it stands.
+unsafe impl Send for BytesView {}
+// SAFETY: as `Send`.
+unsafe impl Sync for BytesView {}
+
+impl BytesView {
+    /// `bytes`, where they lie.
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            start: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The bytes.
+    ///
+    /// # Safety
+    /// The record the view was read off still keeps them, as it does while its entity stands, for
+    /// as long as `'a`.
+    pub unsafe fn bytes<'a>(self) -> &'a [u8] {
+        // SAFETY: the caller's: `start` reads `len` bytes of a standing record, a slice's
+        // start, which is not null and is aligned for bytes.
+        unsafe { core::slice::from_raw_parts(self.start, self.len) }
     }
 }
 
@@ -2256,6 +2357,10 @@ mod tests {
             core::mem::size_of::<LivelinessSink>(),
             core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
         );
+        assert_eq!(
+            core::mem::size_of::<MatchingSink>(),
+            core::mem::size_of::<PlainCallback<MatchingMarshal>>()
+        );
     }
 
     /// Without `shared-sinks` a subscriber's and a matching listener's sinks have their plain form
@@ -2273,8 +2378,8 @@ mod tests {
         let matching = unsafe { MatchingSink::raw(told, context, None) };
         let SubscriberSink::Plain(plain) = &subscriber;
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
-        let MatchingSink::Raw(raw) = &matching;
-        assert_eq!(raw.context as usize, 0x2a, "the raw form's context");
+        let MatchingSink::Plain(plain) = &matching;
+        assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
     }
 
     /// A callback given as a Rust function is called with its own context, and its drop runs
@@ -2368,6 +2473,95 @@ mod tests {
         assert_eq!(RAW.load(Ordering::SeqCst), 0x4c, "called with its context");
         drop(rust);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 2, "no drop was given");
+    }
+
+    /// A declaration followed by an empty rest names the key as the declaration of the whole key
+    /// does: the same id and no rest on the wire, the same declaration and row. Turned red by an
+    /// empty tail that writes a rest of no bytes, which a peer reads as a key of its own.
+    #[test]
+    fn an_empty_tail_is_named_on_the_wire_as_the_whole_key() {
+        let key = "demo/x";
+        let tail = WireKey::aliased_tail(5, 0);
+        let whole = WireKey::aliased_whole(5);
+        assert_eq!(tail.names_in(key), whole.names_in(key));
+        assert_eq!(
+            whole.names_in(key),
+            (5, None),
+            "the declaration covers it all"
+        );
+        assert_eq!(tail.declared(), whole.declared());
+        assert_eq!(
+            WireKey::aliased_tail(5, 2).names_in(key),
+            (5, Some("/x")),
+            "CONTROL: a tail of bytes names them"
+        );
+    }
+
+    /// A C matching closure is called through its marshal with its own function and context, not
+    /// at all with no function, and let go of once: its C drop, then what was held with it, in
+    /// that order. Turned red by a matching sink that calls past its marshal, calls a closure
+    /// given no function, or lets its parts go twice or out of order.
+    #[test]
+    fn a_c_matching_sink_calls_through_its_marshal_and_lets_go_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static MARSHALLED: AtomicUsize = AtomicUsize::new(0);
+        static ORDER: AtomicUsize = AtomicUsize::new(0);
+        static DROPPED_AT: AtomicUsize = AtomicUsize::new(0);
+        static THEN_AT: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn marshal(call: CCall, context: *mut core::ffi::c_void, matching: bool) {
+            assert_eq!(
+                call as *const () as usize, program as *const () as usize,
+                "the program's own function"
+            );
+            assert_eq!(context as usize, 0x6d, "its own context");
+            MARSHALLED.fetch_add(1 + usize::from(matching), Ordering::SeqCst);
+        }
+        unsafe extern "C" fn program(
+            _argument: *const core::ffi::c_void,
+            _context: *mut core::ffi::c_void,
+        ) {
+        }
+        unsafe extern "C" fn dropped(_context: *mut core::ffi::c_void) {
+            DROPPED_AT.store(ORDER.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        }
+        unsafe fn then(_at: *mut core::ffi::c_void) {
+            THEN_AT.store(ORDER.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        }
+        let context = 0x6d_usize as *mut core::ffi::c_void;
+        // SAFETY: every function here reads only what it is handed, from any thread.
+        let called = unsafe {
+            MatchingSink::c(
+                marshal,
+                Some(program),
+                context,
+                Some(dropped),
+                Some(LetGo::new(then, core::ptr::null_mut())),
+            )
+        };
+        called.call(true);
+        assert_eq!(MARSHALLED.load(Ordering::SeqCst), 2, "through the marshal");
+        assert_eq!(
+            DROPPED_AT.load(Ordering::SeqCst),
+            0,
+            "not let go while held"
+        );
+        drop(called);
+        assert_eq!(
+            (
+                DROPPED_AT.load(Ordering::SeqCst),
+                THEN_AT.load(Ordering::SeqCst)
+            ),
+            (1, 2),
+            "its C drop, then what was held with it, once each"
+        );
+        // SAFETY: as above; with no function the marshal is never called.
+        let silent = unsafe { MatchingSink::c(marshal, None, context, None, None) };
+        silent.call(true);
+        assert_eq!(
+            MARSHALLED.load(Ordering::SeqCst),
+            2,
+            "no call with no function"
+        );
     }
 
     /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call

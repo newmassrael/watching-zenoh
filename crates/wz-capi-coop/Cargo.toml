@@ -186,7 +186,9 @@ advanced-cache = []
 # `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
 # the ring their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
-# fixed in number. A build with no advanced plane has no row for them.
+# fixed in number; and an advanced subscriber's machine, held as a column of its row
+# (`SessionEngine::attach_column`), walked under the session's lock, what it hands on held in the
+# round beside the samples. A build with no advanced plane has no row for them.
 advanced = ["advanced-cache", "wz-capi-port/ext-listeners"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
@@ -486,7 +488,6 @@ connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
-    "wz-session-mcu/face-departures",
 ]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's

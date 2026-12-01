@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{GetLegs, LegChain, LegChains};
-use crate::bounded::{Arena, Lent, RowCount, ARENA_ALIGN};
+use super::{asks, GetKind, GetLegs, LegChain, LegChains, LegFaces, LegHeads, Legs, OwnQueryables};
+use crate::bounded::{Arena, Lent, Profile, RowCount, ARENA_ALIGN};
 use crate::wire_id::request_id_at;
 use core::ptr::NonNull;
 
@@ -310,4 +310,108 @@ fn region_legs_describe_their_rows_inside_their_rows() {
         (ROWS..end).contains(&(seqs[0].rows as usize)),
         "its rows lie in their rows"
     );
+}
+
+/// The heads of a face's chains in the legs part's tests: its queries' and its snapshots'.
+#[derive(Default)]
+struct Heads {
+    queries: LegChain,
+    snapshots: LegChain,
+}
+
+impl LegHeads for Heads {
+    fn queries(&mut self) -> &mut LegChain {
+        &mut self.queries
+    }
+
+    fn snapshots(&mut self) -> Option<&mut LegChain> {
+        Some(&mut self.snapshots)
+    }
+}
+
+/// The key the session's own queryables are asked under in the legs part's tests.
+const OWN: u8 = 9;
+
+/// A face table of four faces, 0 to 3, as the legs part reaches it: `OWN` names the session's own
+/// queryables, and any other key past them a face the table does not hold.
+#[derive(Default)]
+struct Table([Heads; 4]);
+
+impl LegFaces<u8> for Table {
+    type Heads = Heads;
+
+    fn heads_of(&mut self, face: u8) -> Option<&mut Heads> {
+        self.0.get_mut(usize::from(face))
+    }
+
+    fn holds(&self, face: u8) -> bool {
+        usize::from(face) < self.0.len()
+    }
+
+    fn is_own(face: u8) -> bool {
+        face == OWN
+    }
+}
+
+/// A legs part of both kinds and of the session's own queryables holds each leg on the chain its
+/// kind names in the face's row, a query of its own queryables on its own chain, and nothing on a
+/// face the table does not hold; a retired get takes every leg it had with it, its own one too.
+/// Turned red by a snapshot held on the face's query chain, a snapshot asked of the session's own
+/// queryables, or a retired get's own leg left held.
+#[test]
+fn the_legs_part_holds_each_kind_on_the_chain_its_kind_names() {
+    let mut legs =
+        Legs::<u8, u8, Profile, 8, GetLegs<u8, u8, Profile, 8>, OwnQueryables>::default();
+    let mut table = Table::default();
+    let id = request_id_at(1, 0);
+    assert!(legs.has_room(GetKind::Query) && legs.has_room(GetKind::Snapshot));
+    assert!(legs.hold(GetKind::Query, &mut table, 1, id, 7, 1));
+    assert!(legs.hold(GetKind::Snapshot, &mut table, 1, id, 8, 1));
+    assert_eq!(legs.queries.get_of(&table.0[1].queries, id), Some(7));
+    assert_eq!(
+        legs.snapshots.get_of(&table.0[1].snapshots, id),
+        Some(8),
+        "the snapshot on the face's snapshot chain"
+    );
+    assert!(
+        legs.hold(GetKind::Query, &mut table, OWN, id, 7, 1),
+        "a query of the session's own queryables"
+    );
+    assert!(
+        !legs.hold(GetKind::Snapshot, &mut table, OWN, id, 8, 1),
+        "no snapshot is asked of them"
+    );
+    assert_eq!(legs.own_get_of(id), Some(7));
+    assert!(
+        !legs.hold(GetKind::Query, &mut table, 5, id, 7, 1),
+        "a face the table does not hold"
+    );
+    assert!(asks(&table, OWN) && asks(&table, 1) && !asks(&table, 5));
+    assert_eq!(legs.forget_on(GetKind::Snapshot, &mut table, 1, 8), 1);
+    legs.forget(7, &mut table);
+    assert!(legs.queries.is_empty(), "every leg of the retired get");
+    assert_eq!(legs.end_own_leg(id), None, "its own leg went with it");
+}
+
+/// A legs part that keeps no relation of snapshots and no chain of the session's own queryables
+/// holds neither, and still holds a query on a face (the CONTROL), which the face's loss ends.
+/// Turned red by a snapshot written to the face's chain, or a leg of the session's own held where
+/// it has no queryable of its own.
+#[test]
+fn a_legs_part_with_no_snapshots_and_no_own_queryables_holds_neither() {
+    let mut legs = Legs::<u8, u8, Profile, 8>::default();
+    let mut table = Table::default();
+    let id = request_id_at(1, 0);
+    assert!(!legs.has_room(GetKind::Snapshot));
+    assert!(!legs.hold(GetKind::Snapshot, &mut table, 1, id, 8, 1));
+    assert!(table.0[1].snapshots.is_empty());
+    assert!(!legs.hold(GetKind::Query, &mut table, OWN, id, 7, 1));
+    assert!(
+        legs.hold(GetKind::Query, &mut table, 1, id, 7, 1),
+        "CONTROL"
+    );
+    let mut ended = 0;
+    legs.end_every_leg_of(&mut table.0[1], |_| ended += 1);
+    assert_eq!(ended, 1, "the face's loss ends its one leg");
+    assert!(legs.queries.is_empty());
 }

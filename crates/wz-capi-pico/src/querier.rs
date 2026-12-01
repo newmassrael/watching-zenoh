@@ -346,16 +346,6 @@ pub struct z_moved_querier_t {
     pub(crate) _this: z_owned_querier_t,
 }
 
-impl z_owned_querier_t {
-    #[inline]
-    pub(crate) fn null_value() -> Self {
-        Self {
-            handle: core::ptr::null_mut(),
-            _pad: [core::ptr::null_mut(); 22],
-        }
-    }
-}
-
 /// Let go of a querier: its pending gets are cancelled, as pico's
 /// `_z_unregister_pending_queries_from_querier` does, and the release waits for their reply
 /// callbacks to finish and their closures to be dropped, as pico's `_z_sync_group_wait` does. The
@@ -418,8 +408,8 @@ pub unsafe extern "C" fn z_declare_querier(
 static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
-    declare: declare_querier_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_querier_row, None),
+    background: false,
 };
 
 /// The moved encoding of querier options, taken: `None` for NULL options.
@@ -519,22 +509,10 @@ unsafe fn declare_querier_row(
     Ok(state.cast::<c_void>())
 }
 
-/// Undeclare a querier (pico `z_undeclare_querier`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_querier(querier: *mut z_moved_querier_t) -> ZResult {
-    guarded(|| {
-        if querier.is_null() {
-            return Z_OK;
-        }
-        let handle = (*querier)._this.handle;
-        if !handle.is_null() {
-            (*querier)._this = z_owned_querier_t::null_value();
-            // Its release retracts this querier's matching listeners; its place goes back with the
-            // last of it and its gets' closures.
-            free_querier(handle);
-        }
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Undeclare a querier (pico `z_undeclare_querier`): its drop, whose release retracts its
+    /// matching listeners; its place goes back with the last of it and its gets' closures.
+    z_undeclare_querier(z_moved_querier_t => z_owned_querier_t) -> ZResult;
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body

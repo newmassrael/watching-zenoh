@@ -123,8 +123,6 @@ pub mod arena;
 #[cfg(any(wz_round, feature = "queryable"))]
 mod calls;
 mod engine;
-// The places a session's arena lends for values lodged by counts, given back from any thread.
-mod lodging;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
 #[cfg(not(any(wz_lent, wz_on_use)))]

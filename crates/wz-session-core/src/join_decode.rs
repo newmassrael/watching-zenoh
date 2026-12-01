@@ -79,9 +79,17 @@ pub fn decode_join(bytes: &[u8]) -> Option<Join<'_>> {
 /// `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`).
 pub fn decode_join_named(bytes: &[u8]) -> Option<(Join<'_>, crate::session_zid::SessionZid)> {
     let (view, _) = read_join(bytes)?;
-    let in_seconds = view.t();
-    let mut join = view.body;
-    join.lease = crate::lease::lease_from_wire(in_seconds, join.lease);
+    named_body(&view)
+}
+
+/// What [`decode_join_named`] reads, off a JOIN [`read_join`] read already: its body, the lease
+/// in milliseconds, with the zid it names. A reader that also reads the JOIN's extension chain
+/// reads the message once and takes the body and the chain off the same view.
+pub fn named_body<'a>(
+    view: &TransportJoinView<'a>,
+) -> Option<(Join<'a>, crate::session_zid::SessionZid)> {
+    let mut join = view.body.clone();
+    join.lease = crate::lease::lease_from_wire(view.t(), join.lease);
     let zid = crate::session_zid::SessionZid::new(join.zid.into_inner()).ok()?;
     Some((join, zid))
 }

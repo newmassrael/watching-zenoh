@@ -295,7 +295,7 @@ fn print_the_parts_of_a_link_tasks_cell() {
         ),
         (
             "event sink (FaceDispatch)",
-            size_of::<FaceDispatch<C, dyn BoxedLinkDriver>>(),
+            size_of::<FaceDispatch<C, dyn BoxedLinkDriver, ()>>(),
         ),
     ];
     std::println!("link task cell: {cell} B");

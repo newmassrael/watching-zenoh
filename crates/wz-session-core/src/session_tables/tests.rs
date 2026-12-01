@@ -2082,13 +2082,13 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.end_leg(last), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
-    let marked = core::cell::Cell::new(0);
+    let marked = core::cell::Cell::new(0u32);
     let mut retired = Vec::new();
     let mut cursor = 0;
     while let Some((handle, removal)) = tables.retire_next_get_of(
         &mut cursor,
         |callback| *callback == 7,
-        |_| marked.set(marked.get() + 1),
+        |_| marked.set(marked.get().saturating_add(1)),
     ) {
         assert!(matches!(removal, Removal::Taken(_)), "no call runs");
         retired.push(handle);
@@ -2131,6 +2131,66 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         "the last call of a retired get"
     );
     assert!(held.release_drained_get(&mut 0).is_some());
+}
+
+/// One get is cancelled by its handle alone, with no walk: marked, then retired, the other gets
+/// left standing; a handle of a get already gone, whose row a later get took, retires nothing and
+/// marks nothing. The CONTROL is the other get, which still stands. Turned red by a cancel that
+/// retires a get it does not mark, or one that reaches a later get through a stale handle.
+#[test]
+fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
+    fn begin(tables: &mut Tables, callback: u32) -> PendingGetHandle {
+        tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
+                callback,
+            )
+            .unwrap()
+            .handle
+    }
+    let mut tables = Tables::new();
+    let cancelled = begin(&mut tables, 7);
+    let other = begin(&mut tables, 8);
+    let marked = core::cell::Cell::new(0u32);
+    let removal = tables
+        .cancel_get(cancelled, |callback| {
+            assert_eq!(*callback, 7, "the get its handle names");
+            marked.set(marked.get().saturating_add(1));
+        })
+        .expect("a standing get is retired");
+    assert!(matches!(removal, Removal::Taken(_)), "no call runs");
+    assert_eq!(marked.get(), 1, "marked before it left");
+    assert!(
+        tables
+            .cancel_get(cancelled, |_| marked.set(marked.get().saturating_add(1)))
+            .is_none(),
+        "a get gone is not retired again"
+    );
+    assert_eq!(marked.get(), 1, "nor marked");
+    let later = begin(&mut tables, 9);
+    assert!(
+        tables
+            .cancel_get(cancelled, |_| marked.set(marked.get().saturating_add(1)))
+            .is_none(),
+        "the stale handle reaches no later get"
+    );
+    assert_eq!(
+        tables.next_get_of(&mut 0, |callback| *callback == 9),
+        Some(later),
+        "the later get stands"
+    );
+    assert_eq!(
+        tables.next_get_of(&mut 0, |callback| *callback == 8),
+        Some(other),
+        "CONTROL: the other get stands"
+    );
 }
 
 /// A `Latest` get holds its replies in the tables until its caller takes them out, and a get
@@ -2661,6 +2721,95 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
+}
+
+/// An entity's row keeps the words the ABI that declared it writes beside it (`KeyLoan`): zero
+/// when the row is put, at one address while the row stands, written there and read back, each row
+/// its own; none once the row is undeclared, and a row put in the slot it freed starts zero again.
+/// The CONTROL is the entity read through the same word. Turned red by a row put with the words its
+/// slot's last row left, by words answered from a place other than the row's, or by words answered
+/// for a row undeclared.
+#[test]
+fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let first = tables
+        .declare_subscriber("k/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound")
+        .handle;
+    let second = tables
+        .declare_subscriber("k/b", Locality::Any, KeyForm::default(), 2)
+        .expect("under the subscribers' bound")
+        .handle;
+    let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
+    assert_eq!(
+        KEY_LOAN_WORDS, 6,
+        "the loan's four words and the engine's two: the rest is the row's own"
+    );
+    assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
+    let at = tables
+        .entity_key_loan(a)
+        .expect("a standing row keeps its words");
+    // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
+    unsafe {
+        assert_eq!(
+            *at.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "zero when the row is put"
+        );
+        (*at.as_ptr())[0] = 0xA1;
+        (*at.as_ptr())[KEY_LOAN_WORDS - 1] = 0xA9;
+    }
+    assert_eq!(
+        tables.entity_key_loan(a),
+        Some(at),
+        "at one address while the row stands"
+    );
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        Some(a),
+        "the words' address names their row"
+    );
+    assert_eq!(
+        tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
+        Some(b),
+        "each row by its own words"
+    );
+    let other = tables.entity_key_loan(b).expect("the second row's words");
+    assert_ne!(other, at, "each row its own");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            *other.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "the other row's untouched"
+        );
+        assert_eq!((*at.as_ptr())[0], 0xA1);
+        assert_eq!((*at.as_ptr())[KEY_LOAN_WORDS - 1], 0xA9);
+    }
+    assert!(tables.undeclare_subscriber(first).is_some());
+    assert_eq!(tables.entity_key_loan(a), None, "none once undeclared");
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        None,
+        "words of a row undeclared name nothing"
+    );
+    let again = tables
+        .declare_subscriber("k/c", Locality::Any, KeyForm::default(), 3)
+        .expect("the freed slot takes it")
+        .handle;
+    let words = tables
+        .entity_key_loan(DeclaredRow::of(again))
+        .expect("the new row's words");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            *words.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "a new row starts zero"
+        );
+    }
 }
 
 /// The session's own queryables are rows of the one table of entities, of a kind of their own:
@@ -7450,6 +7599,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         plane: Plane::Subscribers,
         count_local: false,
         ask,
+        schema: None,
     };
     let form = KeyForm {
         prefix: Some(declared.handle),
@@ -7496,6 +7646,61 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
     assert_eq!(token.id, 1, "given back");
 }
 
+/// A write filter's row keeps its entity's schema as given, bytes no one reads as text, an empty
+/// one as no bytes and none as none; its key loan and its facts lie in the row, the facts zero at
+/// the put, and the loan's address finds the filter's row again where an address in the row that
+/// is not the loan's finds none.
+///
+/// # Control
+///
+/// A schema kept as other bytes, or not kept, reds `schema`; facts not zeroed at the put red
+/// `facts`; a loan read back as another row's, or found from another of the row's addresses,
+/// reds `loan`.
+#[test]
+fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
+    let mut tables = Tables::new();
+    let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+    let filter = |schema| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask: None,
+        schema,
+    };
+    let with = tables
+        .declare_entity("demo/s", KeyForm::default(), filter(Some(&schema[..])))
+        .unwrap();
+    let empty = tables
+        .declare_entity("demo/e", KeyForm::default(), filter(Some(&[][..])))
+        .unwrap();
+    let none = tables
+        .declare_entity("demo/n", KeyForm::default(), filter(None))
+        .unwrap();
+    let (with, empty, none): (WriteFilterHandle, WriteFilterHandle, WriteFilterHandle) = (
+        with.row.handle().unwrap(),
+        empty.row.handle().unwrap(),
+        none.row.handle().unwrap(),
+    );
+    let rows = tables.write_filters();
+    let with_row = rows.get(with).unwrap();
+    assert_eq!(with_row.schema(), Some(&schema[..]), "schema");
+    assert_eq!(rows.get(empty).unwrap().schema(), Some(&[][..]));
+    assert_eq!(rows.get(none).unwrap().schema(), None);
+    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
+    let facts = unsafe { with_row.facts().as_ptr().read() };
+    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "facts");
+    assert_eq!(
+        tables.filter_of_key_loan(with_row.key_loan()),
+        Some(with),
+        "loan"
+    );
+    assert_eq!(
+        tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
+        Some(none)
+    );
+    let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
+    assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
+}
+
 /// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
 /// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
 ///
@@ -7528,6 +7733,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 ask: None,
+                schema: None,
             },
         )
         .unwrap_err();
@@ -7581,6 +7787,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 ask: None,
+                schema: None,
             },
         )
         .unwrap_err();
@@ -7650,6 +7857,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         plane: Plane::Subscribers,
         count_local: false,
         ask,
+        schema: None,
     };
     let asking = tables
         .declare_entity(

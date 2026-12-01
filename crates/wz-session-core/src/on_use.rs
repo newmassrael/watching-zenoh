@@ -46,7 +46,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
-    drop_row, drop_rows, CapacityFull, KeyBacking, KeyMaker, KeyUnkept, SeqBacking,
+    drop_row, drop_rows, ByteBacking, CapacityFull, KeyBacking, KeyMaker, KeyUnkept, SeqBacking,
 };
 #[cfg(debug_assertions)]
 use crate::key_arena::OwnerLock;
@@ -846,18 +846,19 @@ fn key_layout(len: usize) -> Option<Layout> {
     Layout::from_size_align(bytes, core::mem::align_of::<KeyHead>()).ok()
 }
 
-/// A key a row of the on-use policy keeps: an allocation of its own, shared by its clones and given
-/// back with its last (see the module). It reads as the key's text ([`Deref`] to `str`).
-pub struct HeapKey {
-    /// The allocation, or `None` for the empty key, which takes none.
+/// Bytes a row of the on-use policy keeps: an allocation of their own, shared by their clones and
+/// given back with their last (see the module). The one holding of the policy: a key is a view of
+/// it ([`HeapKey`]), and bytes no one reads as text (an entity's schema) are held as they are.
+pub struct HeapBytes {
+    /// The allocation, or `None` for no bytes, which take none.
     head: Option<NonNull<KeyHead>>,
 }
 
-impl HeapKey {
-    /// `text` as a key of its own, counted against `budget`: refused as too long past the budget's
-    /// longest key, before anything is counted, and as no room, counted, where the budget or the
-    /// allocator has none. The empty key takes nothing.
-    fn make(budget: &KeyBudget, text: &str) -> Result<Self, KeyUnkept> {
+impl HeapBytes {
+    /// `text` as bytes of their own, counted against `budget`: refused as too long past the
+    /// budget's longest key, before anything is counted, and as no room, counted, where the budget
+    /// or the allocator has none. No bytes take nothing.
+    fn make(budget: &KeyBudget, text: &[u8]) -> Result<Self, KeyUnkept> {
         if !budget.holds_key(text.len()) {
             return Err(KeyUnkept::TooLong);
         }
@@ -905,25 +906,25 @@ impl HeapKey {
         self.head.map(|head| unsafe { &*head.as_ptr() })
     }
 
-    /// The key's text.
-    pub fn as_str(&self) -> &str {
+    /// The bytes, where the allocation holds them.
+    pub fn as_bytes(&self) -> &[u8] {
         let Some(head) = self.head else {
-            return "";
+            return &[];
         };
-        // SAFETY: the allocation holds the header and, after it, the `len` bytes of the `str` the key
-        // was made from, which nothing writes while a holder lives.
+        // SAFETY: the allocation holds the header and, after it, the `len` bytes it was made from,
+        // which nothing writes while a holder lives.
         unsafe {
             let len = (*head.as_ptr()).len as usize;
             let text = head
                 .as_ptr()
                 .cast::<u8>()
                 .add(core::mem::size_of::<KeyHead>());
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(text, len))
+            core::slice::from_raw_parts(text, len)
         }
     }
 
-    /// The bytes the key is counted for against its budget, the block the key arena would give it;
-    /// none for the empty key.
+    /// The bytes they are counted for against their budget, the block the key arena would give
+    /// them; none for no bytes.
     pub fn block_bytes(&self) -> usize {
         self.head()
             .and_then(|head| block_bytes(head.len as usize))
@@ -931,7 +932,7 @@ impl HeapKey {
     }
 }
 
-impl Clone for HeapKey {
+impl Clone for HeapBytes {
     fn clone(&self) -> Self {
         if let Some(head) = self.head() {
             // SAFETY: the budget outlives every key counted against it (`KeyBudget::keys`).
@@ -942,7 +943,7 @@ impl Clone for HeapKey {
     }
 }
 
-impl Drop for HeapKey {
+impl Drop for HeapBytes {
     fn drop(&mut self) {
         let Some(head) = self.head else {
             return;
@@ -971,6 +972,39 @@ impl Drop for HeapKey {
     }
 }
 
+impl fmt::Debug for HeapBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_bytes(), f)
+    }
+}
+
+impl ByteBacking for HeapBytes {
+    fn as_bytes(&self) -> &[u8] {
+        HeapBytes::as_bytes(self)
+    }
+}
+
+/// A key a row of the on-use policy keeps: the bytes of an allocation of their own
+/// ([`HeapBytes`]) made from the key's text, read as that text ([`Deref`] to `str`); a clone
+/// shares the allocation, which is given back with the last of them.
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct HeapKey(HeapBytes);
+
+impl HeapKey {
+    /// The key's text.
+    pub fn as_str(&self) -> &str {
+        // SAFETY: a key's bytes are those of the `str` it was made from (`KeyBacking::of_text`).
+        unsafe { core::str::from_utf8_unchecked(self.0.as_bytes()) }
+    }
+
+    /// The bytes the key is counted for against its budget, the block the key arena would give it;
+    /// none for the empty key.
+    pub fn block_bytes(&self) -> usize {
+        self.0.block_bytes()
+    }
+}
+
 impl Deref for HeapKey {
     type Target = str;
 
@@ -980,8 +1014,14 @@ impl Deref for HeapKey {
 }
 
 impl KeyBacking for HeapKey {
+    type Bytes = HeapBytes;
+
     fn as_str(&self) -> &str {
         HeapKey::as_str(self)
+    }
+
+    unsafe fn of_text(bytes: HeapBytes) -> Self {
+        Self(bytes)
     }
 }
 
@@ -1076,15 +1116,15 @@ impl BudgetKeys {
 }
 
 impl KeyMaker<HeapKey> for BudgetKeys {
-    /// A key past the session's `MAX_KEYEXPR_BYTES` is refused before anything is counted, as a
-    /// row of the static policy refuses one past its buffer; a key the budget or the allocator has
-    /// no room for is refused and counted ([`KeyCounts::refused`]). A table handed no budget keeps
-    /// no key.
-    fn key(&self, text: &str) -> Result<HeapKey, KeyUnkept> {
+    /// Bytes past the session's `MAX_KEYEXPR_BYTES` are refused before anything is counted, as a
+    /// row of the static policy refuses a key past its buffer; bytes the budget or the allocator
+    /// has no room for are refused and counted ([`KeyCounts::refused`]). A table handed no budget
+    /// keeps none.
+    fn bytes(&self, bytes: &[u8]) -> Result<HeapBytes, KeyUnkept> {
         let Some(budget) = self.budget() else {
             return Err(KeyUnkept::NoRoom);
         };
-        HeapKey::make(budget, text)
+        HeapBytes::make(budget, bytes)
     }
 }
 
@@ -1335,6 +1375,30 @@ mod tests {
         drop(key);
         assert_eq!(budget.counts().used, 0);
         assert_eq!(budget.counts().peak, block);
+    }
+
+    /// Bytes no one reads as text are kept as they are, counted as a key's block is, and read back
+    /// whole; bytes past the bound are refused before anything is counted, as a key is. Turned red
+    /// by bytes read back as other bytes, counted otherwise than a key of their length, or a
+    /// refusal that counts.
+    #[test]
+    fn bytes_are_kept_as_given_and_counted_as_a_keys_block() {
+        let budget = budget_of(256);
+        // SAFETY: as in the test above.
+        let keys = unsafe { budget.keys() };
+        let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+        let held = KeyMaker::<HeapKey>::bytes(&keys, &schema).expect("room for the bytes");
+        assert_eq!(held.as_bytes(), schema);
+        let block = block_bytes(schema.len()).expect("a short block");
+        assert_eq!((held.block_bytes(), budget.counts().used), (block, block));
+        let long = std::vec![0xff_u8; crate::caps::MAX_KEYEXPR_BYTES + 1];
+        assert_eq!(
+            KeyMaker::<HeapKey>::bytes(&keys, &long).err(),
+            Some(KeyUnkept::TooLong)
+        );
+        assert_eq!(budget.counts().refused, 0, "bytes too long ask no room");
+        drop(held);
+        assert_eq!(budget.counts().used, 0);
     }
 
     /// A key past the session's `MAX_KEYEXPR_BYTES` is too long, and a key past what the budget has
