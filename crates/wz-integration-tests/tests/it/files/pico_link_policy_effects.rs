@@ -55,8 +55,14 @@ use super::pico_link_harness::{
     DELAY_MIN_US, GROUP_OF_PUBLISHER, GROUP_OF_SUBSCRIBER,
 };
 
-/// The pace of every run: one put a millisecond.
-const RUN_INTERVAL_US: u64 = 1_000;
+/// The pace of every run: ten puts a millisecond on each stream, about 0.8 MB/s of 64-byte samples
+/// with their framing, which fills the relay's receive buffer ([`RELAY_RECEIVE_BUFFER`]) and the
+/// dialler's send buffer within a fraction of a second of a stall.
+const RUN_INTERVAL_US: u64 = 100;
+
+/// The relay's receive buffer, so that a stall fills the link within a fraction of a second (see
+/// [`StreamProxy::start_with_receive_buffer`]).
+const RELAY_RECEIVE_BUFFER: usize = 16 * 1024;
 
 /// How long a stream may take to match its subscriber before the run is recorded as not set up.
 const MATCH_WITHIN_MS: u64 = 10_000;
@@ -506,7 +512,7 @@ fn stream_run(
         &["sub", "peer", "listen", &tcp(sub_port)],
         format!("{run} subscriber"),
     )?;
-    let proxy = StreamProxy::start(sub_port);
+    let proxy = StreamProxy::start_with_receive_buffer(sub_port, Some(RELAY_RECEIVE_BUFFER));
     let mut endpoints = vec![tcp(proxy.port)];
     let mut second = None;
     if scenario == Scenario::S4 {

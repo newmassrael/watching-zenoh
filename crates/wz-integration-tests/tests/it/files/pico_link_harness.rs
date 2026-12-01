@@ -235,32 +235,47 @@ static int sub_declared[STREAMS];
 static ze_owned_advanced_subscriber_t rel_sub;
 static int rel_sub_declared = 0;
 
+/* Which declaration failed, and what it answered, for the line that reports the failure. */
+static const char *declare_failed_step = "none";
+static int declare_failed_stream = -1;
+static int declare_failed_rc = 0;
+
+static int declare_failure(int stream, const char *step, z_result_t rc) {
+    declare_failed_stream = stream;
+    declare_failed_step = step;
+    declare_failed_rc = (int)rc;
+    return -1;
+}
+
 static int declare_subscribers(void) {
     for (int i = 0; i < STREAMS; i++) {
         z_view_keyexpr_t ke;
-        if (z_view_keyexpr_from_str(&ke, STREAM_KEY[i]) != Z_OK) {
-            return -1;
+        z_result_t rc = z_view_keyexpr_from_str(&ke, STREAM_KEY[i]);
+        if (rc != Z_OK) {
+            return declare_failure(i, "keyexpr", rc);
         }
         z_owned_closure_sample_t closure;
         z_closure_sample(&closure, on_sample, NULL, (void *)(intptr_t)i);
         if (i == REL_S) {
             ze_advanced_subscriber_options_t opts;
             ze_advanced_subscriber_options_default(&opts);
-            if (ze_declare_advanced_subscriber(zs, &rel_sub, z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure),
-                                               &opts) != Z_OK) {
-                return -1;
+            rc = ze_declare_advanced_subscriber(zs, &rel_sub, z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure),
+                                                &opts);
+            if (rc != Z_OK) {
+                return declare_failure(i, "advanced-subscriber", rc);
             }
             rel_sub_declared = 1;
             ze_owned_closure_miss_t miss;
             ze_closure_miss(&miss, on_miss, NULL, NULL);
-            if (ze_advanced_subscriber_declare_background_sample_miss_listener(ze_advanced_subscriber_loan(&rel_sub),
-                                                                               ze_closure_miss_move(&miss)) != Z_OK) {
-                return -1;
+            rc = ze_advanced_subscriber_declare_background_sample_miss_listener(ze_advanced_subscriber_loan(&rel_sub),
+                                                                                ze_closure_miss_move(&miss));
+            if (rc != Z_OK) {
+                return declare_failure(i, "miss-listener", rc);
             }
         } else {
-            if (z_declare_subscriber(zs, &subs[i], z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure), NULL) !=
-                Z_OK) {
-                return -1;
+            rc = z_declare_subscriber(zs, &subs[i], z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure), NULL);
+            if (rc != Z_OK) {
+                return declare_failure(i, "subscriber", rc);
             }
             sub_declared[i] = 1;
         }
@@ -877,7 +892,9 @@ int main(int argc, char **argv) {
     }
     zs = z_session_loan(&session);
     if ((is_pub ? declare_publishers() : declare_subscribers()) != 0) {
-        printf("error declare\n");
+        printf("error declare stream=%s step=%s rc=%d\n",
+               declare_failed_stream < 0 ? "none" : STREAM_NAME[declare_failed_stream], declare_failed_step,
+               declare_failed_rc);
         fflush(stdout);
         _exit(1);
     }
@@ -1337,7 +1354,16 @@ impl ProxyShared {
 
 impl StreamProxy {
     pub(super) fn start(upstream: u16) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the relay");
+        Self::start_with_receive_buffer(upstream, None)
+    }
+
+    /// As [`Self::start`], with the relay's receive buffer for each connection it accepts set to
+    /// `receive_buffer` bytes (`SO_RCVBUF` on the listener, so the window the dialler is offered
+    /// is sized from it). The kernel's own buffer grows to megabytes on the loopback, which a
+    /// stall of seconds at a sensor's rate never fills; a small one is filled in a fraction of a
+    /// second, so the dialler's sends wait as they do on a link to a receiver that stopped reading.
+    pub(super) fn start_with_receive_buffer(upstream: u16, receive_buffer: Option<usize>) -> Self {
+        let listener = relay_listener(receive_buffer);
         let port = listener.local_addr().expect("the relay's address").port();
         let shared = Arc::new(ProxyShared {
             upstream,
@@ -1398,6 +1424,26 @@ impl Drop for StreamProxy {
             let _ = acceptor.join();
         }
     }
+}
+
+/// The relay's listener on the loopback, its receive buffer set before it listens when asked.
+fn relay_listener(receive_buffer: Option<usize>) -> TcpListener {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .expect("a socket for the relay");
+    if let Some(bytes) = receive_buffer {
+        socket
+            .set_recv_buffer_size(bytes)
+            .expect("the relay's receive buffer");
+    }
+    socket
+        .bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
+        .expect("bind the relay");
+    socket.listen(16).expect("the relay listens");
+    socket.into()
 }
 
 fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
