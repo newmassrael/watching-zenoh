@@ -1850,6 +1850,12 @@ pub struct LinkState<R: SessionRuntime> {
     /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew, as
     /// `keepalive_armed` is through `Self::set_keepalive_armed`.
     lease_armed: core::sync::atomic::AtomicBool,
+    /// Where the link's session stands against its establishment, as the session machine's
+    /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
+    /// ([`SessionLinkActions::is_established`]) and to "did this transport reach a session" (the
+    /// scope its Close names). The time the session was established at is `established_at`, a
+    /// time that is never read as the phase.
+    establish_phase: core::sync::atomic::AtomicU8,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
     /// `send_close_frame_with_reason` on its entry. `None` until a
@@ -2027,6 +2033,20 @@ fn stamp_word(stamp: Option<u64>) -> u64 {
 /// The stamp `word` holds.
 fn word_stamp(word: u64) -> Option<u64> {
     (word != NO_STAMP).then_some(word)
+}
+
+/// Where a link's session stands against its establishment, as the session machine moves it: the
+/// state questions about the establishment read this, and the stamp of its time
+/// (`LinkStamps::established_at`) only answers when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EstablishPhase {
+    /// No session yet on this transport: the handshake, or a reopen's re-dial and re-handshake.
+    Before = 0,
+    /// The machine is in `Established`: entered on its entry, left on its exit.
+    Established = 1,
+    /// The machine has left `Established` (closing or closed), until a reopen starts over.
+    Ended = 2,
 }
 
 /// A link's three stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
@@ -2250,6 +2270,39 @@ impl<R: SessionRuntime> LinkState<R> {
     /// in between.
     pub(crate) fn hold_due(&self, due_ms: u64) {
         self.due_ms.hold(due_ms);
+    }
+
+    /// Where the link's session stands against its establishment ([`EstablishPhase`]).
+    #[inline]
+    pub fn establish_phase(&self) -> EstablishPhase {
+        match self
+            .establish_phase
+            .load(core::sync::atomic::Ordering::SeqCst)
+        {
+            1 => EstablishPhase::Established,
+            2 => EstablishPhase::Ended,
+            _ => EstablishPhase::Before,
+        }
+    }
+
+    /// Move the link's session to `phase`: by the machine's `Established` entry and exit, and by
+    /// a reopen that starts the transport over.
+    #[inline]
+    pub(crate) fn set_establish_phase(&self, phase: EstablishPhase) {
+        self.establish_phase
+            .store(phase as u8, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The session leaves `Established`: [`EstablishPhase::Ended`] for a session that was in it,
+    /// and nothing for one that was not (a phase is left only from where it is).
+    #[inline]
+    pub(crate) fn leave_established(&self) {
+        let _ = self.establish_phase.compare_exchange(
+            EstablishPhase::Established as u8,
+            EstablishPhase::Ended as u8,
+            core::sync::atomic::Ordering::SeqCst,
+            core::sync::atomic::Ordering::SeqCst,
+        );
     }
 
     /// Whether this link's lease monitor runs: what gives it a lease deadline.
@@ -3832,6 +3885,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
                 lease_armed: core::sync::atomic::AtomicBool::new(false),
+                establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
                 )),
@@ -5837,6 +5891,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The shared monotonic clock, the scale the lease comparator reads its stamps on.
         let now = self.clock.now_monotonic_ms();
         self.link.fact_established_at(|slot| *slot = Some(now));
+        self.link.set_establish_phase(EstablishPhase::Established);
         // Before the limits: the envelope of a compressing link holds the batch header.
         #[cfg(feature = "transport-compression")]
         self.link
@@ -7394,12 +7449,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// an outcome, and there the answer is unanimous.
     #[cfg(feature = "codec-close")]
     fn close_scope_is_session(&self) -> bool {
-        // R2389 — PHASE first. `established_at` is this link's "a session
-        // exists here" stamp: `record_established_at` sets it on every
-        // `Established` entry and only `reset_for_reopen` clears it, ahead of a
-        // re-handshake. So the whole of establishment — and the re-dial window
-        // of a reconnect — answers LINK, which is zenoh's `link.close`.
-        if !self.is_established() {
+        // R2389 — PHASE first. A Close is sent on `Closing`'s entry, after the machine has left
+        // `Established`, so the question is whether this transport reached a session at all
+        // ([`EstablishPhase`]): the whole of establishment — and the re-dial window of a
+        // reconnect — answers LINK, which is zenoh's `link.close`.
+        if self.link.establish_phase() == EstablishPhase::Before {
             return false;
         }
         #[cfg(feature = "transport-multilink")]
@@ -14177,12 +14231,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         response
     }
 
-    /// R283 — `true` once the session-FSM has entered the `Established`
-    /// state (the `record_established_at` Lua action wired to
-    /// `Established.onentry` in `session_fsm_unicast.scxml` has
-    /// populated `established_at`). Cheap predicate: a single
-    /// `Mutex<Option<Instant>>::is_some()` lookup; no clock read,
-    /// no FSM traversal.
+    /// R283 — `true` while the session machine is in `Established`: from its entry
+    /// (`record_established_at`) to its exit (`stop_lease_monitor`), read off the link's
+    /// [`EstablishPhase`]. The time the session was established at (`established_at`) stays
+    /// recorded after the exit and is not this answer: a session the machine is closing is not
+    /// established.
     ///
     /// Surfaces the session-fsm §2.5 Established invariant to the
     /// declare-side primitives so they can refuse an outbound wire
@@ -14193,18 +14246,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// API contract), so a peer that emits an Interest pre-Established
     /// is a protocol bug, not a runtime condition the peer can
     /// recover from.
-    ///
-    /// R311di-pre-f4: poison policy migrated from "PoisonError -> false"
-    /// to the Runtime trait's cross-profile contract — `with_mutex_mut`
-    /// recovers the inner value on poison (TokioRuntime::with_mutex_mut
-    /// calls `poisoned.into_inner()`), so a poisoned `established_at`
-    /// returns the last-stored `stamp.is_some()` outcome. The conservative
-    /// "refuse-on-poison" wording above no longer applies because the
-    /// per-profile mutex aliases (lwIP critical_section, embassy_sync)
-    /// do not surface a PoisonError equivalent — the trait normalises
-    /// the AP side to match.
     pub fn is_established(&self) -> bool {
-        self.link.fact_established_at(|slot| slot.is_some())
+        self.link.establish_phase() == EstablishPhase::Established
     }
 
     /// R311kx — the governing lease window in milliseconds:
@@ -15886,7 +15929,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Cleared (per-transport): `inbound_cookie`,
     /// `inbound_opensyn_cookie`, `last_inbound_at`,
-    /// `established_at` (so [`Self::is_established`] reads `false` until
+    /// `established_at` and the [`EstablishPhase`] (so [`Self::is_established`] reads `false` until
     /// the re-handshake completes), the armed keepalive worker and lease
     /// monitor, the staged close reason, `inbound_peer_zid`,
     /// `inbound_peer_init_caps`, the RX SN gate (`rx_sn`, re-seeded by
@@ -16020,6 +16063,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // that read them are lowered (`StampWords`). One move counted for the duties and the
             // stamps, after every write of them, as each setter counts its own.
             self.link.stamps.clear();
+            self.link.set_establish_phase(EstablishPhase::Before);
             self.link.rearm();
             // The replacement's handshake is written bare, and its establishment settles the
             // compression anew from what that handshake negotiates.
@@ -17408,6 +17452,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
         self.link().set_lease_armed(false);
+        // `Established`'s exit, which this duty is one of: the session is no longer established.
+        self.link().leave_established();
     }
 
     #[inline]

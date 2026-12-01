@@ -8571,8 +8571,9 @@ mod reconnect_tx_tests {
             .send_declare_keyexpr(7, "home/base")
             .expect("declare keyexpr");
 
-        // Stamp the handshake-scoped slots the open path would populate.
-        actions.link.fact_established_at(|slot| *slot = Some(42));
+        // Stamp the handshake-scoped slots the open path would populate, the establishment as
+        // the machine's `Established` entry makes it.
+        actions.enter_established();
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
