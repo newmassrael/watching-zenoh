@@ -16,6 +16,11 @@ use super::take_generation_duplicate;
 use super::take_generation_result;
 use super::put_outcome;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb287ce35d82bf97c;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 #[inline]

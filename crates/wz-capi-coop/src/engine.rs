@@ -112,6 +112,7 @@ use wz_session_core::reassembly_dispatch::ManyPeers;
     all(not(wz_round), feature = "group")
 )))]
 use wz_session_core::reassembly_dispatch::OnePeer;
+use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{RowCallback, ThreadForm};
 #[cfg(feature = "local-queryable")]
@@ -184,10 +185,10 @@ use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
 // the links' cells and the links run as tasks.
+#[cfg(all(wz_round, not(wz_on_use)))]
+use wz_runtime_coop::transport::ActionsCell;
 #[cfg(wz_round)]
 use wz_runtime_coop::transport::OpenedAs;
-#[cfg(all(wz_round, not(wz_on_use)))]
-use wz_runtime_coop::transport::TaskActionsCell;
 pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
 use wz_runtime_coop::transport::{
     LinkCalls, TransportFaces, TransportRefusal, TransportSession, WireMaking,
@@ -641,6 +642,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// zenoh-pico's peer ends its push to a new peer with it; a build that does neither, a client
     /// that only dials, sends it to no face whatever this says.
     pub initial_interest: bool,
+    /// How the session reads which reply keys a query accepts, on its gets, its liveliness
+    /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
+    /// through, which the ABI states and no configuration moves.
+    pub reply_keys: ReplyKeyDialect,
 }
 
 impl CoopConfig {
@@ -668,6 +673,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -691,6 +697,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         };
         (config, endpoints, listen)
     }
@@ -1157,8 +1164,9 @@ struct SessionLent<Rec: 'static> {
     /// The place of the ABI's one value the engine keeps for its life, none until the ABI keeps
     /// one ([`SessionEngine::keep_abi_value`]).
     abi_value: AbiValue,
-    /// The links the plan holds buffers for: the rows of the session's link admission.
-    #[cfg(feature = "link-admission")]
+    /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
+    /// of its gate table where the tables take their memory on use.
+    #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
     links: usize,
     /// Whether the outbound slots the links share are fewer than the links.
     #[cfg(feature = "listen")]
@@ -1708,7 +1716,7 @@ fn lend_session<Rec: 'static>(
         addr_of_mut!((*at).handle_block).write(handle_block);
         addr_of_mut!((*at).places).write(places);
         addr_of_mut!((*at).abi_value).write(abi_value);
-        #[cfg(feature = "link-admission")]
+        #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
         addr_of_mut!((*at).links).write(plan.links());
         #[cfg(feature = "listen")]
         addr_of_mut!((*at).tx_pool_short).write(plan.tx_pool_short());
@@ -1754,7 +1762,7 @@ fn lend_session<Rec: 'static>(
                 handle_block: _,
             places: _,
             abi_value: _,
-            #[cfg(feature = "link-admission")]
+            #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
                 links: _,
             #[cfg(feature = "listen")]
                 tx_pool_short: _,
@@ -1923,6 +1931,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
+    /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    reply_keys: ReplyKeyDialect,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -2321,8 +2332,15 @@ pub(crate) struct Takes {
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
     /// ended it. What a test that loses a link names in its failure, the first few kept.
-    #[cfg(feature = "std")]
-    pub(crate) link_ends: std::sync::Mutex<std::vec::Vec<std::string::String>>,
+    #[cfg(all(
+        feature = "std",
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) link_ends: std::sync::Mutex<LinkEnds>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2346,8 +2364,168 @@ impl Drop for SlotWaiting<'_> {
 }
 
 /// How many reasons a link session ended for a test keeps (`Takes::link_ends`).
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
 const LINK_ENDS_KEPT: usize = 16;
+
+/// The bytes of one reason a test keeps (`Takes::link_ends`): a longer one is cut there.
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+const LINK_END_BYTES: usize = 160;
+
+/// The reasons a face's link session ended, kept in rows the engine holds from its build: noting
+/// one writes its text into the next row, so a face lost takes no memory of the heap in a test
+/// that counts what its reads allocate (`tests::redial_heap`).
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) struct LinkEnds {
+    rows: [[u8; LINK_END_BYTES]; LINK_ENDS_KEPT],
+    lens: [usize; LINK_ENDS_KEPT],
+    kept: usize,
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl Default for LinkEnds {
+    fn default() -> Self {
+        Self {
+            rows: [[0; LINK_END_BYTES]; LINK_ENDS_KEPT],
+            lens: [0; LINK_ENDS_KEPT],
+            kept: 0,
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl LinkEnds {
+    /// Write `why` into the next row, cut at its bytes; nothing once every row is kept.
+    fn note(&mut self, why: core::fmt::Arguments<'_>) {
+        let Some(row) = self.rows.get_mut(self.kept) else {
+            return;
+        };
+        let mut cut = CutRow { row, len: 0 };
+        let _ = core::fmt::write(&mut cut, why);
+        self.lens[self.kept] = cut.len;
+        self.kept += 1;
+    }
+
+    /// The reasons kept, in the order they came.
+    fn texts(&self) -> std::vec::Vec<std::string::String> {
+        self.rows
+            .iter()
+            .zip(self.lens)
+            .take(self.kept)
+            .map(|(row, len)| std::string::String::from_utf8_lossy(&row[..len]).into_owned())
+            .collect()
+    }
+}
+
+/// A row being written, which takes what fits and drops the rest.
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+struct CutRow<'a> {
+    row: &'a mut [u8; LINK_END_BYTES],
+    len: usize,
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl core::fmt::Write for CutRow<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let take = text.len().min(LINK_END_BYTES - self.len);
+        self.row[self.len..self.len + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.len += take;
+        Ok(())
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod link_ends_tests {
+    use super::{LinkEnds, LINK_ENDS_KEPT, LINK_END_BYTES};
+
+    /// A reason noted is written into its row with no memory of the heap, cut at the row's bytes,
+    /// and the reasons past the rows kept are dropped. Turned red by a note that formats into a
+    /// string of its own or keeps its reasons in a list that grows (`LinkEnds::note`).
+    #[test]
+    fn a_reason_is_kept_in_its_row_with_nothing_allocated() {
+        let mut ends = LinkEnds::default();
+        let long = "x".repeat(LINK_END_BYTES + 8);
+        let allocations = crate::tests::redial_heap::counted(|| {
+            ends.note(format_args!("Lease({})", 7));
+            ends.note(format_args!("{long}"));
+        });
+        assert_eq!(allocations, 0, "a note takes no memory of the heap");
+        for _ in 2..LINK_ENDS_KEPT + 2 {
+            ends.note(format_args!("later"));
+        }
+        let texts = ends.texts();
+        assert_eq!(texts.len(), LINK_ENDS_KEPT, "the rows kept, and no more");
+        assert_eq!(texts[0], "Lease(7)");
+        assert_eq!(
+            texts[1].len(),
+            LINK_END_BYTES,
+            "a long reason is cut at its row"
+        );
+    }
+}
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std", not(wz_round)))]
@@ -2356,15 +2534,19 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 #[cfg(test)]
 impl Takes {
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
-    #[cfg(feature = "std")]
-    pub(crate) fn note_link_end(&self, why: std::string::String) {
-        let mut ends = self
-            .link_ends
+    #[cfg(all(
+        feature = "std",
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn note_link_end(&self, why: core::fmt::Arguments<'_>) {
+        self.link_ends
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ends.len() < LINK_ENDS_KEPT {
-            ends.push(why);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(why);
     }
 
     /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
@@ -2381,7 +2563,7 @@ impl Takes {
         self.link_ends
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .texts()
     }
 
     /// Run, once, what a test set to run after a look that brought the one link up
@@ -3897,8 +4079,13 @@ pub trait CoopLinks: FormLinks {
     /// `driver`, a group's, held as a link of these links in a cell of the heap: the sink of the
     /// type the links' sessions send through, which the group's stage sends through, and the driver
     /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
+    ///
+    /// # Safety
+    ///
+    /// The driver's reference, and every copy of it, is read only while the owner lives
+    /// (`HoldsLink::hold`'s contract).
     #[cfg(feature = "group")]
-    fn hold_group(
+    unsafe fn hold_group(
         driver: group::FaceDriver<GroupOf<Self>>,
     ) -> Option<group::HeldGroup<SinkOf<Self>, GroupOf<Self>>>;
 }
@@ -3921,10 +4108,11 @@ impl<L: FormLinks + ?Sized> CoopLinks for L
 where
     SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
 {
-    fn hold_group(
+    unsafe fn hold_group(
         driver: group::FaceDriver<GroupOf<L>>,
     ) -> Option<group::HeldGroup<SinkOf<L>, GroupOf<L>>> {
-        <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver)
+        // SAFETY: this function's contract is `hold`'s.
+        unsafe { <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver) }
     }
 }
 
@@ -4627,6 +4815,13 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// the admission where it lies.
     #[cfg(all(feature = "link-admission", wz_on_use))]
     _admission: OwnPlaced<Admission<C>>,
+    /// The gates of the session's gate table where the tables take their memory on use
+    /// (`TransportState::row_gates`): a field after the transport's and the state's, so every
+    /// link that holds a place on a gate goes before them.
+    #[cfg(all(wz_round, wz_on_use))]
+    _row_gates: wz_session_core::row_link::HeapGates<
+        <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+    >,
     /// What the Routers of the faces past the dial role's stage their chains as: where the tables
     /// take their memory on use, a face's read slot is made at its place's first face or its
     /// group's join (`direct`'s `make_face_row`), its Router over this, as the open made every
@@ -5078,6 +5273,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         {
             None
         }
+    }
+
+    // The side the link's establishment says this node took (`SessionLinkActions::link_accepted`).
+    fn dialled(&self) -> bool {
+        !self.actions.link_accepted()
     }
 
     fn end(&self) {
@@ -6699,7 +6899,7 @@ type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
 /// The bytes of each link's cells a session over `links` on the clock `C` lays out: a cell for
 /// each link's driver as large as the largest the links open, and, where its links run as tasks,
 /// one for its gates and one for its actions with the two halves they hold beside them
-/// and the gate they send through (`TaskActionsCell`). None where the tables take
+/// (`ActionsCell`). None where the tables take
 /// their memory on use, whose links' parts are made on the heap ([`LinkCount`]).
 #[cfg(all(not(wz_on_use), wz_round))]
 pub(crate) fn link_cells<C: ClockSource + 'static, L: CoopLinks>(links: &L) -> LinkCells<usize> {
@@ -6716,8 +6916,8 @@ pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> LinkCells<usize> {
 /// out where each link runs as a task of one set, a cell of `driver` bytes for each link's driver
 /// among them: a `const fn`, as a region laid out when the build is compiled reads them off the
 /// links' type (`SessionLinks::LINK_CELL_BYTES`). A link's gates lie in a cell of their own and its
-/// actions and their halves, with the gate they send through, in another, each counted as the
-/// links are.
+/// actions and their halves in another, each counted as the links are; the gate its sends resolve
+/// it through lies in the session's gate table (`TransportState::row_gates`).
 #[cfg(all(not(wz_on_use), wz_round))]
 pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     driver: usize,
@@ -6725,14 +6925,7 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     LinkCells {
         driver,
         gate: CellRc::<LinkGate<C, D>, LinkCount>::cell_bytes_of(),
-        actions: CellRc::<
-            TaskActionsCell<
-                LinkRuntime<C, D>,
-                CoopTime<C>,
-                <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
-            >,
-            LinkCount,
-        >::cell_bytes_of(),
+        actions: CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>, LinkCount>::cell_bytes_of(),
     }
 }
 
@@ -7816,8 +8009,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// node shares, which its tables read from then on. Before the link carries anything.
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
+        let reply_keys = self.config.reply_keys;
         if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
+            set.read_reply_keys_in(reply_keys);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -8553,6 +8748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // answer a query whose key they cannot resolve by the session's policy.
             {
                 let times = link_times(&self.config);
+                let reply_keys = self.config.reply_keys;
                 let Core {
                     transport,
                     session,
@@ -8597,6 +8793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 };
                 let set = &mut *place.row;
                 set.answer_unresolved_with(policy.query_unanswerable_final());
+                set.read_reply_keys_in(reply_keys);
                 // Each member's keyexprs are its own, and the face holds them all.
                 #[cfg(feature = "multicast-declarations")]
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -8685,6 +8882,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock: the session's one pace.
         let pace = alloc::rc::Rc::clone(&self.group_pace);
+        // The runtime's gate table the group's driver is placed on a gate of.
+        let gates = self.session_time.gates().ok_or(OpenError::HeapRefused)?;
         Ok(GroupJoining {
             face,
             declarations: join.declarations,
@@ -8706,6 +8905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             policy: self.policy,
             limits: *resolve_limits(&self.config),
             pace,
+            gates,
             #[cfg(feature = "queryable")]
             generation,
         })
@@ -10347,6 +10547,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the lend holds none of them (`PortsLent`).
         #[cfg(feature = "udp-listen")]
         links.lend_ports(ports).map_err(heap_refused)?;
+        // The gates of the session's gate table where the tables take their memory on use, one
+        // for each link the session may hold, taken now as the arena's are laid out at the open.
+        #[cfg(all(wz_round, wz_on_use))]
+        let row_gates =
+            wz_session_core::row_link::HeapGates::try_new(lent.links).ok_or_else(|| {
+                heap_refused(
+                    lent.links
+                        .saturating_mul(core::mem::size_of::<crate::arena::RowGateOf>()),
+                )
+            })?;
         // Nothing of the open refuses from here. The lend's hold is given up: each part of it is
         // read out of where it lies once, below, into the part of the engine that keeps it, the
         // links' tables first, or let go of there.
@@ -10485,6 +10695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The supervisor of the links, the room reserved above gathering the waits of every
             // read: none grows after. The faces it supervises are the session's table's.
             LinkSupervisor::init_at(addr_of_mut!((*transport).links), links, room);
+            // Two links to one node are judged as the node's peers judge them: by the two zids,
+            // in the order of the session's `link-tie-order`.
+            #[cfg(feature = "listen")]
+            (*addr_of_mut!((*transport).links)).tie_links_by(wire, policy.link_tie_order());
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*transport).groups).write(group_rows);
@@ -10493,6 +10707,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).wire_zid).write(wire);
             addr_of_mut!((*transport).gate_cells).write(cells.gate);
             addr_of_mut!((*transport).actions_cells).write(cells.actions);
+            // The session's gate table: the arena's, the heap's where the tables take their memory
+            // on use (`Core::_row_gates`, which outlives the transport), none where no link runs as
+            // a task.
+            #[cfg(all(wz_round, not(wz_on_use)))]
+            addr_of_mut!((*transport).row_gates).write(core::ptr::read(&lent.transport.row_gates));
+            #[cfg(all(wz_round, wz_on_use))]
+            addr_of_mut!((*transport).row_gates).write(row_gates.table());
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*transport).row_gates).write(wz_session_core::row_link::GateTable::EMPTY);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(wz_round)]
@@ -10604,6 +10827,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at)._steps).write(core::ptr::read(&lent.steps));
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at)._admission).write(admission);
+            #[cfg(all(wz_round, wz_on_use))]
+            addr_of_mut!((*at)._row_gates).write(row_gates);
             #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
             addr_of_mut!((*at).face_chains).write(core::ptr::read(&lent.transport.reassembly));
             #[cfg(not(wz_lent))]
@@ -10631,6 +10856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         wire_zid: _,
                         gate_cells: _,
                         actions_cells: _,
+                        row_gates: _,
                         #[cfg(feature = "shared-key-ids")]
                             key_forms: _,
                         router: _,
@@ -10721,6 +10947,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 _steps: _,
                 #[cfg(feature = "link-admission")]
                     _admission: _,
+                #[cfg(all(wz_round, wz_on_use))]
+                    _row_gates: _,
                 #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
                     face_chains: _,
                 #[cfg(not(wz_lent))]
@@ -10762,6 +10990,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             groups: _,
                         #[cfg(not(wz_on_use))]
                             cells: _,
+                        #[cfg(all(wz_round, not(wz_on_use)))]
+                            row_gates: _,
                         reassembly: _,
                         endpoints: _,
                         #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10787,7 +11017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     handle_block: _,
                 places: _,
                 abi_value: _,
-                #[cfg(feature = "link-admission")]
+                #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
                     links: _,
                 #[cfg(feature = "listen")]
                     tx_pool_short: _,
@@ -10882,6 +11112,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.rooms.share() };
         let wait_before_drop_us = core.config.tx_queue.wait_before_drop_us;
         let held_drop = core.config.tx_queue.held_drop;
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        let reply_keys = core.config.reply_keys;
         let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
         #[cfg(all(not(wz_round), feature = "group"))]
         let joins_groups = !core.config.groups.is_empty();
@@ -10938,6 +11170,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             os::mutex_in(
@@ -11032,6 +11266,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(any(feature = "query", feature = "queryable"))]
+                    reply_keys: _,
                 sending_on: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed: _,
@@ -12121,12 +12357,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .0
                 .retired_groups
                 .total(groups.map(|group| group.message_reading()));
-            total.merge(&held.0.transport.links.message_reading());
+            total.merge(
+                &held
+                    .0
+                    .transport
+                    .links
+                    .message_reading(&held.0.session.faces),
+            );
             total
         }
         #[cfg(not(feature = "group"))]
         {
-            held.0.transport.links.message_reading()
+            held.0
+                .transport
+                .links
+                .message_reading(&held.0.session.faces)
         }
     }
 
@@ -12543,6 +12788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 query.keyexpr(),
                 query.parameters(),
                 query.qos(),
+                self.reply_keys,
                 &mut onward,
             );
             // The queries the callback keeps are held through the session, as the face's holder.
@@ -14889,7 +15135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut started = false;
         // What every link is asked by a query, read from the options once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
-        // come, under no key gate.
+        // come, under the key gate of the session's dialect alone
+        // (`ReplyKeyDialect::snapshot_accepts`).
         let request = asked_for.opts.map(|opts| opts.query_parts());
         // What every leg of this get is held with, its one callback among it until its row holds
         // it; whether that callback shows a reply's timestamp is read under the first hold.
@@ -14900,10 +15147,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wz_session_core::query_mode::ConsolidationMode::None,
                 |request| request.sink_consolidation(),
             ),
-            accept: asked_for.opts.map_or(
-                wz_session_core::reply_acceptance::ReplyKeyExpr::Any,
-                |opts| opts.effective_accept_replies(),
-            ),
+            accept: asked_for
+                .opts
+                .map_or(self.reply_keys.snapshot_accepts(), |opts| {
+                    opts.effective_accept_replies_in(self.reply_keys)
+                }),
             expose: false,
             callback: Some(callback),
             get,
@@ -16050,6 +16298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             rid,
             target: opts.effective_target(),
             qos,
+            reply_keys: self.reply_keys,
         };
         // A body the codec refuses is one no link could carry either: no queryable is asked, and
         // the Final is owed as one that matched none.

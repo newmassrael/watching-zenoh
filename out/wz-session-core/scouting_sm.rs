@@ -403,11 +403,31 @@ pub struct ScoutingPolicy<A: ScoutingActions + 'static> {
 }
 
 impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
-    fn build(session_id: &'static str, actions: A) -> Self {
-        Self {
-            actions,
-            session_id,
+
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> &'s mut Self {
+        let sce_policy = sce_slot.as_mut_ptr();
+        // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
+        // policy and aligned for it; each field is written exactly once, through
+        // its own address, so no reference to memory not yet written is formed.
+        unsafe {
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).actions), || actions);
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || session_id);
+
+
         }
+        let _every_field_is_listed = |sce_policy: &Self| {
+            let Self {
+                actions: _,
+
+                session_id: _,
+
+
+            } = sce_policy;
+        };
+        // SAFETY: every field was written above, and the check beside the writes
+        // makes that a property of the source.
+        unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -440,8 +460,21 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
     pub fn new_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_session_id`](Self::new_with_session_id), built in `slot` with
+    /// no copy of it on any stack (docs/adr/0175): the policy an engine is built
+    /// around in its own slot (`Engine::new_in_place_with`,
+    /// `Engine::new_boxed_with`).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) with a host that only
@@ -452,7 +485,17 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     ///
     /// As [`new_with_session_id`](Self::new_with_session_id).
     pub fn new_simulated_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_simulated_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_session_id`](Self::new_simulated_with_session_id),
+    /// built in `slot`.
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id).
+    pub fn new_simulated_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
@@ -461,15 +504,27 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     /// compile error and the program carries no run-time check of it.
     /// A host whose `REALIZATION` is `Simulates` does not compile here.
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
+    /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Self::build(session_id.as_str(), actions)
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// [`new_with_checked_session_id`](Self::new_with_checked_session_id) with a
     /// host that only simulates its duties — a recorder, a test double — as the
     /// caller's statement that it means to.
     pub fn new_simulated_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
-        Self::build(session_id.as_str(), actions)
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_simulated_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_checked_session_id`](Self::new_simulated_with_checked_session_id),
+    /// built in `slot`.
+    pub fn new_simulated_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// W3C SCXML G.7: the host the `<sce:action>` operations are dispatched
@@ -806,7 +861,40 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     ) {
         match transition.0 {
             // AwaitingHello, transition 0
-            3 => {
+            3 => self.sce_transition_content_3(sce_event_data, engine),
+            // AwaitingHello, transition 1
+            4 => self.sce_transition_content_4(sce_event_data, engine),
+            // AwaitingHello, transition 2
+            5 => self.sce_transition_content_5(sce_event_data, engine),
+            // Idle, transition 0
+            0 => self.sce_transition_content_0(sce_event_data, engine),
+            // Sending, transition 1
+            2 => self.sce_transition_content_2(sce_event_data, engine),
+            _ => {}
+        }
+    }
+
+
+
+    // docs/adr/0045: this session's own id, the one its host gave.
+    fn own_session_id(&self) -> &str {
+        self.session_id
+    }
+}
+
+// docs/adr/0175, D8: what entering and exiting each state runs and each
+// transition's content, a function each, which the hooks above call by the
+// state's or the transition's number. A hook holds no content of its own, so
+// the stack a step needs is the content it runs.
+impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
+
+
+
+
+    // AwaitingHello, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:160 :: AwaitingHello :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -816,9 +904,12 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
             self.actions.record_hello_and_emit();
 
                 }
-            }
-            // AwaitingHello, transition 1
-            4 => {
+    }
+
+    // AwaitingHello, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:163 :: AwaitingHello :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -828,9 +919,12 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
             self.actions.record_hello_and_emit();
 
                 }
-            }
-            // AwaitingHello, transition 2
-            5 => {
+    }
+
+    // AwaitingHello, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:166 :: AwaitingHello :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -840,9 +934,12 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
             self.actions.emit_scout_timeout();
 
                 }
-            }
-            // Idle, transition 0
-            0 => {
+    }
+
+    // Idle, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:123 :: Idle :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -852,9 +949,12 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
             self.actions.scout_emit();
 
                 }
-            }
-            // Sending, transition 1
-            2 => {
+    }
+
+    // Sending, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:133 :: Sending :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -864,16 +964,8 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
             self.actions.diag_scout_tx_failed();
 
                 }
-            }
-            _ => {}
-        }
     }
 
-
-    // docs/adr/0045: this session's own id, the one its host gave.
-    fn own_session_id(&self) -> &str {
-        self.session_id
-    }
 }
 
 

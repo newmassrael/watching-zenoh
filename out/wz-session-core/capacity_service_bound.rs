@@ -13,6 +13,11 @@
 
 use super::capacity_quotient;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x140089db361cf78c;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn capacity_service_bound(share_ppm: u32, wait_ms: u32, quantum_units: u32, loop_unit_ns: u64) -> u64 {

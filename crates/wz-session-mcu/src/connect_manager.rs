@@ -2761,32 +2761,40 @@ mod tests {
     }
 
     /// The manager is a local of the node's loop, which runs on a stack of a few KB on the
-    /// smallest image, so it does not carry the machines of its peers (each some 930 bytes on
-    /// the target, a table of them some 10 KB): they are in a [`PeerStore`] it only refers to.
-    /// A manager that held them would pass every other test here and overflow that stack, which
-    /// round 3613 did and this bound exists to refuse. The bound is loose on purpose: it says
-    /// "a few rows and some references", not an exact figure a field would move.
+    /// smallest image, so it does not carry the machines of its peers (the planner's table): they
+    /// are in a [`PeerStore`] it only refers to. A manager that held them would pass every other
+    /// test here and overflow that stack, which round 3613 did and this bound exists to refuse.
     ///
-    /// The store's side of it is relative to the manager and not a byte count: a machine's size
-    /// moves with the frames a refactor brings down (the store of the default rows was over 8 KiB
-    /// when this was written and 3,456 bytes after the machines shrank), and a floor in bytes then
-    /// failed on a store that still held every machine. What the test needs is that the machines
-    /// are in the store and not in the manager: a manager that carried them would be larger than
-    /// the store, which holds them and nothing else of the manager's, and a build with fewer
-    /// features has the two close (3,016 and 2,264 bytes on the slot profile with the admin
-    /// surface), so the store is asked to be the larger and no more.
+    /// What is asked is that the manager is its own fields and nothing the size of the planner:
+    /// its bytes beyond the sum of its fields' (padding) are fewer than the planner's, so a field
+    /// that held the planner would be red whatever the machines weigh. Comparing the manager with
+    /// the store does not read this: machines lighter than the manager's own rows leave the store
+    /// the smaller with every machine in it. Turned red by a field of the manager that holds a
+    /// [`PeerPlanner`], or by a manager past the 4 KiB its stack allows.
     #[test]
     fn the_manager_does_not_carry_the_machines_of_its_peers() {
-        let manager = core::mem::size_of::<ConnectManager<FakeDialer>>();
-        let store = core::mem::size_of::<PeerStore>();
+        use core::mem::size_of;
+        let manager = size_of::<ConnectManager<FakeDialer>>();
+        let planner = size_of::<Planner>();
+        let fields = size_of::<&'static dyn EndpointSource>()
+            + size_of::<FakeDialer>()
+            + size_of::<Option<u32>>()
+            + size_of::<Rows<<FakeDialer as Dialer>::Session>>()
+            + size_of::<Periods>()
+            + size_of::<StoreRef>()
+            + size_of::<u64>()
+            + size_of::<Actions>()
+            + size_of::<Inbound>()
+            + size_of::<FixedVec<DirectoryZid, MAX_PEER_NODES>>();
+        let padding = manager.saturating_sub(fields);
         std::assert!(
-            store > manager,
-            "the store is where the machines are ({store} bytes) and must be larger than the \
-             manager ({manager} bytes), or this test guards nothing"
+            padding < planner,
+            "the manager is {manager} bytes, {padding} beyond its fields: room for the planner \
+             and its machines ({planner} bytes), which are the store's"
         );
         std::assert!(
             manager < 4 * 1024,
-            "the manager is {manager} bytes: it is carrying the machines it should refer to"
+            "the manager is {manager} bytes: it is carrying more than its rows and references"
         );
     }
 

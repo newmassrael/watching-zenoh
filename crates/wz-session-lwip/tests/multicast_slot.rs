@@ -52,6 +52,32 @@ use alloc_count::Measurement;
 #[global_allocator]
 static GLOBAL: alloc_count::CountingAllocator = alloc_count::CountingAllocator;
 
+/// A block of the arena's alignment.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Block([u8; wz_session_core::bounded::ARENA_ALIGN]);
+
+/// A reply queue over the entries a session's open reserves for it, lent from an arena of the
+/// test's (`MulticastReplyQueue::over`) and placed for the rest of the process, as the sink takes
+/// the queue by a `'static` reference. Made before any measurement: what the open takes is not
+/// queue traffic.
+fn reply_queue() -> &'static MulticastReplyQueue {
+    let bytes = MulticastReplyQueue::entries_bytes().expect("the entries fit the address space");
+    let blocks = bytes.div_ceil(wz_session_core::bounded::ARENA_ALIGN);
+    let memory: &'static mut [Block] =
+        vec![Block([0; wz_session_core::bounded::ARENA_ALIGN]); blocks].leak();
+    let len = core::mem::size_of_val(memory);
+    // SAFETY: the memory is aligned to the arena's alignment and leaked, so it outlives every
+    // table lent from it, and nothing else reaches it.
+    let mut arena = unsafe {
+        wz_session_core::bounded::Arena::over(core::ptr::NonNull::from(memory).cast::<u8>(), len)
+    };
+    let entries = arena
+        .lend(MulticastReplyQueue::ENTRIES)
+        .expect("the arena holds the entries");
+    Box::leak(Box::new(MulticastReplyQueue::over(entries)))
+}
+
 /// A clock that never moves, so no JOIN interval or lease deadline advances and the
 /// run is the same on every host.
 #[derive(Clone, Default)]
@@ -111,10 +137,10 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 
     const CAP: usize = MAX_MULTICAST_REPLIES;
-    static REPLIES: MulticastReplyQueue = MulticastReplyQueue::new();
-    let sink: &'static MulticastReplyQueue = &REPLIES;
+    let replies = reply_queue();
+    let sink: &'static MulticastReplyQueue = replies;
     assert_eq!(
-        REPLIES.capacity(),
+        replies.capacity(),
         CAP,
         "the queue is sized by the declared limit, not by the image"
     );
@@ -131,7 +157,7 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     });
     assert_eq!(n, 0, "filling the queue to its limit costs the heap 0");
     assert_eq!(
-        (REPLIES.len(), REPLIES.dropped()),
+        (replies.len(), replies.dropped()),
         (CAP, 0),
         "full, none dropped"
     );
@@ -142,7 +168,7 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     });
     assert_eq!(n, 0, "a refused reply costs the heap nothing either");
     assert_eq!(
-        (REPLIES.len(), REPLIES.dropped()),
+        (replies.len(), replies.dropped()),
         (CAP, 2),
         "two replies past the limit were dropped and counted, the queue is still full"
     );
@@ -150,7 +176,7 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     let (order, n) = m.count("drain", || {
         let mut order: [RequestId; CAP] = [0; CAP];
         for slot in &mut order {
-            *slot = id_of(REPLIES.pop().expect("a queued reply"));
+            *slot = id_of(replies.pop().expect("a queued reply"));
         }
         order
     });
@@ -158,12 +184,12 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     let expected: [RequestId; CAP] =
         core::array::from_fn(|at| RequestId::try_from(at + 1).expect("fits"));
     assert_eq!(order, expected, "FIFO, and the dropped ones are not in it");
-    assert!(REPLIES.pop().is_none() && REPLIES.is_empty());
+    assert!(replies.pop().is_none() && replies.is_empty());
 
     // The count only rises, and a drained queue takes replies again.
     sink.enqueue(items.next().expect("an item"));
-    assert_eq!((REPLIES.len(), REPLIES.dropped()), (1, 2));
-    assert_eq!(id_of(REPLIES.pop().expect("the reply")), last);
+    assert_eq!((replies.len(), replies.dropped()), (1, 2));
+    assert_eq!(id_of(replies.pop().expect("the reply")), last);
 }
 
 /// A queue its session holds to two replies drops the third and counts it, keeps the two it
@@ -175,8 +201,8 @@ fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
     use wz_session_core::limits::{MaxMulticastReplies, SessionLimits};
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 
-    static REPLIES: MulticastReplyQueue = MulticastReplyQueue::new();
-    let sink: &'static MulticastReplyQueue = &REPLIES;
+    let replies = reply_queue();
+    let sink: &'static MulticastReplyQueue = replies;
     let mut limits = SessionLimits::defaults();
     let stated = limits.select_max_multicast_replies(Quota::at_most(2));
     if MaxMulticastReplies::DOMAIN.is_singleton() {
@@ -184,8 +210,8 @@ fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
         return;
     }
     stated.expect("two is inside the domain");
-    REPLIES.limit_to(&limits);
-    assert_eq!(REPLIES.capacity(), 2);
+    replies.limit_to(&limits);
+    assert_eq!(replies.capacity(), 2);
 
     let items: Vec<OwnedSend> = (1..=3).map(final_for).collect();
     let mut items = items.into_iter();
@@ -196,10 +222,10 @@ fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
         }
     });
     assert_eq!(n, 0, "a reply refused by the quota costs the heap nothing");
-    assert_eq!((REPLIES.len(), REPLIES.dropped()), (2, 1));
-    assert_eq!(REPLIES.pop().map(id_of), Some(1));
-    assert_eq!(REPLIES.pop().map(id_of), Some(2));
-    assert!(REPLIES.pop().is_none(), "the third was dropped");
+    assert_eq!((replies.len(), replies.dropped()), (2, 1));
+    assert_eq!(replies.pop().map(id_of), Some(1));
+    assert_eq!(replies.pop().map(id_of), Some(2));
+    assert!(replies.pop().is_none(), "the third was dropped");
 }
 
 type Groups = MulticastSlots<Frozen, 4, 1>;

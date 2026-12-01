@@ -562,6 +562,28 @@ fn a_put_crosses_a_multicast_group_between_the_crates_as_between_two_upstream_me
     }
 }
 
+/// Whether this host hands a put to a group between two of upstream's members at all. Every group
+/// cell holds each pair of crates to what two upstream members do, and they hand each other
+/// nothing on a host that does not deliver a group to its own members (no multicast route to loop
+/// back on): there the cells measure the host, not either crate. The lane runs this alone before
+/// them (`--ignored --exact`) and reads the cells as not measured where it fails.
+#[test]
+#[ignore = "a probe of the host, run alone by the lane before the group cells"]
+fn the_host_hands_a_group_put_between_two_upstream_members() {
+    let _g = serial();
+    let member = Member {
+        of: Crate::Up,
+        mode: "peer",
+        shm: false,
+        batch_size: None,
+    };
+    let seen = group_line(member, member);
+    assert!(
+        seen.ends_with("as plain bytes"),
+        "two upstream peers on a group of this host: {seen}"
+    );
+}
+
 /// The one place the two crates differ, by decision: a member whose shared memory is disabled
 /// holds no reader, and is sent a descriptor all the same. Upstream's maps nothing and hands the
 /// message up with the descriptor where the data was; wz's refuses the message, as it refuses a

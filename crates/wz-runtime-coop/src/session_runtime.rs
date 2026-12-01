@@ -64,7 +64,7 @@ use crate::session_drive::DynSink;
 use crate::sync::LockKind;
 use crate::time::{ClockSource, CoopTime};
 #[cfg(not(feature = "session-slot"))]
-use wz_session_core::row_link::{RowGate, RowPlace};
+use wz_session_core::row_link::RowPlace;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::runtime_cell::WordCell;
 
@@ -312,30 +312,29 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
     }
 }
 
-/// A link's owner with its gate's place on it ([`RowCell`]), and a handle on the cell the gate
-/// lies in where that cell is not a row that outlives the hold: a link that runs as a task, a
-/// session whose link one owner holds. There the gate lies beside the actions, in the cell the
-/// last handle on them gives back, and the session's pump holds one of those handles and goes
-/// before the hold; the hold's own handle on the cell keeps the gate where the owner's retire
-/// finds it, whichever of the actions' handles went first. Dropped in the order declared: the
-/// gate retired and the link let go, then the cell's handle.
+/// A link's owner with its gate's place on it ([`RowCell`]), and a count on the gate table its
+/// gate lies in where that table is a runtime's ([`crate::gates`]): a session whose link one owner
+/// holds, or a link a holder places in a row of its own. The count keeps the table where the
+/// owner's retire finds the gate, whatever else of the runtime went first; a gate in a table that
+/// outlives the hold (a session's, a face's row) needs none. Dropped in the order declared: the
+/// gate retired and the link let go, then the count.
 #[cfg(not(feature = "session-slot"))]
 pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
     row: RowCell<D, N, W>,
-    /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
-    _gate: Option<CellRc<RowGate<W>, N>>,
+    /// Held for its drop alone: it keeps the table until `row`'s retire has found the gate.
+    _gates: Option<crate::gates::GatesRef>,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> GatedHold<D, N, W> {
-    /// The hold of `row`, with `gate`, a handle on the cell its gate lies in, or `None` where
-    /// the gate lies in a row that outlives the hold.
+    /// The hold of `row`, with `gates`, a count on the runtime's table its gate lies in, or
+    /// `None` where the gate lies in a table that outlives the hold.
     ///
     /// # Safety
-    /// `gate`, where given, is a handle on the gate `row`'s place names; where `None`, that gate
-    /// stays where it lies until the hold is dropped.
-    pub unsafe fn new(row: RowCell<D, N, W>, gate: Option<CellRc<RowGate<W>, N>>) -> Self {
-        Self { row, _gate: gate }
+    /// `gates`, where given, is a count on the table the gate `row`'s place names lies in; where
+    /// `None`, that gate stays where it lies until the hold is dropped.
+    pub unsafe fn new(row: RowCell<D, N, W>, gates: Option<crate::gates::GatesRef>) -> Self {
+        Self { row, _gates: gates }
     }
 
     /// The link, as its owner holds it.
@@ -745,6 +744,7 @@ mod cookie_nonce_draw_tests {
         let (place, _hold) = unsafe {
             crate::owned_session::row_placed::<dyn BoxedLinkDriver, crate::sync::Shared>(
                 <NullDriver as DynSink>::owner_into_dyn_sink(owner),
+                &runtime.gates().expect("the heap has room"),
             )
         }
         .expect("the heap has room");
@@ -1004,6 +1004,7 @@ mod link_place_tests {
     use core::ptr::NonNull;
     use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::reliability::Reliability;
+    use wz_session_core::row_link::RowGate;
 
     /// A link that sends nothing anywhere: what a place resolves to is all these tests read.
     struct NullDriver;
@@ -1124,7 +1125,8 @@ mod link_place_tests {
         let Ok(owner) = CellOwner::of_only(only) else {
             panic!("the one handle owns");
         };
-        let pump: CellRef<Dropping, OneTask> = owner.reference();
+        // SAFETY: the reference is read while the owner lives, the row's cell holding it below.
+        let pump: CellRef<Dropping, OneTask> = unsafe { owner.reference() };
         // SAFETY: the gate lies here for the whole test; the link is let go of by its owner, which
         // the row's cell holds and whose drop retires the gate first.
         let row = unsafe { gate.place(NonNull::from(&*owner)) };

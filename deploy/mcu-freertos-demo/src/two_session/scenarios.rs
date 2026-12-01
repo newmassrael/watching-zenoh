@@ -42,14 +42,14 @@ use wz::session_lwip::multicast_drive::{
     MulticastSeed,
 };
 use wz::session_lwip::{session_actions, spawn_session, LwipLinks};
-use wz_codecs::push::PushOwnedVariant;
+use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+use wz_codecs::push::PushViewVariant;
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
-use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -150,17 +150,17 @@ fn group_params(
 const GROUP_ZID: SessionZid = SessionZid::from_array([0xAA, 0xBB, 0xCC, 0xDD]);
 const MEMBER_ZID: SessionZid = SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
 
-/// The payloads of every Put a drive event carries, in order.
+/// The payload of the Put a drive event carries: the one a Push lent where its frame lies
+/// carries (the `IterationEvent::InPlace` the session reports for each record it reads).
 fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-        for m in messages.iter() {
-            if let NetworkMessage::Push(p) = m {
-                if let PushOwnedVariant::CodecZenohMsgPut(put) = &p.body {
-                    if let Some(bytes) = wz_session_core::put_payload::inline_bytes(put) {
-                        out.push(bytes.to_vec());
-                    }
-                }
+    if let IterationEvent::InPlace(record) = event {
+        if let Some(
+            PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. },
+        ) = record.push().map(|push| &push.body)
+        {
+            if let MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } = &put.extensions_has_0x12 {
+                out.push(payload.into_inner().to_vec());
             }
         }
     }
@@ -217,7 +217,8 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms, &resolve_policy(), &resolve_limits());
         Ok(Self {
             socket: bind_session_rx(link, own_port).map_err(|e| format!("bind member: {:?}", e))?,
-            transmit: GroupTransmit::new(&params, None, &params.limits)
+            transmit: wz::runtime_coop::gates::new_gates()
+                .and_then(|gates| GroupTransmit::new(&params, None, &params.limits, &gates))
                 .ok_or_else(|| String::from("member transmit state: the heap refused it"))?,
             port: group_port,
         })

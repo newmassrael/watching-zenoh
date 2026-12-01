@@ -1397,7 +1397,7 @@ mod tests {
         let open = TestOpen::new();
         let link = made(&open);
         assert_eq!(
-            link.sink.send_blocking(b"abc", Reliability::Reliable),
+            link.sink().send_blocking(b"abc", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
         assert_eq!(open.written(), frame(DATA_HEADER, b"abc"));
@@ -1409,10 +1409,10 @@ mod tests {
         open.peer_sends(DATA_HEADER, b"xyz");
         let mut got = Vec::new();
         assert!(link
-            .pump
+            .pump()
             .recv_with(&mut |batch| got.extend_from_slice(batch)));
         assert_eq!(got, b"xyz");
-        assert!(!link.pump.recv_with(&mut |_| {}), "nothing more");
+        assert!(!link.pump().recv_with(&mut |_| {}), "nothing more");
     }
 
     /// The batch a receive lends lies where it was lent, unwritten, until the link is next asked
@@ -1424,22 +1424,22 @@ mod tests {
     fn a_lent_batch_lies_where_it_was_lent_until_the_next_receive() {
         let open = TestOpen::new();
         let link = made(&open);
-        assert!(link.pump.lends_until_next_receive());
+        assert!(link.pump().lends_until_next_receive());
         open.peer_sends(DATA_HEADER, b"xyz");
         let mut lent: Option<(*const u8, usize)> = None;
         assert!(link
-            .pump
+            .pump()
             .recv_with(&mut |batch| lent = Some((batch.as_ptr(), batch.len()))));
         let (at, len) = lent.expect("a batch");
         open.peer_sends(DATA_HEADER, b"uvw");
-        link.pump.service();
+        link.pump().service();
         // SAFETY: the bytes lie in the link's destuffing buffer, which the link holds and which
         // nothing writes until the next receive below; this read is before it.
         let still = unsafe { core::slice::from_raw_parts(at, len) };
         assert_eq!(still, b"xyz", "a service leaves the lent batch as it was");
         let mut next = Vec::new();
         assert!(link
-            .pump
+            .pump()
             .recv_with(&mut |batch| next.extend_from_slice(batch)));
         assert_eq!(next, b"uvw");
     }
@@ -1450,18 +1450,18 @@ mod tests {
         let link = made(&open);
         open.room.set(3);
         assert_eq!(
-            link.sink.send_blocking(b"abcdef", Reliability::Reliable),
+            link.sink().send_blocking(b"abcdef", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
-        assert!(link.pump.owes_write(), "the rest is owed");
+        assert!(link.pump().owes_write(), "the rest is owed");
         assert_eq!(
-            link.sink.send_blocking(b"next", Reliability::Reliable),
+            link.sink().send_blocking(b"next", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot),
             "the wire buffer holds the frame still owed"
         );
         open.room.set(usize::MAX);
-        link.pump.service();
-        assert!(!link.pump.owes_write());
+        link.pump().service();
+        assert!(!link.pump().owes_write());
         assert_eq!(open.written(), frame(DATA_HEADER, b"abcdef"));
     }
 
@@ -1470,8 +1470,8 @@ mod tests {
         let open = TestOpen::new();
         let link = made(&open);
         open.hung.set(true);
-        assert!(!link.pump.recv_with(&mut |_| {}));
-        assert!(matches!(link.pump.lost(), Some(LostCause::PeerClosed)));
+        assert!(!link.pump().recv_with(&mut |_| {}));
+        assert!(matches!(link.pump().lost(), Some(LostCause::PeerClosed)));
     }
 
     #[test]
@@ -1621,7 +1621,7 @@ mod tests {
             .expect("the peer's INIT|ACK makes the link");
         assert_eq!(open.written(), frame(SERIAL_FLAG_INIT, &[]));
         assert_eq!(
-            link.sink.send_blocking(b"abc", Reliability::Reliable),
+            link.sink().send_blocking(b"abc", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
     }

@@ -115,6 +115,13 @@ impl<C: ClockSource> CoopTime<C> {
         }
     }
 
+    /// A count on the gate table of the runtime this time is of ([`crate::gates`]), made when the
+    /// first asks for it: `None` when the heap has no room for it.
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    pub fn gates(&self) -> Option<crate::gates::GatesRef> {
+        self.inner.gates()
+    }
+
     /// What [`TimeSource::now_monotonic_ms`] reads at the clock's reading `now_us`: for a caller
     /// that has read the clock once and measures on this instance's epoch by that reading.
     pub fn ms_at(&self, now_us: u64) -> u64 {

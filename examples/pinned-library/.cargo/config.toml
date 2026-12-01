@@ -1,0 +1,7 @@
+# This repository's one cargo setting: fetch a git source with the git program. cargo's built-in git
+# fetched wz's repository and its submodules in one process that held 20 GB for 25 minutes before a
+# build began; the git program does the same fetch in a fraction of that. Every other setting of the
+# build is wz's, named by path (README.md), and scripts/lib/pinned_library_gate.py --lint holds this
+# file to this one key.
+[net]
+git-fetch-with-cli = true

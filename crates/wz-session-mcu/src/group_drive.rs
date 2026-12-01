@@ -520,15 +520,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 }
 
 /// Fixed-memory step S9c -- the multicast reply backing of the `session-slot`
-/// profile: a queue of `MAX_MULTICAST_REPLIES` items in a `static`, which REFUSES
-/// the reply it has no room for and COUNTS it, as the heap form above does with
-/// the same bound. The session that drains it may hold it to fewer
-/// ([`limit_to`](MulticastReplyQueue::limit_to)).
+/// profile: a queue of at most `MAX_MULTICAST_REPLIES` replies, which REFUSES the reply it
+/// has no room for and COUNTS it, as the heap form above does with the same bound. The session
+/// that drains it may hold it to fewer ([`limit_to`](MulticastReplyQueue::limit_to)).
 ///
-/// Its size is the declared limit and nothing else (the deploy
-/// `session_pool.process.multicast_replies` key): an image does not choose a number
-/// of its own, so the limit a deployment declares is the one every image that holds
-/// a reply queue is built with, whichever form it holds.
+/// Its entries are reserved once, at the session's open, in the place that lends the session's
+/// other rows ([`Self::over`], an [`Arena`](wz_session_core::bounded::Arena) lend of
+/// [`Self::ENTRIES`] rows), and each reply is held inline in its entry: queuing a reply and
+/// draining it take nothing of the heap, and the reservation is a row of the session's memory
+/// like any other table of the profile ([`Self::entries_bytes`]).
 ///
 /// The queue is the seam between the observer that stages a reply and the loop that
 /// frames and sends it, and the sender is a pump that gives the thread back
@@ -542,18 +542,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// effort, and a querier whose reply never comes retries or times out), and the
 /// count is what tells the deployment its declared limit is too small.
 ///
-/// Declared by the image, shared by the sink that fills it (`&'static` is a
-/// [`MulticastReplyEnqueue`]) and the loop's `next_tx` that drains it:
+/// Shared by the sink that fills it (`&'static` is a [`MulticastReplyEnqueue`]) and the loop's
+/// `next_tx` that drains it, the queue lying where the session's open put it:
 ///
 /// ```text
-/// static REPLIES: MulticastReplyQueue = MulticastReplyQueue::new();
-/// let sink = MulticastReplySink::new(&REPLIES);
-/// // next_tx: || REPLIES.pop()
+/// let entries = arena.lend(MulticastReplyQueue::ENTRIES)?;
+/// let replies: &'static MulticastReplyQueue = place(MulticastReplyQueue::over(entries));
+/// let sink = MulticastReplySink::new(replies);
+/// // next_tx: || replies.pop()
 /// ```
-///
-/// What stays on the heap is the MESSAGE: each slot of the table holds the owned message
-/// boxed, so the table is a pointer per slot whatever the largest owned message is, and a
-/// message's bytes are on the heap only while it waits.
 ///
 /// Like the other tables of the profile it is `Sync` by the profile's rule (one
 /// cooperative task on one core fills and drains it), with every access inside a
@@ -570,13 +567,14 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 ))]
 pub struct MulticastReplyQueue {
     items: RefCell<
-        heapless::Deque<
-            alloc::boxed::Box<OwnedSend>,
+        wz_session_core::bounded::BoundedVec<
+            OwnedSend,
             { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+            wz_session_core::bounded::Lent,
         >,
     >,
     dropped: core::cell::Cell<u32>,
-    /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its storage:
+    /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its entries:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
     /// does. Held in no byte where the build allows one value, which is then the storage's.
     quota: core::cell::Cell<MaxMulticastRepliesHeld>,
@@ -608,10 +606,27 @@ unsafe impl Sync for MulticastReplyQueue {}
     )
 ))]
 impl MulticastReplyQueue {
-    /// An empty queue, for a `static`, held to the build's `MAX_MULTICAST_REPLIES`.
-    pub const fn new() -> Self {
+    /// The entries a session's open reserves for the queue: the build's `MAX_MULTICAST_REPLIES`.
+    pub const ENTRIES: usize = wz_session_core::caps::MAX_MULTICAST_REPLIES;
+
+    /// The bytes the open reserves for [`Self::ENTRIES`] entries, as its arena lends them: what
+    /// the session's statement of its memory counts for the queue. `None` past the address space.
+    pub const fn entries_bytes() -> Option<usize> {
+        wz_session_core::bounded::Arena::table_bytes::<OwnedSend>(Self::ENTRIES)
+    }
+
+    /// An empty queue over `entries`, the rows the session's open reserved for its replies,
+    /// held to the build's `MAX_MULTICAST_REPLIES`: a reply past the entries lent, or past the
+    /// quota, is refused and counted.
+    pub fn over(
+        entries: wz_session_core::bounded::BoundedVec<
+            OwnedSend,
+            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+            wz_session_core::bounded::Lent,
+        >,
+    ) -> Self {
         Self {
-            items: RefCell::new(heapless::Deque::new()),
+            items: RefCell::new(entries),
             dropped: core::cell::Cell::new(0),
             quota: core::cell::Cell::new(SessionLimits::BUILD.max_multicast_replies_held()),
         }
@@ -619,16 +634,19 @@ impl MulticastReplyQueue {
 
     /// Hold the queue to the `MAX_MULTICAST_REPLIES` of `limits`, the snapshot the creator of
     /// the session that drains it resolved: a reply past it is dropped and counted, and the
-    /// replies queued are kept. The image's `static` is made before any session, so the session
-    /// states its value here.
+    /// replies queued are kept.
     pub fn limit_to(&self, limits: &SessionLimits) {
         let quota = limits.max_multicast_replies_held();
         wz_runtime_coop::cs::with(|_| self.quota.set(quota));
     }
 
-    /// How many replies the queue holds at most: its `MAX_MULTICAST_REPLIES`.
+    /// How many replies the queue holds at most: its `MAX_MULTICAST_REPLIES`, and no more than
+    /// the entries its open reserved.
     pub fn capacity(&self) -> usize {
-        quota_count(wz_runtime_coop::cs::with(|_| self.quota.get()).get())
+        wz_runtime_coop::cs::with(|_| {
+            let items = self.items.borrow();
+            quota_count(self.quota.get().get()).min(items.len().saturating_add(items.free_slots()))
+        })
     }
 
     /// How many replies are waiting.
@@ -649,46 +667,29 @@ impl MulticastReplyQueue {
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty: the loop then keeps serving RX and the JOIN beacon.
     pub fn pop(&self) -> Option<OwnedSend> {
-        // Taken out of its box outside the critical section, which frees the box.
-        wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front()).map(|item| *item)
+        wz_runtime_coop::cs::with(|_| {
+            let mut items = self.items.borrow_mut();
+            (!items.is_empty()).then(|| items.remove(0))
+        })
     }
 
     fn push(&self, item: OwnedSend) {
-        // Boxed outside the critical section: the allocator has no place in an interrupt-off
-        // window.
-        let item = alloc::boxed::Box::new(item);
         let refused = wz_runtime_coop::cs::with(|_| {
             let mut items = self.items.borrow_mut();
             let refused = if self.quota.get().admits(items.len().saturating_add(1)) {
-                items.push_back(item).err()
+                items.push(item).err().map(|full| full.0)
             } else {
                 Some(item)
             };
             refused.inspect(|_| self.dropped.set(self.dropped.get().saturating_add(1)))
         });
-        // Dropped outside the critical section: freeing the item is the allocator's
-        // business and has no place in an interrupt-off window.
+        // Dropped outside the critical section: what the item holds is freed with it, and freeing
+        // has no place in an interrupt-off window.
         drop(refused);
     }
 }
 
-#[cfg(all(
-    feature = "session-slot",
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-token"
-    )
-))]
-impl Default for MulticastReplyQueue {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The sink of the slot profile is built over the image's `static` queue, so the
+/// The sink of the slot profile is built over the queue the session's open placed, so the
 /// queue is shared by a reference and the reply it cannot take is counted.
 #[cfg(all(
     feature = "session-slot",
@@ -714,10 +715,11 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
     }
 }
 
-/// The slot profile's reply queue is a table of one pointer a reply, whatever the largest owned
-/// message is: its storage lies where the image declares its `static`, so a slot as wide as an
-/// owned message would grow the image's RAM by the message's size times
-/// `MAX_MULTICAST_REPLIES`. Turned red by a table that holds its replies unboxed.
+/// The slot profile's reply queue holds its entries where the session's open reserved them and
+/// not in itself: the queue is the handle on that table and its counts, whatever an owned
+/// message's size, and a reply queued lies in an entry of the reserved rows, taken back out by
+/// value. Turned red by a queue whose entries are its own storage (a table in the queue's
+/// `static`) or that boxes a reply (`pop` handing back what `push` was not given).
 #[cfg(all(
     test,
     feature = "session-slot",
@@ -731,24 +733,48 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
 ))]
 mod slot_reply_queue_tests {
     use super::MulticastReplyQueue;
-    use wz_session_core::caps::MAX_MULTICAST_REPLIES;
+    use wz_session_core::bounded::Arena;
     use wz_session_core::owned_send::OwnedSend;
 
+    /// A block of the arena's alignment.
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    struct Block([u8; wz_session_core::bounded::ARENA_ALIGN]);
+
+    /// At least `bytes` bytes on the arena's alignment, leaked: the place a test's open lends from.
+    fn leaked_aligned(bytes: usize) -> (core::ptr::NonNull<u8>, usize) {
+        let blocks = bytes.div_ceil(wz_session_core::bounded::ARENA_ALIGN);
+        let memory: &'static mut [Block] =
+            alloc::vec![Block([0; wz_session_core::bounded::ARENA_ALIGN]); blocks].leak();
+        let len = core::mem::size_of_val(memory);
+        (core::ptr::NonNull::from(memory).cast::<u8>(), len)
+    }
+
     #[test]
-    fn the_slot_reply_table_holds_a_pointer_a_reply() {
-        let pointer = core::mem::size_of::<alloc::boxed::Box<OwnedSend>>();
-        assert!(
-            core::mem::size_of::<OwnedSend>() > pointer,
-            "CONTROL: an owned message is wider than its box"
-        );
-        // The table, its bookkeeping words, the drop count and the quota.
+    fn the_slot_reply_queue_holds_its_replies_in_the_entries_its_open_reserved() {
+        // The queue's handle, its bookkeeping words, the drop count and the quota.
         let bookkeeping = 8 * core::mem::size_of::<usize>();
         assert!(
-            core::mem::size_of::<MulticastReplyQueue>()
-                <= MAX_MULTICAST_REPLIES * pointer + bookkeeping,
-            "{} bytes for {MAX_MULTICAST_REPLIES} replies",
+            core::mem::size_of::<MulticastReplyQueue>() <= bookkeeping,
+            "{} bytes of queue beside its entries",
             core::mem::size_of::<MulticastReplyQueue>()
         );
+        let bytes =
+            MulticastReplyQueue::entries_bytes().expect("the entries fit the address space");
+        assert!(
+            bytes >= MulticastReplyQueue::ENTRIES * core::mem::size_of::<OwnedSend>(),
+            "the reservation holds each reply inline"
+        );
+        let memory = leaked_aligned(bytes);
+        // SAFETY: the buffer is aligned to the arena's alignment and leaked, so it outlives every
+        // table lent from it, and nothing else reaches it.
+        let mut arena = unsafe { Arena::over(memory.0, memory.1) };
+        let entries = arena
+            .lend(MulticastReplyQueue::ENTRIES)
+            .expect("the arena holds the entries");
+        let queue = MulticastReplyQueue::over(entries);
+        assert_eq!(queue.capacity(), MulticastReplyQueue::ENTRIES);
+        assert!(queue.is_empty());
     }
 }
 
@@ -1135,8 +1161,17 @@ enum PumpTx<C: ClockSource> {
 impl<C: ClockSource> PumpTx<C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
-    fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
-        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits);
+    fn own<T: GroupTransport>(
+        params: &MulticastParams,
+        transport: &T,
+        runtime: &CoopRuntime<C>,
+    ) -> Self {
+        // The driver is placed on a gate of the runtime's table, which a runtime that cannot
+        // make it leaves the pump without.
+        let Some(gates) = runtime.gates() else {
+            return Self::Unmade;
+        };
+        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits, &gates);
         // The state goes on the heap its driver went to; a heap that refuses it leaves none, as
         // one that refuses the driver does.
         #[cfg(feature = "alloc")]
@@ -1637,7 +1672,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         transport: &'a mut T,
         pass: ExecutorPass,
     ) -> Self {
-        let tx = PumpTx::own(cfg.params, transport);
+        let tx = PumpTx::own(cfg.params, transport, runtime);
         Self::made(dispatcher, cfg, policy, runtime, transport, pass, tx)
     }
 
