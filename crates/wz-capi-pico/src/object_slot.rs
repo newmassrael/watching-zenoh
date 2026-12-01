@@ -674,7 +674,14 @@ pub(crate) unsafe fn closures_of<'a, T, K>(object: *const T) -> &'a crate::ffi::
 ///
 /// # Safety
 /// As [`closures_of`]; what is kept there is read and taken out only as the entity's closures
-/// say.
+/// say. Read by the kinds that keep something there: the advanced entities, a listener
+/// (`connectivity`) and the declaration watch.
+#[cfg(any(
+    feature = "advanced",
+    feature = "connectivity",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
     let at = object.cast::<Answering<T, K>>().cast_mut();
     // SAFETY: the caller's: the place holds an `Answering<T, K>`; a `ManuallyDrop<K>` is a `K`.
@@ -701,7 +708,8 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 /// went first.
 ///
 /// # Safety
-/// As [`count_in_entity`].
+/// As [`count_in_entity`]. Taken by a listener (`connectivity`) and the tests.
+#[cfg(any(test, feature = "connectivity"))]
 pub(crate) unsafe fn hold_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::HeldIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.hold()

@@ -887,6 +887,22 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Err(Refusal::NotBuilt)
     }
 
+    /// [`Self::get`] for a querier, whose write filter `filter` decides the links its get is asked
+    /// on as the session's `write-filter-scope` decides them for its writes: under `link`, only
+    /// the faces and groups whose peers declared a queryable the filter counts, and a group whose
+    /// members declare nothing. The provided answer is [`Self::get`] on every link the get may
+    /// use, which is what `session` and `off` ask, for an engine that reads no scope.
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: GetAsk<'_, '_>,
+        fan: Option<&CancellableFan>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        let _ = filter;
+        self.get(ask, fan, callback)
+    }
+
     /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
     /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
     /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an

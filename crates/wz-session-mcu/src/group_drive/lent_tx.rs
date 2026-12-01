@@ -151,10 +151,16 @@ impl<C: ClockSource> GroupTransmit<C> {
         // sends through the row the hold keeps the driver in.
         let owner = CellOwner::of_only(whole).ok()?;
         let typed = owner.reference();
-        let (place, driver) =
-            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>((owner, typed))?;
+        // SAFETY: the place goes whole to the transmit state beside its typed hold, and the state
+        // lets its transmit half, the place's one reader, go before the hold
+        // (`GroupTxCore::placed`).
+        let (place, driver) = unsafe {
+            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>((owner, typed))
+        }?;
         Some(Self {
-            core: GroupTxCore::placed(place, driver, params, framing, limits),
+            // SAFETY: `driver` is the typed hold `place_held` answered beside `place`, which keeps
+            // the place's gate until it is dropped.
+            core: unsafe { GroupTxCore::placed(place, driver, params, framing, limits) },
         })
     }
 

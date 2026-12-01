@@ -2746,7 +2746,7 @@ impl QueryPeer {
 
     /// Say which link this face came in on, which the queryables of an application half that
     /// several faces share answer its queries by.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
     }

@@ -3486,7 +3486,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Say which link this side's face came in on, which the rows of an application half that
     /// several faces share admit its messages by. An answer kept under another link may not hold.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]

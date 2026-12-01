@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken};
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyView};
 

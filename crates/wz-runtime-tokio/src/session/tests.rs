@@ -927,16 +927,9 @@ fn a_session_resolves_an_shm_put_without_a_hand_installed_resolver() {
         &wz_session_core::metadata::PushMetadata::default(),
     )
     .expect("build the SHM Put");
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-            Box::new(push),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Push(
+        Box::new(push),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -1442,16 +1435,9 @@ fn a_session_acknowledges_the_shm_slices_it_receives_through_the_counters_its_pe
         )
         .expect("build the SHM Put");
         wire.commit();
-        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-                Box::new(push),
-            )],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Push(
+            Box::new(push),
+        )];
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -1578,7 +1564,7 @@ fn a_session_admits_a_protocol_only_when_the_peer_lists_it() {
 fn inbound_push_aliased_in_our_space(
     mapping_id: wz_session_core::wire_id::ExprId,
     payload: &[u8],
-) -> wz_session_core::driver_loop::DriverLoopOutcome {
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
     let push = wz_codecs::lent::Push {
         keyexpr: wz_codecs::lent::Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprNonlocal(
@@ -1601,16 +1587,9 @@ fn inbound_push_aliased_in_our_space(
     }
     .try_into_owned_in::<wz_session_core::wire::WireStorage>()
     .expect("fixture Push is representable");
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-            Box::new(push),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+    vec![wz_session_core::network_message::NetworkMessage::Push(
+        Box::new(push),
+    )]
 }
 
 /// A frame of Puts as an owned batch: `(id, suffix, payload)` each, a literal key for id 0 and
@@ -1618,9 +1597,8 @@ fn inbound_push_aliased_in_our_space(
 #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
 fn plain_puts_frame(
     puts: &[(wz_session_core::wire_id::ExprId, Option<&str>, &[u8])],
-) -> wz_session_core::driver_loop::DriverLoopOutcome {
-    let messages = puts
-        .iter()
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    puts.iter()
         .map(|(id, suffix, payload)| {
             let push = match (*id, *suffix) {
                 (0, Some(key)) => wz_session_core::push_build::build_push_literal(key, payload),
@@ -1631,15 +1609,7 @@ fn plain_puts_frame(
             .expect("a Put within the bounds");
             wz_session_core::network_message::NetworkMessage::Push(Box::new(push))
         })
-        .collect();
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+        .collect()
 }
 
 /// A frame of Puts through a whole session calls the subscriber's callback once per Put that
@@ -4786,16 +4756,9 @@ fn deliver_peer_declare(
         extensions: None,
         body,
     };
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-            Box::new(declare),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+        Box::new(declare),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -10490,16 +10453,9 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
             extensions: None,
             body: make_decl_token(id, key),
         };
-        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-                Box::new(declare),
-            )],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+            Box::new(declare),
+        )];
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -10579,16 +10535,9 @@ fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_i
         extensions: None,
         body: make_decl_token(9, "live/x/a"),
     };
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-            Box::new(declare),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+        Box::new(declare),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -11017,22 +10966,15 @@ const ROLLBACK_WINDOW_INTEREST: u64 = 7;
 /// chain unconditionally).
 #[cfg(feature = "declare-subscriber")]
 fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Interest(
-            wz_session_core_test_support::interest_subscriber(
-                ROLLBACK_WINDOW_INTEREST,
-                "**",
-                /*current=*/ false,
-                /*future=*/ true,
-                aggregate,
-            ),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
+        wz_session_core_test_support::interest_subscriber(
+            ROLLBACK_WINDOW_INTEREST,
+            "**",
+            /*current=*/ false,
+            /*future=*/ true,
+            aggregate,
+        ),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -11047,9 +10989,7 @@ fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
 #[cfg(feature = "declare-subscriber")]
 fn drain_one_drive_iteration(session: &TokioSession) {
     let outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
-    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
-        session.dispatch_iteration_event(event)
-    });
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
 }
 
 /// R2292 (open-debt item 627) — every `DeclSubscriber.id` and
@@ -11698,23 +11638,14 @@ fn a_peers_queryable_interest_is_answered_with_the_queryable_and_a_final_on_the_
         Some("lat"),
     )
     .expect("a literal key builds");
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Interest(
-            interest,
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
+        interest,
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
     let idle = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
-    crate::session_glue::deliver_frame_for_test(&idle, |event| {
-        session.dispatch_iteration_event(event)
-    });
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&idle));
 
     let answers = wire_declares_since(&driver, baseline);
     assert_eq!(
@@ -14556,16 +14487,9 @@ fn an_inbound_peer_undeclare_does_not_flip_a_watch_a_local_queryable_holds() {
             extensions: None,
             body,
         };
-        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-                Box::new(declare),
-            )],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+            Box::new(declare),
+        )];
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -15785,7 +15709,6 @@ fn tapped_qos_group_session_under(
 fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group() {
     use core::num::NonZeroU16;
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15815,17 +15738,10 @@ fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group
         Some((5, None)),
     )
     .expect("the interest builds");
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![
-            NetworkMessage::Interest(interest),
-            NetworkMessage::Interest(unresolved),
-        ],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![
+        NetworkMessage::Interest(interest),
+        NetworkMessage::Interest(unresolved),
+    ];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_multicast_iteration_event(event)
     });
@@ -15882,7 +15798,6 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
     };
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15918,19 +15833,12 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
     let _free = session.declare_subscriber("allowed/x", SubscribeOptions::default(), |_| {});
     while tap.try_next().is_some() {}
 
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![NetworkMessage::Interest(
-            wz_session_core_test_support::interest_subscriber(
-                INTEREST, "**", /*current=*/ true, /*future=*/ false,
-                /*aggregate=*/ false,
-            ),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![NetworkMessage::Interest(
+        wz_session_core_test_support::interest_subscriber(
+            INTEREST, "**", /*current=*/ true, /*future=*/ false,
+            /*aggregate=*/ false,
+        ),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_multicast_iteration_event(event)
     });
@@ -16110,19 +16018,12 @@ fn a_group_query_waits_for_one_final_from_each_member() {
     );
 
     let final_from_a_member = || {
-        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::ResponseFinal(
-                wz_session_core::response_final_build::build_response_final(
-                    handle.rid(),
-                    wz_session_core::sample::QosLevel::DEFAULT,
-                ),
-            )],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![NetworkMessage::ResponseFinal(
+            wz_session_core::response_final_build::build_response_final(
+                handle.rid(),
+                wz_session_core::sample::QosLevel::DEFAULT,
+            ),
+        )];
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_multicast_iteration_event(event)
         });
@@ -16222,14 +16123,7 @@ fn query_from_a_member(
         wz_session_core::wire_key::WireKey::literal(keyexpr).expect("a literal key"),
     )
     .expect("the query builds");
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![NetworkMessage::Request(Box::new(request))],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![NetworkMessage::Request(Box::new(request))];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_multicast_iteration_event(event)
     });
@@ -16356,9 +16250,8 @@ fn publish_with_priority_routes_multicast_conduit_band() {
 // ── R311ld Session::dispatch_iteration_event (dispatch SSOT) ──
 
 /// R311ld — the dispatch SSOT pairs the observer fan with the
-/// deferred-fire drain in ONE call: a real drive-loop-shaped
-/// `IterationEvent::Poll(FramePayload)` carrying a peer
-/// `Declare(DeclSubscriber)` reaches both the registry (membership)
+/// deferred-fire drain in ONE call: a peer's `Declare(DeclSubscriber)`
+/// lent as the drive loop lends it reaches both the registry (membership)
 /// and a deferred decl listener (callback ran, NO manual
 /// `drain_deferred_fires` anywhere in this test).
 #[cfg(feature = "declare-subscriber")]
@@ -16379,16 +16272,9 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
         extensions: None,
         body: make_decl_subscriber(4, "home/temp"),
     };
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-            Box::new(declare),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+        Box::new(declare),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -16436,16 +16322,9 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
         extensions: None,
         body: make_decl_subscriber(8, "home/temp"),
     };
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-            Box::new(declare),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
+        Box::new(declare),
+    )];
     let mut hook_saw_membership = 0;
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event_with(event, |obs| {
@@ -17095,17 +16974,10 @@ pub(super) fn make_request_query(
 #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
 pub(super) fn query_frame_outcome(
     request: wz_session_core::wire::RequestOwned,
-) -> wz_session_core::driver_loop::DriverLoopOutcome {
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Request(
-            Box::new(request),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    vec![wz_session_core::network_message::NetworkMessage::Request(
+        Box::new(request),
+    )]
 }
 
 /// R311li — the queryable plane rides the deferred-fire queue: the
@@ -18566,19 +18438,12 @@ fn session_egress_acl_governs_the_answer_to_an_interest() {
         .declare_subscriber("allowed/x", SubscribeOptions::default(), |_| {})
         .expect("an ungoverned declaration is sent");
 
-    let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Interest(
-            wz_session_core_test_support::interest_subscriber(
-                INTEREST, "**", /*current=*/ true, /*future=*/ false,
-                /*aggregate=*/ false,
-            ),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
+        wz_session_core_test_support::interest_subscriber(
+            INTEREST, "**", /*current=*/ true, /*future=*/ false,
+            /*aggregate=*/ false,
+        ),
+    )];
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -18882,69 +18747,49 @@ fn acl_ingress_deny_admin() -> crate::interceptor::InterceptorConfig {
     }))
 }
 
-/// One inbound `FramePayload` carrying a governed and an ungoverned Put, in
+/// One inbound frame's records: a governed and an ungoverned Put, in
 /// that order, with LITERAL keyexprs so the batch needs no alias table.
 #[cfg(feature = "access-acl")]
-fn two_message_inbound_batch() -> wz_session_core::driver_loop::DriverLoopOutcome {
+fn two_message_inbound_batch() -> Vec<wz_session_core::network_message::NetworkMessage> {
     let put = |ke: &str| {
         wz_session_core::network_message::NetworkMessage::Push(Box::new(
             wz_session_core::push_build::build_push_literal(ke, b"x")
                 .expect("fixture Push is representable"),
         ))
     };
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![put("admin/secret"), put("demo/data")],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+    vec![put("admin/secret"), put("demo/data")]
 }
 
-/// `outcome` with only the messages the session's ingress answers to hand
-/// (`Session::admit_ingress_facts`), each judged as the receive's walk judges a record.
+/// `messages`, the records of a reliable frame, with only those the session's ingress answers to
+/// hand (`Session::admit_ingress_facts`), each judged as the receive's walk judges a record.
 #[cfg(feature = "access-acl")]
 fn admitted_by_ingress(
     session: &TokioSession,
-    outcome: wz_session_core::driver_loop::DriverLoopOutcome,
-) -> wz_session_core::driver_loop::DriverLoopOutcome {
-    let mut outcome = outcome;
-    if let wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        messages,
-        reliable,
-        ..
-    } = &mut outcome
-    {
-        let reliable = *reliable;
-        messages.retain(|message| {
-            session.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_message(
-                message, reliable,
-            )) != wz_session_core::driver_loop::Admission::Drop
-        });
-    }
-    outcome
+    mut messages: Vec<wz_session_core::network_message::NetworkMessage>,
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    messages.retain(|message| {
+        session.admit_ingress_facts(&crate::interceptor::JudgedFacts::of_message(message, true))
+            != wz_session_core::driver_loop::Admission::Drop
+    });
+    messages
 }
 
 /// The keyexprs still in a batch, in order — read through the SAME resolver the
 /// enforcer uses, so the assertion cannot disagree with the verdict about which
 /// message it is looking at.
 #[cfg(feature = "access-acl")]
-fn batch_keyexprs(outcome: &wz_session_core::driver_loop::DriverLoopOutcome) -> Vec<String> {
+fn batch_keyexprs(messages: &[wz_session_core::network_message::NetworkMessage]) -> Vec<String> {
     let empty = hashbrown::HashMap::new();
-    match outcome {
-        wz_session_core::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } => messages
-            .iter()
-            .map(|m| {
-                crate::interceptor::keyexpr::resolve_governed_keyexpr(
-                    &crate::interceptor::JudgedFacts::of_message(m, true),
-                    &empty,
-                )
-                .expect("fixture keyexprs are literal")
-            })
-            .collect(),
-        _ => panic!("fixture builds a FramePayload"),
-    }
+    messages
+        .iter()
+        .map(|m| {
+            crate::interceptor::keyexpr::resolve_governed_keyexpr(
+                &crate::interceptor::JudgedFacts::of_message(m, true),
+                &empty,
+            )
+            .expect("fixture keyexprs are literal")
+        })
+        .collect()
 }
 
 // ── R2703 §5.26 — a buffered subscription WAITS instead of dropping ──
@@ -18984,20 +18829,13 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
     // Stage the whole burst BEFORE anything reads, so the queue is provably
     // over capacity when the drain starts.
     for i in 0..BURST {
-        let outcome = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: i as u64,
-            messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-                Box::new(
-                    wz_session_core::push_build::build_push_literal("demo/data", &[i as u8])
-                        .expect("fixture Push is representable"),
-                ),
-            )],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
-        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Push(
+            Box::new(
+                wz_session_core::push_build::build_push_literal("demo/data", &[i as u8])
+                    .expect("fixture Push is representable"),
+            ),
+        )];
+        crate::session_glue::deliver_frame_at_for_test(&outcome, true, i as u64, |event| {
             session.dispatch_iteration_event(event)
         });
     }
@@ -19044,7 +18882,7 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
     feature = "codec-declare",
     feature = "declare-interest"
 ))]
-fn peer_final_for(interest_id: u64) -> wz_session_core::driver_loop::DriverLoopOutcome {
+fn peer_final_for(interest_id: u64) -> Vec<wz_session_core::network_message::NetworkMessage> {
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: Some(interest_id),
@@ -19055,16 +18893,9 @@ fn peer_final_for(interest_id: u64) -> wz_session_core::driver_loop::DriverLoopO
                 .expect("DeclFinal::default owns no borrowed data"),
         ),
     };
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Declare(
-            Box::new(declare),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+    vec![wz_session_core::network_message::NetworkMessage::Declare(
+        Box::new(declare),
+    )]
 }
 
 /// The session reads the finals its peer sends through the inbound dispatch: an interest it sent
@@ -19408,9 +19239,8 @@ async fn declaration_sync_interval_ms_stated_is_the_step_of_the_wait_for_stable_
 ))]
 fn offload_inbound(
     payload: &[u8],
-    reliable: bool,
     meta: Option<&wz_session_core::metadata::PushMetadata>,
-) -> wz_session_core::driver_loop::DriverLoopOutcome {
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
     let push = match meta {
         Some(meta) => {
             wz_session_core::push_build::build_push_literal_with_meta("demo/data", payload, meta)
@@ -19418,16 +19248,9 @@ fn offload_inbound(
         None => wz_session_core::push_build::build_push_literal("demo/data", payload),
     }
     .expect("fixture Push is representable");
-    wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-            Box::new(push),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+    vec![wz_session_core::network_message::NetworkMessage::Push(
+        Box::new(push),
+    )]
 }
 
 /// A callback that waits for a gate before it records, so a test decides when the consumer is slow.
@@ -19528,19 +19351,12 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
             *seen.lock().unwrap() = Some(std::thread::current().id());
         })
         .expect("inline subscriber declares");
-    let inline_push = wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![wz_session_core::network_message::NetworkMessage::Push(
-            Box::new(
-                wz_session_core::push_build::build_push_literal("demo/inline", b"x")
-                    .expect("fixture Push is representable"),
-            ),
-        )],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
+    let inline_push = vec![wz_session_core::network_message::NetworkMessage::Push(
+        Box::new(
+            wz_session_core::push_build::build_push_literal("demo/inline", b"x")
+                .expect("fixture Push is representable"),
+        ),
+    )];
     crate::session_glue::deliver_frame_for_test(&inline_push, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -19566,7 +19382,7 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
         })
         .expect("offloaded subscriber declares");
     for i in 0..3u8 {
-        let outcome = offload_inbound(&[i], true, None);
+        let outcome = offload_inbound(&[i], None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -19623,7 +19439,7 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
         .expect("offloaded subscriber declares");
 
     for i in 0..events {
-        let outcome = offload_inbound(&[(i % 250) as u8], true, None);
+        let outcome = offload_inbound(&[(i % 250) as u8], None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -19634,8 +19450,8 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
 
     // Past the bound: three sent reliably, two sent best-effort.
     for reliable in [true, true, true, false, false] {
-        let outcome = offload_inbound(b"late", reliable, None);
-        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        let outcome = offload_inbound(b"late", None);
+        crate::session_glue::deliver_frame_at_for_test(&outcome, reliable, 0, |event| {
             session.dispatch_iteration_event(event)
         });
     }
@@ -19696,7 +19512,7 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
         .expect("offloaded subscriber declares");
 
     for i in 0..events {
-        let outcome = offload_inbound(&[(i % 250) as u8], true, None);
+        let outcome = offload_inbound(&[(i % 250) as u8], None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -19706,8 +19522,8 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
     // Past the bound: one sent reliably, two best-effort. Each takes out the newest queued sample
     // and is admitted in its place, so the lane stays full and the last to arrive is the last queued.
     for (payload, reliable) in [(b"L1", true), (b"L2", false), (b"L3", false)] {
-        let outcome = offload_inbound(payload, reliable, None);
-        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        let outcome = offload_inbound(payload, None);
+        crate::session_glue::deliver_frame_at_for_test(&outcome, reliable, 0, |event| {
             session.dispatch_iteration_event(event)
         });
     }
@@ -19763,7 +19579,7 @@ async fn a_sample_larger_than_the_byte_area_is_refused_by_the_byte_bound_under_e
             )
             .expect("offloaded subscriber declares");
         let big = vec![7u8; wz_session_core::caps::DELIVERY_LANE_BYTES + 1];
-        let outcome = offload_inbound(&big, true, None);
+        let outcome = offload_inbound(&big, None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -19809,7 +19625,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
         .expect("offloaded subscriber declares");
 
     for i in 0..events + extra {
-        let outcome = offload_inbound(&[(i % 250) as u8], true, None);
+        let outcome = offload_inbound(&[(i % 250) as u8], None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -19847,7 +19663,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
         "a slot was freed"
     );
     let late = [201u8];
-    let outcome = offload_inbound(&late, true, None);
+    let outcome = offload_inbound(&late, None);
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -19973,7 +19789,7 @@ async fn the_offloaded_callback_sees_what_the_inline_one_sees() {
             *offloaded_cb.lock().unwrap() = Some(see(sample));
         })
         .expect("offloaded declares");
-    let outcome = offload_inbound(b"payload", true, Some(&meta));
+    let outcome = offload_inbound(b"payload", Some(&meta));
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -20015,7 +19831,7 @@ async fn dropping_an_offloaded_subscriber_stops_its_deliveries() {
         })
         .expect("offloaded subscriber declares");
     for _ in 0..3 {
-        let outcome = offload_inbound(b"x", true, None);
+        let outcome = offload_inbound(b"x", None);
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             session.dispatch_iteration_event(event)
         });
@@ -20024,7 +19840,7 @@ async fn dropping_an_offloaded_subscriber_stops_its_deliveries() {
     gate.release();
     // The sample being run when the handle dropped finishes; the two that waited behind it, and
     // anything dispatched now, are not delivered.
-    let outcome = offload_inbound(b"after", true, None);
+    let outcome = offload_inbound(b"after", None);
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });

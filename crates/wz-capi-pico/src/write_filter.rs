@@ -176,6 +176,13 @@ pub(crate) struct WriteFilter {
 }
 
 impl WriteFilter {
+    /// The engine's name of this filter, through which a get of the querier holding it is asked
+    /// ([`wz_capi_port::SessionEngine::get_through_filter`]).
+    #[cfg(feature = "query")]
+    pub(crate) fn id(&self) -> FilterId {
+        self.id
+    }
+
     /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
     /// the entity's filter): `sink` is told whether what the filter counts matches, now and
     /// each time that changes. The engine retires it with the filter ([`Self::retract`]).
@@ -260,7 +267,9 @@ impl WriteFilter {
     }
 
     /// The entity's key as the filter's record on `engine` lends it, with the declaration the
-    /// record holds that it begins with; absent once the filter is gone.
+    /// record holds that it begins with; absent once the filter is gone. Read by an advanced
+    /// publisher's key.
+    #[cfg(feature = "advanced")]
     pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
         match self.key_loan(engine) {
             // SAFETY: the words are the standing filter's own, as the engine answered them.

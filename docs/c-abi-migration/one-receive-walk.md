@@ -111,20 +111,12 @@ Per `twin-budget.md` section 3.0, L3:
    `dispatch_unit`, `UnicastRx::dispatch_frame` and `parse_frame_payload_out_of_line` are
    deleted), and the tokio runtime's unicast hands its records lent: a host's default intake
    (`RecordIntake for ()` in `wz-runtime-tokio/src/session_glue.rs`) hands each record where its
-   frame lies. What is left of the owned path is three things. The adapter that makes a lent record
-   owned again for a host that asks (`OwnedRecords`, `OwnedFrames`,
-   `InPlaceRecord::to_owned_outcome`), which only tests ask for. The group's walk
-   (`wz-session-core/src/multicast_rx.rs`), which decodes a group's frame whole in every build with
-   a group instrument (`transport-stats`, `routing-namespace`, `multicast-declarations`,
-   `multicast-ingress-gate`, or no `session-unicast`), and a completed group chain whole
-   (`reassembled_chain_outcome`), because those instruments (alias resolution, declared
-   subscriptions, receive stats, namespace strip, ingress gate, member scope and retractions) read
-   an owned batch. And the readers of those owned batches: the nineteen `owned_records` sites, the
-   registries' owned arms, and the hosts' (the router's frame run, the group's ingress fold, the
-   gossip plane's read). So B2 (`twin-sessions.md` section 6.6: the group's walk lends its records,
-   folded into the one walk, each instrument over the record view) is the precondition of deleting
-   the readers: until it lands, `OWNED_RECORDS` holds for the tokio runtime and `rx-lent-only` is
-   refused there.
+   frame lies. The group's walk lends its records too (B2), and so owned batches are gone in every
+   build: no receive hands a table an owned record, a frame's outcome carries a list of no size
+   (`FrameRecords` outside the session core's own tests), and the tables' and hosts' owned arms
+   are deleted. What is left of the owned path is the projection of a lent record the lent form
+   cannot carry (a payload in shared-memory slices, a key past the bounded buffer, a timestamp
+   stack), which the tokio runtime delivers and the C library refuses (`rx-lent-only`).
    `dispatch_unit_in`, `read_unit_in` and `decode_unit_in` (`wz-session-core/src/drive.rs`) are
    not a copying receive and stay: they are the no-alloc build's in-place read of a unit that is
    not a `Frame` (a handshake), which the control read (`dispatch_unit_borrowed`) calls.
@@ -140,8 +132,31 @@ the receive's of one Push (client). "In" means the body is inlined into the name
 | S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink | -150 to -400 | -300 to -800 | -10 to -30 |
 | S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind | -400 to -800 | -1,500 to -3,000 | -20 to -60 |
 | S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read; needs the codec lane's RD2 (de02b4e718) merged first | -300 to -450 | -250 to -400 | 0 |
-| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` false and `rx-lent-only` allowed in the tokio runtime; not the three `drive.rs` control reads (section 3 item 5) | 0 to -300 | 0 to -300 | 0 |
+| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` and `owned_records` deleted; not the three `drive.rs` control reads (section 3 item 5). Done: owned batches are gone in every build | 0 to -300 | 0 to -300 | 0 |
+| S6 projection deleted | the owned projection of a lent record (`OwedToProjection`, `project_push`, `project_reply`, `project_request`), once the lent form carries what it exists for: a payload in shared-memory slices, a key past the bounded buffer, the timestamp stack; with it the tokio runtime's `RX_LENT_ONLY` assert | not measured | not measured | 0 |
 | **this lane** | | **-950 to -2,250** | **-2,200 to -4,900** | **not up** |
+
+What lending costs the router, measured after S5 (`wz-runtime-tokio/tests/router_hot_path_cost.rs`,
+heap allocations and the bytes they ask for per forward of one Put, against the figures recorded
+when the receive handed the router owned records):
+
+| build | case | owned record | lent record |
+|---|---|---:|---:|
+| `routing-router-hat` | Drop, 1 subscriber | 4, 378 B | 2, 98 B |
+| | Block, 1 subscriber | 2, 75 B | 2, 102 B |
+| | Drop, 16 subscribers | 64, 6,048 B | 17, 728 B |
+| | Block, 16 subscribers | 17, 735 B | 17, 762 B |
+| `+ time-hlc` | Drop, 1 / 16 | 8, 424 B / 83, 6,364 B | 2, 112 B / 17, 952 B |
+| | Block, 1 / 16 | 2, 116 B / 17, 986 B | unchanged |
+| `+ pubsub-ts-stack` | Drop, 1 / 16 | 8, 424 B / 83, 6,364 B | 9, 482 B / 84, 6,422 B |
+| | Block, 1 / 16 | 10, 554 B / 100, 7,484 B | 12, 846 B / 102, 7,776 B |
+
+A Put the router may drop is sent the one encoding of its fan-out, as one it may not, so the lent
+receive is cheaper there than the owned one was. What lending adds is 27 bytes a forward of a Put
+that may not be dropped in the plain build, and in a build with `pubsub-ts-stack` the copy of the
+lent Put each fan-out makes (one more allocation and 58 bytes a droppable Put, two and 292 a Put
+that may not be dropped): that build records its routing on each destination's message, so no
+fan-out is shared and the bytes must outlive the receive buffer.
 
 ## 5. Target bytes per case, and what cannot reach zenoh-pico in this lane
 

@@ -47,15 +47,14 @@ fn acceptor_reassembles_fragment_chain_and_dispatches_over_lwip() {
         report.outcome,
         AcceptorE2eOutcome::EstablishedAndDispatched,
         "acceptor must reach Established (cookie round-trip) and dispatch the \
-         REASSEMBLED two-fragment chain as one FramePayload over lwIP \
-         loopback (ingest -> ReassemblyDispatcher -> parse_frame_payload -> \
-         dispatch); report = {report:#?}"
+         REASSEMBLED two-fragment chain over lwIP loopback (ingest -> \
+         ReassemblyDispatcher -> the lent walk of the rejoined bytes); \
+         report = {report:#?}"
     );
     assert_eq!(
         report.data_dispatch_msg_count, 1,
-        "the reassembled [0x01,0x02] chain must re-parse into exactly one \
-         NetworkMessage (an Unknown, mid 0x01) — this asserts the fragment \
-         bodies concatenated into parseable content, not just that a \
-         FramePayload envelope surfaced; report = {report:#?}"
+        "the reassembled chain must lend exactly one record (its OAM) — this \
+         asserts the fragment bodies concatenated into a record, not just \
+         that the chain completed; report = {report:#?}"
     );
 }

@@ -1988,7 +1988,8 @@ pub(crate) fn is_transport_mid(mid: u8) -> bool {
                 feature = "rx-control"
             )
         ),
-        feature = "session-unicast"
+        feature = "session-unicast",
+        wz_group_frames
     )
 ))]
 pub(crate) fn try_for_each_record<'f>(

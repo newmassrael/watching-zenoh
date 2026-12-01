@@ -256,23 +256,24 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
 /// them. `(case, congestion control, subscribers, allocations, bytes)`.
 ///
 /// One record per build the cost differs in: with `time-hlc` the router stamps every put it forwards
-/// from the hybrid clock: four more allocations and 46 more bytes a forward to one subscriber, 19 and
-/// 316 to sixteen (the `Drop` cases). Measured on a build host with `routing-router-hat` alone, and
-/// with the features of the crate's wide leg beside it in groups: only `time-hlc` moves the figure.
+/// from the hybrid clock: 14 more bytes a forward to one subscriber and 224 to sixteen, in the same
+/// allocations. A Put the router may drop is sent, as one it may not, the one encoding of its
+/// fan-out. Measured on a build host with `routing-router-hat` alone, with `time-hlc` and with
+/// `pubsub-ts-stack` beside it.
 #[cfg(not(any(feature = "time-hlc", feature = "pubsub-ts-stack")))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 4, 378),
-    ("block_k1", CongestionControl::Block, 1, 2, 75),
-    ("drop_k16", CongestionControl::Drop, 16, 64, 6_048),
-    ("block_k16", CongestionControl::Block, 16, 17, 735),
+    ("drop_k1", CongestionControl::Drop, 1, 2, 98),
+    ("block_k1", CongestionControl::Block, 1, 2, 102),
+    ("drop_k16", CongestionControl::Drop, 16, 17, 728),
+    ("block_k16", CongestionControl::Block, 16, 17, 762),
 ];
 
 /// The same cases in a build with `time-hlc`.
 #[cfg(all(feature = "time-hlc", not(feature = "pubsub-ts-stack")))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 8, 424),
+    ("drop_k1", CongestionControl::Drop, 1, 2, 112),
     ("block_k1", CongestionControl::Block, 1, 2, 116),
-    ("drop_k16", CongestionControl::Drop, 16, 83, 6_364),
+    ("drop_k16", CongestionControl::Drop, 16, 17, 952),
     ("block_k16", CongestionControl::Block, 16, 17, 986),
 ];
 
@@ -283,10 +284,10 @@ const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
 /// one encoding. Measured with `routing-router-hat,pubsub-ts-stack` and with `time-hlc` beside them, which read the same.
 #[cfg(feature = "pubsub-ts-stack")]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 8, 424),
-    ("block_k1", CongestionControl::Block, 1, 10, 554),
-    ("drop_k16", CongestionControl::Drop, 16, 83, 6_364),
-    ("block_k16", CongestionControl::Block, 16, 100, 7_484),
+    ("drop_k1", CongestionControl::Drop, 1, 9, 482),
+    ("block_k1", CongestionControl::Block, 1, 12, 846),
+    ("drop_k16", CongestionControl::Drop, 16, 84, 6_422),
+    ("block_k16", CongestionControl::Block, 16, 102, 7_776),
 ];
 
 /// Frames per case. Few, because the figure is exact and not a mean: it is the same at 100 as at

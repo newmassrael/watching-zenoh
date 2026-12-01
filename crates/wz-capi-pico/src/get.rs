@@ -1330,7 +1330,7 @@ pub(crate) enum GetFrom {
 
 /// What a get asks under, read where it is asked from: the session's engine, the key and its wire
 /// form, the shape, the encoding a value with none of its own is sent with, the token that cancels
-/// it and the node it is addressed to.
+/// it and whom it is asked for.
 pub(crate) struct GetSource<'a> {
     pub(crate) engine: &'a EngineHold,
     pub(crate) keyexpr: &'a str,
@@ -1338,7 +1338,16 @@ pub(crate) struct GetSource<'a> {
     pub(crate) shape: GetShape,
     pub(crate) fallback: Option<&'a crate::encoding::OwnedEncoding>,
     pub(crate) token: Option<TokenRef>,
+    pub(crate) asked_for: GetFor,
+}
+
+/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), and
+/// the write filter of the querier asking, by which the engine decides the links the get goes out
+/// on as the session's `write-filter-scope` says
+/// ([`wz_capi_port::SessionEngine::get_through_filter`]). Neither, for a get of the session.
+pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
+    pub(crate) filter: Option<wz_capi_port::FilterId>,
 }
 
 /// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
@@ -1425,7 +1434,7 @@ pub(crate) unsafe fn get_door(
         &ask,
         closure,
         source.token,
-        source.target_peer,
+        source.asked_for,
     )
 }
 
@@ -1476,7 +1485,10 @@ unsafe fn session_source<'a>(
         shape: GetShape::of_get(options),
         fallback: None,
         token: token.take().map(TokenRef::shared),
-        target_peer,
+        asked_for: GetFor {
+            target_peer,
+            filter: None,
+        },
     })
 }
 
@@ -1585,11 +1597,12 @@ impl PicoQueryQos {
 /// The caller has already adopted the C closure, so `closure` owns the
 /// `drop(context)` from here: every path below completes the get.
 ///
-/// `target_peer` is the node the get is addressed to (`zext_get_to_peer`),
+/// `asked_for.target_peer` is the node the get is addressed to (`zext_get_to_peer`),
 /// already admitted by the build's `targeted-query` policy; `None` is the get
 /// every `z_*` entry point asks. An engine that cannot address a get to one node
 /// asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with no
-/// reply.
+/// reply. `asked_for.filter` is the write filter of the querier asking, through
+/// which the engine asks the get; `None` asks it as the session's own get.
 pub(crate) fn issue_get(
     engine: &EngineHold,
     keyexpr: &str,
@@ -1597,8 +1610,12 @@ pub(crate) fn issue_get(
     ask: &GetAsk<'_>,
     closure: CReplyClosure,
     token: Option<TokenRef>,
-    target_peer: Option<Vec<u8>>,
+    asked_for: GetFor,
 ) -> ZResult {
+    let GetFor {
+        target_peer,
+        filter,
+    } = asked_for;
     let written = parameters_has_anyke(ask.parameters);
     let anyke = appends_anyke(written, ask.accept_replies);
     let mut opts = get_options(ask, anyke);
@@ -1641,15 +1658,15 @@ pub(crate) fn issue_get(
         gate,
         token,
         &mut |asked, fan, leg| {
-            engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: asked,
-                    wire: &wire,
-                    of: wz_capi_port::GetOf::Query(&opts),
-                },
-                fan,
-                leg,
-            )
+            let ask = wz_capi_port::GetAsk {
+                keyexpr: asked,
+                wire: &wire,
+                of: wz_capi_port::GetOf::Query(&opts),
+            };
+            match filter {
+                Some(filter) => engine.get_through_filter(filter, ask, fan, leg),
+                None => engine.get(ask, fan, leg),
+            }
         },
     )
 }
