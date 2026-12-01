@@ -32,6 +32,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 
+use wz_session_core::bounded::FixedRows;
 use wz_session_core::caps::{MAX_ADVANCED_SUBSCRIBERS, MAX_SAMPLE_MISS_LISTENERS};
 
 #[cfg(feature = "ext-listeners-reentrant")]
@@ -222,7 +223,9 @@ pub struct ExtListenerRows {
     book: Mutex<Book>,
     #[cfg(feature = "ext-listeners-reentrant")]
     vacated: Condvar,
-    rows: [Row; EXT_LISTENER_ROWS],
+    /// The table's own rows, made and dropped by one body whatever their count, and walked through
+    /// the count they keep ([`FixedRows`]).
+    rows: FixedRows<Row, EXT_LISTENER_ROWS>,
 }
 
 // SAFETY: a row's state is read and written under the book's lock alone; its callback is read only
@@ -255,7 +258,10 @@ impl ExtListenerRows {
             });
             #[cfg(feature = "ext-listeners-reentrant")]
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
-            addr_of_mut!((*at).rows).write(core::array::from_fn(|_| Row::vacant()));
+            FixedRows::write_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).rows)),
+                Row::vacant,
+            );
         }
     }
 
@@ -276,7 +282,7 @@ impl ExtListenerRows {
         if let Some(row) = self.rows.get(index) {
             return Some(core::ptr::from_ref(row));
         }
-        let past = index.checked_sub(EXT_LISTENER_ROWS)?;
+        let past = index.checked_sub(self.rows.len())?;
         let block = book.blocks.get(past.checked_div(BLOCK)?)?;
         block.get(past.checked_rem(BLOCK)?).map(core::ptr::from_ref)
     }
