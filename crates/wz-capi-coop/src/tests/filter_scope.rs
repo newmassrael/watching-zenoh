@@ -228,17 +228,12 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
 #[test]
 fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     use wz_session_core::shared_key_ids::KeyIds;
-    let Some(fixed) = super::fixed_keys_policy() else {
-        return;
-    };
+    let fixed = super::fixed_keys_policy();
     assert_eq!(fixed.write_filter_scope(), WriteFilterScope::Off);
     let mut control = fixed;
-    if control
+    control
         .select_write_filter_scope(WriteFilterScope::Session)
-        .is_err()
-    {
-        return;
-    }
+        .expect("policy-selection keeps every value in the test build's domain");
     for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
         let scope = policy.write_filter_scope();
         let router = Router::start(CatchAll::None);

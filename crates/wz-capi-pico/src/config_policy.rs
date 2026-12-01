@@ -1160,10 +1160,12 @@ mod tests {
     fn the_fixed_keys_profile_door_resolves_it_and_asks_for_the_key_ids() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::session::OpenRefused;
+        let mut config = Config::new();
         let Some(fixed) = fixed_keys_allowed() else {
+            // The build leaves a value the profile states out of a domain: the door refuses it.
+            assert_eq!(config.profile("fixed-keys"), Z_ERR_CONFIG_INVALID_VALUE);
             return;
         };
-        let mut config = Config::new();
         assert_eq!(config.profile("fixed-keys"), Z_OK);
         let resolved = config.resolved();
         for statement in fixed.statements {
@@ -1198,17 +1200,15 @@ mod tests {
     #[test]
     fn a_document_naming_fixed_keys_with_its_inputs_opens_a_dialling_session() {
         use crate::config::Z_CONFIG_CONNECT_KEY;
+        const DOCUMENT: &str = r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
+                     "key-ids": { dictionary: [ { id: 7, key: "lab/fixed" } ] } } }"#;
+        let mut config = Config::new();
         let Some(fixed) = fixed_keys_allowed() else {
+            // The build leaves a value the profile states out of a domain: the document is refused.
+            assert_eq!(config.document(DOCUMENT), Z_ERR_CONFIG_INVALID_VALUE);
             return;
         };
-        let mut config = Config::new();
-        assert_eq!(
-            config.document(
-                r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
-                     "key-ids": { dictionary: [ { id: 7, key: "lab/fixed" } ] } } }"#
-            ),
-            Z_OK
-        );
+        assert_eq!(config.document(DOCUMENT), Z_OK);
         let resolved = config.resolved();
         for statement in fixed.statements {
             assert_eq!(

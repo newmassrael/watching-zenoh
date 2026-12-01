@@ -1057,9 +1057,7 @@ fn fixed_dialler(
 /// declaration first. Turned red by a profile whose zid, key wire or pace is not its class's.
 #[test]
 fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
-    let Some(policy) = fixed_keys_policy() else {
-        return;
-    };
+    let policy = fixed_keys_policy();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = fixed_listener(&sim, policy, dictionary());
@@ -1094,7 +1092,7 @@ fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
 /// after the get on the same reliable link; the listener answers it with a mark of its own, which
 /// the client hears after any final the listener sent first.
 fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> bool {
-    let client_policy = fixed_keys_policy().expect("the caller checked the domain");
+    let client_policy = fixed_keys_policy();
     let (listener, endpoint) = fixed_listener(sim, listener_policy, dictionary());
     let marks = hear(&listener, "lab/mark", WireKey::literal());
     let wider = Arc::new(
@@ -1151,9 +1149,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
 #[test]
 fn under_fixed_keys_a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
-    let Some(policy) = fixed_keys_policy() else {
-        return;
-    };
+    let policy = fixed_keys_policy();
     let mut upstream = policy;
     upstream
         .select_query_unanswerable_final(QueryUnanswerableFinal::None)
