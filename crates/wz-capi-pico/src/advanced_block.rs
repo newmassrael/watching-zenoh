@@ -494,7 +494,7 @@ impl Block {
                 return Err(Z_ERR_GENERIC);
             }
         };
-        write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id());
+        write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id(session.engine));
         let block = Self {
             hlc,
             time,
@@ -626,14 +626,14 @@ impl Block {
         pico_publish(&mut wire);
         publish_sample(
             &OnePut {
-                keyexpr: publisher.keyexpr(),
+                keyexpr: publisher.keyexpr(engine),
                 payload: SamplePayload::Bytes(payload),
                 options,
                 kind,
             },
             SampleStamps {
                 zid: zid.as_slice(),
-                eid: publisher.entity_id(),
+                eid: publisher.entity_id(engine),
                 counter: self.next.as_ref().map(KeptCounter::get),
             },
             keep.as_ref(),

@@ -2102,12 +2102,13 @@ bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * not 0: bytes are no count of blocks of each size.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (publishers, queriers, keyexprs, gets, liveliness_gets,
- * decl_watches, transport_events_listeners and link_events_listeners) are per
- * session and are multiplied by sessions; the rest are for all sessions
- * together. A subscriber, a queryable, a liveliness token, a liveliness
+ * The entity counts (queriers, keyexprs, gets, liveliness_gets, decl_watches,
+ * transport_events_listeners and link_events_listeners) are per session and
+ * are multiplied by sessions; the rest are for all sessions together. A
+ * publisher, a subscriber, a queryable, a liveliness token, a liveliness
  * subscriber and a matching listener take no slot: the handle of one is its
- * row in its session's table, which MAX_SUBSCRIPTIONS, MAX_QUERYABLES,
+ * engine and its row in its session's table (a publisher's, its write
+ * filter's), which MAX_PUBLISHERS, MAX_SUBSCRIPTIONS, MAX_QUERYABLES,
  * MAX_LOCAL_TOKENS, MAX_LIVELINESS_SUBSCRIPTIONS and MAX_MATCHING_LISTENERS
  * bound, so their counts are accepted with any value and have no effect. A
  * session's queriers, declared key expressions, pending gets and liveliness
@@ -2139,7 +2140,7 @@ bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * build's reservation the heap cannot give, refuses the object: the call that
  * wanted it answers _Z_ERR_SYSTEM_OUT_OF_MEMORY having made, opened, declared
  * or held nothing (z_config_default, z_config_clone, z_hello_clone, z_open,
- * z_declare_publisher, z_declare_querier, z_declare_keyexpr, the clone and
+ * z_declare_querier, z_declare_keyexpr, the clone and
  * take_from_loaned of a sample, reply, reply error or query, and the
  * constructors and copies of a payload, a string, a slice or an encoding,
  * which leave it null; an encoding whose schema is longer than
@@ -2153,9 +2154,9 @@ typedef struct zext_object_pool_counts_t {
   size_t struct_size; /* sizeof(zext_object_pool_counts_t), set by the
                        * program */
   size_t sessions;
-  size_t publishers;
-  size_t subscribers; /* accepted, any value, and has no effect (THE
+  size_t publishers;  /* accepted, any value, and has no effect (THE
                        * COUNTS) */
+  size_t subscribers; /* as publishers */
   size_t queryables;  /* as subscribers */
   size_t liveliness_tokens; /* as subscribers */
   size_t liveliness_subscribers; /* as subscribers */

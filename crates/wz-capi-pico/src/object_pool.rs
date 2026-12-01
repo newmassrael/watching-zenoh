@@ -75,9 +75,9 @@ pub const ZEXT_OBJECT_POOL_CLASSES: usize = process_pool::CLASSES;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`publishers`, `queriers`, `keyexprs`, `gets`, `liveliness_gets`,
-/// `decl_watches`, `transport_events_listeners` and `link_events_listeners`) are per session;
-/// the rest are for all sessions together, but for `subscribers`, `queryables`,
+/// The entity counts (`queriers`, `keyexprs`, `gets`, `liveliness_gets`, `decl_watches`,
+/// `transport_events_listeners` and `link_events_listeners`) are per session; the rest are for
+/// all sessions together, but for `publishers`, `subscribers`, `queryables`,
 /// `liveliness_tokens`, `liveliness_subscribers`, `matching_listeners` and `bytes`, which are of
 /// no effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
@@ -92,7 +92,10 @@ pub struct zext_object_pool_counts_t {
     /// Sessions open at once: an open past them is refused as out of memory, before it dials. On
     /// the cooperative engine they are rows of its table of engines and take no slot of the pools.
     pub sessions: usize,
-    /// Publishers of each session.
+    /// Accepted with any value and of no effect: a publisher takes no slot of the pools, its
+    /// handle being its engine and its write filter, whose row in its session's table, which its
+    /// `MAX_PUBLISHERS` bounds, keeps the rest of it. Kept so that a program's struct keeps its
+    /// layout and a program that states it is not refused.
     pub publishers: usize,
     /// Accepted with any value and of no effect: a subscriber takes no slot of the pools, its
     /// handle being its row in its session's table, which its `MAX_SUBSCRIPTIONS` bounds. Kept so
@@ -213,7 +216,6 @@ impl zext_object_pool_counts_t {
     fn counts(&self) -> Counts {
         Counts {
             sessions: self.sessions,
-            publishers: self.publishers,
             samples: self.samples,
             replies: self.replies,
             queries: self.queries,
@@ -513,7 +515,6 @@ mod tests {
             stated.counts(),
             Counts {
                 sessions: 1,
-                publishers: 2,
                 samples: 7,
                 replies: 8,
                 queries: 9,
@@ -534,14 +535,15 @@ mod tests {
         );
     }
 
-    /// The counts of payloads, subscribers, queryables, liveliness tokens, liveliness subscribers
-    /// and matching listeners are accepted whatever they are and change nothing the counts make:
-    /// none of those takes a slot. The CONTROL is the count of publishers, which does. Turned red
-    /// by a `counts` that reads any of the six into a count.
+    /// The counts of payloads, publishers, subscribers, queryables, liveliness tokens, liveliness
+    /// subscribers and matching listeners are accepted whatever they are and change nothing the
+    /// counts make: none of those takes a slot. The CONTROL is the count of queriers, which does.
+    /// Turned red by a `counts` that reads any of the seven into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
             bytes: 0,
+            publishers: 0,
             subscribers: 0,
             queryables: 0,
             liveliness_tokens: 0,
@@ -551,6 +553,7 @@ mod tests {
         };
         let most = zext_object_pool_counts_t {
             bytes: usize::MAX,
+            publishers: usize::MAX,
             subscribers: usize::MAX,
             queryables: usize::MAX,
             liveliness_tokens: usize::MAX,
@@ -559,12 +562,12 @@ mod tests {
             ..none
         };
         assert_eq!(most.counts(), none.counts());
-        let more_publishers = zext_object_pool_counts_t {
-            publishers: none.publishers + 1,
+        let more_queriers = zext_object_pool_counts_t {
+            queriers: none.queriers + 1,
             ..none
         };
         assert_ne!(
-            more_publishers.counts(),
+            more_queriers.counts(),
             none.counts(),
             "CONTROL: a count of an object that takes a slot is read"
         );

@@ -441,6 +441,17 @@ fn interest_on_link<'f>(
     std::borrow::Cow::Borrowed(form)
 }
 
+/// What the row of a write filter keeps for a write of its entity, read out of the registry
+/// under its lock ([`SharedSession::filter_put`]).
+struct FilterPut {
+    /// The entity's key.
+    keyexpr: Arc<str>,
+    /// The declaration the entity's writes name its whole key by, `0` for the literal.
+    mapping_id: ExprId,
+    /// The plain form the row keeps, with the declaration it names the key by.
+    plain: Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
+}
+
 /// A C-declared write filter — the SSOT replayed onto every face that comes up,
 /// as every other entry here is.
 struct FilterEntry {
@@ -477,6 +488,12 @@ struct FilterEntry {
     /// undeclared ([`SharedSession::admit_entry`]): the entity keeps no hold of its key and lends
     /// it from the entry, as the filter's declaration answers it.
     held: Option<KeyexprHandle>,
+    /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
+    /// that stays where it is while the entries move.
+    words: Box<wz_capi_port::FilterWords>,
+    /// The schema the filter's entity was declared with, as given
+    /// ([`SharedSession::keep_write_filter_schema`]).
+    schema: Option<Box<[u8]>>,
 }
 
 /// A write filter's answer ([`SharedSession::write_filter_active`]) with the state of the
@@ -6564,24 +6581,25 @@ impl SharedSession {
     /// What the row of write filter `filter` keeps for a write of its entity: its key, the
     /// declaration its writes name the whole key by (`0` for the literal), and the plain form it
     /// keeps; `None` for a filter the registry holds no more.
-    fn filter_put(
-        &self,
-        filter: FilterId,
-    ) -> Option<(
-        Arc<str>,
-        ExprId,
-        Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
-    )> {
+    fn filter_put(&self, filter: FilterId) -> Option<FilterPut> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == filter)?;
-        Some((Arc::clone(&entry.keyexpr), entry.mapping_id, entry.plain))
+        Some(FilterPut {
+            keyexpr: Arc::clone(&entry.keyexpr),
+            mapping_id: entry.mapping_id,
+            plain: entry.plain,
+        })
     }
 
     /// The key a write of the entity holding write filter `filter` is published on and how the
     /// wire names it, as the filter's row keeps them; `None` for a filter the registry holds no
     /// more.
     pub fn filter_wire(&self, filter: FilterId) -> Option<(Arc<str>, WireKey)> {
-        let (keyexpr, mapping_id, _) = self.filter_put(filter)?;
+        let FilterPut {
+            keyexpr,
+            mapping_id,
+            ..
+        } = self.filter_put(filter)?;
         let wire = if mapping_id == 0 {
             WireKey::literal()
         } else {
@@ -6643,7 +6661,12 @@ impl SharedSession {
             }
         }
         // A filter the registry holds no more has no entity to write for.
-        let Some((keyexpr, declared, kept)) = self.filter_put(filter) else {
+        let Some(FilterPut {
+            keyexpr,
+            mapping_id: declared,
+            plain: kept,
+        }) = self.filter_put(filter)
+        else {
             return FilteredPut::Suppressed;
         };
         let targets = self.fan_targets();
@@ -7384,8 +7407,15 @@ impl SharedSession {
             [wire.declared(), KeyexprRef::default()],
             declaration_handed(wire),
         )?;
-        guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
-        let id = guard.next_filter_id;
+        // The next id no entry holds, `0` passed over: the 32 bits of a `FilterId` come round only
+        // after as many filters, and the entries held are fewer than the ids.
+        let id = loop {
+            guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
+            let id = guard.next_filter_id;
+            if id != 0 && !guard.filters.iter().any(|entry| entry.id == id) {
+                break id;
+            }
+        };
         #[cfg(feature = "multicast-transport")]
         Self::ask_filter_on_groups(
             &mut guard,
@@ -7419,8 +7449,61 @@ impl SharedSession {
             cache: None,
             plain: None,
             held,
+            words: Box::new(wz_capi_port::FilterWords::new(id)),
+            schema: None,
         });
         Ok(wz_capi_port::Declared { id, key })
+    }
+
+    /// Keep `schema`, the schema of the encoding the entity holding write filter `id` was
+    /// declared with, in the filter's entry, as given: stated once, as the entity is declared.
+    pub fn keep_write_filter_schema(&self, id: FilterId, schema: Option<&[u8]>) {
+        if let Some(entry) = self.lock().filters.iter_mut().find(|e| e.id == id) {
+            entry.schema = schema.map(Box::from);
+        }
+    }
+
+    /// The words the ABI keeps beside the entity holding write filter `id`
+    /// ([`wz_capi_port::FilterWords`]), read where the entry's box keeps them: the loan of the
+    /// entity's key, then its facts. `None` when no filter is `id`.
+    fn filter_words<T>(
+        &self,
+        id: FilterId,
+        read: impl FnOnce(&wz_capi_port::FilterWords) -> T,
+    ) -> Option<T> {
+        let guard = self.lock();
+        guard
+            .filters
+            .iter()
+            .find(|e| e.id == id)
+            .map(|entry| read(&entry.words))
+    }
+
+    /// The words of the loan of the key of the entity holding write filter `id`, where the
+    /// entry's box keeps them; `None` when no filter is `id`.
+    pub(crate) fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        self.filter_words(id, wz_capi_port::FilterWords::loan)
+    }
+
+    /// The words of the facts the ABI keeps of the entity holding write filter `id`, where the
+    /// entry's box keeps them; `None` when no filter is `id`.
+    pub(crate) fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        self.filter_words(id, wz_capi_port::FilterWords::facts)
+    }
+
+    /// The schema the entity holding write filter `id` was declared with, where the entry's box
+    /// keeps it; `None` for none, and when no filter is `id`.
+    pub(crate) fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == id)?;
+        entry.schema.as_deref().map(wz_capi_port::BytesView::of)
     }
 
     /// What write filter `id` counts, the literal it is matched on and whether the session's own
@@ -7833,7 +7916,21 @@ impl SharedSession {
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> wz_capi_port::KeyView {
         // SAFETY: the caller's.
-        self.entity_key(unsafe { wz_capi_port::IdentifiedLoan::id_of(words) })
+        match unsafe { wz_capi_port::IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(id),
+            // A publisher's or a querier's words lie in its filter's entry, which lends the key as
+            // the filter's declaration answered it.
+            wz_capi_port::LoanOwner::Filter(id) => {
+                let guard = self.lock();
+                guard
+                    .filters
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map_or(wz_capi_port::KeyView::ABSENT, |entry| {
+                        lent_entry_key(&guard.tables, &entry.keyexpr, [entry.held, None])
+                    })
+            }
+        }
     }
 
     /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in its
@@ -8668,6 +8765,73 @@ mod matching_aggregate_tests {
         assert!(other_alive.upgrade().is_none());
     }
 
+    /// Through the engine port a write filter's entry keeps its entity's schema as given, a
+    /// non-UTF-8 one included, and the ABI's words in a box of the entry's: its key loan, read back
+    /// as the filter's key and not as an entity's of the same number, and its facts, zero when
+    /// declared; none of them is answered once the filter is undeclared. The CONTROL is a filter
+    /// declared with no schema. Turned red by a schema kept as other bytes or not kept (`schema`),
+    /// a loan read back as no key or an entity's (`loan`), or words answered past the filter
+    /// (`gone`).
+    #[test]
+    fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
+        use wz_capi_port::SessionEngine;
+        use wz_session_core::session_tables::FILTER_FACTS_WORDS;
+
+        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
+            .expect("test host entropy");
+        let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+        let declare = |key: &str, schema: Option<&[u8]>| {
+            SessionEngine::declare_write_filter(
+                &shared,
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                false,
+                schema,
+            )
+            .expect("an open session with ids left declares")
+            .id
+        };
+        let filter = declare("wz/wf/schema", Some(&schema));
+        let plain = declare("wz/wf/plain", None);
+        // SAFETY: the filter stands while its schema is read.
+        let kept = SessionEngine::filter_schema(&shared, filter)
+            .map(|view| unsafe { view.bytes() }.to_vec());
+        assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
+        assert!(
+            SessionEngine::filter_schema(&shared, plain).is_none(),
+            "CONTROL"
+        );
+        let loan = SessionEngine::filter_key_loan(&shared, filter).expect("the filter's words");
+        let facts = SessionEngine::filter_facts(&shared, filter).expect("the filter's facts");
+        // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
+        unsafe {
+            assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            assert_eq!(
+                *facts.as_ptr(),
+                [0; FILTER_FACTS_WORDS],
+                "zero when declared"
+            );
+        }
+        // SAFETY: the filter's own words, which stand while it does.
+        let key = unsafe { SessionEngine::key_of_loan(&shared, loan) };
+        // SAFETY: the view names the entry's text, which stands while the entry does.
+        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+        assert_eq!(text, b"wz/wf/schema", "loan");
+        SessionEngine::undeclare_write_filter(&shared, filter);
+        assert_eq!(
+            SessionEngine::filter_key_loan(&shared, filter),
+            None,
+            "gone"
+        );
+        assert_eq!(SessionEngine::filter_facts(&shared, filter), None, "gone");
+        assert!(
+            SessionEngine::filter_schema(&shared, filter).is_none(),
+            "gone"
+        );
+    }
+
     /// Through the engine port a write filter is refused by its cause: for want of an entity id,
     /// and on a closed session, which the registry alone would still number a filter on.
     #[test]
@@ -8684,6 +8848,7 @@ mod matching_aggregate_tests {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
         };
         assert!(
@@ -9472,8 +9637,8 @@ mod matching_aggregate_tests {
     }
 
     /// A bare write reads the plain form its filter's row keeps: held back while the filter says
-    /// nothing matches, kept form or none, and answered `NotPlain`, nothing sent, once the row
-    /// that kept the form is gone.
+    /// nothing matches, kept form or none, and held back too once the row is gone, as a filter the
+    /// registry holds no more has no entity to write for.
     #[test]
     fn a_bare_put_reads_the_plain_form_its_filter_keeps() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -9498,26 +9663,18 @@ mod matching_aggregate_tests {
             )
             .expect("a session with ids left declares")
             .id;
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::Suppressed
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.keep_write_filter_plain(filter, Some((params, mapping)));
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::Suppressed
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.undeclare_write_filter(filter);
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::NotPlain
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
     }
 
     /// The plain lane behind a write filter answers as the filter and the lane answer one
     /// after the other: a filter nothing matches suppresses the put (every time, the first
-    /// from the registries and the later ones from the kept answer), a put with no filter of
-    /// that id goes on to the lane, and a put this node's own subscriber wants steps aside.
+    /// from the registries and the later ones from the kept answer), a put through a filter the
+    /// registry holds no more is suppressed too, its entity gone, and a put through a filter that
+    /// counts the session's own entities, which this node's own subscriber matches, steps aside.
     #[test]
     fn a_plain_put_behind_a_write_filter_answers_as_the_filter_and_the_lane_do() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -9546,44 +9703,43 @@ mod matching_aggregate_tests {
         // No face has said it matches: suppressed, and the same on every later put.
         for _ in 0..3 {
             assert_eq!(
-                shared.put_plain_filtered(filter, "wz/plain/filtered", mapping, b"x", &params),
+                shared.put_plain_filtered(filter, b"x", &params),
                 FilteredPut::Suppressed
             );
         }
         assert!(shared.write_filter_active(filter));
 
-        // A filter the registry does not hold filters nothing: the lane answers.
+        // A filter the registry does not hold names no entity: nothing is sent.
         assert_eq!(
-            shared.put_plain_filtered(
-                filter.wrapping_add(1000),
-                "wz/plain/filtered",
-                mapping,
-                b"x",
-                &params
-            ),
-            FilteredPut::Sent(Ok(0))
+            shared.put_plain_filtered(filter.wrapping_add(1000), b"x", &params),
+            FilteredPut::Suppressed
         );
 
         // A filter that is gone is a filter that is not held.
         shared.undeclare_write_filter(filter);
         assert_eq!(
-            shared.put_plain_filtered(filter, "wz/plain/filtered", mapping, b"x", &params),
-            FilteredPut::Sent(Ok(0))
+            shared.put_plain_filtered(filter, b"x", &params),
+            FilteredPut::Suppressed
         );
 
-        // A put this node's own subscriber wants steps aside, sending nothing.
+        // A put this node's own subscriber wants steps aside, sending nothing: its filter counts
+        // the session's own entities, so the subscriber is a match.
         let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
         shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
+        let local_filter = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/plain/filtered".to_owned(),
+                &WireKey::aliased_tail(mapping, 0),
+                None,
+                true,
+            )
+            .expect("a session with ids left declares")
+            .id;
         let local = plain_params(&PublishOptions::put().with_locality(Locality::Any))
             .expect("a build that sends a plain put sends this one");
         assert_eq!(
-            shared.put_plain_filtered(
-                filter.wrapping_add(1000),
-                "wz/plain/filtered",
-                mapping,
-                b"x",
-                &local
-            ),
+            shared.put_plain_filtered(local_filter, b"x", &local),
             FilteredPut::NotPlain
         );
         assert_eq!(

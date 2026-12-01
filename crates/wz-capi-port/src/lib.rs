@@ -158,7 +158,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, GetAsk, GetOf, IdentifiedLoan, KeyHolds, RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
+    RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -185,8 +186,9 @@ pub type SubId = wz_session_core::wire_id::EntityId;
 pub type MatchId = u64;
 
 /// A C-level WRITE FILTER id — zenoh-pico's `_z_write_filter_t`, which a publisher or querier
-/// holds for its whole life.
-pub type FilterId = u64;
+/// holds for its whole life. 32 bits, so an ABI's handle of the entity holds it beside the
+/// entity's facts of its own in the block pico lays out for the entity on every target.
+pub type FilterId = u32;
 
 /// A subscriber's callback, as an ABI hands it to an engine. It is called through a shared borrow
 /// ([`Self::call`]), from any thread and at any depth, a call from inside itself included:
@@ -1564,6 +1566,44 @@ impl KeyView {
     }
 }
 
+/// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
+/// length because they are lent past the engine's lock, the record keeping them at one address
+/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BytesView {
+    /// The first byte.
+    pub start: *const u8,
+    /// How many bytes there are.
+    pub len: usize,
+}
+
+// SAFETY: as `KeyView`'s: the bytes are read only, through shared borrows, where the engine's
+// record of the entity keeps them while it stands.
+unsafe impl Send for BytesView {}
+// SAFETY: as `Send`.
+unsafe impl Sync for BytesView {}
+
+impl BytesView {
+    /// `bytes`, where they lie.
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            start: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The bytes.
+    ///
+    /// # Safety
+    /// The record the view was read off still keeps them, as it does while its entity stands, for
+    /// as long as `'a`.
+    pub unsafe fn bytes<'a>(self) -> &'a [u8] {
+        // SAFETY: the caller's: `start` reads `len` bytes of a standing record, a slice's
+        // start, which is not null and is aligned for bytes.
+        unsafe { core::slice::from_raw_parts(self.start, self.len) }
+    }
+}
+
 /// What a declaration of the port answers: what the entity is retracted by (its row,
 /// [`EntityRow`], for every kind of the session's tables of declarations), and its key as the
 /// engine's record of the entity keeps it ([`KeyView`]), valid until the entity is retracted. The
@@ -2433,6 +2473,28 @@ mod tests {
         assert_eq!(RAW.load(Ordering::SeqCst), 0x4c, "called with its context");
         drop(rust);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 2, "no drop was given");
+    }
+
+    /// A declaration followed by an empty rest names the key as the declaration of the whole key
+    /// does: the same id and no rest on the wire, the same declaration and row. Turned red by an
+    /// empty tail that writes a rest of no bytes, which a peer reads as a key of its own.
+    #[test]
+    fn an_empty_tail_is_named_on_the_wire_as_the_whole_key() {
+        let key = "demo/x";
+        let tail = WireKey::aliased_tail(5, 0);
+        let whole = WireKey::aliased_whole(5);
+        assert_eq!(tail.names_in(key), whole.names_in(key));
+        assert_eq!(
+            whole.names_in(key),
+            (5, None),
+            "the declaration covers it all"
+        );
+        assert_eq!(tail.declared(), whole.declared());
+        assert_eq!(
+            WireKey::aliased_tail(5, 2).names_in(key),
+            (5, Some("/x")),
+            "CONTROL: a tail of bytes names them"
+        );
     }
 
     /// A C matching closure is called through its marshal with its own function and context, not

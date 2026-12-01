@@ -145,7 +145,7 @@ pub enum HandedKey<'a> {
     /// The key's text, kept in the publish's place.
     Text(&'a str),
     /// The id of the write filter whose row names the key; nothing of the key is kept.
-    Filter(u64),
+    Filter(u32),
 }
 
 impl<'a> From<&'a str> for HandedKey<'a> {
@@ -161,7 +161,7 @@ pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
     bytes: P::Place,
     key: usize,
     /// The write filter whose row names the key, `None` for a key kept as text.
-    filter: Option<u64>,
+    filter: Option<u32>,
     payload: usize,
     attachment: Option<usize>,
     encoding: Option<BoundedEncoding>,
@@ -172,7 +172,7 @@ pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
 impl<const WORDS: usize, P: LegStorage> HandedLeg<WORDS, P> {
     /// The write filter whose row names the publish's key, `None` for a key kept as text
     /// ([`Self::keyexpr`]).
-    pub fn filter(&self) -> Option<u64> {
+    pub fn filter(&self) -> Option<u32> {
         self.filter
     }
 

@@ -475,8 +475,11 @@ impl SessionEngine for Script {
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> wz_capi_port::KeyView {
         // SAFETY: the caller's: the words are a standing record's box's.
-        let id = unsafe { IdentifiedLoan::id_of(words) };
-        self.entity_key(EntityRow::by_id(id))
+        match unsafe { IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
+            // The script keeps no write filter's words.
+            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
+        }
     }
     fn entity_key_loan(
         &self,
@@ -526,12 +529,30 @@ impl SessionEngine for Script {
         _wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
         _count_local: bool,
+        _schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // The script keeps no write filter's key.
         Ok(wz_capi_port::Declared {
             id: 0,
             key: wz_capi_port::KeyView::ABSENT,
         })
+    }
+    // The script keeps no write filter's words nor its schema.
+    fn filter_key_loan(
+        &self,
+        _id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        None
+    }
+    fn filter_facts(
+        &self,
+        _id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        None
+    }
+    fn filter_schema(&self, _id: FilterId) -> Option<wz_capi_port::BytesView> {
+        None
     }
     fn write_filter_active(&self, _id: FilterId) -> bool {
         false

@@ -657,11 +657,28 @@ pub trait TextBacking: Sized + Clone + core::ops::Deref<Target = str> + AsRef<st
     fn clear(&mut self);
 }
 
+/// What a [`Storage`] policy keeps bytes in where it keeps its keys ([`KeyMaker::bytes`]): the
+/// one holding of them, which a key is a view of ([`KeyBacking::Bytes`]), and which bytes no one
+/// reads as text (an entity's schema) are held as.
+pub trait ByteBacking: fmt::Debug {
+    /// The bytes.
+    fn as_bytes(&self) -> &[u8];
+}
+
 /// The operations a row needs of the key a [`Storage`] policy keeps ([`Storage::Key`]): it reads
 /// as its text, and a clone of it is the same key for another row.
 pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> {
+    /// The bytes the key is a view of, as the policy holds them.
+    type Bytes: ByteBacking;
+
     /// The key's text.
     fn as_str(&self) -> &str;
+
+    /// The key whose text `bytes` are.
+    ///
+    /// # Safety
+    /// `bytes` hold a whole `str`: the policy made them from one.
+    unsafe fn of_text(bytes: Self::Bytes) -> Self;
 
     /// The key of the session's key arena this is, when the policy keeps its keys there: what a
     /// holder that reads the key past the call may hold a count of
@@ -684,9 +701,19 @@ pub enum KeyUnkept {
 }
 
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
-pub trait KeyMaker<K>: Clone + Default + fmt::Debug {
-    /// `text` as a row keeps it, or why it is not kept: a key is never cut short.
-    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
+    /// `bytes` as a row keeps them, or why they are not kept: nothing is ever cut short. The one
+    /// entry of what the policy keeps: a key is its text's bytes so kept ([`Self::key`]), and
+    /// bytes no one reads as text are kept as they are, under the same bounds.
+    fn bytes(&self, bytes: &[u8]) -> Result<K::Bytes, KeyUnkept>;
+
+    /// `text` as a row keeps it as a key, or why it is not kept: its bytes, kept as
+    /// [`Self::bytes`] keeps them, read as the text they were made from.
+    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
+        let bytes = self.bytes(text.as_bytes())?;
+        // SAFETY: the bytes are `text`'s, a whole `str`.
+        Ok(unsafe { K::of_text(bytes) })
+    }
 
     /// [`Self::key`], sharing the key a holder of the same text keeps already where the policy's
     /// keys are shared ones: a row of the session's own declarations takes no second block for a
@@ -702,30 +729,57 @@ pub trait KeyMaker<K>: Clone + Default + fmt::Debug {
 pub struct InlineKeys;
 
 #[cfg(feature = "alloc")]
+impl ByteBacking for Vec<u8> {
+    fn as_bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl<const N: usize> ByteBacking for heapless::Vec<u8, N> {
+    fn as_bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+#[cfg(feature = "alloc")]
 impl KeyBacking for String {
+    type Bytes = Vec<u8>;
+
     fn as_str(&self) -> &str {
         String::as_str(self)
+    }
+
+    unsafe fn of_text(bytes: Vec<u8>) -> Self {
+        // SAFETY: the caller's: the bytes are a whole `str`'s.
+        unsafe { String::from_utf8_unchecked(bytes) }
     }
 }
 
 impl<const N: usize> KeyBacking for heapless::String<N> {
+    type Bytes = heapless::Vec<u8, N>;
+
     fn as_str(&self) -> &str {
         heapless::String::as_str(self)
+    }
+
+    unsafe fn of_text(bytes: heapless::Vec<u8, N>) -> Self {
+        // SAFETY: the caller's: the bytes are a whole `str`'s.
+        unsafe { heapless::String::from_utf8_unchecked(bytes) }
     }
 }
 
 #[cfg(feature = "alloc")]
 impl KeyMaker<String> for InlineKeys {
-    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
-        Ok(String::from(text))
+    fn bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, KeyUnkept> {
+        Ok(bytes.to_vec())
     }
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
-    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
-        let mut key = heapless::String::new();
-        push_text(&mut key, text).map_err(|_| KeyUnkept::TooLong)?;
-        Ok(key)
+    fn bytes(&self, bytes: &[u8]) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
+        let mut held = heapless::Vec::new();
+        push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
+        Ok(held)
     }
 }
 
@@ -4236,6 +4290,28 @@ mod tests {
             "three bytes past two of room"
         );
         assert_eq!(short.as_str(), "a");
+    }
+
+    /// The inline keys keep bytes as they are, in a buffer of the row's capacity, and a key as its
+    /// text's bytes read as that text; bytes past the capacity are refused whole as too long.
+    /// Turned red by bytes read back as other bytes, a key that reads otherwise than its text, or
+    /// bytes past the capacity kept cut short.
+    #[test]
+    fn inline_keys_keep_bytes_as_given_and_a_key_as_its_text() {
+        let schema = [0xff_u8, 0x00, 0xc3];
+        let held = KeyMaker::<heapless::String<3>>::bytes(&InlineKeys, &schema).expect("fits");
+        assert_eq!(ByteBacking::as_bytes(&held), schema);
+        let key: heapless::String<3> = InlineKeys.key("a/b").expect("fits");
+        assert_eq!(key.as_str(), "a/b");
+        assert_eq!(
+            KeyMaker::<heapless::String<3>>::bytes(&InlineKeys, &[0xff; 4]).err(),
+            Some(KeyUnkept::TooLong)
+        );
+        #[cfg(feature = "alloc")]
+        assert_eq!(
+            KeyMaker::<String>::bytes(&InlineKeys, &schema).map(|held| held.len()),
+            Ok(3)
+        );
     }
 
     /// The room check ends an append where it fits, at the capacity included, and answers none

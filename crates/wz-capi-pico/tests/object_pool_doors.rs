@@ -278,12 +278,42 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // its session's own arena, as many as the session's limit admits, and no pool holds it.
         let pooled = usize::from(cfg!(feature = "engine-tokio"));
         let held_by_plane = pooled * usize::from(cfg!(feature = "query"));
+        // The entities whose counts the program left at 0 take the bound of their limit, each in a
+        // pool of its own where the engine pools them; on the cooperative engine none lies here.
+        let preset = wz_session_core::limits::SessionLimits::PICO_PRESET;
+        let bound = |has: bool, value| if has { limited(value) } else { 0 };
+        let held_at_bounds = pooled
+            * (bound(cfg!(feature = "query"), preset.max_pending_queries())
+                + bound(
+                    cfg!(feature = "liveliness-get"),
+                    preset.max_pending_liveliness_gets(),
+                )
+                + bound(
+                    cfg!(any(
+                        feature = "remote-declaration-watch",
+                        feature = "declarations-synced-event"
+                    )),
+                    preset.max_decl_watches(),
+                )
+                + bound(
+                    cfg!(feature = "connectivity"),
+                    preset.max_transport_events_listeners(),
+                )
+                + bound(
+                    cfg!(feature = "connectivity"),
+                    preset.max_link_events_listeners(),
+                )
+                + bound(cfg!(feature = "advanced"), preset.max_advanced_publishers())
+                + bound(
+                    cfg!(feature = "advanced"),
+                    preset.max_advanced_subscribers(),
+                ));
         // The session's handle's slot on the tokio engine (on the cooperative engine the session
-        // lies in its arena and takes a row of its engine's table, no slot), the publisher where it
-        // is pooled, the planes' (a querier), the declared key expression, the config and the four
-        // payload blocks: no slot for a payload, a subscriber, a queryable, a liveliness token or a
-        // liveliness subscriber.
-        let reported = pooled + pooled + held_by_plane + 1 + configs_reported + 4;
+        // lies in its arena and takes a row of its engine's table, no slot), the planes' (a
+        // querier), the declared key expression, the config and the four payload blocks: no slot for
+        // a payload, a publisher, a subscriber, a queryable, a liveliness token or a liveliness
+        // subscriber.
+        let reported = pooled + held_by_plane + held_at_bounds + 1 + configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
         assert_eq!(
@@ -381,37 +411,19 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert!(!z_internal_session_check(&second_session));
         assert_eq!(in_use(), open_in_use);
 
-        // ARM 8: each publisher's place is taken, the pool's one on the tokio engine and on the
-        // cooperative engine those of the session's own arena, as many as its limit admits, which
-        // no pool holds or counts; one more declaration is refused, and the place of an
-        // undeclared one is taken again.
-        let publishers = if pooled == 1 {
-            1
-        } else {
-            limited(wz_session_core::limits::SessionLimits::PICO_PRESET.max_publishers())
-        };
-        let mut declared: Vec<z_owned_publisher_t> = (0..publishers)
-            .map(|_| {
-                let (declared, code) = publisher(&session, c"wz/pool/a");
-                assert_eq!(code, Z_OK);
-                declared
-            })
-            .collect();
-        let (refused_publisher, code) = publisher(&session, c"wz/pool/b");
-        assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(!z_internal_publisher_check(&refused_publisher));
-        let mut undeclared = declared.pop().expect("a declared publisher");
-        z_publisher_drop(z_publisher_move(&mut undeclared));
-        let (redeclared, code) = publisher(&session, c"wz/pool/b");
+        // ARM 8: a publisher takes no place of the pools in either engine: its handle is its
+        // engine and its write filter, whose row in the session's table keeps the rest of it.
+        let (first_publisher, code) = publisher(&session, c"wz/pool/a");
         assert_eq!(code, Z_OK);
-        declared.push(redeclared);
-        assert_eq!(in_use(), open_in_use + pooled);
+        assert!(z_internal_publisher_check(&first_publisher));
+        let mut declared: Vec<z_owned_publisher_t> = vec![first_publisher];
+        assert_eq!(in_use(), open_in_use, "no slot for a publisher");
 
         // ARM 8b: the one declared key expression's place is taken; a second declaration is
         // refused, left null, and the place of an undeclared one goes back.
         let (mut key, code) = declared_keyexpr(&session, c"wz/pool/key/a");
         assert_eq!(code, Z_OK);
-        assert_eq!(in_use(), open_in_use + pooled + 1);
+        assert_eq!(in_use(), open_in_use + 1);
         let (refused_key, code) = declared_keyexpr(&session, c"wz/pool/key/b");
         assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert!(!wz_capi_pico::z_internal_keyexpr_check(&refused_key));
@@ -424,7 +436,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         );
         assert_eq!(
             in_use(),
-            open_in_use + pooled,
+            open_in_use,
             "an undeclared key gives its place back"
         );
 
@@ -443,7 +455,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
                     querier
                 })
                 .collect();
-            assert_eq!(in_use(), open_in_use + 2 * pooled);
+            assert_eq!(in_use(), open_in_use + pooled);
             let (refused_querier, code) = declared_querier(&session, c"wz/pool/ask/b");
             assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
             assert!(!wz_capi_pico::z_internal_querier_check(&refused_querier));
@@ -455,7 +467,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             }
             assert_eq!(
                 in_use(),
-                open_in_use + pooled,
+                open_in_use,
                 "an undeclared querier gives its place back"
             );
         }
