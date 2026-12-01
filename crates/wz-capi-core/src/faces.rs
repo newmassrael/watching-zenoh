@@ -15321,6 +15321,62 @@ mod face_reception_tests {
         );
     }
 
+    /// A node opened under `MAX_SUBSCRIPTIONS` of one, as the pico ABI opens a session whose config
+    /// states no limit, refuses its second subscription by the table's cause, and tells a face it
+    /// accepts the first alone, which it hears. The shape of a node that declares a key and a probe
+    /// under it and is then dialled: since the faces share the node's half, the half's row is the
+    /// subscription's one row, and a refused row once left the second subscription declared
+    /// with nothing to announce it or deliver to it, a peer's puts on it dropped unheard. Turned
+    /// red by a declaration that keeps an entry whose row the half refused
+    /// (`SharedSession::declare_subscriber_on_links`).
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_the_half_has_no_room_for_is_refused() {
+        use wz_session_core::limit_binding::Quota;
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x05,
+            0x06,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        if resources
+            .session_limits
+            .select_max_subscriptions(Quota::at_most(1))
+            .is_err()
+        {
+            // A build whose domain of the limit leaves one out opens under no such bound.
+            return;
+        }
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let declare = |key: &str| {
+            shared.port_subscriber_on_links(
+                key.to_owned(),
+                WireKey::literal(),
+                Locality::Any,
+                LinkRestriction::Any,
+                None,
+                Arc::clone(&sink),
+            )
+        };
+        assert!(declare(KEY).is_ok(), "the first subscription has its row");
+        assert_eq!(
+            declare("wz/rx/face/probe").map(|declared| declared.id),
+            Err(wz_capi_port::Refusal::TableFull),
+            "the second has no row in the half and is refused"
+        );
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let face = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        assert!(face.shares_application_half());
+    }
+
     /// Under the build's policies.
     #[cfg(feature = "shared-key-ids")]
     #[tokio::test(start_paused = true)]
