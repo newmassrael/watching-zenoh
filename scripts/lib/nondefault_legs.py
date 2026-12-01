@@ -642,6 +642,34 @@ def split_ready(built: dict[Path, set[str]], held: set[str]) -> tuple[list[Path]
     return now, later
 
 
+#: How make names the descriptors of its jobserver in `MAKEFLAGS`.
+JOBSERVER = re.compile(r"--jobserver-(?:auth|fds)=(\d+),(\d+)")
+
+
+def jobserver_fds(env: dict[str, str]) -> tuple[int, ...]:
+    """The descriptors of the jobserver the environment names (`--jobserver-auth=R,W`, the last one
+    of each variable, as make reads it); a fifo jobserver (`fifo:PATH`) needs no descriptor."""
+    fds: list[int] = []
+    for name in ("CARGO_MAKEFLAGS", "MAKEFLAGS", "MFLAGS"):
+        found = JOBSERVER.findall(env.get(name, ""))
+        if found:
+            for fd in map(int, found[-1]):
+                if fd not in fds:
+                    fds.append(fd)
+    return tuple(fds)
+
+
+def open_fds(fds: tuple[int, ...]) -> tuple[int, ...]:
+    def is_open(fd: int) -> bool:
+        try:
+            os.fstat(fd)
+        except OSError:
+            return False
+        return True
+
+    return tuple(fd for fd in fds if is_open(fd))
+
+
 def exit_status(code: int) -> int:
     return 128 - code if code < 0 else code
 
@@ -707,6 +735,9 @@ class Slot:
         self.keep = keep
         self.driver = driver
         self.facts = facts
+        # The jobserver the environment names is handed on to every child, as cargo hands it on:
+        # a child that reads `MAKEFLAGS` without its descriptors warns that it cannot reach it.
+        self.pass_fds = open_fds(jobserver_fds(dict(os.environ)))
         self.done = {k.id: threading.Event() for k in order}
         self.pending: list[Path] = []
         # The build messages of the keys built and not yet finished, by key id.
@@ -744,7 +775,8 @@ class Slot:
         with messages.open("w", encoding="utf-8") as log:
             done = subprocess.run(["cargo", *build_argv(key)], cwd=self.crates,
                                   env=self.env_with(key.spelling.env), stdout=log,
-                                  stderr=subprocess.PIPE, text=True, errors="replace", check=False)
+                                  stderr=subprocess.PIPE, text=True, errors="replace", check=False,
+                                  pass_fds=self.pass_fds)
         return Built(exit_status(done.returncode), done.stderr, messages,
                      round(time.monotonic() - started))
 
@@ -829,7 +861,7 @@ class Slot:
                     str(self.profile), "--messages", str(built.messages), "--", *leg_argv(leg)]
         done = subprocess.run(argv, cwd=self.crates, env=self.env_with(leg.env),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              errors="replace", check=False)
+                              errors="replace", check=False, pass_fds=self.pass_fds)
         return exit_status(done.returncode), done.stdout
 
     def exec_leg(self, leg: Leg, manifest) -> tuple[int, str]:
@@ -847,14 +879,14 @@ class Slot:
                                   env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
                                                self.facts.cargo),
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  errors="replace", check=False)
+                                  errors="replace", check=False, pass_fds=self.pass_fds)
             outputs.append(done.stdout)
             if done.returncode != 0:
                 return exit_status(done.returncode), "".join(outputs)
         if leg_target(leg) is None and has_doctests(pkg):
             done = subprocess.run(["cargo", *doc_argv(leg)], cwd=self.crates, env=base,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  errors="replace", check=False)
+                                  errors="replace", check=False, pass_fds=self.pass_fds)
             outputs.append(done.stdout)
             if done.returncode != 0:
                 return exit_status(done.returncode), "".join(outputs)
@@ -1122,6 +1154,12 @@ def selftest() -> int:
     assert split_ready(built_by, {"/t/debug/deps/a-2"}) == ([second], [first])
     assert split_ready(built_by, set()) == ([first, second], [])
     assert split_ready({}, {"/t/debug/deps/a-2"}) == ([], [])
+    # The jobserver's descriptors are read as make reads them; a fifo jobserver names none.
+    assert jobserver_fds({"MAKEFLAGS": " -j --jobserver-auth=3,4"}) == (3, 4)
+    assert jobserver_fds({"MAKEFLAGS": "-j --jobserver-fds=5,6 --jobserver-auth=7,8",
+                          "CARGO_MAKEFLAGS": "-j --jobserver-auth=7,8"}) == (7, 8)
+    assert jobserver_fds({"MAKEFLAGS": "-j --jobserver-auth=fifo:/tmp/j"}) == ()
+    assert jobserver_fds({}) == ()
     # The engine's variables are read from what the script prints, and nothing else.
     assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
         "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
