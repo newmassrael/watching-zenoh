@@ -80,7 +80,7 @@ impl<X: ?Sized> JoinCells<X> {
     }
 
     /// The meter the transport messages the session receives are spaced on
-    /// ([`super::MulticastPump::attach_meter`]).
+    /// (`MulticastPump::attach_meter`, a build without `session-slot`).
     #[cfg(feature = "resource-snapshot")]
     pub fn meter(&self) -> &BuildIntervalMeter {
         &self.meter
@@ -135,7 +135,7 @@ impl<'t, X: ?Sized> GroupShared<'t, X> {
 
 impl<'t, X: Any> GroupShared<'t, X> {
     /// The same cells as the session holds them, the holder's cells unnamed: what the session is
-    /// handed ([`super::MulticastSessionSeed::with_shared`]).
+    /// handed (`MulticastSessionSeed::with_shared`, an `alloc` build without `session-slot`).
     pub fn unnamed(self) -> GroupShared<'t> {
         let at: NonNull<JoinCells<dyn Any>> = self.at;
         GroupShared {

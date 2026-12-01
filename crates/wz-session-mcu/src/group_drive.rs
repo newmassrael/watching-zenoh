@@ -1480,9 +1480,9 @@ where
 /// that loop's body, unchanged, and the two drivers share it: the synchronous
 /// loop, and `multicast_session_task`, the `!Send` future a local set hosts.
 ///
-/// [`Self::new`] builds the HOSTED form: its step does not pump the executor,
-/// so a caller that drives it by hand owns that pass, as with the unicast
-/// `SessionPump`.
+/// `Self::new` (a build without `session-slot`) builds the HOSTED form: its step
+/// does not pump the executor, so a caller that drives it by hand owns that pass,
+/// as with the unicast `SessionPump`.
 pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {
     /// The group's member table, read while the walk hands its records out and changed only
     /// between two hand-outs ([`TableRef`]).
@@ -2525,7 +2525,7 @@ impl<
 
     /// Put `session` and its pump in a free cell: the dispatcher comes up (Idle to
     /// Running) and the JOIN and sweep cadences are armed, as
-    /// [`MulticastPump::new`] does. Nothing of that is done when no cell is free: the
+    /// `MulticastPump::new` does. Nothing of that is done when no cell is free: the
     /// session offered is dropped (its socket goes back to its pool) and the refusal
     /// is counted.
     pub fn claim(

@@ -164,8 +164,8 @@ impl<C: ClockSource> GroupTransmit<C> {
         })
     }
 
-    /// [`Self::new`] on the fixed-memory profile: the driver in `place`, which keeps it until the
-    /// transmit state goes. `None` while `place` holds the driver of another.
+    /// `Self::new` (the heap form) on the fixed-memory profile: the driver in `place`, which
+    /// keeps it until the transmit state goes. `None` while `place` holds the driver of another.
     #[cfg(feature = "session-slot")]
     pub fn placed(
         place: &'static TransmitPlace,

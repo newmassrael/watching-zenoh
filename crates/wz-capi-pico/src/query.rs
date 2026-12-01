@@ -1567,7 +1567,7 @@ impl PlainQueryable {
 }
 
 /// Declare a queryable (pico `z_declare_queryable`). Consumes the moved
-/// closure. A row of the one declaration body ([`crate::door::declare`]): the session is read
+/// closure. A row of the one declaration body (`door::declare`): the session is read
 /// and the key judged before the queryable's place is taken.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_queryable(
