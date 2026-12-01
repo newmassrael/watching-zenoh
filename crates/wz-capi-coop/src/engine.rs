@@ -1968,6 +1968,13 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// [`Self::transport_stats`], where a link's session charges its own.
     #[cfg(feature = "transport-stats")]
     unsent_drops: AtomicU64,
+    /// The messages dropped on receive because their first fragment found no buffer in the
+    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
+    /// keeps no datagram to read on from): counted by the session and not by the face, so a drop
+    /// is still read after the face that made it is gone. Charged to the transport's received
+    /// drops in [`Self::transport_stats`].
+    #[cfg(feature = "transport-stats")]
+    reassembly_drops: AtomicU64,
     /// What the session delivered under the lock, handed out after it: the records for its
     /// callbacks, in the order they arrived, in the session's round of deliveries
     /// (`crate::round`). A change of a matching status takes no record's room: it is owed in the
@@ -10754,6 +10761,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
+            #[cfg(feature = "transport-stats")]
+            addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             #[cfg(wz_round)]
             addr_of_mut!((*at).samples).write(samples);
             #[cfg(not(wz_round))]
@@ -10843,6 +10852,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
                     unsent_drops: _,
+                #[cfg(feature = "transport-stats")]
+                    reassembly_drops: _,
                 #[cfg(wz_round)]
                     samples: _,
                 #[cfg(not(wz_round))]
@@ -11860,7 +11871,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// joined, summed, and in
     /// `tx.n_dropped`, where a link's session charges the messages it dropped for congestion,
     /// the droppable publishes this engine dropped before they reached a link (one each,
-    /// whatever the number of links). A link's counters leave with it, as a tokio session's
+    /// whatever the number of links), and in `rx.n_dropped` the messages dropped for want of a
+    /// chain buffer in the session's pool, whichever face dropped them. A link's counters leave
+    /// with it, as a tokio session's
     /// leave with that session; a closed session reports the engine's drops alone.
     #[cfg(feature = "transport-stats")]
     pub fn transport_stats(&self) -> wz_session_core::stats::TransportStatsReport {
@@ -11888,6 +11901,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .tx
             .n_dropped
             .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
+        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        report.rx.n_dropped = report
+            .rx
+            .n_dropped
+            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
         report
     }
 

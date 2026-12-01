@@ -388,8 +388,11 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
 /// Two faces each send a best-effort fragmented message at once over a session whose pool holds
 /// one chain buffer: the face whose first fragment finds the buffer held drops its message and its
 /// staging counts the refusal, while the other's message reaches the subscriber whole. A
-/// best-effort message is the channel's to lose, so nothing is held back for it. Turned red by a
-/// best-effort start held as a reliable one is, or a refusal its staging does not count.
+/// best-effort message is the channel's to lose, so nothing is held back for it. With
+/// `transport-stats` the session counts the drop in its received drops, and the count stays once
+/// the face that dropped it is gone. Turned red by a best-effort start held as a reliable one is,
+/// a refusal its staging does not count, or a drop counted by the face alone
+/// (`DirectSink::hand`).
 #[test]
 fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
     each_seed(|seed| {
@@ -416,5 +419,29 @@ fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
             (1, 1),
             "one message dropped and counted, the other whole"
         );
+        drop(rejoined);
+        #[cfg(feature = "transport-stats")]
+        {
+            assert_eq!(
+                engine.transport_stats().rx.n_dropped,
+                1,
+                "the session counts the dropped message"
+            );
+            // The face whose message was dropped goes; what the session counted stays.
+            let dropping = if one.unwrap_or(0) > 0 {
+                &first
+            } else {
+                &second
+            };
+            dropping.send(Command::Close);
+            sim.reads_until(&engine, "the dropping face to go", || engine.faces_up() < 2);
+            assert_eq!(
+                engine.transport_stats().rx.n_dropped,
+                1,
+                "the count outlives the face that dropped the message"
+            );
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (first, second);
     });
 }

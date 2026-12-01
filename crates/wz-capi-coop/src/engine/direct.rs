@@ -636,6 +636,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, which outlives the
+        // face that dropped it.
+        #[cfg(feature = "transport-stats")]
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.engine.reassembly_drops.fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(test)]
         if matches!(
             event,
