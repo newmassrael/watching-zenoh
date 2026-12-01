@@ -300,6 +300,7 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     HeldFinals,
+    KeptAnswers,
     CacheRingFlag,
     CacheRing,
     SessionTables,
@@ -396,6 +397,7 @@ impl ArenaPart {
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
             Self::HeldFinals => ("held finals", "MAX_PENDING_FINALS"),
+            Self::KeptAnswers => ("kept answers", "MAX_PENDING_FINALS"),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
             Self::SessionTables => ("session tables", "MAX_DECLARED_KEYEXPRS"),
@@ -2706,6 +2708,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaPart::HeldFinals,
             self.session.held_queries,
             core::mem::size_of::<crate::engine::FinalHold>(),
+        );
+        // What a reply to each of them a program keeps is built from, a row for each query held.
+        #[cfg(all(feature = "queryable", wz_lent))]
+        self.put(
+            ArenaPart::KeptAnswers,
+            self.session.held_queries,
+            core::mem::size_of::<crate::engine::KeptRow>(),
         );
         #[cfg(feature = "advanced-cache")]
         {

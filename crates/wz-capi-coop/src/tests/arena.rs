@@ -2031,8 +2031,10 @@ fn the_plan_holds_the_queries_its_limit_resolves() {
 /// The rows of the queries a session answers lie in rows of the arena, one for each query the
 /// session holds at once, as its limit resolves it, where the arena lends them; a build of the
 /// region's form keeps them in its region (`StatePlaces::tables`) and its arena lays out none.
-/// Turned red by rows sized by the build's ceiling, by a plan that lends none, by a region's plan
-/// that lends them again, or by a second table of rows for the same queries.
+/// What a reply to each query a program keeps is built from lies in a table of its own beside
+/// them, as many rows, and not in the rows of the queries. Turned red by rows sized by the build's
+/// ceiling, by a plan that lends none, by a region's plan that lends them again, by a second
+/// table of rows for the same queries, or by kept answers counted apart from the queries held.
 #[cfg(feature = "queryable")]
 #[test]
 fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
@@ -2041,7 +2043,7 @@ fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
     assert_eq!(plan.held_queries(), 3, "the limit is held either way");
     let finals: Vec<_> = plan
         .rows()
-        .filter(|row| row.part().ends_with(" finals"))
+        .filter(|row| row.part().ends_with(" finals") || row.part() == "kept answers")
         .map(|row| (row.part(), row.count, row.entry_bytes))
         .collect();
     #[cfg(not(wz_lent))]
@@ -2049,11 +2051,18 @@ fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
     #[cfg(wz_lent)]
     assert_eq!(
         finals,
-        [(
-            "held finals",
-            3,
-            core::mem::size_of::<crate::engine::FinalHold>()
-        )]
+        [
+            (
+                "held finals",
+                3,
+                core::mem::size_of::<crate::engine::FinalHold>()
+            ),
+            (
+                "kept answers",
+                3,
+                core::mem::size_of::<crate::engine::KeptRow>()
+            )
+        ]
     );
 }
 

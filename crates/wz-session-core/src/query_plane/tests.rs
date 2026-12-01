@@ -7,6 +7,7 @@
 use super::*;
 use crate::bounded::{Arena, Lent, OnUse, ARENA_ALIGN};
 use crate::plane_lock::StdLocks;
+use crate::reply_acceptance::ReplyKeyExpr;
 use crate::round::RoundCall;
 use crate::session_tables::{Absent, Present};
 use core::convert::Infallible;
@@ -34,7 +35,9 @@ fn holds(rows: usize) -> FinalHolds<Lent> {
 }
 
 /// A plane over `holds`, made in a box of its own.
-fn plane<C: PlaneCalls>(holds: FinalHolds<C::TablePolicy>) -> alloc::boxed::Box<QueryPlane<C>> {
+fn plane<C: PlaneCalls>(
+    holds: FinalHolds<C::TablePolicy, C::Keeps>,
+) -> alloc::boxed::Box<QueryPlane<C>> {
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     crate::plane_lock::boxed_at(|at| unsafe { QueryPlane::init_at(at, holds) })
 }
@@ -74,6 +77,7 @@ impl RoundCalls for Local {
 impl PlaneCalls for Local {
     type LocalAnswers = Present;
     type Queues = StdLocks;
+    type Keeps = NoKeeps;
 }
 
 /// A session whose queries only its links ask: its plane notes no call of its own.
@@ -101,6 +105,7 @@ impl RoundCalls for Linked {
 impl PlaneCalls for Linked {
     type LocalAnswers = Absent;
     type Queues = StdLocks;
+    type Keeps = NoKeeps;
 }
 
 /// [`Linked`] in a session whose tables take their rows at their first value.
@@ -128,6 +133,7 @@ impl RoundCalls for LinkedOnUse {
 impl PlaneCalls for LinkedOnUse {
     type LocalAnswers = Absent;
     type Queues = StdLocks;
+    type Keeps = NoKeeps;
 }
 
 /// A query of request id `.0`, with no part but its key.
@@ -252,7 +258,11 @@ fn a_request_that_arrives_again_holds_nothing_more() {
     assert!(holds.arrive(1, 7, 0), "the second arrival is taken");
     assert_eq!(holds.len(), 1, "one row for the one query");
     assert_eq!(
-        holds.holds.iter().map(|h| h.holds).sum::<usize>(),
+        holds
+            .holds
+            .iter()
+            .map(|h| usize::from(h.holds))
+            .sum::<usize>(),
         0,
         "and no hold counted for the second arrival"
     );
@@ -272,7 +282,7 @@ fn a_hold_past_the_counts_bound_is_refused_and_the_final_stays_held() {
     let mut holds = holds(1);
     assert!(holds.arrive(1, 7, 0), "CONTROL: the one row is taken");
     for hold in holds.holds.iter_mut() {
-        hold.holds = usize::MAX;
+        hold.holds = u16::MAX;
     }
     assert!(!holds.admit(1, 7), "no count past the bound");
     holds.owe(1, 7, QosLevel::DEFAULT);
@@ -287,56 +297,114 @@ fn a_hold_past_the_counts_bound_is_refused_and_the_final_stays_held() {
     assert_eq!(holds.len(), 1, "the row is still held");
 }
 
-/// A query kept past its callback holds its Final, and what its replies are built from, until its
-/// last keep is let go of: a second keep answers what the first kept, the callback's own hold and
-/// its dispatch ending leave the Final held, and the last keep sends the Final owed and forgets the
-/// query. The CONTROL is the first release, which lets go of a keep and nothing else. Turned red by
-/// a release that sends the Final before the last keep, or that leaves the query kept.
+/// Room for `rows` queries ([`holds`]), and for the answers of `kept` of them a program keeps.
+fn keeping(rows: usize, kept: usize) -> FinalHolds<Lent, Kept<OnUse>> {
+    let mut lent = holds(rows);
+    FinalHolds::keeping(
+        core::mem::take(&mut lent.holds),
+        Kept::over(BoundedVec::counted(kept)),
+    )
+}
+
+/// A query a program keeps past its callback holds its Final until its last keep is let go of,
+/// and what its replies are built from is kept until then: a later keep answers the first keep's
+/// answer, not its own, and a keep given back after the last takes no hold of another's. The
+/// CONTROL is the release before the last, which lets go of a keep and nothing else. Turned red by
+/// a release that sends the Final before the last keep, a later keep that keeps its own answer,
+/// or a keep given back twice that lets go of the callback's hold.
 #[test]
-fn a_kept_query_holds_its_final_until_its_last_keep() {
-    let mut holds = holds(1);
+fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
+    let mut holds = keeping(1, 1);
+    let first = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let other = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
+    assert_eq!(holds.keep(1, 7, first), None, "no row holds the query");
     assert!(holds.arrive(1, 7, 0));
     assert!(holds.admit(1, 7), "the callback's hold");
     assert_eq!(holds.keep_again(1, 7), None, "not kept yet");
-    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
-    assert!(holds.keep(1, 7, answer), "the first keep");
-    assert!(!holds.keep(1, 7, answer), "a first keep of a kept query");
-    assert_eq!(holds.keep_again(1, 7), Some(Ok(answer)), "a second keep");
-    assert!(holds.release(1, 7).is_none(), "the callback returned");
+    assert_eq!(
+        holds.release_kept(1, 7),
+        None,
+        "a query not kept lets go of nothing"
+    );
+    assert_eq!(holds.keep(1, 7, first), Some(first), "the first keep");
+    assert_eq!(
+        holds.keep(1, 7, other),
+        Some(first),
+        "a keep of a kept query"
+    );
+    assert_eq!(holds.keep_again(1, 7), Some(first), "a reply's keep");
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
         holds.end_arrival(1, 7).is_none(),
-        "the keeps hold the Final"
+        "the call and the keeps hold the Final"
     );
-    assert_eq!(holds.release_kept(1, 7), None, "CONTROL: one keep is left");
+    assert_eq!(holds.release_kept(1, 7), None);
+    assert_eq!(holds.release_kept(1, 7), None);
     assert_eq!(
         holds.release_kept(1, 7),
-        Some(QosLevel::DEFAULT),
-        "the Final owed goes out with the last keep"
+        None,
+        "CONTROL: the call holds it still"
     );
-    assert_eq!(holds.keep_again(1, 7), None, "nothing is kept");
+    assert_eq!(
+        holds.keep_again(1, 7),
+        None,
+        "the answer went with the last keep"
+    );
+    assert_eq!(holds.release_kept(1, 7), None, "a keep given back twice");
+    assert_eq!(
+        holds.release(1, 7),
+        Some(QosLevel::DEFAULT),
+        "the call's hold was left for the call to give back"
+    );
     assert!(holds.is_empty(), "the row went with the last hold");
 }
 
-/// A keep of a query no row holds keeps nothing, a keep past the most a count holds is refused and
-/// keeps the holds counted, and a query nothing keeps lets go of nothing at a release of a keep.
+/// A keep is refused, taking nothing, when no room is left for its answer or its row's holds are
+/// as many as a count holds; a table that keeps no answer refuses every keep. Turned red by a keep
+/// that takes a hold it has no answer for, or one past the count.
 #[test]
-fn a_keep_no_row_holds_is_refused_and_a_query_not_kept_releases_nothing() {
-    let mut holds = holds(1);
-    let answer = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
-    assert!(!holds.keep(1, 7, answer), "no row holds the query");
-    assert!(holds.arrive(1, 7, 0));
-    assert!(holds.admit(1, 7), "CONTROL: the callback's hold");
-    assert_eq!(holds.release_kept(1, 7), None);
-    assert!(holds.keep(1, 7, answer), "kept");
-    for hold in holds.holds.iter_mut() {
-        hold.holds = usize::MAX;
-    }
+fn a_keep_with_no_room_for_its_answer_takes_nothing() {
+    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let mut holds = keeping(2, 1);
+    assert!(holds.arrive(1, 7, 0) && holds.arrive(1, 8, 0));
+    assert!(holds.admit(1, 7) && holds.admit(1, 8));
+    assert_eq!(holds.keep(1, 7, answer), Some(answer));
     assert_eq!(
-        holds.keep_again(1, 7),
-        Some(Err(HoldsFull)),
-        "no count past the bound"
+        holds.keep(1, 8, answer),
+        None,
+        "no room for a second answer"
     );
+    holds.owe(1, 8, QosLevel::DEFAULT);
+    assert!(holds.end_arrival(1, 8).is_none());
+    assert_eq!(
+        holds.release(1, 8),
+        Some(QosLevel::DEFAULT),
+        "the refused keep took no hold: the callback's was the last"
+    );
+    if let Some(hold) = holds.row(1, 7) {
+        hold.holds = u16::MAX;
+    }
+    assert_eq!(holds.keep_again(1, 7), None, "no count past the bound");
+    let mut none = holds_of_none();
+    assert!(none.arrive(1, 7, 0) && none.admit(1, 7));
+    assert_eq!(
+        none.keep(1, 7, answer),
+        None,
+        "a table that keeps no answer"
+    );
+}
+
+/// [`holds`] of one row, its engine keeping no answer.
+fn holds_of_none() -> FinalHolds<Lent> {
+    holds(1)
+}
+
+/// A row of the queries a session answers is sixteen bytes, whatever the target's word: a
+/// table of `MAX_PENDING_FINALS` of them is the session's one reservation for its queries.
+/// Turned red by a column that widens the row (a word-wide count or place, or the kept answer).
+#[test]
+fn a_row_of_the_queries_answered_is_sixteen_bytes() {
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
 }
 
 /// A query its dispatch closes owes no Final: the call that still holds it lets go with nothing to

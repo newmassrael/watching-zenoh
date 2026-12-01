@@ -297,7 +297,7 @@ pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
-pub(crate) use query::FinalHold;
+pub(crate) use query::{FinalHold, KeptRow};
 
 // The ring the advanced publishers' caches keep their samples in, as the session's form holds it.
 #[cfg(feature = "advanced-cache")]
@@ -1261,6 +1261,10 @@ struct StateTables {
     /// (`query::FinalHolds`).
     #[cfg(all(feature = "queryable", wz_lent))]
     held_finals: query::HeldFinals<wz_session_core::bounded::Lent>,
+    /// What a reply to each query a program keeps is built from (`query::Kept`), a row for each
+    /// query held at once.
+    #[cfg(all(feature = "queryable", wz_lent))]
+    kept_answers: query::KeptRows<wz_session_core::bounded::Lent>,
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
 }
@@ -1280,6 +1284,8 @@ impl SessionRows {
         StateTables {
             #[cfg(all(feature = "queryable", wz_lent))]
             held_finals: lend.table(self.held_queries()),
+            #[cfg(all(feature = "queryable", wz_lent))]
+            kept_answers: lend.table(self.held_queries()),
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
         }
@@ -1396,6 +1402,8 @@ fn lend_session<Rec: 'static>(
     let StateTables {
         #[cfg(all(feature = "queryable", wz_lent))]
         held_finals,
+        #[cfg(all(feature = "queryable", wz_lent))]
+        kept_answers,
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
     } = plan.session().lent_from(&mut lend);
@@ -1441,6 +1449,8 @@ fn lend_session<Rec: 'static>(
     let PlacedTables {
         #[cfg(feature = "queryable")]
         held_finals,
+        #[cfg(feature = "queryable")]
+        kept_answers,
     } = tables;
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
@@ -1511,7 +1521,7 @@ fn lend_session<Rec: 'static>(
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
-    let final_holds = query::FinalHolds::over(held_finals);
+    let final_holds = query::FinalHolds::keeping(held_finals, query::Kept::over(kept_answers));
     // SAFETY: the arena hands a place aligned for the plane and valid for writes of one, where it
     // stays.
     #[cfg(all(feature = "queryable", wz_lent))]

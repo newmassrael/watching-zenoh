@@ -231,8 +231,13 @@ pub(super) type QueryPlane = wz_session_core::query_plane::QueryPlane<CoopCalls>
 // The rows a form that lays its state out at the open lends the queries answered; the on-use form
 // counts them in its own tables and names none.
 #[cfg(not(wz_on_use))]
-pub(crate) use wz_session_core::query_plane::FinalHold;
-pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals};
+pub(crate) use wz_session_core::query_plane::{FinalHold, KeptRow};
+pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, Kept, KeptRows};
+
+/// The queries the plane answers and the answers of those programs keep, of the session's policy:
+/// named where a value of it is made apart from the open's own lending (`state_places`, tests).
+#[cfg(any(test, not(wz_lent)))]
+pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy, Kept<crate::StatePolicy>>;
 
 #[cfg(feature = "local-queryable")]
 pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
@@ -365,15 +370,17 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
 #[cfg(all(test, wz_lent))]
-fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
+fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
-    let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
+    let held = Arena::table_bytes::<FinalHold>(rows)
+        .and_then(|held| held.checked_add(Arena::table_bytes::<KeptRow>(rows)?))
+        .expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
         crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
             .expect("the host has the memory"),
     ));
     let mut lend = arena.lender();
-    let holds = FinalHolds::over(lend.table(rows));
+    let holds = FinalHolds::keeping(lend.table(rows), Kept::over(lend.table(rows)));
     lend.finish().expect("the arena has the rows");
     holds
 }
@@ -386,9 +393,12 @@ fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     feature = "liveliness",
     feature = "listen"
 ))]
-fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
+fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::BoundedVec;
-    FinalHolds::over(BoundedVec::counted(rows))
+    FinalHolds::keeping(
+        BoundedVec::counted(rows),
+        Kept::over(BoundedVec::counted(rows)),
+    )
 }
 
 /// The query each thread's callback is answering now: the thread, its engine (by address), the
@@ -489,20 +499,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             generation,
             rid: view.rid(),
         };
-        self.plane.with_holds(|holds| {
-            if let Some(again) = holds.keep_again(generation, id.rid) {
-                return again.map(|_| Some(id)).map_err(|_| Refusal::TableFull);
-            }
-            let answer = (
-                ReplyKeyExpr::from_parameter_bytes(view.parameters()),
-                view.qos(),
-            );
-            if holds.keep(generation, id.rid, answer) {
-                Ok(Some(id))
-            } else {
-                Err(Refusal::TableFull)
-            }
-        })
+        let answer = (
+            ReplyKeyExpr::from_parameter_bytes(view.parameters()),
+            view.qos(),
+        );
+        self.plane
+            .with_holds(|holds| holds.keep(generation, id.rid, answer))
+            .map(|_| Some(id))
+            .ok_or(Refusal::TableFull)
     }
 
     /// Answer the kept query `id`, whose key is `key`, with what `answer` writes
@@ -520,7 +524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let kept = self
             .plane
             .with_holds(|holds| holds.keep_again(id.generation, id.rid));
-        let Some(Ok((accept, qos))) = kept else {
+        let Some((accept, qos)) = kept else {
             return;
         };
         let mut onward = Onward::to(self, id.generation);

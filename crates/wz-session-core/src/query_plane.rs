@@ -66,40 +66,157 @@ use crate::wire_id::RequestId;
 
 /// One query the session answers, from its Request's arrival until its Final leaves: held by the
 /// dispatch it arrived by, by each queryable's call and by each keep of a program, owing its Final
-/// once its dispatch says so, which leaves when the last of them lets go.
+/// once its dispatch says so, which leaves when the last of them lets go. Sixteen bytes: what a
+/// reply to a kept query is built from is the keeper's to carry, not the row's.
 pub struct FinalHold {
-    generation: u64,
+    /// The generation of the link the Request came on, as its low bits ([`generation_key`]).
+    generation: u32,
     rid: RequestId,
     /// Where the query's replies and Final go, as its engine resolved it when the Request arrived:
     /// the place of the face or of the group it came by ([`FinalHolds::place_of`]). The
     /// generation names the session of that place the Request came on, which its answer is for.
-    at: usize,
+    at: u16,
     /// The calls of queryables and the keeps of programs that hold the query.
-    holds: usize,
+    holds: u16,
     /// Whether the dispatch the Request arrived by still holds the query.
     arriving: bool,
     /// The QoS of the Final the query owes, once it owes one.
     due: Option<QosLevel>,
-    /// What the session keeps of the query while a program keeps it past its callback.
-    kept: Option<KeptQuery>,
 }
 
-/// What the session keeps of a query a program keeps past its callback: what a reply to it is
-/// built from beside its key, which the program's copy keeps and hands to each reply, and how many
-/// of its row's holds are keeps.
-struct KeptQuery {
-    /// The replies the query's parameters accept.
-    accept: ReplyKeyExpr,
-    qos: QosLevel,
-    keeps: usize,
+/// The bits of a link generation a row keeps: the low half, as a link's generations count up from
+/// one by one, so two sessions whose queries could share a row's key are four billion links apart.
+const fn generation_key(generation: u64) -> u32 {
+    generation as u32
 }
 
 /// What a reply to a kept query is built from beside its key: the replies it accepts and its QoS.
 pub type KeptAnswer = (ReplyKeyExpr, QosLevel);
 
-/// A keep refused: the query's holds are as many as a count holds, and nothing was taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HoldsFull;
+/// The answers of the queries programs keep past their callbacks, apart from the queries' rows: a
+/// table an engine whose programs may keep a query lends ([`Kept`]), and none elsewhere
+/// ([`NoKeeps`]), so a row stays sixteen bytes and only such an engine reserves the room.
+pub trait KeptAnswers: Default {
+    /// The answer kept for the query of `rid` on link `generation`, if a program keeps it.
+    fn answer(&self, generation: u32, rid: RequestId) -> Option<KeptAnswer>;
+    /// One keep more of the query: its kept answer, `answer` kept at its first keep. `None`,
+    /// keeping nothing, for a first keep without an answer, with no room left, or past the count.
+    fn keep(
+        &mut self,
+        generation: u32,
+        rid: RequestId,
+        answer: Option<KeptAnswer>,
+    ) -> Option<KeptAnswer>;
+    /// One keep less of the query, its answer let go of with its last keep: whether it was kept.
+    fn let_go(&mut self, generation: u32, rid: RequestId) -> bool;
+}
+
+/// No table of kept answers: an engine whose programs keep no query, or keep what a reply is built
+/// from themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoKeeps;
+
+impl KeptAnswers for NoKeeps {
+    fn answer(&self, _: u32, _: RequestId) -> Option<KeptAnswer> {
+        None
+    }
+
+    fn keep(&mut self, _: u32, _: RequestId, _: Option<KeptAnswer>) -> Option<KeptAnswer> {
+        None
+    }
+
+    fn let_go(&mut self, _: u32, _: RequestId) -> bool {
+        false
+    }
+}
+
+/// One query programs keep: whose it is, what a reply to it is built from, and how many of its
+/// row's holds are keeps.
+pub struct KeptRow {
+    generation: u32,
+    rid: RequestId,
+    accept: ReplyKeyExpr,
+    qos: QosLevel,
+    keeps: u16,
+}
+
+/// The rows kept answers lie in, of the policy `P`.
+pub type KeptRows<P> = BoundedVec<KeptRow, { caps::MAX_PENDING_FINALS }, P>;
+
+/// The answers of the queries programs keep, one row for each query kept, at most as many as the
+/// queries the session answers at once.
+pub struct Kept<P: Storage> {
+    rows: KeptRows<P>,
+}
+
+impl<P: Storage> Default for Kept<P> {
+    fn default() -> Self {
+        Self {
+            rows: BoundedVec::default(),
+        }
+    }
+}
+
+impl<P: Storage> Kept<P> {
+    /// No query kept, in `rows`: rows the session's arena lent or its region placed, or a count of
+    /// them the table takes at its first value.
+    pub fn over(rows: KeptRows<P>) -> Self {
+        Self { rows }
+    }
+
+    fn row(&mut self, generation: u32, rid: RequestId) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.generation == generation && row.rid == rid)
+    }
+}
+
+impl<P: Storage> KeptAnswers for Kept<P> {
+    fn answer(&self, generation: u32, rid: RequestId) -> Option<KeptAnswer> {
+        self.rows
+            .iter()
+            .find(|row| row.generation == generation && row.rid == rid)
+            .map(|row| (row.accept, row.qos))
+    }
+
+    fn keep(
+        &mut self,
+        generation: u32,
+        rid: RequestId,
+        answer: Option<KeptAnswer>,
+    ) -> Option<KeptAnswer> {
+        if let Some(at) = self.row(generation, rid) {
+            let row = self.rows.get_mut(at)?;
+            row.keeps = row.keeps.checked_add(1)?;
+            return Some((row.accept, row.qos));
+        }
+        let (accept, qos) = answer?;
+        self.rows
+            .push(KeptRow {
+                generation,
+                rid,
+                accept,
+                qos,
+                keeps: 1,
+            })
+            .ok()?;
+        Some((accept, qos))
+    }
+
+    fn let_go(&mut self, generation: u32, rid: RequestId) -> bool {
+        let Some(at) = self.row(generation, rid) else {
+            return false;
+        };
+        if let Some(row) = self.rows.get_mut(at) {
+            row.keeps = row.keeps.saturating_sub(1);
+            if row.keeps > 0 {
+                return true;
+            }
+        }
+        self.rows.remove(at);
+        true
+    }
+}
 
 /// The queries the session answers, one row each, by the link generation and request id they
 /// came with, as many as it was lent: the value of `MAX_PENDING_FINALS` the session's open
@@ -112,17 +229,20 @@ pub struct HoldsFull;
 /// and each keep hold it, and the last to let go hands back the Final it owes. The table is of the
 /// policy `P`: lent from the session's arena at its open, or placed in its region, and let go of
 /// before the arena is given back ([`QueryPlane::let_go`]); or taking its rows at its first value.
-pub struct FinalHolds<P: Storage> {
+pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     holds: HeldFinals<P>,
     /// The Requests refused as they arrived, for want of a row.
     refused: u32,
+    /// The answers of the queries programs keep, where the engine lets them keep one.
+    kept: K,
 }
 
-impl<P: Storage> Default for FinalHolds<P> {
+impl<P: Storage, K: KeptAnswers> Default for FinalHolds<P, K> {
     fn default() -> Self {
         Self {
             holds: BoundedVec::default(),
             refused: 0,
+            kept: K::default(),
         }
     }
 }
@@ -133,9 +253,20 @@ pub type HeldFinals<P> = BoundedVec<FinalHold, { caps::MAX_PENDING_FINALS }, P>;
 impl<P: Storage> FinalHolds<P> {
     /// No query answered, in `holds`, as many rows as the queries it answers at once: rows the
     /// session's arena lent or its region placed, or a count of them the table takes at its first
-    /// value.
+    /// value. No query is kept past its callback by this table's engine.
     pub fn over(holds: HeldFinals<P>) -> Self {
-        Self { holds, refused: 0 }
+        Self::keeping(holds, NoKeeps)
+    }
+}
+
+impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
+    /// [`FinalHolds::over`], the answers of the queries its engine's programs keep in `kept`.
+    pub fn keeping(holds: HeldFinals<P>, kept: K) -> Self {
+        Self {
+            holds,
+            refused: 0,
+            kept,
+        }
     }
 
     /// How many Requests were refused as they arrived, for want of a row ([`Self::arrive`]).
@@ -147,20 +278,21 @@ impl<P: Storage> FinalHolds<P> {
     fn at(&self, generation: u64, rid: RequestId) -> Option<usize> {
         self.holds
             .iter()
-            .position(|h| h.generation == generation && h.rid == rid)
+            .position(|h| h.generation == generation_key(generation) && h.rid == rid)
     }
 
     /// The row of `rid` on link `generation`.
     fn row(&mut self, generation: u64, rid: RequestId) -> Option<&mut FinalHold> {
         self.holds
             .iter_mut()
-            .find(|h| h.generation == generation && h.rid == rid)
+            .find(|h| h.generation == generation_key(generation) && h.rid == rid)
     }
 
     /// The Request `rid` of link `generation` arrives at place `at` of its engine, before any
     /// queryable is asked: whether it holds its row, held by its dispatch, `false`, counted
-    /// ([`Self::refused`]), when every row is taken. A Request that arrives again (its owned projection dispatched after its lent form
-    /// was refused) holds the row it holds already, and nothing more.
+    /// ([`Self::refused`]), when every row is taken. A Request that arrives again (its owned
+    /// projection dispatched after its lent form was refused) holds the row it holds already, and
+    /// nothing more.
     pub fn arrive(&mut self, generation: u64, rid: RequestId, at: usize) -> bool {
         if let Some(row) = self.row(generation, rid) {
             row.arriving = true;
@@ -169,13 +301,12 @@ impl<P: Storage> FinalHolds<P> {
         let taken = self
             .holds
             .push(FinalHold {
-                generation,
+                generation: generation_key(generation),
                 rid,
-                at,
+                at: u16::try_from(at).unwrap_or(u16::MAX),
                 holds: 0,
                 arriving: true,
                 due: None,
-                kept: None,
             })
             .is_ok();
         if !taken {
@@ -189,7 +320,7 @@ impl<P: Storage> FinalHolds<P> {
     /// that holds no row.
     pub fn place_of(&self, generation: u64, rid: RequestId) -> Option<usize> {
         let at = self.at(generation, rid)?;
-        self.holds.get(at).map(|row| row.at)
+        self.holds.get(at).map(|row| usize::from(row.at))
     }
 
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
@@ -213,7 +344,8 @@ impl<P: Storage> FinalHolds<P> {
         let _ = self.settle(at);
     }
 
-    /// One hold more on the query of `rid` on link `generation`, which a queryable's call takes:
+    /// One hold more on the query of `rid` on link `generation`, which a queryable's call or a
+    /// program's keep takes:
     /// `false`, holding nothing, when no row holds the query or its holds are as many as a count
     /// holds.
     pub fn admit(&mut self, generation: u64, rid: RequestId) -> bool {
@@ -227,63 +359,54 @@ impl<P: Storage> FinalHolds<P> {
         true
     }
 
-    /// One keep more of the query of `rid` on link `generation`, which a program keeps already,
-    /// and one hold more of its row, with what its replies are built from: `None` when the query
-    /// is not kept, and refused with [`HoldsFull`], taking nothing, when its holds are as many as
-    /// a count holds.
-    pub fn keep_again(
+    /// A program keeps the query of `rid` on link `generation`, whose callback holds its row: one
+    /// hold more of the row, and what a reply to it is built from, `answer` kept at its first keep
+    /// and the one kept answered at each later one. `None`, keeping nothing, when no row holds the
+    /// query, its holds are as many as a count holds, or no room is left to keep its answer.
+    pub fn keep(
         &mut self,
         generation: u64,
         rid: RequestId,
-    ) -> Option<Result<KeptAnswer, HoldsFull>> {
-        let hold = self.row(generation, rid)?;
-        let kept = hold.kept.as_mut()?;
-        let (Some(holds), Some(keeps)) = (hold.holds.checked_add(1), kept.keeps.checked_add(1))
-        else {
-            return Some(Err(HoldsFull));
-        };
-        hold.holds = holds;
-        kept.keeps = keeps;
-        Some(Ok((kept.accept, kept.qos)))
+        answer: KeptAnswer,
+    ) -> Option<KeptAnswer> {
+        self.keep_with(generation, rid, Some(answer))
     }
 
-    /// The first keep of the query of `rid` on link `generation`, whose callback runs and so holds
-    /// its row, its replies built as `answer` says: one hold more of its row. `false`, keeping
-    /// nothing, when no row holds the query, it is kept already, or its holds are as many as a
-    /// count holds.
-    pub fn keep(&mut self, generation: u64, rid: RequestId, answer: KeptAnswer) -> bool {
-        let Some(hold) = self.row(generation, rid) else {
-            return false;
-        };
-        let (None, Some(holds)) = (&hold.kept, hold.holds.checked_add(1)) else {
-            return false;
-        };
-        hold.holds = holds;
-        hold.kept = Some(KeptQuery {
-            accept: answer.0,
-            qos: answer.1,
-            keeps: 1,
-        });
-        true
+    /// One keep more of the query of `rid` on link `generation`, which a program keeps already:
+    /// the answer kept for it, `None` for a query not kept, or whose holds are as many as a count
+    /// holds.
+    pub fn keep_again(&mut self, generation: u64, rid: RequestId) -> Option<KeptAnswer> {
+        self.keep_with(generation, rid, None)
     }
 
-    /// Let go of one keep of the query of `rid` on link `generation`, and of its hold: the row
-    /// forgets the query with the last keep, and hands back the Final it owes when this was the
-    /// last of its holds. A query not kept lets go of nothing.
-    pub fn release_kept(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        let at = self.at(generation, rid)?;
-        let hold = self.holds.get_mut(at)?;
-        let kept = hold.kept.as_mut()?;
-        kept.keeps = kept.keeps.saturating_sub(1);
-        if kept.keeps == 0 {
-            hold.kept = None;
+    fn keep_with(
+        &mut self,
+        generation: u64,
+        rid: RequestId,
+        answer: Option<KeptAnswer>,
+    ) -> Option<KeptAnswer> {
+        let room = self
+            .row(generation, rid)
+            .is_some_and(|row| row.holds < u16::MAX);
+        if !room {
+            return None;
         }
-        hold.holds = hold.holds.saturating_sub(1);
-        self.settle(at)
+        let kept = self.kept.keep(generation_key(generation), rid, answer)?;
+        self.admit(generation, rid).then_some(kept)
     }
 
-    /// Let go of one hold of a queryable's call: the Final the query owes when this was the last
-    /// of what holds it.
+    /// Let go of one keep of the query of `rid` on link `generation`, which a program keeps: as
+    /// [`Self::release`]. A query not kept lets go of nothing, so a keep given back twice takes no
+    /// hold of its callback's.
+    pub fn release_kept(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
+        if !self.kept.let_go(generation_key(generation), rid) {
+            return None;
+        }
+        self.release(generation, rid)
+    }
+
+    /// Let go of one hold of a queryable's call or a program's keep: the Final the query owes when
+    /// this was the last of what holds it.
     pub fn release(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
         let at = self.at(generation, rid)?;
         let hold = self.holds.get_mut(at)?;
@@ -322,10 +445,9 @@ impl<P: Storage> FinalHolds<P> {
     /// Final never leaves ahead of them; a query a walk still hands to its queryables, which owes
     /// nothing yet, is not one of them. `None` when no such query is left.
     pub fn end_next_arrival(&mut self, generation: u64) -> Option<(RequestId, Option<QosLevel>)> {
-        let at = self
-            .holds
-            .iter()
-            .position(|h| h.generation == generation && h.arriving && h.due.is_some())?;
+        let at = self.holds.iter().position(|h| {
+            h.generation == generation_key(generation) && h.arriving && h.due.is_some()
+        })?;
         let hold = self.holds.get_mut(at)?;
         hold.arriving = false;
         let rid = hold.rid;
@@ -388,7 +510,7 @@ pub const LOCAL_QUERY: u64 = 0;
 
 /// The place the session's own get's queries come by: no face's or group's, as its answer goes to
 /// the get's pending entry.
-pub const OWN_PLACE: usize = usize::MAX;
+pub const OWN_PLACE: usize = u16::MAX as usize;
 
 /// The row of the plane's held Finals a get of the session's own takes before any of its legs is
 /// issued, so the session's queryables are asked all or none: a session with no row free refuses
@@ -486,7 +608,7 @@ pub struct QueryPlane<C: PlaneCalls> {
     /// meanwhile belong to. A session with several faces has several links, each dispatching in its
     /// own turn, so a query cannot be told its link by the last one dialled.
     arriving: AtomicU64,
-    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy>>,
+    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy, C::Keeps>>,
     /// The calls refused for want of a hold on the query's row: none of their callbacks ran. The
     /// Requests refused as they arrived are counted by the rows themselves.
     refused: AtomicU64,
@@ -503,7 +625,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The plane is not moved from `at` until it is dropped there.
-    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy>) {
+    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy, C::Keeps>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
@@ -544,7 +666,10 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// `f` on the Finals held, with their lock held for the length of the call.
-    pub fn with_holds<R>(&self, f: impl FnOnce(&mut FinalHolds<C::TablePolicy>) -> R) -> R {
+    pub fn with_holds<R>(
+        &self,
+        f: impl FnOnce(&mut FinalHolds<C::TablePolicy, C::Keeps>) -> R,
+    ) -> R {
         C::Queues::with(&self.holds, f)
     }
 

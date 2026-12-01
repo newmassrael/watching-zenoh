@@ -449,12 +449,14 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
 }
 
 /// Keeping a query, answering it later and letting it go take no memory of the heap: the hold is a
-/// row the session lent at its open, which keeps what the replies are built from beside the key,
-/// the caller hands the key to the reply, and the program holds plain values. The allocations
-/// counted are the calling thread's, which keeps the query from inside its callback and answers
-/// and lets it go after. The CONTROL is the reply and the Final reaching the router: the counted
-/// calls did their work. Turned red by a keep that copies the query's key or parameters onto the
-/// heap, or boxes what it holds.
+/// row of the session's, which keeps what the replies are built from in its table of kept answers,
+/// the caller hands the key to the reply, and the program holds plain values. Where the tables take
+/// their memory on use, that table takes all its rows at the session's first keep, once and never
+/// again, so a first query is kept and let go before the one counted. The allocations counted are
+/// the calling thread's, which keeps the query from inside its callback and answers and lets it go
+/// after. The CONTROL is each reply and Final reaching the router: the counted calls did their
+/// work. Turned red by a keep that copies the query's key or parameters onto the heap, boxes what
+/// it holds, or takes a table's rows again after its first keep.
 #[test]
 fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
     each_seed(|seed| {
@@ -475,28 +477,34 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
         });
-        router.send(Command::Query(11, "demo/z/a"));
-        sim.steps_until(&engine, 0, "the callback to keep the query", || {
-            kept.lock().unwrap().is_some()
-        });
-        let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
-        let answering = counted(|| {
-            engine.reply_held(held, "demo/z/a", &mut |out| {
-                out.reply_keyed("demo/z/a", b"late")
-                    .expect("a reply on the query's own key");
+        let rids: &[u32] = if cfg!(wz_on_use) { &[10, 11] } else { &[11] };
+        let mut counts = (0, 0, 0);
+        for (n, &rid) in rids.iter().enumerate() {
+            router.send(Command::Query(rid, "demo/z/a"));
+            sim.steps_until(&engine, 0, "the callback to keep the query", || {
+                kept.lock().unwrap().is_some()
             });
-        });
-        let letting_go = counted(|| engine.release_held(held));
-        sim.steps_until(&engine, 0, "the reply and the final", || {
-            router.seen(|s| s.answers.len()) >= 2
-        });
+            let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
+            let answering = counted(|| {
+                engine.reply_held(held, "demo/z/a", &mut |out| {
+                    out.reply_keyed("demo/z/a", b"late")
+                        .expect("a reply on the query's own key");
+                });
+            });
+            let letting_go = counted(|| engine.release_held(held));
+            let answers = 2 * (n + 1);
+            sim.steps_until(&engine, 0, "the reply and the final", || {
+                router.seen(|s| s.answers.len()) >= answers
+            });
+            assert_eq!(
+                router.seen(|s| s.answers[answers - 2..].to_vec()),
+                vec!["reply", "final"],
+                "CONTROL: the kept query was answered and let go"
+            );
+            counts = (keeping, answering, letting_go);
+        }
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
-            vec!["reply", "final"],
-            "CONTROL: the kept query was answered and let go"
-        );
-        assert_eq!(
-            (keeping, answering, letting_go),
+            counts,
             (0, 0, 0),
             "a kept query takes no memory of the heap"
         );

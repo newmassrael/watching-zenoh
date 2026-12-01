@@ -316,6 +316,7 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "pending legs",
         "held replies",
         "held finals",
+        "kept answers",
         "delivery records",
         "delivery callbacks",
         "delivery keys",
