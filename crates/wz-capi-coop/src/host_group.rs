@@ -104,6 +104,12 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         }
         Ok(transport)
     }
+
+    // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
+    // where each was sent.
+    fn tells_groups_apart(&self) -> bool {
+        S::GIVES_DESTINATION
+    }
 }
 
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
@@ -134,7 +140,11 @@ fn join<S: MulticastSocket>(
         mark_traffic_class(&link.write, dscp).map_err(MulticastError::Socket)?;
     }
     Ok(HostGroupTransport::with_rx(
-        link.read, link.write, link.group, rx,
+        link.read,
+        link.write,
+        link.group,
+        rx,
+        link.destinations,
     ))
 }
 

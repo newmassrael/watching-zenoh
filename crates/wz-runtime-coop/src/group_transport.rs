@@ -1004,6 +1004,14 @@ pub trait GroupJoiner {
         group: &wz_session_core::group_locator::GroupLocator,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
+
+    /// Whether the groups this joiner joins keep each datagram by the address it was sent to, so
+    /// groups that share a port, or one group joined on two interfaces, may be joined side by side
+    /// and each read its own datagrams alone. The provided form does not, and a session over it is
+    /// refused such groups.
+    fn tells_groups_apart(&self) -> bool {
+        false
+    }
 }
 
 /// The joiner of links that join no group: every group endpoint is
