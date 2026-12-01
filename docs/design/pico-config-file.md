@@ -23,11 +23,20 @@ one door and not in the other would be two contracts for one document. The gener
 by `zext_config_document` too (a change of its contract: until now it read `zext` alone and stepped
 over the rest).
 
+The path is the C library's: a relative path is resolved against the process's current directory,
+which for a program started by a host tool need not be the directory the file lies in, so
+`zext.h` advises an absolute path. The file may start with one UTF-8 byte order mark, which Windows
+editors write; the reader steps over one leading U+FEFF in either door, and a second is refused as
+any other character outside JSON5 is. The file is read whole and at most
+`CONFIG_FILE_MOST_BYTES` (1 MiB, 1,048,576 bytes): the read stops one byte past it and a larger file
+is refused, so a wrong path naming a large file costs no more than that bound. zenoh's own reference
+document is about 51 KB.
+
 Codes: `Z_ERR_NULL` for a null config or path; `Z_EINVAL` for a path that is not UTF-8 or whose
 name does not end in `.json5` or `.json` (zenoh's own rule, zenoh-config 1.10.2 `Config::_from_file`);
 `_Z_ERR_SYSTEM_GENERIC` for a file that cannot be opened or read to its end;
-`Z_ERR_CONFIG_INVALID_VALUE` for text that is not UTF-8 and for every document the reader refuses
-(an empty file among them); `Z_ERR_CONFIG_FAILED_INSERT` when the config's keys have no room for
+`Z_ERR_CONFIG_INVALID_VALUE` for a file past `CONFIG_FILE_MOST_BYTES`, text that is not UTF-8 and
+every document the reader refuses (an empty file among them); `Z_ERR_CONFIG_FAILED_INSERT` when the config's keys have no room for
 the values the document states.
 
 ## 2. The members read: one table
@@ -104,7 +113,9 @@ zenoh-pico file door to follow here.
 **Rule 4, all or nothing.** On every failure the config is left as it was: its numbered keys and its
 `zext` layer. The door reads the whole document into rows first (no write), checks the `zext` layer
 the way the open composes it (as `zext_config_document` does now), checks that the config's keys
-have room for every value the document states, and only then writes the keys and the layer.
+have room for every value the document states, and only then writes the keys and the layer. A key
+whose value the config already holds is not written again, so handing one file twice takes no more
+of the config's text than once, and a value `zp_config_get` lent stays where it was.
 Reason: a half-applied file opens a session on a mixture of the old config and the new file, which
 neither the program nor the file stated; zenoh-c's door makes a config or none.
 
@@ -112,13 +123,21 @@ neither the program nor the file stated; zenoh-c's door makes a config or none.
 
 - `src/config_policy.rs`: the walker learns the general members (the table above, in a module of its
   own, `src/config_members.rs`), and the document door applies keys and layer as rule 4 says.
-- `src/config.rs`: one additive method on the config's key table that writes several values or none
-  (the room check of rule 4 reads the table's private text); nothing else there changes.
+- `src/config.rs`: methods only, no field: one on the config's key table that writes several values
+  or none (the room check of rule 4 reads the table's private text) and its wrapper on the config.
+  A field would meet the whole destructure of `ConfigState`'s copy, which other work extends.
 - `src/os/windows.rs` and `src/os/unix.rs`: the read of a config file (rule 3).
-- `zext.h`, the package README, a sample document (profile `standard`) and a C example.
+- `zext.h`, the package README, two sample documents beside a C example (profile `standard` over
+  the system's sockets, and `zext/transport: "application"` for a program that hands its config
+  its own transport).
+- What assumed a document's general members are stepped over, changed in the same lane: the tests
+  that state `mode` beside `zext` (`config_policy.rs`, `tests/no_heap_after_open.rs`), the comment
+  of `examples/c/profiles.c` and the codes the fuzz target `pico_config` holds the door to.
 
 ## 5. Left for later
 
+`zext/drive`, the way a session is driven, once the door that states it on a config has landed: one
+more member of the same reader, so the file states that too.
 The `id` member in the pico key's UUID form; more than one endpoint a key (pico pushes a second
 `Z_CONFIG_CONNECT_KEY`, this config replaces it); a scouting interface; the names below a member
 that is stepped over.
