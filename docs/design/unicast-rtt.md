@@ -83,55 +83,76 @@ The pass reads what it needs once, where it needs it, and carries nothing by val
 - **U3. The time to the runtime's next timer reads the clock only where a timer is registered.**
   `CoopRuntime::time_to_next_timer_us` asks its queue first. A link's step asks it after every unit
   (`LinkSession::due_ms`). Made.
-- **U4. No delivery entered for a pass that queued nothing.** A Push handed in place
-  (`hand_lent_push_held`) calls its subscribers inside the walk; the round, the face changes and
-  the listeners the delivery hands out stay empty. A word that every queuer of the delivery sets
-  and the delivery clears lets the pass skip `deliver` (the thread word, the owner's
-  compare-exchange and the guards of `deliveries::within`). Designed, not made: every queuer must
-  set the word, and the delivery's hand-out order for a callback that reads from inside a callback
-  (`Self::read_direct`) must not change.
+- **U4. No delivery entered for a pass that queued nothing.** In a build that keeps no round, what
+  a delivery hands out is announced by a word its queuer sets under the session's lock before the
+  queuer's own delivery: a listener's verdict (`matching_owed`), a change of the faces
+  (`FacePlane::owed`), a declaration watch's event (`DeclWatches::owes`), a get that ended
+  (`gets_ended`). `CoopEngine::deliver` reads them first (`CoopEngine::owes_delivery`) and enters
+  nothing where none is set; a Push handed in its walk sets none. A word another thread sets after
+  the read is handed out by that thread's delivery. A build with a round enters as before. Made.
 - **U5. The Push's body read where its record lies.** `read_push` copies the decoded `MsgPutView`
   (168 bytes) twice after `read_with` returns it, two `memcpy` of 30 Ir a message (read off the
   shipped library's disassembly: `mov $0xa8,%edx` before each call). The view is to be read into
   the place its caller keeps it. The read is generated code (`out/wz-codecs`), so the change is the
-  codec generator's, made with an SCE session.
-- **U6. One word for what the session's due is read off.** `Core::left_due_ms` gathers six counters
-  (`DueInputs`: the ledger's, the links', the matching's, the ports', the tickers', the
-  retractions') at each release to learn whether the due must be read anew, about 46 Ir a release.
-  A single epoch every writer of those inputs moves makes the release compare one word. A received
-  message releases the lock about once, a get about ten times across its two threads, so this is
-  the get's largest single row.
-- **U7. The transport's next due held as the lease's is.** `TransportTimers::next_due_ms` runs after
-  every unit for the walk's next due: outside a handshake the lease's and the keep-alive's due are
-  already a held word (`held_due_ms`), and what remains (the handshake tracker's poll, the
-  application's wake, the runtime's timer) moves only on a state change or a timer registered.
-- **G1. The get's door, read apart.** The pico door around `CoopEngine::get` costs about 720 Ir
-  against zenoh-pico's 170: the options read twice (`get_options`, then `moved.ask`), the key
-  lent and resolved (`lend_into`, `wire_key_of`), the session counted (`asked_on_session`). The
-  next step is a reading of each against `z_get_with_parameters_substr`, not a change made blind.
-- **G2. The issue's walk and its leg.** Two `next_face_on` a get (one to find the face, one in its
-  hold to learn none is past it), the leg's row (`hold_leg`: a slot taken, the key's arena share),
-  and the selector's parameters parsed for each get whatever they hold (`param_value`, an empty
-  list answering at once is the obvious first cut).
-- **G3. The reply and its final on one hold of the send place.** The queryable's peer takes the
-  face's send place under a critical section for the reply and again for the final
-  (`hold_send`, `cs::enter`); a reply the queryable's callback answers inside the request's hand
-  can stage both under one.
+  codec generator's, made with an SCE session. Left to that session.
+- **U6. One word for what the session's due is read off: not made.** Read again, `left_due_ms`
+  already compares a value of six counters that are each one field, and reads the due anew only
+  where one moved (`DueInputs`); a release of a get moves the ledger, so the 46 Ir a release are
+  mostly the due read anew, which one epoch word would not save. An epoch every writer moves
+  crosses three crates for some 20 Ir a release; it waits for a reading that shows the gather, not
+  the reading, is what a release pays.
+- **U7. The transport's next due: not made.** `TransportTimers::next_due_ms` already reads the
+  link's held due word outside a handshake; its 52 Ir are the handshake tracker's look at the
+  machine's state, that word and the application's wake. Nothing in it is read again needlessly.
+- **G1. The get's door, read.** The pico door around `CoopEngine::get` costs about 870 Ir inclusive
+  of its own (`get_door` 218 self, `lend_into` 162, `get_options` 123, `asked_on_session` 104,
+  `take` 62, `wire_key_of` 54) against zenoh-pico's 170 outside `_z_query`. No row of it is a
+  copy or a walk a change can take out whole: it is the moved options' adoption, the session
+  counted for its close, the key resolved to its wire form and the get's place filled. Its next
+  step needs a reading at the instruction level (callgrind with `--dump-instr=yes` on the door).
+- **G2. The issue's walk and its leg.** Made: the faces a get asks are found in one walk of the
+  places, each read once for its link, its reach and its id (`Core::next_face_on`), where each
+  call walked for the least face up and again for its reach; and an empty parameter list answers
+  at once (`selector_params::param_value`), where the split and the trim of the separators cost a
+  get 109 Ir for the consolidation's time range. Not made: the leg's row (`hold_leg`, 638), a slot
+  of the pending gets taken and the key's arena share.
+- **G3. The send places an operation holds.** Made: the hold of the faces' send places
+  (`CoopEngine::hold_faces`) tries the rows a read walks and no further. It tried every row the
+  table made, a critical section each: on a peer with one face and room for ten, a get's reply and
+  its final tried 22 places. The reply and the final in one hold of the send place, as designed,
+  saves two tries after that and is not made.
+- **G4. A query's calls pinned into rows left unwritten.** The queryables a query reaches were
+  pinned into a static table (`BoundedVec` of `MAX_QUERYABLES` calls) its empty value wrote whole
+  (`memset` of 808 bytes) and moved whole into the calls' walk (`memcpy` of as many). They now go
+  into `bounded::PinnedCalls`, lent to the walk, and `SessionTables::pin_queryables` takes any
+  `PinRoom`, as the subscribers' pin does since the multicast lane's R6. Made.
+- **G5. The room a held reply is handed from.** `HeldReply::room` is made on the stack at each
+  delivery of ended gets; its rows (`BoundedVec<u8, HOLD_ROW_BYTES, Static>`, a `heapless::Vec`)
+  are written whole by the empty value, a `memset` of 1,306 bytes (92 Ir) a get on the asking
+  side. The cure is G4's, rows written only as bytes are put, for the static policy's byte rows;
+  it changes `bounded::Static`'s sequence, which every static table holds, and is not made here.
 
 ## 4. Expected effect
 
-| step | a received message (Ir, est.) | a get, op (Ir, est.) | how it is read |
-|---|---:|---:|---|
-| before | 4,205.6 (P 4,041.8) | 13,425.6 (P 11,671.7) | the main session's runs |
-| U1 | about -120: the four 136-byte copies | about -165: 5.5 copies a get | the shipped library's pump holds no `memcpy` of `0x88` bytes |
-| U2 | about -75: `faces_due_us` from 12,053 calls to the 244 gathered waits | small | `faces_due_us` calls a message |
-| U3 | about -29: one clock reading a message, where the read path registers no timer | small: whether the get's three readings a step are this one is not read | `now_us` calls from the link's step |
-| after U1 to U3 | about 3,980 (0.985) | about 13,260 (1.14) | |
-| U4 | about -85 | about -90 | |
-| U5 | about -60 | about -60 (the reply's read) | |
-| U6 | about -40 | about -370 | `left_due_ms` a release |
-| U7 | about -40 | about -40 | |
-| G1 to G3 | | up to about -900 (the door 550, the walk 200, the send place 150) | per-function tables of `opprofile` |
+| step | a received message (Ir, est.) | a get, op (Ir, est.) | its peer (Ir, est.) | how it is read |
+|---|---:|---:|---:|---|
+| before | 4,205.6 (P 4,041.8) | 13,425.6 (P 11,671.7) | 11,711.1 (P 10,165.4) | the main session's runs |
+| U1 | about -120: the four 136-byte copies | about -165: 5.5 copies a get | about -160 | the pump holds no `memcpy` of `0x88` bytes |
+| U2 | about -75 | small | small | `faces_due_us` calls a message |
+| U3 | about -29 | small | small | `now_us` calls from the link's step |
+| measured after U1 to U3 (main session) | 3,930.7 (P 4,035.4, 0.97) | 13,161.6 (P 11,666.7, 1.13) | 11,451.8 (P 10,163.1, 1.13) | |
+| G3 | | about -110: 11 tries to 2 | about -540: 22 tries to 4 | `hold_send` calls a get |
+| G4 | | | about -177: the `memset` and the `memcpy` of 808 bytes | `memset` and `memcpy` callers in `hand_request` |
+| G2 | | about -250: `next_face_on` 252 to about 100, `param_value` 109 to a few | | the issue's callees |
+| U4 | about -85 | about -60 | about -80 | `deliveries::within` calls a pass |
+| after these (est.) | about 3,850 (0.95) | about 12,750 (1.09) | about 10,650 (1.05) | |
+| G5, U5 (not made) | -60 | -150 | -60 | |
+| `hold_leg`, the door (not made) | | up to about -1,000 | | |
+
+The get is not at zenoh-pico's count after the steps made: about 1,100 Ir a get remain on the
+asking side and about 500 on the peer. The rows left are G1's door, the leg's row and G5's room on
+the asking side, and on the peer what remains of the queryable's hand (`hand_request`) and of the
+reply's encode, which section 1 does not decompose yet.
 
 The tcp `rtt` rows pay a received message on each side of the trip; at about 0.25 ns an
 instruction on the bench host U1 to U3 take some 55 ns off each hop, so they do not close the
@@ -153,3 +174,7 @@ instruction on the bench host U1 to U3 take some 55 ns off each hop, so they do 
 | U1 | `engine::direct::kept_wait::a_quiet_pass_lends_the_entries_its_wait_found_ready` | the pass the turn reads holds the run of ready entries by value again |
 | U2 | `tests::listen_host::a_pass_on_the_kept_set_reads_no_due_of_the_faces` | the pump reads the faces' dues at a pass whose wait is not gathered (CONTROL: the run went on the kept set) |
 | U3 | `runtime_impl::tests::the_time_to_the_next_timer_reads_no_clock_where_none_is_registered` (`wz-runtime-coop`, `alloc`) | the clock is read before the timer queue is asked (CONTROL: a registered timer's time is the deadline less the clock) |
+| G3 | `tests::listen::an_operation_tries_the_places_of_the_walked_rows_alone` | an operation's hold tries the place of a row past those a read walks (CONTROL: the table keeps such rows; the client's place is held) |
+| G2 | `selector_params` tests (`an_empty_list_holds_no_key`), the get and link-set tests of `wz-capi-coop` | an empty list answers a key; a get asks a face out of its reach or skips one in it |
+| G4 | `query::pinned::tests::a_querys_pin_takes_every_queryable_it_reaches_in_one_hold` (its last pin) | a pin into `PinnedCalls` takes other rows than a pin into a table |
+| U4 | `tests::direct_receive::a_read_that_handed_its_records_in_its_walk_enters_no_delivery` | a read whose Pushes were handed in its walk enters a delivery (CONTROL: one ask a read, the batch heard) |
