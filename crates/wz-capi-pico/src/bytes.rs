@@ -271,16 +271,6 @@ impl Block {
         Some(block)
     }
 
-    /// A block holding a copy of `bytes` and where the copy starts in it, for a holder that only
-    /// reads them by start and length and needs none of a payload's segment ends: an encoding's
-    /// kept schema. `None` when there is no room for one.
-    #[cfg(any(test, feature = "queryable"))]
-    pub(crate) fn kept_copy(bytes: &[u8]) -> Option<(Self, NonNull<u8>)> {
-        let block = Self::copy_of(bytes)?;
-        let start = block_start(&block);
-        Some((block, start))
-    }
-
     /// One block holding each of `parts` copied one after another, the start of each written to
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
     /// what was lent to it, which then reads its parts there. `None` when there is no room for
