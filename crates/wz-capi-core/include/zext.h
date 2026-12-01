@@ -1310,7 +1310,8 @@ void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
  *
  * Declared where the drop-in header declares z_get: its types are the query
  * plane's, which a header without Z_FEATURE_QUERY does not have. */
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(WZ_FEATURE_GET_TO_PEER) && WZ_FEATURE_GET_TO_PEER == 1
 z_result_t zext_get_to_peer(const z_loaned_session_t *session,
                               const z_loaned_keyexpr_t *keyexpr,
                               const char *parameters,
@@ -1712,7 +1713,9 @@ bool zext_internal_replay_subscriber_check(
  * The number of links told (0 when none is up), Z_ERR_SESSION_CLOSED for a
  * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
  * record of what it declared, Z_ERR_NULL for a null session. */
+#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
 z_result_t zext_redeclare(const z_loaned_session_t *session);
+#endif
 
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
@@ -1836,7 +1839,8 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
  * read; Z_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on
  * the tokio engine, which runs the session on a thread of its own; Z_ERR_NULL
  * for a NULL session. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 z_result_t zext_session_step(const z_loaned_session_t *session,
                                uint32_t timeout_ms);
 #endif
@@ -1876,19 +1880,26 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  * the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a transport that
  * an application-driven session holds bound to its drive thread. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-typedef uint8_t zext_drive_t;
-#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
-#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
-
 #define ZEXT_ERR_APP_DRIVEN (-27)       /* no read task drives this session */
 #define ZEXT_ERR_NOT_DRIVE_THREAD (-28) /* not the session's drive thread */
 #define ZEXT_ERR_STEP_REENTERED (-29)   /* a step inside a step or a transport
                                            call */
+#endif
+
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_CONFIG_DRIVE) && WZ_FEATURE_CONFIG_DRIVE == 1
+typedef uint8_t zext_drive_t;
+#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
+#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
 
 /* Z_OK; Z_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
  * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
  * second call replaces the first. */
 z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
+#endif
+
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 
 /* What a step did and left. next_due_ms is how long the session can go
  * unstepped, in milliseconds of its clock (its time base's when the config
@@ -1951,7 +1962,9 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 /* How many callbacks the library did not run because the threads already
  * inside callbacks filled its table; 0 in a library with std, which runs
  * every one. */
+#if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
 size_t zext_callbacks_refused(void);
+#endif
 
 /* ================================================ the program's transport
  *

@@ -490,7 +490,7 @@ pub mod e2e_receiver;
 #[cfg(not(wz_additional_apart))]
 pub mod e2e_sender;
 // `zext_redeclare`: tell a session's peers what it holds again.
-#[cfg(feature = "unstable-api")]
+#[cfg(feature = "redeclare")]
 pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
 // (the event ring of the observation plane).
@@ -634,8 +634,9 @@ pub mod session_memory;
 #[cfg(feature = "multi-thread")]
 pub mod drive_mode;
 // One step of a session the program runs on its own cycle, opened without its read task: a wz
-// door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session.
-#[cfg(feature = "multi-thread")]
+// door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session and
+// needs none of it.
+#[cfg(feature = "session-step")]
 pub mod session_step;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
@@ -644,7 +645,8 @@ pub mod session_step;
     not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
-    feature = "multi-thread",
+    feature = "session-step",
+    feature = "config-drive",
     feature = "connectivity"
 ))]
 mod sim_world;

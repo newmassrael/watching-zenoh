@@ -472,6 +472,7 @@ impl InCallback {
 /// How many of the program's callbacks the library did not run because the table that marks the
 /// threads inside one was full (`InCallback::enter` answered `None`); 0 in the tokio engine's
 /// build, which marks every thread and so runs every callback.
+#[cfg(feature = "callbacks-refused")]
 #[no_mangle]
 pub extern "C" fn zext_callbacks_refused() -> usize {
     callback_depth::refused()
@@ -499,6 +500,7 @@ mod callback_depth {
         IN_CALLBACK.with(|depth| depth.get()) > 0
     }
 
+    #[cfg(feature = "callbacks-refused")]
     pub(super) fn refused() -> usize {
         0
     }
@@ -645,6 +647,7 @@ mod callback_table {
             }
         }
 
+        #[cfg(any(feature = "callbacks-refused", test))]
         pub(super) fn refused(&self) -> usize {
             self.refused.load(Ordering::Relaxed)
         }
@@ -703,6 +706,7 @@ mod callback_table {
         IN_CALLBACK.here(os::current_word())
     }
 
+    #[cfg(any(feature = "callbacks-refused", test))]
     pub(super) fn refused() -> usize {
         IN_CALLBACK.refused()
     }
@@ -762,7 +766,7 @@ mod tests {
     /// The door answers the count of the build's own marking of threads in callbacks: a build
     /// with std (the tokio engine's, which keeps the count in thread-local storage) marks every
     /// thread, so it refuses none, however many callbacks run at once.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(all(feature = "engine-tokio", feature = "callbacks-refused"))]
     #[test]
     fn the_refused_callbacks_door_answers_none_in_a_build_with_std() {
         let entered: std::vec::Vec<_> = (0..4).map(|_| super::callback_depth::enter()).collect();

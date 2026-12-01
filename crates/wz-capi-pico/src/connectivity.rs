@@ -4666,7 +4666,8 @@ mod place_tests {
     not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
-    feature = "multi-thread"
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 mod history_tests {
     use super::*;
