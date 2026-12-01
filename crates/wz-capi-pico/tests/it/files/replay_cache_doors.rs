@@ -100,6 +100,11 @@ type Seen = Arc<Mutex<Vec<Got>>>;
 unsafe extern "C" fn on_sample(context: *mut c_void, sample: *const zext_replay_sample_t) {
     let seen = &*context.cast_const().cast::<Seen>();
     let sample = &*sample;
+    // The library states the bytes it filled, which a program built later reads fields under.
+    assert_eq!(
+        sample.struct_size,
+        std::mem::size_of::<zext_replay_sample_t>()
+    );
     seen.lock().unwrap().push(Got {
         from_replay: sample.from_replay == 1,
         judged: sample.judged == 1,

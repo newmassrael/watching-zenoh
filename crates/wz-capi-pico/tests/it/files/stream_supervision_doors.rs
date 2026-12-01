@@ -70,6 +70,11 @@ impl Losses {
 unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss_t) {
     let losses = &*(context as *const Losses);
     let loss = &*loss;
+    // The library states the bytes it filled, which a program built later reads fields under.
+    assert_eq!(
+        loss.struct_size as usize,
+        std::mem::size_of::<zext_stream_loss_t>()
+    );
     let value = (!loss.value.is_null())
         .then(|| std::slice::from_raw_parts(loss.value, loss.value_len).to_vec());
     losses.0.lock().unwrap().push(Seen {

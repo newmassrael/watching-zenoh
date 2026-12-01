@@ -136,10 +136,14 @@ const _: () = assert!(
 /// returns 0, or returns anything else when it cannot say what time it is.
 pub type zext_replay_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
 
-/// One sample handed to the program. 128 bytes on a 64-bit target.
+/// One sample handed to the program. 136 bytes on a 64-bit target. `struct_size` states the bytes
+/// the library filled, so a program built against a later struct reads a field only when it lies
+/// under it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_replay_sample_t {
+    /// The bytes of this struct the library filled: its size.
+    pub struct_size: usize,
     /// The frame as it arrived, valid only for the call.
     pub frame: *const u8,
     /// Its length.
@@ -442,6 +446,7 @@ impl State {
             Err(_) => (zext_e2e_verdict_t::default(), 0),
         };
         let mut sample = zext_replay_sample_t {
+            struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
             verdict,
@@ -1311,10 +1316,11 @@ mod tests {
     fn the_sample_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(size_of::<zext_e2e_verdict_t>(), 88);
-        assert_eq!(size_of::<zext_replay_sample_t>(), 128);
-        assert_eq!(offset_of!(zext_replay_sample_t, verdict), 16);
-        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 104);
-        assert_eq!(offset_of!(zext_replay_sample_t, zid), 108);
+        assert_eq!(size_of::<zext_replay_sample_t>(), 136);
+        assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
+        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
+        assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
         assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
     }
 
@@ -1352,7 +1358,7 @@ mod tests {
             entity: ZEXT_DECL_QUERYABLE,
             zid_len: 2,
             reserved: 0,
-            reserved2: 0,
+            struct_size: core::mem::size_of::<zext_decl_event_t>() as u32,
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),

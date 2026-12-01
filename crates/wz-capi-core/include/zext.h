@@ -597,7 +597,9 @@ bool zext_internal_segment_sender_check(
  * its lock. The clock and the callback run inside that lock on the thread that
  * polls, so neither may call a door of its own supervisor. */
 
-/* One row of the program's table, owned by the supervisor while it lives. */
+/* One row of the program's table, owned by the supervisor while it lives. Its
+ * size is fixed with this header, as an array of rows the program allocates
+ * is strided by it: a library that needs more per row takes a new type. */
 typedef struct zext_stream_slot_t {
   uint32_t _opaque[5];
 } zext_stream_slot_t;
@@ -614,7 +616,8 @@ typedef struct zext_stream_loss_t {
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
   uint16_t reserved;
-  uint32_t reserved2;
+  uint32_t struct_size; /* the bytes the library filled (THE STRUCTS A
+                           CALLBACK IS HANDED, at zext_decl_event_t) */
   const uint8_t *value; /* under last-value the stream's last payload; NULL
                            under status-only or when none was kept */
   size_t value_len;
@@ -1033,7 +1036,9 @@ bool zext_internal_e2e_receiver_check(
 
 #if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
 /* One .proto file: the name other files import it by, and its text, both
- * NUL-terminated UTF-8, borrowed for the call. */
+ * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
+ * header, as an array of files the program allocates is strided by it: a
+ * file that needs more is a new type. */
 typedef struct zext_proto_file_t {
   const char *name;
   const char *text;
@@ -1228,7 +1233,7 @@ typedef struct zext_decl_event_t {
   uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
                         is not known */
   uint8_t reserved;
-  uint32_t reserved2;
+  uint32_t struct_size; /* the bytes the library filled (below) */
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST */
@@ -1239,7 +1244,14 @@ typedef struct zext_decl_event_t {
                         zid_len */
 } zext_decl_event_t;
 
-/* The program's callback. It runs where the session hands out its callbacks,
+/* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
+ * zext_replay_sample_t) are the library's, valid for the call, and state in
+ * struct_size the bytes the library filled: a program built against a later
+ * header reads a field only when its offset lies under struct_size. In this
+ * struct and zext_stream_loss_t it is the 32-bit word they had reserved, so
+ * their layout is unchanged.
+ *
+ * The program's callback. It runs where the session hands out its callbacks,
  * with no lock of the library held, so it may call into the session. */
 typedef void zext_decl_watch_fn(void *context,
                                   const zext_decl_event_t *event);
@@ -1561,7 +1573,8 @@ void zext_internal_replay_publisher_null(
 bool zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 
-/* One row of a subscriber's table of publishers. */
+/* One row of a subscriber's table of publishers. Its size is fixed with this
+ * header, as zext_stream_slot_t's is. */
 typedef struct zext_replay_publisher_slot_t {
   uint64_t _opaque[4];
 } zext_replay_publisher_slot_t;
@@ -1570,9 +1583,12 @@ typedef struct zext_replay_publisher_slot_t {
  * returns 0, or returns anything else when it cannot say what time it is. */
 typedef int8_t zext_replay_clock_fn(void *context, uint32_t *now_ms);
 
-/* One sample handed to the program: 128 bytes on a 64-bit target. It and the
- * frame it points to are valid only for the call. */
+/* One sample handed to the program: 136 bytes on a 64-bit target. It and the
+ * frame it points to are valid only for the call; struct_size states the
+ * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
+ * zext_decl_event_t). */
 typedef struct zext_replay_sample_t {
+  size_t struct_size;
   const uint8_t *frame;
   size_t len;
   zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */

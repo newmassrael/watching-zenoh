@@ -79,6 +79,9 @@ const _: () = assert!(
 pub type zext_stream_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
 
 /// One loss, as the callback reads it: 32 bytes on a 64-bit target, 24 on a 32-bit one.
+/// `struct_size` states the bytes the library filled, so a program built against a later struct
+/// reads a field only when it lies under it; it is the 32-bit word the struct had reserved, so the
+/// layout is the one programs were built against.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_stream_loss_t {
@@ -91,7 +94,8 @@ pub struct zext_stream_loss_t {
     /// The node's error count, this loss included; it stops at 255.
     pub node_errors: u8,
     pub reserved: u16,
-    pub reserved2: u32,
+    /// The bytes of this struct the library filled: its size.
+    pub struct_size: u32,
     /// Under `last-value`, the payload the stream last carried, valid only during the call; null
     /// under `status-only` and when no payload was kept.
     pub value: *const u8,
@@ -112,7 +116,7 @@ impl zext_stream_loss_t {
             errors: loss.errors,
             node_errors: loss.node_errors,
             reserved: 0,
-            reserved2: 0,
+            struct_size: core::mem::size_of::<Self>() as u32,
             value,
             value_len,
         }
@@ -841,6 +845,7 @@ mod tests {
         assert_eq!(core::mem::align_of::<zext_stream_slot_t>(), 4);
         let pointer = core::mem::size_of::<usize>();
         assert_eq!(core::mem::size_of::<zext_stream_loss_t>(), 16 + 2 * pointer);
+        assert_eq!(core::mem::offset_of!(zext_stream_loss_t, struct_size), 12);
     }
 
     #[test]
