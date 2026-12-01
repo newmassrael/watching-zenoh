@@ -21,7 +21,11 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::NonNull;
 
-use crate::bounded::{Arena, LendRefused, ARENA_ALIGN};
+#[cfg(feature = "alloc")]
+use crate::bounded::OnUse;
+use crate::bounded::{
+    Arena, BoundedVec, LendRefused, Lent, Profile, Storage, TableLender, ARENA_ALIGN,
+};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
@@ -252,17 +256,23 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows + Default>
     /// A table of the places `store` has, none held and holding no peer, whose values `maker`
     /// makes as each place is taken ([`Self::take`]). Places past `N` are never held.
     pub fn made_by(store: S, maker: M) -> Self {
-        Self {
-            kinds: [None; N],
-            store,
-            maker,
-            peers: R::default(),
-            _values: PhantomData,
-        }
+        Self::made_with(store, maker, R::default())
     }
 }
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S, N, M, R> {
+    /// [`Self::made_by`], its faces' peers kept in `peers`, which holds none: rows the session's
+    /// open lent or counted for them (`PeerRows::lent`, `PeerRows::counted`).
+    pub fn made_with(store: S, maker: M, peers: R) -> Self {
+        Self {
+            kinds: [None; N],
+            store,
+            maker,
+            peers,
+            _values: PhantomData,
+        }
+    }
+
     /// What makes the value of a place as a face takes it.
     pub fn maker(&self) -> &M {
         &self.maker
@@ -600,24 +610,80 @@ impl PeerChain {
 }
 
 /// The rows of every face's peers, at most `PN`, each chained from its face's place among `FN`
-/// places in the order the peers came. Fixed rows, no allocation: a peer past them is refused.
-pub struct PeerRows<const PN: usize, const FN: usize> {
-    rows: [Option<PeerRow>; PN],
+/// places in the order the peers came: a peer past the rows the table was given is refused.
+///
+/// The rows lie apart from the table, in the sequence of the storage policy `P`: a span the
+/// session's open lends (`Self::lent`) or an allocation taken at the first peer
+/// (`Self::counted`). So the table is a few words whatever `PN`, and the face table that holds
+/// it is a value a frame holds while the open writes it; with the rows inline, a session that may
+/// join many groups carried tens of kilobytes through each frame of its open. A row is written
+/// only as a peer first takes it, so the rows past the most peers held at once are never written
+/// and an arena's pages under them stay as the arena was handed.
+pub struct PeerRows<const PN: usize, const FN: usize, P: Storage = Profile> {
+    rows: BoundedVec<Option<PeerRow>, PN, P>,
     chains: [PeerChain; FN],
     arrivals: u64,
 }
 
-impl<const PN: usize, const FN: usize> Default for PeerRows<PN, FN> {
+impl<const PN: usize, const FN: usize, P: Storage> Default for PeerRows<PN, FN, P> {
+    /// A table of the policy's own rows: none where the policy's rows are lent
+    /// (`Self::lent` gives it some), the build's `PN` taken at the first peer where they are
+    /// taken on use, and on the static and the growable policy rows of its own.
     fn default() -> Self {
+        Self::over(BoundedVec::default())
+    }
+}
+
+impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
+    /// The bytes of one row, as an arena lays the rows out: what a plan counts for each row it
+    /// lends (`Self::lent`).
+    pub const ROW_BYTES: usize = core::mem::size_of::<Option<PeerRow>>();
+
+    /// The table over `rows`, no peer held.
+    fn over(rows: BoundedVec<Option<PeerRow>, PN, P>) -> Self {
         Self {
-            rows: core::array::from_fn(|_| None),
+            rows,
             chains: [PeerChain::EMPTY; FN],
             arrivals: 0,
         }
     }
+
+    /// The row a new peer takes: the first one a peer that went freed, else the row past the last
+    /// written, written now as free; `None` where every row the table was given is held.
+    fn free_row(&mut self) -> Option<usize> {
+        let held = self.rows.len();
+        let at = match self.rows.iter().position(Option::is_none) {
+            Some(freed) => freed,
+            None if held < PN => held,
+            None => return None,
+        };
+        if at == held {
+            // The policy refuses a row past those it was given (an arena's span, a count).
+            self.rows.push(None).ok()?;
+        }
+        Some(at)
+    }
 }
 
-impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
+impl<const PN: usize, const FN: usize> PeerRows<PN, FN, Lent> {
+    /// A table of `rows` rows, at most `PN`, lent by `lend` from the session's arena: none
+    /// written until a peer takes it. A table of no row where the lend is refused, which `lend`
+    /// keeps ([`TableLender::finish`]). The arena takes `ROW_BYTES` for each row, in one span.
+    pub fn lent(lend: &mut TableLender<'_>, rows: usize) -> Self {
+        Self::over(lend.table::<Option<PeerRow>, PN>(rows))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<const PN: usize, const FN: usize> PeerRows<PN, FN, OnUse> {
+    /// A table of at most `rows` rows, held to `PN`, that takes no memory until its first peer,
+    /// and then every row of the count in one allocation.
+    pub fn counted(rows: usize) -> Self {
+        Self::over(BoundedVec::counted(rows))
+    }
+}
+
+impl<const PN: usize, const FN: usize, P: Storage> FacePeerRows for PeerRows<PN, FN, P> {
     fn let_go_of(&mut self, at: usize) {
         let Some(chain) = self.chains.get_mut(at) else {
             return;
@@ -631,7 +697,7 @@ impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
     }
 }
 
-impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
+impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
     /// The row `id` names while it is held, the peer standing or kept for its departure untold.
     fn held(&self, id: PeerId) -> Option<&PeerRow> {
         self.rows
@@ -648,9 +714,10 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     /// A row of face `face`'s peer `facts`, last of the face's chain: `None` where every row is
     /// held or past the places.
     fn add(&mut self, face: usize, facts: PeerFacts) -> Option<PeerId> {
-        let chain = self.chains.get_mut(face)?;
-        let at = self.rows.iter().position(Option::is_none)?;
+        self.chains.get(face)?;
+        let at = self.free_row()?;
         let row = u32::try_from(at).ok().filter(|row| *row != NO_PEER)?;
+        let chain = self.chains.get_mut(face)?;
         let free = self.rows.get_mut(at)?;
         self.arrivals = self.arrivals.wrapping_add(1);
         let arrival = self.arrivals;
@@ -738,8 +805,8 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     }
 }
 
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
-    FaceTable<Pl, S, N, M, PeerRows<PN, N>>
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, P: Storage>
+    FaceTable<Pl, S, N, M, PeerRows<PN, N, P>>
 {
     /// A row for peer `facts` of the face place `at` holds, last in the order its peers came: its
     /// key, `None` for a place no face holds or where every row of the peers is held.
@@ -795,8 +862,8 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
 /// What the watchers of the faces are told of the faces' peers, on the one order of the faces'
 /// changes their reports stamp ([`FaceReports`]).
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
-    FaceTable<Pl, S, N, M, PeerRows<PN, N>>
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, P: Storage>
+    FaceTable<Pl, S, N, M, PeerRows<PN, N, P>>
 {
     /// Hold untold in the row of the standing peer `id` that it came, stamped by `reports`:
     /// whether it stands.
