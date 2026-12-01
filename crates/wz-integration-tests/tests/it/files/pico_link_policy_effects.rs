@@ -27,7 +27,7 @@
 //! | S0 | none | 4 s |
 //! | S1 | the relay reads nothing from 1 s until the link is full, then 2.5 s more | 3 s past the stall |
 //! | S2 | the relay reads nothing from 1 s until the link is full, then 7 s more | 3 s past the stall |
-//! | S3 | the relay cuts both sockets at 2 s and carries the next dial | 8 s |
+//! | S3 | the relay cuts both sockets at 2 s and carries the next dial; `rel` runs as well | 8 s |
 //! | S4 | peer mode: the publisher dials a second subscriber directly, and the relay to the first reads nothing from 1 s for 2 s | 5 s |
 //! | S5 | peer mode: the group relay loses, delays and reorders the publisher's frames while `rel` and `be` run | 4 s |
 //!
@@ -423,6 +423,32 @@ fn stream_json(run: Option<&RunLine>, tally: &Tally) -> Json {
     ])
 }
 
+/// S3: what the cut did to `rel`: its puts (unknown when the publisher ended before it answered
+/// for them), what reached the subscriber, what is missing of it, the numbers put after the last
+/// one received included, and what the advanced subscriber's miss listener was told.
+fn rel_json(run: Option<&RunLine>, lines: &[String]) -> Result<Json, String> {
+    let tally = Tally::of(lines, "rel")?;
+    let tail = run.map(|r| tally.tail_lost(r.next));
+    Ok(Json::obj([
+        ("sent", run.map(|r| r.sent).into()),
+        ("ok", run.map(|r| r.ok).into()),
+        ("delivered", tally.received.into()),
+        ("lost", (tally.lost + tail.unwrap_or(0)).into()),
+        ("tail_lost", tail.into()),
+        ("lost_ranges", tally.ranges.as_str().into()),
+        ("disorder", tally.disorder.into()),
+        ("duplicates", tally.duplicates.into()),
+        (
+            "missed_reported",
+            report_value(lines, "missed ", "total")?.into(),
+        ),
+        (
+            "miss_events",
+            report_value(lines, "missed ", "events")?.into(),
+        ),
+    ]))
+}
+
 fn tcp(port: u16) -> String {
     format!("tcp/127.0.0.1:{port}")
 }
@@ -706,12 +732,19 @@ fn stream_run(
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    for stream in STREAMS {
+    // S3 runs `rel` beside the two streams: what a cut loses of a reliable stream, and what the
+    // advanced subscriber's miss listener is told of it.
+    let streams: &[&str] = if scenario == Scenario::S3 {
+        &["block64", "drop64", "rel"]
+    } else {
+        &STREAMS
+    };
+    for stream in streams {
         matched(&mut probe, stream)?;
     }
 
     let length = scenario.length();
-    start_runs(&mut probe, &STREAMS, length)?;
+    start_runs(&mut probe, streams, length)?;
     let start = Instant::now();
     let mut publisher = Publisher { probe, exit: None };
     let mut cut = None;
@@ -746,10 +779,17 @@ fn stream_run(
     }
     let block = publisher.answer(|p| join_run(p, "block64"))?;
     let drop = publisher.answer(|p| join_run(p, "drop64"))?;
+    let rel = if scenario == Scenario::S3 {
+        publisher.answer(|p| join_run(p, "rel"))?
+    } else {
+        None
+    };
     std::thread::sleep(SETTLE);
     let lines = sub.report_lines()?;
     let second_lines = second.as_mut().map(Probe::report_lines).transpose()?;
-    let runs_done = block.as_ref().is_some_and(|r| r.done) && drop.as_ref().is_some_and(|r| r.done);
+    let runs_done = block.as_ref().is_some_and(|r| r.done)
+        && drop.as_ref().is_some_and(|r| r.done)
+        && (scenario != Scenario::S3 || rel.as_ref().is_some_and(|r| r.done));
     let (sessions, kept) = session_kept(&mut publisher, mode, runs_done)?;
 
     let mut fields = vec![
@@ -789,6 +829,7 @@ fn stream_run(
             "relay_accepted".to_owned(),
             (proxy.accepted() as u64).into(),
         ));
+        fields.push(("rel".to_owned(), rel_json(rel.as_ref(), &lines)?));
     }
     if let Some(second_lines) = second_lines {
         let tally = Tally::of(&second_lines, "drop64")?;
