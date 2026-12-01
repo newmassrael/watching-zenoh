@@ -503,13 +503,13 @@ async fn r99_subscriber_registry_routes_framepayload_push_to_callback() {
         Some(5),
         &clock,
         &SessionTimeouts::spec_defaults(),
-        // A record the loop lends where its frame lies is no event of the registry's: it is
-        // taken by its kind, and every other event as the event it is.
+        // The registry takes each record the loop lends where its frame lies, by its kind.
         |ev| {
-            let mut registry = registry_for_observer.lock().unwrap();
-            match ev {
-                IterationEvent::InPlace(record) => registry.dispatch_record(&record),
-                ev => registry.dispatch_iteration_event(ev),
+            if let IterationEvent::InPlace(record) = ev {
+                registry_for_observer
+                    .lock()
+                    .unwrap()
+                    .dispatch_record(&record);
             }
         },
     )

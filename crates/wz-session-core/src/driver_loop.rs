@@ -836,37 +836,14 @@ mod lent_delivery {
 pub(crate) fn test_batch(
     messages: &[crate::network_message::NetworkMessage],
 ) -> alloc::vec::Vec<u8> {
-    use crate::network_message::NetworkMessage;
-    let mut batch = alloc::vec::Vec::new();
-    for message in messages {
-        let record = match message {
-            #[cfg(feature = "codec-request")]
-            NetworkMessage::Request(request) => {
-                request.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-push")]
-            NetworkMessage::Push(push) => push.try_as_borrowed().expect("a view").encode_to_vec(),
-            #[cfg(feature = "codec-response-final")]
-            NetworkMessage::ResponseFinal(done) => {
-                done.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            NetworkMessage::Oam(oam) => oam.try_as_borrowed().expect("a view").encode_to_vec(),
-            NetworkMessage::Interest(interest) => {
-                interest.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-response")]
-            NetworkMessage::Response(response) => {
-                response.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-declare")]
-            NetworkMessage::Declare(declare) => {
-                declare.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            NetworkMessage::Unknown { body, .. } => body.clone(),
-        };
-        batch.extend_from_slice(&record);
-    }
-    batch
+    messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect()
 }
 
 /// The records a [`DriverLoopOutcome::FramePayload`] carries: the owned messages where the tables
@@ -1381,6 +1358,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
+        feature = "storage-profile"
     ))]
     pub(crate) fn is_past_sender_bound(&self) -> bool {
         self.past_sender_bound
@@ -1632,27 +1610,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 }
 
 impl IterationEvent<'_, '_> {
-    /// Whether the event hands the application a `Push`: a record lent where its
-    /// frame lies ([`IterationEvent::InPlace`]), or, on the heap profile, an owned
-    /// batch with a Push in it ([`IterationEvent::Poll`] of a `FramePayload`).
-    ///
-    /// The one question a consumer that only wants to know a Push arrived asks, whichever
-    /// profile delivered it: the two forms are different events, and a reader that
-    /// matched only one of them would miss every Push the other delivers.
+    /// Whether the event hands the application a `Push`: a record lent where its frame lies
+    /// ([`IterationEvent::InPlace`]) that is one. The one question a consumer that only wants to
+    /// know a Push arrived asks.
     #[cfg(feature = "codec-push")]
     pub fn delivers_push(&self) -> bool {
-        match self {
-            IterationEvent::InPlace(record) => record.push().is_some(),
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                owned_records(messages).is_some_and(|messages| {
-                    messages
-                        .iter()
-                        .any(|m| matches!(m, crate::network_message::NetworkMessage::Push(_)))
-                })
-            }
-            _ => false,
-        }
+        matches!(self, IterationEvent::InPlace(record) if record.push().is_some())
     }
 }
 

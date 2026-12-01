@@ -2450,7 +2450,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, "demo/group/plain", &wire, b"general", None),
+            member.publish_filtered(bare, b"general", None),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way sends nothing itself"
         );
@@ -2466,7 +2466,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, "demo/group/plain", &wire, b"plain", None),
+                member.publish_filtered(filter, b"plain", None),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"

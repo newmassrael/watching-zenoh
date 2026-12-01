@@ -573,7 +573,15 @@ impl ApplicationLayerObserver {
         half: alloc::sync::Arc<dyn HalfLock>,
         limits: &crate::limits::SessionLimits,
     ) -> Self {
-        Self::over(AppHalf::Shared(half)).limited_own(limits)
+        let observer = Self::over(AppHalf::Shared(half)).limited_own(limits);
+        // Tables of the static policy start with the voter every such peer shares.
+        #[cfg(feature = "session-matching")]
+        let observer = {
+            let mut observer = observer;
+            observer.peers.vote_apart();
+            observer
+        };
+        observer
     }
 
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are

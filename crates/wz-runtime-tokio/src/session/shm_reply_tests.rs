@@ -70,7 +70,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 fn ask_over_the_wire(session: &TokioSession, driver: &RecordingLinkDriver) -> Vec<u8> {
     let base = driver.frame_count();
     let outcome = query_frame_outcome(make_request_query(11, KEY));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert_eq!(
         driver.frame_count() - base,
         2,

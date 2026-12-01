@@ -149,6 +149,8 @@ use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::executor::SpawnRefusal;
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::DialAnswer;
+#[cfg(not(wz_round))]
+use wz_runtime_coop::faces::DialNamed;
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::OwingWaits;
 // A face's link where the read steps the one link itself is a handle on the link's place, read
@@ -3158,17 +3160,59 @@ enum PutBy<'a> {
     Plain(Option<PlainPutParams>),
 }
 
+/// How a put's key is named (`PutOn`): by its caller, or by its write filter's row.
+#[derive(Clone, Copy)]
+enum PutNamed<'a> {
+    /// A publish no publisher made (`SessionEngine::publish_on_wire_all`): its key, and how its
+    /// sender names it, the declaration each link names it by where it can.
+    Given { keyexpr: &'a str, wire: &'a WireKey },
+    /// A write of the entity whose write filter this is: the filter's row keeps the entity's key
+    /// and the declaration its wire names, read under the take that reads the row
+    /// (`CoopEngine::key_of`).
+    Row(FilterId),
+}
+
+/// A put's key as a take resolved it (`CoopEngine::key_of`): its text and its wire form, the
+/// caller's or the one the filter's row names.
+struct PutKey<'p> {
+    keyexpr: &'p str,
+    wire: PutWire<'p>,
+}
+
+/// A put's wire form: the caller's, or made of the declaration its filter's row holds.
+enum PutWire<'p> {
+    Given(&'p WireKey),
+    Row(WireKey),
+}
+
+impl PutWire<'_> {
+    /// The wire form, whichever owns it.
+    fn get(&self) -> &WireKey {
+        match self {
+            Self::Given(wire) => wire,
+            Self::Row(wire) => wire,
+        }
+    }
+}
+
 /// One put of the session as its sender hands it (`CoopEngine::put_on_links`).
 #[derive(Clone, Copy)]
 struct PutOn<'a> {
-    keyexpr: &'a str,
-    /// How the sender names the key: the declaration each link names it by where it can.
-    wire: &'a WireKey,
+    /// How its key is named, and by which write filter, if any.
+    named: PutNamed<'a>,
     payload: &'a [u8],
     by: PutBy<'a>,
+}
+
+impl PutOn<'_> {
     /// The write filter of the publisher whose put this is; `None` for a publish no publisher
     /// made, which no filter holds back.
-    filter: Option<FilterId>,
+    fn filter(&self) -> Option<FilterId> {
+        match self.named {
+            PutNamed::Given { .. } => None,
+            PutNamed::Row(filter) => Some(filter),
+        }
+    }
 }
 
 /// What the first leg of a put that held the session answered of it ([`Asked`]).
@@ -3239,9 +3283,10 @@ enum PutGoes<'r> {
     /// A plain Put sent from these facts, by its plan or with its key named, as `PlainBy` says:
     /// the leg makes its metadata and its send of them once, for either.
     Plain(PlainPutParams, PlainBy<'r>),
-    /// A publish sent from its options, and the head its filter's plain way wrote, if any, which a
-    /// link writes it from where the options leave it a plain Put (`PushParts::takes_head`).
-    Options(Option<lent_push::PutHead>),
+    /// A publish sent from its options on its key, and the head its filter's plain way wrote, if
+    /// any, which a link writes it from where the options leave it a plain Put
+    /// (`PushParts::takes_head`).
+    Options(Option<lent_push::PutHead>, PutKey<'r>),
     /// Not sent, and answered so; a plain put whose destination admits no peer is answered as
     /// sent, to none.
     Unsent(Answer),
@@ -3258,6 +3303,7 @@ enum PlainBy<'r> {
     Named {
         head: Option<lent_push::PutHead>,
         plan_at: Option<u64>,
+        key: PutKey<'r>,
     },
 }
 
@@ -4327,6 +4373,26 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
+    /// Why the last endpoint the face's life tried came to no link, the endpoint named by its row:
+    /// what the session ends with when the life ends it. Kept with the life, under the session's
+    /// lock; a build whose links are tasks keeps the refusal its pass ends with apart (`RoundIo`).
+    #[cfg(not(wz_round))]
+    refusal: Option<TransportRefusal>,
+    /// Whether the life brought the link up since the read last told it the replay's first turn
+    /// (`CoopEngine::turn_replay`).
+    #[cfg(not(wz_round))]
+    brought_up: bool,
+    /// The link the face's last dial made until its handshake is begun, with what the dial named
+    /// of the endpoint it reached beside its life's row: nothing in a build without `listen`,
+    /// whose endpoint is the life's row alone. Let go of with the face's links
+    /// (`Core::end_links`) or with the record.
+    #[cfg(not(wz_round))]
+    opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
+    /// Whether the link in `opened` is owed its handshake: its placing found the last link's
+    /// actions still placed in the row, held by parts the face's send place is owed a change of,
+    /// and the look after the place is paid begins it (`CoopEngine::look_input`).
+    #[cfg(all(not(wz_round), feature = "threads"))]
+    handshake_owed: bool,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from its facts as its link comes up, and kept with the face's place, so a departure untold
     /// is told with the names its row names (`told`).
@@ -4359,6 +4425,14 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                 link: _,
                 replay: _,
                 facts: _,
+                #[cfg(not(wz_round))]
+                    refusal: _,
+                #[cfg(not(wz_round))]
+                    brought_up: _,
+                #[cfg(not(wz_round))]
+                    opened: _,
+                #[cfg(all(not(wz_round), feature = "threads"))]
+                    handshake_owed: _,
                 #[cfg(feature = "connectivity")]
                     names: _,
                 #[cfg(wz_round)]
@@ -4372,11 +4446,29 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
             core::ptr::addr_of_mut!((*at).facts).write(None);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).refusal).write(None);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).brought_up).write(false);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).opened).write(None);
+            #[cfg(all(not(wz_round), feature = "threads"))]
+            core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
             #[cfg(wz_round)]
             core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).names).write(EndNames::default());
             &mut *at
+        }
+    }
+
+    /// Let go of the link the face's last dial made, with any handshake owed it.
+    #[cfg(not(wz_round))]
+    fn let_go_opened(&mut self) {
+        self.opened = None;
+        #[cfg(feature = "threads")]
+        {
+            self.handshake_owed = false;
         }
     }
 
@@ -7006,9 +7098,15 @@ impl<P: SharedPump<LinkCount>> ReadDial<P> {
 /// the link it made, what the form holds of a link that goes, and where it keeps why the last
 /// endpoint came to no link. Each is handed the session under its lock and the face's place.
 trait FaceIo<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    /// Keep why `endpoint` came to no link, `why`: what the session ends with when the life
-    /// ends it.
-    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal);
+    /// Keep why `endpoint` came to no link for the face at `at`, `why`: what the session ends
+    /// with when the life ends it.
+    fn keep_refusal(
+        &mut self,
+        core: &mut Core<L, C>,
+        at: usize,
+        endpoint: EndpointAt,
+        why: Refusal,
+    );
 
     /// Let go of the link of the face at `at` whose handshake ended, the face's record of it set
     /// idle.
@@ -7064,22 +7162,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, I: FaceIo<L, C>> 
     /// want of an answer in time, as a build whose links are tasks names it.
     fn give_up_dial(&mut self, row: usize) {
         if let Some(endpoint) = self.core.transport.links.end_dial(self.at, row) {
-            self.io
-                .keep_refusal(EndpointAt::from(&endpoint), Refusal::NoAnswerInTime);
+            self.io.keep_refusal(
+                self.core,
+                self.at,
+                EndpointAt::from(&endpoint),
+                Refusal::NoAnswerInTime,
+            );
         }
     }
 
     /// Why the handshake ended is read off its link before the link goes.
     fn end_handshake(&mut self, row: usize) {
         let why = self.core.transport.end_handshake(self.at);
-        self.io.keep_refusal(EndpointAt::Dial(row), why);
+        self.io
+            .keep_refusal(self.core, self.at, EndpointAt::Dial(row), why);
         self.io.end_link(self.core, self.at);
     }
 
     fn lose(&mut self, ends_session: bool) {
         self.io.lose(self.core, self.at);
         if ends_session {
-            self.io.keep_refusal(EndpointAt::Unnamed, Refusal::LinkLost);
+            self.io
+                .keep_refusal(self.core, self.at, EndpointAt::Unnamed, Refusal::LinkLost);
         }
     }
 
@@ -7125,7 +7229,13 @@ struct RoundIo<'a, L: CoopLinks + 'static> {
 
 #[cfg(wz_round)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for RoundIo<'_, L> {
-    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal) {
+    fn keep_refusal(
+        &mut self,
+        _core: &mut Core<L, C>,
+        _at: usize,
+        endpoint: EndpointAt,
+        why: Refusal,
+    ) {
         *self.last = Some(TransportRefusal::unreachable(endpoint, why));
     }
 
@@ -9033,7 +9143,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport
             .links
-            .end_faces(&mut self.session.faces, |face| face.replay.discard());
+            .end_faces(&mut self.session.faces, |face| {
+                face.replay.discard();
+                // The link a dial made and no handshake took goes with the dial.
+                #[cfg(not(wz_round))]
+                face.let_go_opened();
+            });
         // Every place but the dial role's went with its face's record, its row with it.
         for at in 1..self.session.faces.places() {
             self.session.faces.let_go(at);
@@ -11818,12 +11933,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // it; a plain put one of them wants was answered `NotPlain` for the general publish.
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
-            PutBy::Options(opts) => {
-                match self.publish_to_subscribers(put.keyexpr, put.payload, opts) {
-                    Ok(more) => sent.saturating_add(more),
-                    Err(error) => return FilteredPut::Sent(Err(error)),
-                }
-            }
+            PutBy::Options(opts) => match self.publish_to_subscribers(put, opts) {
+                Ok(more) => sent.saturating_add(more),
+                Err(error) => return FilteredPut::Sent(Err(error)),
+            },
             PutBy::Plain(_) => sent,
         };
         FilteredPut::Sent(Ok(sent))
@@ -11838,13 +11951,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     fn decide_alone(&self, put: &PutOn<'_>) -> Answer {
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
-        if put.filter.is_none() && matches!(put.by, PutBy::Options(_)) {
+        if put.filter().is_none() && matches!(put.by, PutBy::Options(_)) {
             return Answer::Through;
         }
         self.live().map_or(Answer::Through, |core| {
             match Self::decide_put(&core.0, put, true) {
                 PutGoes::Unsent(answer) => answer,
-                PutGoes::Plain(..) | PutGoes::Options(_) => Answer::Through,
+                PutGoes::Plain(..) | PutGoes::Options(..) => Answer::Through,
             }
         })
     }
@@ -11866,7 +11979,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg_attr(wz_face_places, inline(never))]
     #[cfg_attr(not(wz_face_places), inline(always))]
     fn decide_put<'p>(core: &Core<L, C>, put: &PutOn<'p>, first: bool) -> PutGoes<'p> {
-        let row = Self::filter_row(core, put.filter);
+        let row = Self::filter_row(core, put.filter());
+        // A write of a filter's entity is named by the filter's row; one whose filter the tables
+        // hold no more has no entity to name it, and sends nothing.
+        let Some(key) = Self::key_of(core, put, row) else {
+            return PutGoes::Unsent(Answer::HeldBack);
+        };
         // The send epoch is read once, for a bare put of the row's way where no group the session
         // joined is sent it the general way: the plan stands at it or not, and the first leg plans
         // the way at this same reading once the put is sent. A `wz_round` build that sends what
@@ -11881,7 +11999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let groups_left = true;
                 if groups_left {
                     let epoch = core.send_epoch();
-                    if let Some(planned) = row.planned_put(epoch, put.keyexpr) {
+                    if let Some(planned) = row.planned_put(epoch, key.keyexpr) {
                         return PutGoes::Plain(planned.params(), PlainBy::Planned(planned));
                     }
                     first.then_some(epoch)
@@ -11904,7 +12022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let way = row.and_then(|row| row.plain());
         let head = way.and_then(|way| way.head);
         let params = match put.by {
-            PutBy::Options(_) => return PutGoes::Options(head),
+            PutBy::Options(_) => return PutGoes::Options(head, key),
             PutBy::Plain(Some(params)) => params,
             PutBy::Plain(None) => match way {
                 Some(way) => way.params,
@@ -11918,7 +12036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             && params.destination.allows_local()
             && wz_session_core::pubsub::LocalSubscribers::has_local_matching(
                 tables(&core.session.app),
-                put.keyexpr,
+                key.keyexpr,
             )
         {
             return PutGoes::Unsent(Answer::NotPlain);
@@ -11932,7 +12050,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if first && core.transport.joins_groups() {
             return PutGoes::Unsent(Answer::NotPlain);
         }
-        PutGoes::Plain(params, PlainBy::Named { head, plan_at })
+        PutGoes::Plain(params, PlainBy::Named { head, plan_at, key })
+    }
+
+    /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
+    /// filter's row as the take looked it up: the caller's, or, for a write of a filter's entity,
+    /// the key the row keeps and the declaration it holds that names the whole key, the literal
+    /// where it holds none, as the entity was declared with them
+    /// (`SessionEngine::declare_filtered`). `None` for a filter the tables hold no more.
+    #[inline(always)]
+    fn key_of<'p>(
+        core: &Core<L, C>,
+        put: &PutOn<'p>,
+        row: Option<
+            &wz_session_core::session_tables::WriteFilterRow<
+                <RowPolicy as wz_session_core::bounded::Storage>::Key,
+            >,
+        >,
+    ) -> Option<PutKey<'p>> {
+        match put.named {
+            PutNamed::Given { keyexpr, wire } => Some(PutKey {
+                keyexpr,
+                wire: PutWire::Given(wire),
+            }),
+            // SAFETY: the filter stands across its entity's put, as the entity's owner retracts it
+            // only after the put returns.
+            PutNamed::Row(_) => Some(unsafe { Self::row_key(core, row?) }),
+        }
+    }
+
+    /// The key the write filter's `row` keeps for its entity and its wire form: the declaration
+    /// the row holds that names the whole key, the literal where it holds none, as the entity was
+    /// declared with them (`SessionEngine::declare_filtered`).
+    ///
+    /// # Safety
+    /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while
+    /// it does, and is read past the take `core` is.
+    #[inline(always)]
+    unsafe fn row_key<'p>(
+        core: &Core<L, C>,
+        row: &wz_session_core::session_tables::WriteFilterRow<
+            <RowPolicy as wz_session_core::bounded::Storage>::Key,
+        >,
+    ) -> PutKey<'p> {
+        // SAFETY: the caller's.
+        let keyexpr: &'p str = unsafe { &*core::ptr::from_ref::<str>(row.key()) };
+        let declared = row
+            .own()
+            .and_then(|own| Some((own, tables(&core.session.app).keyexprs().get(own)?.id())));
+        let wire = match declared {
+            Some((own, id)) => WireKey::aliased_tail(id, 0).at_row(Some(own)),
+            None => WireKey::literal(),
+        };
+        PutKey {
+            keyexpr,
+            wire: PutWire::Row(wire),
+        }
     }
 
     /// The row of write filter `filter`: `None` for a put no publisher made, or a filter the
@@ -12021,7 +12194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                 if let Some((opts, _)) = &options {
                     if asked.answer_or(|| self.decide_alone(put)) == Answer::Through {
-                        self.hand_off(put.keyexpr, put.payload, opts, faces);
+                        self.hand_off(Self::handed_key(put), put.payload, opts, faces);
                     }
                 }
                 return if told {
@@ -12033,7 +12206,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let first = asked.first();
         let plain_meta;
-        let (kind, meta, send, head, plan_at) = match Self::decide_put(&core.0, put, first) {
+        let (kind, meta, send, head, plan_at, key) = match Self::decide_put(&core.0, put, first) {
             PutGoes::Unsent(answer) => {
                 asked.answer_first(answer);
                 return Ok(0);
@@ -12102,14 +12275,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             .send_on_links(&core.0, &leg, None, Pass::EVERY_FACE, tx)
                             .0;
                     }
-                    PlainBy::Named { head, plan_at } => {
+                    PlainBy::Named { head, plan_at, key } => {
                         #[cfg(test)]
                         self.takes.namings.fetch_add(1, Ordering::Relaxed);
-                        (SampleKind::Put, &plain_meta, send, head, plan_at)
+                        (SampleKind::Put, &plain_meta, send, head, plan_at, key)
                     }
                 }
             }
-            PutGoes::Options(head) => {
+            PutGoes::Options(head, key) => {
                 // A put by options read them before the take.
                 let Some((opts, meta)) = &options else {
                     return Ok(0);
@@ -12119,13 +12292,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     express: meta.is_express(),
                     priority: opts.priority_band(),
                 };
-                (opts.kind, meta, send, head, None)
+                (opts.kind, meta, send, head, None, key)
             }
         };
         asked.answer_first(Answer::Through);
         let publication = Publication {
-            keyexpr: put.keyexpr,
-            wire: put.wire,
+            keyexpr: key.keyexpr,
+            wire: key.wire.get(),
             payload: put.payload,
             kind,
             meta,
@@ -12281,82 +12454,93 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         let plain_meta;
-        let (kind, meta, send, head, plan_at, planned) = match Self::decide_put(&core.0, put, true)
-        {
-            PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
-            PutGoes::Plain(params, by) => {
-                // A plain put carries its QoS and nothing else of a publication's, and rides as its
-                // facts say, whether its plan writes it or its key is named.
-                plain_meta = PushMetadata {
-                    qos: params.qos,
-                    ..PushMetadata::default()
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: params.reliable,
-                    express: params.express,
-                    priority: params.priority,
-                };
-                match by {
-                    PlainBy::Planned(plan) => {
-                        #[cfg(test)]
-                        self.takes.plans.fetch_add(1, Ordering::Relaxed);
-                        let head = Some(plan.head());
-                        (
-                            SampleKind::Put,
-                            &plain_meta,
-                            send,
-                            head,
-                            None,
-                            Some(plan.key()),
-                        )
-                    }
-                    PlainBy::Named { head, plan_at } => {
-                        // Named in the session's tables only for a face's leg (`Self::leg_of`).
-                        #[cfg(test)]
-                        if faces_awake {
-                            self.takes.namings.fetch_add(1, Ordering::Relaxed);
+        let (kind, meta, send, head, plan_at, planned, key) =
+            match Self::decide_put(&core.0, put, true) {
+                PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
+                PutGoes::Plain(params, by) => {
+                    // A plain put carries its QoS and nothing else of a publication's, and rides as its
+                    // facts say, whether its plan writes it or its key is named.
+                    plain_meta = PushMetadata {
+                        qos: params.qos,
+                        ..PushMetadata::default()
+                    };
+                    let send = wz_session_core::session_actions::SendAs {
+                        reliable: params.reliable,
+                        express: params.express,
+                        priority: params.priority,
+                    };
+                    match by {
+                        PlainBy::Planned(plan) => {
+                            #[cfg(test)]
+                            self.takes.plans.fetch_add(1, Ordering::Relaxed);
+                            let head = Some(plan.head());
+                            (
+                                SampleKind::Put,
+                                &plain_meta,
+                                send,
+                                head,
+                                None,
+                                Some(plan.key()),
+                                None,
+                            )
                         }
-                        (SampleKind::Put, &plain_meta, send, head, plan_at, None)
+                        PlainBy::Named { head, plan_at, key } => {
+                            // Named in the session's tables only for a face's leg (`Self::leg_of`).
+                            #[cfg(test)]
+                            if faces_awake {
+                                self.takes.namings.fetch_add(1, Ordering::Relaxed);
+                            }
+                            (
+                                SampleKind::Put,
+                                &plain_meta,
+                                send,
+                                head,
+                                plan_at,
+                                None,
+                                Some(key),
+                            )
+                        }
                     }
                 }
-            }
-            PutGoes::Options(head) => {
-                let Some((opts, meta)) = &options else {
-                    return (None, Ok(0));
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
-                    priority: opts.priority_band(),
-                };
-                (opts.kind, meta, send, head, None, None)
-            }
-        };
+                PutGoes::Options(head, key) => {
+                    let Some((opts, meta)) = &options else {
+                        return (None, Ok(0));
+                    };
+                    let send = wz_session_core::session_actions::SendAs {
+                        reliable: opts.reliable_bool(),
+                        express: meta.is_express(),
+                        priority: opts.priority_band(),
+                    };
+                    (opts.kind, meta, send, head, None, None, Some(key))
+                }
+            };
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
-        // and a put by options is refused here.
+        // and a put by options is refused here. A planned put is named by its plan, and is no
+        // group's.
         #[cfg(feature = "group")]
-        let group_put = GroupPut {
-            keyexpr: put.keyexpr,
-            wire: put.wire,
+        let group_put = key.as_ref().map(|key| GroupPut {
+            keyexpr: key.keyexpr,
+            wire: key.wire.get(),
             payload: put.payload,
             kind,
             meta,
             reliable: send.reliable,
             priority: send.priority,
-        };
+        });
         #[cfg(feature = "group")]
         if !faces_awake {
-            if put.keyexpr.is_empty() && matches!(put.by, PutBy::Plain(_)) {
-                return (Some(Answer::NotPlain), Ok(0));
+            if key.as_ref().is_some_and(|key| key.keyexpr.is_empty()) {
+                return if matches!(put.by, PutBy::Plain(_)) {
+                    (Some(Answer::NotPlain), Ok(0))
+                } else {
+                    (Some(Answer::Through), Err(FanoutError::ExceedsCapacity))
+                };
             }
-            if put.keyexpr.is_empty() {
-                return (Some(Answer::Through), Err(FanoutError::ExceedsCapacity));
-            }
-            if planned.is_some() {
+            let Some(group_put) = group_put else {
                 return (Some(Answer::Through), Ok(0));
-            }
+            };
             drop(core);
             return (
                 Some(Answer::Through),
@@ -12365,8 +12549,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
         // an empty key names nothing a link carries.
-        let leg = match planned {
-            Some(named) => LinkLeg {
+        let leg = match (planned, &key) {
+            (Some(named), _) => LinkLeg {
                 named,
                 payload: put.payload,
                 kind,
@@ -12375,10 +12559,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 head,
                 planned: true,
             },
-            None => {
+            // Every put the take sends is planned or named by a key.
+            (None, None) => return (Some(Answer::Through), Ok(0)),
+            (None, Some(key)) => {
                 let publication = Publication {
-                    keyexpr: put.keyexpr,
-                    wire: put.wire,
+                    keyexpr: key.keyexpr,
+                    wire: key.wire.get(),
                     payload: put.payload,
                     kind,
                     meta,
@@ -12420,10 +12606,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // faces and groups alike. A planned put's plan stands at an epoch no group was joined at,
         // so a planned put is no group's.
         #[cfg(feature = "group")]
-        let groups = if planned.is_none() && self.joins_groups {
-            self.put_on_group_rows(group_put, droppable)
-        } else {
-            Ok(0)
+        let groups = match group_put {
+            Some(group_put) if self.joins_groups => self.put_on_group_rows(group_put, droppable),
+            _ => Ok(0),
         };
         #[cfg(not(feature = "group"))]
         let groups: Result<usize, FanoutError> = Ok(0);
@@ -12451,7 +12636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         named: NamedKey<'_>,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        let Some(row) = Self::filter_row(core, put.filter) else {
+        let Some(row) = Self::filter_row(core, put.filter()) else {
             return;
         };
         if row.plane() != Plane::Subscribers {
@@ -12921,7 +13106,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         (outcome, None)
     }
 
-    /// Owe the publish of `payload` on `keyexpr` with `opts` to the session's faces it was not
+    /// How a dropped put names its key to the holder that sends it: its caller's text, or the write
+    /// filter whose row names it, which that holder reads under its take, as the dropping thread
+    /// holds none.
+    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+    fn handed_key<'p>(put: &PutOn<'p>) -> wz_session_core::handed::HandedKey<'p> {
+        match put.named {
+            PutNamed::Given { keyexpr, .. } => wz_session_core::handed::HandedKey::Text(keyexpr),
+            PutNamed::Row(filter) => wz_session_core::handed::HandedKey::Filter(filter),
+        }
+    }
+
+    /// Owe the publish of `payload` on `key` (its text, or the write filter whose row names it,
+    /// read back by the holder that sends it) with `opts` to the session's faces it was not
     /// dropped on (`dropped_on`): it is kept in a place the session took at open and sent by
     /// whoever next holds the session for a publish or a read, ahead of what that holder sends, and
     /// here at once when the session is free by now. Past the publishes of its priority the session
@@ -12932,14 +13129,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     fn hand_off(
         &self,
-        keyexpr: &str,
+        key: wz_session_core::handed::HandedKey<'_>,
         payload: &[u8],
         opts: &PublishOptions<'_>,
         dropped_on: DroppedOn,
     ) {
         {
             let mut handed = self.handed();
-            if handed.keep_within(&self.handed_limits, keyexpr, payload, opts, dropped_on) {
+            if handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on) {
                 self.owed.store(true, Ordering::SeqCst);
             }
         }
@@ -12968,7 +13165,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// step. Each publish is taken out under the table's lock, sent with the lock let go, since a
     /// send may wait for room and a publish that finds the session held must not wait behind it,
     /// and given back under the lock, so its place is free for the next. It is sent by its whole
-    /// key, which holds no declaration the session might retract meanwhile.
+    /// key, which holds no declaration the session might retract meanwhile, or, when its write
+    /// filter names it, as the filter's row names it, whose declaration stands while the row does.
     #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
     fn send_handed_now(&self, core: &mut Core<L, C>) {
         let whole = WireKey::literal();
@@ -12984,15 +13182,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 leg
             };
-            {
+            // A publish its write filter names is named by the filter's row, read under this take;
+            // one whose filter went since is its entity's no more, and is sent nowhere.
+            let named = match leg.filter() {
+                Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
+                    // SAFETY: the row stands across the send, made under the take that read it.
+                    unsafe { Self::row_key(core, row) }
+                }),
+                None => Some(PutKey {
+                    keyexpr: leg.keyexpr(),
+                    wire: PutWire::Given(&whole),
+                }),
+            };
+            if let Some(named) = named {
                 let opts = leg.options();
                 let meta = opts.push_metadata();
                 // The caller was answered when the publish was kept.
                 let _ = self.fan_out(
                     core,
                     &Publication {
-                        keyexpr: leg.keyexpr(),
-                        wire: &whole,
+                        keyexpr: named.keyexpr,
+                        wire: named.wire.get(),
                         payload: leg.payload(),
                         kind: opts.kind,
                         meta: &meta,
@@ -13031,8 +13241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "local-subscriber", wz_round))]
     fn publish_to_subscribers(
         &self,
-        keyexpr: &str,
-        payload: &[u8],
+        put: &PutOn<'_>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         if !opts.allowed_destination.allows_local() {
@@ -13041,7 +13250,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut core) = self.live() else {
             return Ok(0);
         };
-        let sample = opts.loopback_sample(keyexpr, payload);
+        // A write of a filter's entity is named by the filter's row, read under this take.
+        let row = match put.named {
+            PutNamed::Row(filter) => Self::filter_row(&core.0, Some(filter)),
+            PutNamed::Given { .. } => None,
+        };
+        let Some(key) = Self::key_of(&core.0, put, row) else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_sample(key.keyexpr, put.payload);
         // SAFETY: the session's lock is held (`core`).
         unsafe { self.samples.capture() };
         core.0.hand().local_publish(&sample);
@@ -15542,11 +15759,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         match self.put_on_links(&PutOn {
-            keyexpr,
-            wire,
+            named: PutNamed::Given { keyexpr, wire },
             payload,
             by: PutBy::Options(opts),
-            filter: None,
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
@@ -15899,19 +16114,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        declared: KeyexprRef,
         payload: &[u8],
         params: &PlainPutParams,
     ) -> FilteredPut {
-        // The declaration names the whole key, as a group is sent it too.
-        let wire = WireKey::aliased_whole(declared.id).at_row(declared.row);
+        // Named by the filter's row, whose declaration names the whole key, as a group is sent it
+        // too.
         self.put_on_links(&PutOn {
-            keyexpr,
-            wire: &wire,
+            named: PutNamed::Row(filter),
             payload,
             by: PutBy::Plain(Some(*params)),
-            filter: Some(filter),
         })
     }
 
@@ -15933,8 +16144,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn publish_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
@@ -15945,12 +16154,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             Some(opts) => PutBy::Options(opts),
             None => PutBy::Plain(None),
         };
+        // Named by the filter's row, which keeps the entity's key and its wire form.
         self.put_on_links(&PutOn {
-            keyexpr,
-            wire,
+            named: PutNamed::Row(filter),
             payload,
             by,
-            filter: Some(filter),
         })
     }
 

@@ -80,36 +80,14 @@ fn bring(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
 
 /// `messages` brought by `face` in one frame, in their order.
 fn bring_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(face, IterationEvent::Poll(&outcome));
+    super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
 }
 
-/// `messages` brought by `face` as its receive reads one frame: each record handed as it is read
-/// (an owned batch of its one message), then the frame's end, through the read the router makes of
-/// the face's link (`FaceForwarder::read_unit`).
+/// `messages` brought by `face` as its receive reads one frame: each record handed as it is read,
+/// then the frame's end, through the read the router makes of the face's link
+/// (`FaceForwarder::read_unit`). Every frame's records reach the router so (`bring_frame`).
 fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    let mut host = |_: IterationEvent<'_, '_>| {};
-    fwd.read_unit(face, &mut host, &mut |sink: &mut dyn EventSink| {
-        for message in &messages {
-            let outcome = DriverLoopOutcome::FramePayload {
-                priority: Priority::DEFAULT,
-                reliable: true,
-                sn: 0,
-                messages: vec![message.clone()],
-                has_ext: false,
-                extensions: Vec::new(),
-            };
-            sink.event(IterationEvent::Poll(&outcome));
-        }
-        sink.end_records();
-    });
+    bring_frame(fwd, face, messages);
 }
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {

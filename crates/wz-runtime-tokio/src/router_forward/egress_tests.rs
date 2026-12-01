@@ -195,15 +195,7 @@ pub(super) fn established_face(
 }
 
 fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(face, IterationEvent::Poll(&outcome));
+    super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
 }
 
 /// A Put under `demo/x` that may not be dropped: the kind of message the credit stage holds.

@@ -29,8 +29,6 @@ use crate::decl_sink::{DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
 use crate::declare::matching::BoxedMatchingSink;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::driver_loop::IterationEvent;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
@@ -247,6 +245,13 @@ impl RemoteSubscriberPeer<crate::bounded::Heap> {
 }
 
 impl<P: Storage> RemoteSubscriberPeer<P> {
+    /// Give this peer a vote of its own in the matching watches of a shared application half
+    /// ([`RemoteDeclPeer::vote_apart`]).
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    pub(crate) fn vote_apart(&mut self) {
+        self.0.vote_apart();
+    }
+
     /// Whether the peer has ended its initial declarations, which is what makes an absent
     /// subscriber mean no subscriber: before it, a declaration may simply not have arrived.
     #[cfg(feature = "storage-profile")]
@@ -608,38 +613,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         );
     }
 
-    /// Convenience adapter over an `IterationEvent`; see
-    /// [`RemoteSubscriberTable::dispatch_iteration_event`].
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        self.table
-            .dispatch_iteration_event(&mut self.peer, event, peer_keyexpr_table);
-    }
-
-    /// R311y788 — [`Self::dispatch_iteration_event`] carrying the
-    /// session-local half of the matching verdict.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_with_local<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&PublisherCriterion) -> bool,
-    ) {
-        self.table.dispatch_iteration_event_with_local(
-            &mut self.peer,
-            event,
-            peer_keyexpr_table,
-            local_matching,
-        );
-    }
-
     /// One record lent where its frame lies, by its kind: a Declare through
     /// [`RemoteSubscriberTable::dispatch_record_of_kind`] for this registry's peer, with no
-    /// session-local half of the matching verdict, as [`Self::dispatch_iteration_event`] has none.
+    /// session-local half of the matching verdict.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -875,7 +851,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     }
 
     /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
@@ -925,40 +901,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         );
     }
 
-    /// Pulls the records out of an iteration event and forwards them to
-    /// `Self::dispatch_messages`; other events are no-ops.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        self.dispatch_iteration_event_with_local(peer, event, peer_keyexpr_table, &|_| false)
-    }
-
-    /// [`Self::dispatch_iteration_event`] carrying the session-local half of the matching
-    /// verdict; see `Self::dispatch_declare_with_local`. The entry point the production
-    /// observer fan uses.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&PublisherCriterion) -> bool,
-    ) {
-        self.0.dispatch_iteration_event_with_local(
-            KIND,
-            &mut peer.0,
-            event,
-            peer_keyexpr_table,
-            &publisher_half(local_matching),
-        );
-    }
-
     /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
-    /// as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    /// as [`Self::dispatch_record_of_kind`] takes it.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -972,7 +916,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     }
 
     /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
-    /// verdict, as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    /// verdict, as [`Self::dispatch_record_of_kind`] takes it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
@@ -983,28 +927,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
     }
 
-    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
-    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
-    /// own kind's criteria alone, so the caller writes no half of this kind's.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
-    ) {
-        self.0.dispatch_iteration_event_with_local(
-            KIND,
-            &mut peer.0,
-            event,
-            peer_keyexpr_table,
-            local,
-        );
-    }
-
-    /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
-    /// a dispatch that tells the record's kind hands a Declare to.
+    /// One record lent where its frame lies, through this kind's table with the session's own half
+    /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1657,25 +1581,17 @@ mod tests {
     ///
     /// # Control
     ///
-    /// A `dispatch_iteration_event_of_kind` that handed the table the other kind reads no
+    /// A `dispatch_messages_of_kind` that handed the table the other kind reads no
     /// subscriber's undeclaration and reds `falls`.
     #[cfg(all(feature = "session-matching", feature = "storage-profile"))]
     #[test]
     fn the_one_local_half_is_asked_of_this_kinds_criteria() {
         use crate::declare::matching::BoxedMatchingSink;
         use crate::declare::remote::Criterion;
-        use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
 
-        let undeclared = DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: crate::driver_loop::frame_records(vec![NetworkMessage::Declare(Box::new(
-                declare_envelope_undecl_subscriber(undecl_subscriber(1)),
-            ))]),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: crate::qos::Priority::DEFAULT,
-        };
+        let undeclared = [NetworkMessage::Declare(Box::new(
+            declare_envelope_undecl_subscriber(undecl_subscriber(1)),
+        ))];
         let watched = |local: &dyn Fn(&Criterion) -> bool| -> Arc<Mutex<Vec<bool>>> {
             let log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
             let log_cb = log.clone();
@@ -1691,12 +1607,8 @@ mod tests {
                 Some("home/temp"),
             ));
             reg.dispatch_declare(&body, &HashMap::new());
-            reg.table.dispatch_iteration_event_of_kind(
-                &mut reg.peer,
-                IterationEvent::Poll(&undeclared),
-                &HashMap::new(),
-                local,
-            );
+            reg.table
+                .dispatch_messages_of_kind(&mut reg.peer, &undeclared, &HashMap::new(), local);
             log
         };
         assert_eq!(

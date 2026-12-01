@@ -486,8 +486,8 @@ pub(super) const fn snapshot_leg(interest_id: u64) -> wz_session_core::wire_id::
 }
 
 /// The session's snapshots as the observer's fan of one face reads them: the engine hands every
-/// reply, token and Final its faces read to the legs and the gets' rows itself, in both forms
-/// (`Dispatch::dispatch_event_to`), so the fan hands them none; it only keeps a token that answers
+/// reply, token and Final its faces read to the legs and the gets' rows itself
+/// (`Dispatch::dispatch_record`), so the fan hands them none; it only keeps a token that answers
 /// a snapshot pending on that face from the liveliness subscribers.
 #[cfg(feature = "liveliness-get")]
 pub(super) struct SnapshotAsks<'a> {
@@ -513,18 +513,6 @@ impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks<'_> {
             .get_of(&self.chain, snapshot_leg(interest_id))
             .is_some()
     }
-
-    fn dispatch_iteration_event<
-        T: wz_session_core::bounded::Storage,
-        O: wz_session_core::bounded::Storage,
-    >(
-        &mut self,
-        _event: IterationEvent<'_, '_>,
-        _peer_table: wz_session_core::wireexpr_resolve::MappingSpaces<'_, T, O>,
-    ) {
-    }
-
-    fn dispatch_finals_of(&mut self, _event: IterationEvent<'_, '_>) {}
 
     // A snapshot's end stages no prune: the engine declares again from its own entries, and keeps
     // no cache of the Interests it asked.
@@ -1265,31 +1253,6 @@ const READ_TAKES: TakenAhead = TakenAhead {
     declares: false,
 };
 
-/// What the read takes of a copied frame's records itself, ahead of the frame's other planes
-/// (`Planes::BesideSubscribers`): what it takes of a lent record, and, with the declaration
-/// watches, every Declare, dispatched one message at a time (`Dispatch::dispatch_declare_message`)
-/// so the watches' room is handed out before the next message fills it.
-#[cfg(not(wz_round))]
-const COPIED_TAKES: TakenAhead = TakenAhead {
-    declares: cfg!(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )),
-    ..READ_TAKES
-};
-
-/// The planes of the application layer a dispatch of a face's event reaches.
-#[derive(Clone, Copy)]
-pub(super) enum Planes {
-    /// Every plane.
-    All,
-    /// Every plane but the subscribers' and the pending gets' replies, whose side of each of the
-    /// event's records the caller took itself, in their order
-    /// (`Dispatch::take_subscriber_record`, `Dispatch::take_reply`).
-    #[cfg(not(wz_round))]
-    BesideSubscribers,
-}
-
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
 /// peers declared: held by the session's delivery (`RoundDelivery::counts`), which every dispatch
 /// borrows, so each is counted where the work it counts is done.
@@ -1763,7 +1726,7 @@ impl Dispatch<'_> {
         let _ = (&self.state.decl_watches, face);
     }
 
-    /// The next [`Self::dispatch_event_to`] is of a link whose peer's zid `peer` reads: what
+    /// The next [`Self::dispatch_record`] is of a link whose peer's zid `peer` reads: what
     /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
     /// group's dispatch says nothing, and what it tells is held for no one.
     #[cfg(any(
@@ -1832,21 +1795,10 @@ impl Dispatch<'_> {
         self.state.departed.lose_tokens(&mut self.state.faces, id);
     }
 
-    /// Fan one iteration's event of face `face` into the application layer, against that face's
-    /// tables in the face table. A face the face table no longer holds hears nothing.
-    #[cfg(all(feature = "queryable", wz_round))]
+    /// One iteration's event of face `face` that is no record: no plane reads one, since every
+    /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
+    /// watches are told what the face's last records declared and nothing else is done.
     pub(super) fn dispatch_event(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
-        self.dispatch_event_to(face, event, Planes::All);
-    }
-
-    /// Fan one iteration's event of face `face` into the planes `planes` names, against that
-    /// face's tables in the face table. A face the face table no longer holds hears nothing.
-    pub(super) fn dispatch_event_to(
-        &mut self,
-        face: HeldFace,
-        event: IterationEvent<'_, '_>,
-        planes: Planes,
-    ) {
         // A record is no event: every sink hands it by its kind (`Self::dispatch_record`).
         debug_assert!(
             !matches!(event, IterationEvent::InPlace(_)),
@@ -1856,11 +1808,6 @@ impl Dispatch<'_> {
         self.note_member(face, &event);
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&self.state.faces, face);
-        // A build that lends every record raises no other event a plane reads: its frames carry
-        // no message (`OWNED_RECORDS`), and its records are handed by their kind.
-        if wz_session_core::driver_loop::OWNED_RECORDS {
-            self.fan_event(face, event, planes);
-        }
         self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
@@ -1917,54 +1864,6 @@ impl Dispatch<'_> {
             }
             _ => {}
         }
-    }
-
-    /// The fan of [`Self::dispatch_event_to`] over the planes `planes` names, then what the
-    /// face's legs take of the event, for a build whose tables read owned records.
-    fn fan_event(&mut self, face: HeldFace, event: IterationEvent<'_, '_>, planes: Planes) {
-        self.with_face(face, true, &mut |app, delivery, set, asks, others| {
-            let others = others_of(others);
-            match planes {
-                // The session says nothing of a push no subscription took, so the count the
-                // fan returns of them is not kept.
-                #[cfg(wz_round)]
-                Planes::All => {
-                    app.dispatch_event_among(
-                        delivery,
-                        &mut set.peer,
-                        asks,
-                        event,
-                        &others,
-                        READ_TAKES,
-                    );
-                }
-                // An event that reaches every plane here is no record (`Self::dispatch_record`)
-                // and no copied frame (`Planes::BesideSubscribers`): the subscribers' side reads
-                // nothing of it, and the read hands every sample out itself (`pinned`).
-                #[cfg(not(wz_round))]
-                Planes::All => app.dispatch_event_beside_subscribers(
-                    delivery,
-                    &mut set.peer,
-                    asks,
-                    event,
-                    &others,
-                    READ_TAKES,
-                ),
-                #[cfg(not(wz_round))]
-                Planes::BesideSubscribers => app.dispatch_event_beside_subscribers(
-                    delivery,
-                    &mut set.peer,
-                    asks,
-                    event,
-                    &others,
-                    COPIED_TAKES,
-                ),
-            }
-        });
-        // The fan hands the legs nothing (`FaceAsks`): what they take of the event follows it, in
-        // its order.
-        #[cfg(feature = "query")]
-        self.take_answers_of(face, event);
     }
 
     /// One record of face `face` lent where its frame lies, handed to the planes its kind names
@@ -2043,37 +1942,6 @@ impl Dispatch<'_> {
         )
     }
 
-    /// Tell the declaration watches what the one `Declare` `message` of a copied frame of face
-    /// `face` declares, as that face's peer `peer` reads (`DeclWatches::hear_link`), and that its
-    /// peer ended its initial declarations if the message ends them: the frame's own dispatch
-    /// leaves its Declares to this (`COPIED_TAKES`). A face the face table no longer holds tells
-    /// nothing.
-    #[cfg(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        not(wz_round)
-    ))]
-    pub(super) fn dispatch_declare_message(
-        &mut self,
-        face: HeldFace,
-        message: &wz_session_core::network_message::NetworkMessage,
-        peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
-    ) {
-        #[cfg(feature = "declarations-synced-event")]
-        let was_final = declarations_final(&self.state.faces, face);
-        self.state.decl_watches.hear_link(peer);
-        self.with_face(face, true, &mut |app, _, set, asks, others| {
-            app.dispatch_declare_message(&mut set.peer, &*asks, message, &others_of(others));
-        });
-        #[cfg(feature = "declarations-synced-event")]
-        if !was_final && declarations_final(&self.state.faces, face) {
-            self.state.decl_watches.heard_synced();
-        }
-        self.state.decl_watches.heard_all();
-    }
-
     /// Stage for the peer of face `face` what the application did to its subscriptions since the
     /// peer last looked, so the drain that follows sends it: the future push a subscription
     /// registered after the peer's interest is owed, and the retraction of an aggregate
@@ -2088,7 +1956,7 @@ impl Dispatch<'_> {
         }
     }
 
-    /// Drain what the last [`Self::dispatch_event_to`] of face `face` staged, EXCEPT the `Final`s
+    /// Drain what the last [`Self::dispatch_record`] of face `face` staged, EXCEPT the `Final`s
     /// the queries owe: the replies, the answers to the peer's interests and the terminated-get
     /// prunes leave through `actions`. The `Final`s are taken with
     /// [`take_pending_final_rids`].
@@ -2106,7 +1974,7 @@ impl Dispatch<'_> {
 
     /// A Push of face `face` lent where its frame lies ([`super::lent_push`]), handed to the
     /// subscribers' plane alone, which is the one plane that reads a Push: the fan over every plane
-    /// ([`Self::dispatch_event_to`]) is spared, and so are the watches' staging, which a Push
+    /// ([`Self::dispatch_record`]) is spared, and so are the watches' staging, which a Push
     /// stages nothing into. What follows the dispatch of a record is put off to the end of the run
     /// of Pushes it is one of ([`Self::settle`]). A face the face table no longer holds hears
     /// nothing. A session whose read steps its one link itself hands a lent Push out one subscriber
@@ -2140,29 +2008,11 @@ impl Dispatch<'_> {
         }
     }
 
-    /// What a face's legs and the gets' rows take of `event`, a copied frame of face `face`,
-    /// after the observer's fan, in the frame's order (`FaceAsks`): each
-    /// ResponseFinal ends its leg at the last its face owes, and then that leg of its get's row,
-    /// each DeclFinal a snapshot's alike; in a build that keeps a round, each Response and each
-    /// alive token answering a pending snapshot is admitted to its get's row and offered to the
-    /// round with the call admission began. The read that hands each record out as it reads it
-    /// hands the Responses and tokens to their gets itself (`replies`, `pinned`), so in its build
-    /// this takes the Finals alone. A face the face table no longer holds hears nothing.
-    #[cfg(feature = "query")]
-    fn take_answers_of(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
-        if let IterationEvent::Poll(
-            wz_session_core::driver_loop::DriverLoopOutcome::FramePayload { messages, .. },
-        ) = event
-        {
-            for message in wz_session_core::driver_loop::owned_records(messages).unwrap_or_default()
-            {
-                self.take_owned_answer(face, message);
-            }
-        }
-    }
-
-    /// [`Self::take_answers_of`] for one record lent where its frame lies, which
-    /// [`Self::dispatch_record`] hands it after the planes.
+    /// What a face's legs and the gets' rows take of `record`, lent where its frame lies, which
+    /// [`Self::dispatch_record`] hands it after the planes: a ResponseFinal ends its leg at the
+    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike; in a
+    /// build that keeps a round, a Response and an alive token answering a pending snapshot are
+    /// admitted to their get's row and offered to the round.
     #[cfg(feature = "query")]
     fn take_lent_answer(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         #[cfg(wz_round)]
@@ -2185,45 +2035,6 @@ impl Dispatch<'_> {
                     self.offer_token(face, interest_id, key);
                 }
             }
-        }
-    }
-
-    /// [`Self::take_answers_of`] for one record of a frame the copying receive decoded.
-    #[cfg(feature = "query")]
-    fn take_owned_answer(
-        &mut self,
-        face: HeldFace,
-        message: &wz_session_core::network_message::NetworkMessage,
-    ) {
-        use wz_session_core::network_message::NetworkMessage;
-        match message {
-            #[cfg(wz_round)]
-            NetworkMessage::Response(response) => {
-                if let Some(reply) = self.take_reply(face, response) {
-                    let call = self.admit_reply(face, &reply);
-                    self.state.delivery.offer_reply(call, &reply);
-                }
-            }
-            NetworkMessage::ResponseFinal(response_final) => {
-                self.end_get_leg(face, response_final.request_id);
-            }
-            #[cfg(feature = "liveliness-get")]
-            NetworkMessage::Declare(declare) => {
-                if let Some(interest_id) =
-                    wz_session_core::declare::liveliness_get::snapshot_final(declare)
-                {
-                    self.end_snapshot_leg(face, interest_id);
-                }
-                #[cfg(wz_round)]
-                {
-                    let mut room = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
-                    if let Some(interest_id) = self.claim_token(face, declare, &mut room) {
-                        let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&room);
-                        self.offer_token(face, interest_id, key);
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -2444,33 +2255,8 @@ impl Dispatch<'_> {
         }
     }
 
-    /// The subscribers' side of `message`, one owned record of a frame of face `face`, taken ahead
-    /// of the frame's other planes (`Planes::BesideSubscribers`): a Push's projection, which the
-    /// caller hands out one subscriber at a time, and any other record taken as the frame's
-    /// dispatch takes it (`SubscriberPeer::take_record`). A face the face table no longer holds
-    /// takes nothing.
-    #[cfg(not(wz_round))]
-    pub(super) fn take_subscriber_record(
-        &mut self,
-        face: HeldFace,
-        message: &wz_session_core::network_message::NetworkMessage,
-        reliability: wz_session_core::sample::Reliability,
-    ) -> Option<wz_session_core::sample::Sample> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            true,
-        )?;
-        set.peer
-            .subscribers
-            .take_record(&mut self.state.app.tables, message, reliability)
-    }
-
     /// The owned projection of the Push of face `face` that `record` lends, which the lent form
-    /// does not represent (`OwedToProjection`): the sample the copying receive delivers for it.
+    /// does not represent (`OwedToProjection`): the sample its owned form delivers.
     /// A face the face table no longer holds projects nothing.
     #[cfg(not(wz_round))]
     pub(super) fn project_push(
@@ -2534,8 +2320,7 @@ impl Dispatch<'_> {
     }
 
     /// The owned projection of the Response of face `face` that `record` lends, which the lent
-    /// form does not represent (`OwedToProjection`): the reply the copying receive delivers
-    /// for it. A face the face table no longer holds projects nothing.
+    /// form does not represent (`OwedToProjection`): the reply its owned form delivers. A face the face table no longer holds projects nothing.
     #[cfg(feature = "query")]
     pub(super) fn project_reply(
         &mut self,
@@ -2558,29 +2343,6 @@ impl Dispatch<'_> {
             .mapping_spaces_over(own)
             .from_sender(record.sender());
         set.replies.project_response(response, spaces)
-    }
-
-    /// The reply `response`, a record of a frame of face `face` the copying receive decoded, is
-    /// delivered as (`ReplyReceive::take_response`), for a read that hands it to the get it
-    /// answers with the session let go of (`replies`), the frame's other planes told the rest of
-    /// it after (`Planes::BesideSubscribers`). A face the face table no longer holds takes nothing.
-    #[cfg(feature = "query")]
-    pub(super) fn take_reply(
-        &mut self,
-        face: HeldFace,
-        response: &wz_session_core::wire::ResponseOwned,
-    ) -> Option<wz_session_core::reply::InboundReply> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        )?;
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set.peer.subscribers.mapping_spaces_over(own);
-        set.replies.take_response(response, spaces)
     }
 
     /// Admit `reply`, lent (`Self::lend_reply`) or projected by [`Self::project_reply`], to the
@@ -2637,41 +2399,6 @@ impl Dispatch<'_> {
         }
     }
 
-    /// The alive token `declare`, a record of a frame of face `face` the copying receive decoded,
-    /// answers a pending liveliness get with: its key written into `room` and the interest id it
-    /// answers (`LivelinessGetDispatch::claim_token`), for a read that hands it to the get with
-    /// the session let go of (`replies`). A declaration that answers no pending get, and a face
-    /// the face table no longer holds, claim nothing.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) fn claim_token(
-        &mut self,
-        face: HeldFace,
-        declare: &wz_session_core::transport_profile::owned::DeclareOwned,
-        room: &mut dyn wz_session_core::wireexpr_resolve::KeyexprOut,
-    ) -> Option<u64> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        )?;
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let chain = set.legs.snapshots;
-        let spaces = set.peer.subscribers.mapping_spaces_over(own);
-        let snapshots = &self.state.gets.snapshots;
-        // The engine reads no count of keys past the room; the claim needs one to write to.
-        let mut oversize = 0;
-        wz_session_core::declare::liveliness_get::claim_answering_token(
-            declare,
-            |id| snapshots.get_of(&chain, snapshot_leg(id)).is_some(),
-            spaces,
-            room,
-            &mut oversize,
-        )
-    }
-
     /// [`Self::claim_token`] for the Declare `record` lends where its frame lies. A record that is
     /// no Declare claims nothing.
     #[cfg(all(feature = "liveliness-get", wz_round))]
@@ -2709,8 +2436,8 @@ impl Dispatch<'_> {
         )
     }
 
-    /// The query of `request`, a Request of face `face` the copying receive decoded or the owned
-    /// projection of one the lent form does not represent, read for a walk that hands it to each
+    /// The query of `request`, the owned projection of a Request of face `face` the lent form
+    /// does not represent, read for a walk that hands it to each
     /// queryable it reaches with the session let go of (`queries`), what the Request does not
     /// hold kept in `room` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
     /// the session is held. `None`, with what the Request owes staged in the face's Finals, for
@@ -2803,22 +2530,21 @@ impl Dispatch<'_> {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        self.dispatch_to(face, event, Planes::All, actions);
+        self.dispatch_to(face, event, actions);
     }
 
-    /// Fan and drain one event of face `face` into the planes `planes` names, the `Final`s with
-    /// the rest.
+    /// Fan and drain one event of face `face` (`Self::dispatch_event`), the `Final`s with the
+    /// rest.
     #[cfg(not(feature = "queryable"))]
     pub(super) fn dispatch_to<S>(
         &mut self,
         face: HeldFace,
         event: IterationEvent<'_, '_>,
-        planes: Planes,
         actions: &S,
     ) where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        self.dispatch_event_to(face, event, planes);
+        self.dispatch_event(face, event);
         self.drain_after(face, actions);
     }
 
@@ -2920,42 +2646,6 @@ impl Dispatch<'_> {
             return false;
         }
         true
-    }
-
-    /// The peer token `declare`, a record of a frame of face `face` the copying receive decoded,
-    /// bound or unbound as [`Self::lend_token`] binds a lent one's, its news written into `news`.
-    #[cfg(all(feature = "liveliness", not(wz_round)))]
-    pub(super) fn take_owned_token(
-        &mut self,
-        face: HeldFace,
-        declare: &wz_session_core::transport_profile::owned::DeclareOwned,
-        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> bool {
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            true,
-        ) else {
-            return false;
-        };
-        #[cfg(feature = "liveliness-get")]
-        if declare.interest_id.is_some_and(|id| {
-            self.state
-                .gets
-                .snapshots
-                .get_of(&set.legs.snapshots, snapshot_leg(id))
-                .is_some()
-        }) {
-            return false;
-        }
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set.peer.subscribers.mapping_spaces_over(own);
-        set.peer
-            .tokens
-            .take_token(&declare.body, spaces, declare.interest_id.is_some(), news)
     }
 }
 

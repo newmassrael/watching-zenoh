@@ -167,6 +167,14 @@ impl<P: Storage> PeerTables<P> {
         #[cfg(feature = "liveliness-token")]
         self.token_answers.set_face_link(face);
     }
+
+    /// Give the peer's declarations a vote of their own in the matching watches of the shared
+    /// half, apart from every other face's peer.
+    #[cfg(feature = "session-matching")]
+    pub(crate) fn vote_apart(&mut self) {
+        self.remote_subscribers.vote_apart();
+        self.remote_queryables.vote_apart();
+    }
 }
 
 impl PeerTables<Static> {

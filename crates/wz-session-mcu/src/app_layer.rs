@@ -685,7 +685,9 @@ mod tests {
         };
 
         // CONTROL: nothing registered, so nothing fires and no reply leaves.
-        on_event(IterationEvent::Poll(&frame(vec![push(), query()])));
+        crate::lend_frame(&frame(vec![push(), query()]), |event| {
+            on_event(event);
+        });
         std::assert!(!peer_saw_pong(), "no queryable, no reply payload");
         std::assert_eq!(PUSHES.load(Ordering::SeqCst), 0);
 
@@ -715,7 +717,9 @@ mod tests {
                 .expect("a fresh observer takes the queryable")
         });
 
-        on_event(IterationEvent::Poll(&frame(vec![push(), query()])));
+        crate::lend_frame(&frame(vec![push(), query()]), |event| {
+            on_event(event);
+        });
         std::assert_eq!(
             PUSHES.load(Ordering::SeqCst),
             1,
@@ -763,7 +767,9 @@ mod tests {
             };
             observer.borrow_mut().set_unanswerable_final(other);
             let mut on_event = dispatch_to(observer.clone(), actions);
-            on_event(IterationEvent::Poll(&frame(Vec::new())));
+            crate::lend_frame(&frame(Vec::new()), |event| {
+                on_event(event);
+            });
             std::assert_eq!(
                 observer
                     .borrow()

@@ -1537,7 +1537,7 @@ where
     walk.next_due_ms()
 }
 
-// What these read is the owned batch a heap build that does not lend decodes.
+// What these read is each record a group datagram lends.
 #[cfg(all(
     test,
     feature = "session-multicast",
@@ -1546,7 +1546,6 @@ where
 ))]
 mod batch_walk_tests {
     use super::*;
-    use crate::driver_loop::DriverLoopOutcome;
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
     use crate::sn::{self, MulticastTxConduits};
@@ -1763,12 +1762,8 @@ mod batch_walk_tests {
                 PEER,
                 1_000,
                 &mut |event| {
-                    // A delivered record is lent; an owned batch is a heap build's.
-                    if matches!(
-                        event,
-                        IterationEvent::InPlace(_)
-                            | IterationEvent::Poll(DriverLoopOutcome::FramePayload { .. })
-                    ) {
+                    // A delivered record is lent.
+                    if matches!(event, IterationEvent::InPlace(_)) {
                         payloads += 1;
                     }
                 },
@@ -2033,9 +2028,7 @@ mod batch_walk_tests {
                     now_ms: 2 + i as u64,
                 },
                 &mut |event| match event {
-                    IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload {
-                        ..
-                    }) => payloads += 1,
+                    IterationEvent::InPlace(record) if record.push().is_some() => payloads += 1,
                     IterationEvent::MulticastSource(from) => {
                         assert_eq!(from.as_slice(), [0x22; 4]);
                         sources += 1;
@@ -2057,7 +2050,7 @@ mod batch_walk_tests {
         );
         assert_eq!(
             payloads, 1,
-            "the marked chain reassembles into exactly one FramePayload"
+            "the marked chain reassembles into exactly one Push"
         );
     }
 
@@ -2135,9 +2128,7 @@ mod batch_walk_tests {
                     now_ms: 1 + i as u64,
                 },
                 &mut |event| match event {
-                    IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload {
-                        ..
-                    }) => payloads += 1,
+                    IterationEvent::InPlace(record) if record.push().is_some() => payloads += 1,
                     IterationEvent::ReassemblyDropped(reason) => drops.push(reason),
                     _ => {}
                 },
