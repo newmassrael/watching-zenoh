@@ -2,10 +2,10 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * A session configured from one file: zext_config_from_file reads the zenoh document
- * config_file.json5 (beside this source, or the path given as the first argument), whose mode,
- * listen endpoint and scouting go to the config's numbered keys and whose zext member names the
- * profile the session opens under.
+ * A session configured from one file: zext_config_from_file reads the zenoh document whose path
+ * is the first argument (config_file.json5 beside this source, which the runs of the examples
+ * hand it as an absolute path), whose mode, listen endpoint and scouting go to the config's
+ * numbered keys and whose zext member names the profile the session opens under.
  *
  * The program then states its own port with zp_config_insert: a key written after the file holds
  * the later value, as the file's values replace those inserted before it. Two files the library
@@ -18,6 +18,7 @@
  *
  * Built against the library with the config-document capability.
  *
+ * program-arg: config_file.json5
  * expect-line: example-config-file: the file stated mode peer and a listen endpoint
  * expect-line: example-config-file: a sample crossed to the session opened from the file
  */
@@ -31,7 +32,6 @@
 #include "example_common.h"
 
 #define DATA_KEY "example/config-file/data"
-#define SAMPLE_NAME "config_file.json5"
 
 static ex_counter_t heard;
 
@@ -41,16 +41,6 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     ex_counter_add(&heard, 1);
 }
 
-/* The sample beside this source: the directory of __FILE__ and the sample's name. */
-static void sample_path(char *out, size_t cap) {
-    const char *source = __FILE__;
-    const char *slash = strrchr(source, '/');
-    const char *backslash = strrchr(source, '\\');
-    if (backslash != NULL && (slash == NULL || backslash > slash)) slash = backslash;
-    size_t dir = slash == NULL ? 0 : (size_t)(slash - source) + 1;
-    snprintf(out, cap, "%.*s%s", (int)dir, source, SAMPLE_NAME);
-}
-
 /* The text the config holds under `key`, or "(none)". */
 static const char *held(const z_loaned_config_t *config, uint8_t key) {
     const char *value = zp_config_get(config, key);
@@ -58,12 +48,9 @@ static const char *held(const z_loaned_config_t *config, uint8_t key) {
 }
 
 int main(int argc, char **argv) {
-    char path[1024];
-    if (argc > 1) {
-        snprintf(path, sizeof path, "%s", argv[1]);
-    } else {
-        sample_path(path, sizeof path);
-    }
+    CHECK(argc > 1, "no configuration file: pass its path as the first argument");
+    if (argc < 2) return ex_finish();
+    const char *path = argv[1];
 
     z_owned_config_t config;
     z_config_default(&config);
