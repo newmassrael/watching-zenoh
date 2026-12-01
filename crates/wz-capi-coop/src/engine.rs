@@ -3270,6 +3270,10 @@ struct PutKey<'p> {
     /// (`filter_scope`): the faces and groups it is sent to are those whose peers declared it.
     /// `None` for a put no filter names, and under the other scopes.
     matching: Option<FilterMatch<'p>>,
+    /// The links its publisher is limited to, as the filter's row keeps them
+    /// (`SessionEngine::limit_write_filter_links`), which a put that states no set of its own goes
+    /// by (`link_sets::of_put`): every link for a put no filter names.
+    links: RowLinks,
 }
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
@@ -8345,7 +8349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                                 place,
                                 id,
                                 (times, LinkRole::Taken, 0),
-                                link_sets::group(),
+                                link_sets::group(at),
                                 |row| sets.make_set(at_place, row),
                                 // The face's record is built as its link is placed in it.
                                 |record| {
@@ -8733,18 +8737,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         self.announce(DeclaredRow::of(handle), tx);
-        // Each group is asked as its declarations say, unless the subscriber is limited to a set,
-        // which no group's slot is of yet.
+        // Each group the subscriber's links reach is asked as its declarations say.
         #[cfg(feature = "group")]
         {
             let tables = tables(&self.session.app);
-            let row = tables
-                .liveliness_subscribers()
-                .get(handle)
-                .filter(|row| link_sets::reaches_groups(row.links()));
-            if let Some(row) = row {
+            if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
-                for group in self.transport.groups() {
+                let groups = self.transport.groups();
+                for group in
+                    groups.filter(|group| link_sets::reaches_group(row.links(), group.row()))
+                {
                     through_group::<L, C>(group, tx, |push| {
                         group.ask_liveliness(
                             push,
@@ -8847,8 +8849,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         let tables = tables(&self.session.app);
                         let push = joined.send_tx();
                         let rows = tables.liveliness_subscribers().iter();
-                        for (_, row) in
-                            rows.filter(|(_, row)| link_sets::reaches_groups(row.links()))
+                        for (_, row) in rows
+                            .filter(|(_, row)| link_sets::reaches_group(row.links(), joined.row()))
                         {
                             joined.ask_liveliness(
                                 &push,
@@ -8924,9 +8926,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "liveliness")]
         if group.take_liveliness_ask() {
             let tables = tables(&self.session.app);
-            // A subscriber limited to a set asks no group, none of which a slot names yet.
+            // A subscriber limited to a set asks the groups whose slots it names alone.
             let rows = tables.liveliness_subscribers().iter();
-            for (_, row) in rows.filter(|(_, row)| link_sets::reaches_groups(row.links())) {
+            for (_, row) in
+                rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+            {
                 group.ask_liveliness(
                     push,
                     row.id(),
@@ -12348,7 +12352,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`). A plain
         // put's way lies in its filter's row, so it is not known before the take: it is taken as a
-        // put that may not be dropped, as it was before it was one body with the publish.
+        // put that may not be dropped, as it was before it was one body with the publish. Where
+        // each face's leg is sent after the take, the legs are judged by the way the take read
+        // (`Self::put_on_faces`).
         let (droppable, remote) = match put.by {
             PutBy::Options(opts) => (
                 face_send::droppable(
@@ -12497,8 +12503,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // write only to the faces whose peers declared a match, no put is planned and none is sent
         // from a plan.
         let scope = core.policy.write_filter_scope();
+        // A plan sends to every face, too, so a publisher limited to a set is not planned either.
         let plan_at = match (put.by, row) {
-            (PutBy::Plain(None), Some(row)) if scope != WriteFilterScope::Link => {
+            (PutBy::Plain(None), Some(row))
+                if scope != WriteFilterScope::Link && link_sets::states_no_set(row.links()) =>
+            {
                 #[cfg(feature = "group")]
                 let groups_left = !core.transport.joins_groups();
                 #[cfg(not(feature = "group"))]
@@ -12585,6 +12594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 keyexpr,
                 wire: PutWire::Given(wire),
                 matching: None,
+                links: RowLinks::ANY,
             }),
             // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
             // retracts it, cannot while the put runs (`Self::row_key`).
@@ -12623,6 +12633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             keyexpr,
             wire: PutWire::Row(wire),
             matching: FilterMatch::under(core.policy.write_filter_scope(), row.plane(), keyexpr),
+            links: row.links(),
         }
     }
 
@@ -12830,7 +12841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
-            reach: Reach::new(put.links(), key.matching),
+            reach: Reach::new(link_sets::of_put(put.links(), key.links), key.matching),
         };
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
@@ -13049,6 +13060,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     (opts.kind, meta, send, head, None, None, Some(key), keyexpr)
                 }
             };
+        // Whether the put may be dropped, by which each leg's place is tried or waited for
+        // (`Self::on_face_legs`, `Self::put_on_group_rows`): a plain put's way is read under the
+        // take, which takes it as one that may not be dropped before it knows, so its legs are
+        // judged by the way the take read, its reliability and congestion as its send carries
+        // them, as a put by options is judged by its options.
+        let droppable = match put.by {
+            PutBy::Options(_) => droppable,
+            PutBy::Plain(_) => face_send::droppable(
+                send.reliable,
+                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+            ),
+        };
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
@@ -13056,23 +13079,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's.
         // The faces and groups the put reaches: those of its set, and under
         // `write-filter-scope = link` those its filter sends it to, read under this take.
-        let reach = Reach::new(links, key.as_ref().and_then(|key| key.matching));
+        let reach = Reach::new(
+            link_sets::of_put(links, key.as_ref().map_or(RowLinks::ANY, |key| key.links)),
+            key.as_ref().and_then(|key| key.matching),
+        );
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
-        // A put limited to a set reaches no group, none of which a slot names yet.
+        // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
+        // says.
         #[cfg(feature = "group")]
-        let group_put = key
-            .as_ref()
-            .filter(|_| link_sets::reaches_groups(links))
-            .map(|key| GroupPut {
-                keyexpr: key.keyexpr,
-                wire: key.wire.get(),
-                payload: put.payload,
-                kind,
-                meta,
-                reliable: send.reliable,
-                priority: send.priority,
-            });
+        let group_put = key.as_ref().map(|key| GroupPut {
+            keyexpr: key.keyexpr,
+            wire: key.wire.get(),
+            payload: put.payload,
+            kind,
+            meta,
+            reliable: send.reliable,
+            priority: send.priority,
+        });
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
@@ -13768,6 +13792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     keyexpr: leg.keyexpr(),
                     wire: PutWire::Given(&whole),
                     matching: None,
+                    links: RowLinks::ANY,
                 }),
             };
             if let Some(named) = named {
@@ -13789,7 +13814,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         },
                         head: None,
                         reach: Reach::new(
-                            link_sets::of_set(link_sets::of_publish(&opts)),
+                            link_sets::of_put(
+                                link_sets::of_set(link_sets::of_publish(&opts)),
+                                named.links,
+                            ),
                             named.matching,
                         ),
                     },
@@ -14311,17 +14339,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // retracted from them from its row, read before the row goes: a group keeps no
                 // list of what it was told (`replay::retract_from_group`).
                 #[cfg(all(feature = "group", feature = "liveliness"))]
-                if row.table == DeclaredTable::LivelinessSubscribers
-                    && link_sets::reaches_groups(links)
-                {
-                    for group in core.transport.groups() {
+                if row.table == DeclaredTable::LivelinessSubscribers {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
                     }
                 }
                 #[cfg(feature = "group")]
-                if link_sets::reaches_groups(links) {
+                {
                     let tables = tables(&core.session.app);
-                    for group in core.transport.groups() {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| {
                             replay::retract_from_group(tables, group, push, row);
                         });
@@ -14656,10 +14686,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None => true,
         };
         // Whether groups are asked after the links: a query's, in a build that joins groups, unless
-        // it is limited to a set, which no group's slot is of yet.
+        // it is limited to a set that names no group's slot. One that names some is asked of the
+        // groups whose slots it names alone (`Reach::groups`).
         let asks_groups = cfg!(feature = "group")
             && asked_for.opts.is_some()
-            && link_sets::reaches_groups(asked_for.links);
+            && link_sets::may_reach_a_group(asked_for.links);
         let mut issued: usize = 0;
         // The legs refused for want of a row in their face's table of pending gets: a get that
         // issued none, and found no room for one, is refused whole.
@@ -16921,6 +16952,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         };
         if let Some(handle) = row_of(filter) {
             tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
+        }
+    }
+
+    // A publisher's set, which every write of it that states none of its own is sent by
+    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        if !links.is_restricted() {
+            return Ok(());
+        }
+        if self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter).is_some_and(|handle| {
+            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
+        });
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
         }
     }
 

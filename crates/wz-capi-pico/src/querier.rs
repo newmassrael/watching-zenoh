@@ -279,6 +279,10 @@ pub(crate) struct QuerierState {
     /// gave that get a token of its own. It lies in the querier's place, and each get's fan is
     /// registered on it there.
     cancel: CancellationToken,
+    /// The links every get through it is limited to (`zext_declare_querier_on_links`), which its
+    /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
+    #[cfg(feature = "switch-doors")]
+    links: wz_session_core::link_restriction::LinkRestriction,
 }
 
 /// A querier reaches its session's engine through its place, whose lender keeps the one count.
@@ -404,6 +408,54 @@ pub unsafe extern "C" fn z_declare_querier(
     )
 }
 
+/// [`z_declare_querier`], every get through the querier limited to the set of links `links` its
+/// door admitted, or refused with the code that admission answered: the owned block left null
+/// and the options' moved encoding let go of, as on every refusal of the declaration, and
+/// nothing declared. The set is written into the querier's place before the door returns, so the
+/// querier's first get reads it.
+///
+/// # Safety
+/// As [`z_declare_querier`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn declare_querier_on(
+    zs: *const z_loaned_session_t,
+    querier: *mut z_owned_querier_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *mut z_querier_options_t,
+    links: crate::door_links::DoorLinks,
+) -> ZResult {
+    if querier.is_null() {
+        return Z_ERR_NULL;
+    }
+    let links = match links.admitted() {
+        Ok(links) => links,
+        Err(code) => {
+            // SAFETY: the caller's: `querier` is a writable owned block, and `options` null or
+            // valid querier options, whose moved encoding is taken once, here.
+            unsafe {
+                core::ptr::write_bytes(
+                    querier.cast::<u8>(),
+                    0,
+                    core::mem::size_of::<z_owned_querier_t>(),
+                );
+                drop(querier_encoding(options));
+            }
+            return code;
+        }
+    };
+    // SAFETY: the caller's.
+    let declared = unsafe { z_declare_querier(zs, querier, keyexpr, options) };
+    if declared == Z_OK {
+        // SAFETY: a querier declared just now: its block's first word is its place, a live
+        // querier no get has read yet, as its handle is not handed back before this returns.
+        unsafe {
+            let state = querier.cast::<*mut QuerierState>().read();
+            addr_of_mut!((*state).links).write(links);
+        }
+    }
+    declared
+}
+
 /// The querier door's row.
 static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
@@ -490,6 +542,9 @@ unsafe fn declare_querier_row(
             addr_of_mut!((*at).shape).write(shape);
             addr_of_mut!((*at).encoding).write(encoding);
             CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
+            #[cfg(feature = "switch-doors")]
+            addr_of_mut!((*at).links)
+                .write(wz_session_core::link_restriction::LinkRestriction::Any);
         }
     };
     let write = |at: *mut Answering<QuerierState>| {
@@ -624,6 +679,10 @@ pub(crate) unsafe fn source_of<'a>(
         asked_for: crate::get::GetFor {
             target_peer: None,
             filter: Some(state.entity.filter.id()),
+            #[cfg(feature = "switch-doors")]
+            links: state.links,
+            #[cfg(not(feature = "switch-doors"))]
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
         },
     })
 }

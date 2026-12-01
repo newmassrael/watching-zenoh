@@ -99,6 +99,7 @@ pub unsafe extern "C" fn zext_get_to_peer(
                 keyexpr,
                 options,
                 addressed: target,
+                links: crate::door_links::DoorLinks::NONE,
             },
             parameters,
             len,

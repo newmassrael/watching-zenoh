@@ -4,15 +4,17 @@
 //! [`ZEXT_CONFIG_LIMITS_KEY`]: the limits of the session `z_open` opens from a config, stated
 //! through the numbered keys every build of this ABI reads (`zp_config_insert`).
 //!
-//! A session opens its tables at a few (`crate::session::opening_limits`) and takes no memory
-//! after its open, so a program that holds more says so before it opens, as a DDS reader names
-//! its resource limits in its QoS. The build's value of each limit is the bound: what the build
-//! reserves memory for at most, and a statement past it is refused.
+//! A session opens its tables at the build's bound (`crate::session::opening_limits`) and takes
+//! no memory after its open, so a program that holds fewer says so before it opens, as a DDS
+//! reader names its resource limits in its QoS, and its session reserves only those. A statement
+//! only lowers: a count above what a session opens with is refused, as is one past the build's
+//! value, the most the build reserves memory for. A program that holds more needs a build whose
+//! Kconfig states more, as a zenoh-pico program needs one whose heap holds it.
 //!
 //! The key is read only by a build with the `config-limits` capability, which the zenoh-pico
 //! preset leaves out: zenoh-pico's config holds a key it does not know and its open reads none, and
-//! so does a library without the capability, whose every session opens each table at the preset's
-//! bound (`crate::session::opening_limits`), what a statement could have raised it to. Its number
+//! so does a library without the capability, whose every session opens each table at the build's
+//! bound (`crate::session::opening_limits`), as every session that states nothing does. Its number
 //! is named in every build, so a program written for either compiles against both.
 //!
 //! Its value is `NAME=count` items, separated by commas, each `NAME` a session limit's id as the
@@ -66,7 +68,8 @@ impl Stated {
     /// `self` with the count of the limit `name` at `count`; `false`, and `self` as it was,
     /// for a name that is no limit of a session nor a held value of the process pools, a limit
     /// no machine reads from the snapshot, a count the build's domain leaves out, and a count past
-    /// the build's value, the bound the build reserves.
+    /// the build's value, the bound the build reserves and what a session opens with
+    /// ([`Self::OPENING`]): a statement only lowers.
     fn select(&mut self, name: &[u8], count: usize) -> bool {
         let Some(at) = position_named(statement_id, name) else {
             return false;
@@ -79,8 +82,10 @@ impl Stated {
         let Some(entry) = SESSION_LIMITS.get(at) else {
             return false;
         };
-        if let LimitValue::Integer(bound) = entry.value_in(&SessionLimits::BUILD) {
-            if count > bound {
+        // The session opens at the build's value (`crate::session::opening_limits`), so the
+        // bound is also what the session opens with: a statement only lowers.
+        if let LimitValue::Integer(most) = entry.value_in(&SessionLimits::BUILD) {
+            if count > most {
                 return false;
             }
         }
@@ -457,9 +462,8 @@ mod tests {
                 limits.max_declared_keyexprs().most(),
             ),
         ] {
-            let Some(count) = count else {
-                continue;
-            };
+            // A heap build bounds none of them: a count of one, a lowering, is stated there.
+            let count = count.unwrap_or(1);
             let bare = alloc::format!("{name}={count}");
             let spaced = alloc::format!(" \t{name} \t=\t {count}\t , ");
             let stated = state(Some(bare.as_str()));

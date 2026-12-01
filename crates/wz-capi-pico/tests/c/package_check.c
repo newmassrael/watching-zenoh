@@ -20,8 +20,11 @@
  *    (zext_interface_version). In a package of one library both are that library's; in a package
  *    of two the doors are the additional library's, and the core the other's, so this holds the
  *    pair a package ships.
+ * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
+ *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
+ *    as it was.
  *
- * Exit status 0 means all three held; the last line printed is the count either way.
+ * Exit status 0 means all four held; the last line printed is the count either way.
  */
 
 #include <stdio.h>
@@ -111,6 +114,16 @@ int main(int argc, char **argv) {
     CHECK(bound == Z_OK && needed.major == core_version.major && needed.minor <= core_version.minor,
           "the doors need interface %u.%u and the core is %u.%u (rc %d)", (unsigned)needed.major,
           (unsigned)needed.minor, (unsigned)core_version.major, (unsigned)core_version.minor, (int)bound);
+
+    zext_link_set_t links = {0};
+    const uint8_t named[] = {0, 32};
+    CHECK(zext_link_set_from_slots(named, sizeof named, &links) == Z_OK &&
+              links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
+          "the set of slots 0 and 32 is 0x%llx", (unsigned long long)links.slots);
+    const uint8_t past[] = {64};
+    CHECK(zext_link_set_from_slots(past, sizeof past, &links) != Z_OK &&
+              links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
+          "slot 64 was taken, or the refusal wrote the set");
 
     printf("package-check: %d check(s), %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
