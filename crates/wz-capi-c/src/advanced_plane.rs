@@ -94,6 +94,7 @@ impl CPlane {
                         aggregate: false,
                     }),
                     options.allowed_destination.allows_local(),
+                    None,
                 )
                 .map_err(|_| Self::refusal("publisher"))?
                 .id;

@@ -1327,6 +1327,7 @@ impl Engine {
                         &wire,
                         ask.as_ref().map(|form| form.as_ask()),
                         destination != Locality::Remote,
+                        None,
                     )
                     .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?
                     .id;
@@ -1549,6 +1550,7 @@ impl Engine {
                         &wire,
                         ask.as_ref().map(|form| form.as_ask()),
                         destination != Locality::Remote,
+                        None,
                     )
                     .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?
                     .id;
