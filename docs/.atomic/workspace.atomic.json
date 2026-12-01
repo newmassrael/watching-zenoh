@@ -10493,6 +10493,25 @@
       "carry_forward_bullets": [
         "debt-vtsan-soft-step-hides-reds stays open until two consecutive green main runs after 3870e5a84; no main run had completed when this round was written."
       ]
+    },
+    "Round 4791": {
+      "decision_summary": "Build the cooperative engine's half of part B of docs/design/entity-link-sets.md: the engine reads write-filter-scope as the tokio engine does, a filtered write's reach being the entity's link set and, under link, the faces and Mapped groups whose peers declared a match; off asks no interest and holds nothing back.",
+      "changes_bullets": [
+        "wz-capi-coop: engine/filter_scope.rs decides per face and per group; a fan-out's Reach is the link set and the filter's match, read by every build form (face places, one send place, dial only, round); no plain put is planned under link; get_through_filter asks only the matching faces and groups; off sends no Interest and holds nothing back; matching status stays the session's verdict.",
+        "deploy/wz-config.toml and the generated policy table: the policy's help names both engines. The per-link write filter debt is closed."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check; cargo fmt --check.",
+        "wz-capi-coop tests and clippy -D warnings in each build form: face places (582 passed), groups with app-transport and listen (filter_scope, link_sets, group: 109 passed), one send place (16), dial only (7), round with WZ_COOP_VALUE_LOCKS=off (21), default features (382).",
+        "wz-capi-pico 624 passed and clippy; wz-capi-core write_filter_scope_tests 5 passed; wz-session-core clippy."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "Group slots in the cooperative engine, the pico doors zext_*_on_links and the release build's link-sets are in another branch now; zext_link_set_from_ids, zext_config_link_name and zext/entity-links wait for the multicast group work's link names and config reader."
+      ]
     }
   },
   "inventory_entries": {
