@@ -211,11 +211,26 @@ Test 8 on each host (`two_group_links_on_one_port_read_their_own_groups_alone`, 
 | host | interface | CONTROL: crossing | judged: crossing | dropped by the check |
 |---|---|---|---|---|
 | Linux (2026-12-01) | `127.0.0.1` | both ways | none | 0 (`IP_MULTICAST_ALL` = 0 kept the kernel from copying) |
-| Windows | | to be measured | | |
+| Windows 11 (2026-12-01) | `192.168.130.43` | none | none | 0 |
 
-On Linux the guard alone keeps the other group out, so the check itself is pinned there by
-`a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address,
-judged as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none`.
+Windows hands a wildcard-bound socket only the datagrams of the groups that socket joined: the
+CONTROL did not cross there. Microsoft states delivery by membership ("If two sockets are bound to the
+same interface and port and are members of the same multicast group, data will be delivered to both
+sockets", *Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE*, learn.microsoft.com, Windows Sockets) and does
+not say a socket that did not join is handed nothing; the measurement is what says so for this setup.
+So on neither host did the two-link test reach the check: Linux's guard and Windows' own delivery kept
+the other group out first. The check stays the guard all the same, since both are properties of a
+host and an option, not of the link: a host without the option, a socket whose membership another
+part of the program or a shared socket widened, and a stack that delivers by port alone all hand a
+link another group's datagrams.
+
+The check is met on every host by a second test (`a_link_drops_the_datagrams_of_a_group_its_socket_also_joined`,
+its CONTROL `a_link_unjudged_reads_a_group_its_socket_also_joined`; same crate, feature and flag): a
+link whose joined socket also holds the other group's membership, which every host honours, so the
+host hands it the other group's datagram. Its CONTROL reads both groups; judged, the link reads its
+own alone and counts the other as dropped. Beside them, with no multicast route,
+`a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address, judged
+as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none`.
 
 **The rule, on the host's sockets.**
 - Each group link's receiver asks the host for the destination of every datagram: `IP_PKTINFO`
