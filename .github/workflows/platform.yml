@@ -48,6 +48,9 @@ on:
       # features, the header tree and licences it copies, and the schemas it ships.
       - ".github/actions/pico-windows-package/**"
       - "scripts/lib/pico_windows_package.py"
+      # The ship rule every crate of the library is compiled with and the check of what it ships.
+      - "scripts/lib/build_normalization.py"
+      - "scripts/lib/shipped_names.py"
       # zenoh-pico's own programs run on the package (`pico-upstream-windows`): the runner, the
       # units it links beside them, which live under crates/wz-capi-pico below, and the integration
       # lane's file it reads the client test's replacements from.
@@ -1417,6 +1420,18 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
+      # dump of this build is read against them.
+      - name: Upload the symbols kept apart
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
+          path: |
+            ${{ steps.package.outputs.symbols }}/*.zip
+            ${{ steps.package.outputs.symbols }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
 

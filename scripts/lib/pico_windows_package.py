@@ -20,12 +20,14 @@ width of Windows: x64 and x86.
 (`wz-capi-pico-lib`, which names the features of the ABI crate `wz-capi-pico`) built from a
 registered profile (`configs/profiles/<ID>.conf`, resolved strictly by the pinned Kconfig
 interpreter, as `wz_config.py --resolve-features pico` resolves it) for each width `--arch` names,
-both when it names none: the DLL in a debug and a release build, each with its import library and
-its symbols, the headers a program compiles against, the examples, a configuration sample, the
+both when it names none: the DLL in a debug and a release build, each with its import library, the
+headers a program compiles against, the examples, a configuration sample, the
 usage notes and release notes, the licence of the library and the notices of everything it links,
 and `manifest.json`, the size and SHA-256 of every other file. For each width it writes
 `OUT/<name>/`, `OUT/<name>.zip` and `OUT/<name>.zip.sha256`, the width in `<name>` and the Rust
-target in the manifest's `target`.
+target in the manifest's `target`. The symbols of each build's DLL (its PDB) are not in the package:
+they are kept apart, in `OUT/symbols/<name>.symbols.zip` with its `.sha256` line and a manifest of
+their own naming the package and its commit, which a crash dump is read against (owner, 2026-12-01).
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -149,9 +151,12 @@ on a finding.
   (`RUNTIME_SYMBOLS`), refuse the package. The headers' build and `--test` still compile C with
   MSVC's `cl`; the split form's additional library links `std` and the C runtime with it.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
-  symbols are named by file name, not by the build machine's path), so the bytes depend on the
-  sources, the toolchain and the paths of the build host's checkout and registry, which a hosted
-  runner keeps fixed. Whether two builds give the same bytes is not measured here.
+  symbols are named by file name, not by the build machine's path), and every crate of it is
+  compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
+  maps to one neutral name, so no path of the build host, no crate and no file name is in a
+  shipped file. Each shipped file (every DLL and import library, and the headers) is held to
+  `shipped_names.py`, and one that holds a path of the build or an internal name refuses the
+  package. Whether two builds give the same bytes is not measured here.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -181,6 +186,8 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wz_config  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
+import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
+import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -361,11 +368,17 @@ FORMAT = "wz-pico-windows-package"
 # 3: `stdlib` joined the manifest; a version-2 manifest cannot say which a DLL is.
 # 4: `preset` joined it beside `profile`; a version-3 manifest cannot say whether its build is a
 # profile's or an original's own.
-FORMAT_VERSION = 4
+# 5: the PDBs left the package for the symbols archive beside it; a version-4 package ships them.
+FORMAT_VERSION = 5
+# The symbols kept apart from a package, in a directory of the output of their own, so the
+# package's zip and its sums are the only zips beside it.
+SYMBOLS_DIR = "symbols"
+SYMBOLS_FORMAT = "wz-pico-windows-symbols"
+SYMBOLS_FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
 STATEMENT = "build-statement.json"
 
-# Full debug information in both builds (`NOSTD_BUILDS`): the symbols are in the PDB beside the DLL,
+# Full debug information in both builds (`NOSTD_BUILDS`): the symbols are in the PDB, kept apart,
 # not in it.
 DEBUG_INFO_ENV = {"CARGO_PROFILE_DEV_DEBUG": "full", "CARGO_PROFILE_CAPI_NOSTD_DEBUG": "full"}
 # Given to the link of the DLL alone (`cargo rustc`), so no dependency is rebuilt for them.
@@ -1345,9 +1358,11 @@ def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
             copy(row["dir"] / text, stage / text_dir(row) / text)
 
 
-def copy_library(report: str, library: str, where: str, stage: pathlib.Path) -> pathlib.Path:
-    """Copy the DLL of `library` cargo's `report` names, its symbols and its import library into
-    the `where` build of the package, and say where the DLL was."""
+def copy_library(report: str, library: str, where: str, stage: pathlib.Path,
+                 symbols: pathlib.Path) -> pathlib.Path:
+    """Copy the DLL of `library` cargo's `report` names and its import library into the `where`
+    build of the package `stage`, and its symbols into the same build of the kept symbols
+    `symbols`, and say where the DLL was."""
     files = artifact_files(report, library)
     dll = pick(files, ".dll")
     if dll is None:
@@ -1357,9 +1372,29 @@ def copy_library(report: str, library: str, where: str, stage: pathlib.Path) -> 
     implib = pick(files, ".dll.lib") or dll.parent / f"{dll.name}.lib"
     pdb = pick(files, ".pdb") or dll.with_suffix(".pdb")
     copy(dll, stage / where / "bin" / f"{library}.dll")
-    copy(pdb, stage / where / "bin" / f"{library}.pdb")
+    copy(pdb, symbols / where / "bin" / f"{library}.pdb")
     copy(implib, stage / where / "lib" / f"{library}.lib")
     return dll
+
+
+def ship_rule(metadata: dict, target: str, crates: tuple[str, ...], directory: pathlib.Path,
+              libraries: tuple[str, ...]) -> tuple[pathlib.Path, shipped_names.Rule]:
+    """The ship rule's configuration for the libraries of `crates` built for `target`, written
+    into `directory` (`build_normalization.write_ship_config`), and the check every file shipped of
+    them is held to: no mapped path of the build left, no internal name of their graphs, their own
+    names `libraries` apart. `metadata` is `cargo metadata` of the build, read for its target. The
+    toolchain's virtual root is mapped and not refused: its library sources are the toolchain's
+    public names (`shipped_names.py`)."""
+    sysroot, commit = build_normalization.rustc_facts(CRATES)
+    sources = [source for crate_name in crates
+               for source in build_normalization.ship_sources(metadata, crate_name)]
+    maps = build_normalization.ship_mappings(
+        sources, build_normalization.ship_prefixes(metadata, os.environ, sysroot, commit))
+    config = build_normalization.write_ship_config(maps, directory, target)
+    internal = sorted({found for crate_name in crates
+                       for found in shipped_names.internal_names(metadata, crate_name)})
+    return config, shipped_names.Rule(forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
+                                      internal=tuple(internal), own=tuple(libraries))
 
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
@@ -1403,6 +1438,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
+    symbols = out / SYMBOLS_DIR / f"{name}.symbols"
+    if symbols.exists():
+        shutil.rmtree(symbols)
+    symbols.mkdir(parents=True)
+    # Every crate of every library of the form is compiled with the ship rule, and every file the
+    # package ships is held to its check.
+    ship_config, ship_check = ship_rule(
+        metadata, target, (LIB_CRATE,) + ((EXT_CRATE,) if form == "split" else ()),
+        pathlib.Path(metadata["target_directory"]) / "pico-nostd", FORMS[form])
+    ship_args = ["--config", str(ship_config)]
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
     # of the build's switches is rendered below), so they come from the vendored library's build
@@ -1412,6 +1457,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     for src in sorted(p for p in include.rglob("*") if p.is_file()):
         copy(src, stage / "include" / src.relative_to(include))
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
+    found = shipped_names.path_findings(stage / "include", ship_check, stage)
+    if found:
+        raise Refusal("the headers hold what a shipped file must not: " + "; ".join(found))
 
     lib_args = library_args(features)
     # The additional library's own list: the profile's features it declares, over none of its
@@ -1429,11 +1477,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     def packaged(report: str, library: str, where: str) -> None:
         """The library into the package, and the sizes of the release build's DLL printed. The C
         library's DLL that would not load without Visual Studio's C runtime is refused."""
-        dll = copy_library(report, library, where, stage)
+        dll = copy_library(report, library, where, stage, symbols)
         if library == LIBRARY:
             findings = library_findings(dll.read_bytes())
             if findings:
                 raise Refusal(f"the {where} build's {library}.dll " + "; ".join(findings))
+        shipped = (stage / where / "bin" / f"{library}.dll", stage / where / "lib" / f"{library}.lib")
+        found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
+        if found:
+            raise Refusal(f"the {where} build's {library} holds what a shipped file must not: " + "; ".join(found))
         if where == "release":
             say(f"pico-package-size on Windows {arch}: {name}: {library}.dll {size_line(dll.read_bytes())}")
 
@@ -1441,11 +1493,11 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else env
         if form == "single":
             report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target, *lib_args,
-                          *cargo_profile, "--target-dir", str(nostd_dir),
+                          *cargo_profile, *ship_args, "--target-dir", str(nostd_dir),
                           "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, build_env)
             packaged(report, LIBRARY, where)
             continue
-        apart = [*cargo_profile, "--config", APART_CONFIG, "--target-dir", str(split_dir)]
+        apart = [*cargo_profile, *ship_args, "--config", APART_CONFIG, "--target-dir", str(split_dir)]
         report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target, *lib_args, *apart,
                       "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, build_env)
         packaged(report, LIBRARY, where)
@@ -1523,6 +1575,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / f"{name}.zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
     print(f"pico-package: {archive.name} sha256 {digest}, {len(manifest['files'])} files")
+
+    kept = {"format": SYMBOLS_FORMAT, "format_version": SYMBOLS_FORMAT_VERSION, "package": name,
+            "built_from": {"commit": commit, "tree_clean": tree_clean}, "files": file_rows(symbols)}
+    (symbols / MANIFEST).write_text(render_json(kept), encoding="utf-8", newline="\n")
+    kept_archive = out / SYMBOLS_DIR / f"{name}.symbols.zip"
+    write_zip(symbols, kept_archive, epoch)
+    kept_digest = hashlib.sha256(kept_archive.read_bytes()).hexdigest()
+    (out / SYMBOLS_DIR / f"{kept_archive.name}.sha256").write_text(f"{kept_digest}  {kept_archive.name}\n",
+                                                                   encoding="ascii", newline="\n")
+    print(f"pico-package: {kept_archive.name} sha256 {kept_digest}, kept apart from the package")
     return archive
 
 
@@ -1891,11 +1953,32 @@ def test(archive: pathlib.Path) -> int:
         vcvars = ARCHES[arch][1]
         libraries = FORMS[form_of(manifest)]
         preset = manifest_preset(manifest)
+        failed = 0
+        # What every shipped file of the package must not hold, read from this checkout's graph of
+        # the package's libraries: no internal name, no path of a build (the build host's own
+        # paths are its build's to refuse, `build`).
+        metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
+                                   "--filter-platform", ARCHES[arch][0]], CRATES))
+        crates = (LIB_CRATE,) + ((EXT_CRATE,) if form_of(manifest) == "split" else ())
+        check = shipped_names.Rule(
+            internal=tuple(sorted({found for crate_name in crates
+                                   for found in shipped_names.internal_names(metadata, crate_name)})),
+            own=tuple(libraries))
+        for part in [*(f"{where}/{sub}" for where, _ in NOSTD_BUILDS for sub in ("bin", "lib")), "include"]:
+            found = shipped_names.path_findings(package / part, check, package)
+            for finding in found:
+                say(f"pico-package-test on Windows {arch}: {finding}")
+            failed += bool(found)
+            say(f"pico-package-test on Windows {arch}: {part} holds no path of a build and no internal "
+                f"name: {'FAIL' if found else 'PASS'}")
+        if any(package.rglob("*.pdb")):
+            failed += 1
+            say(f"pico-package-test on Windows {arch}: the package carries symbols (.pdb), which are kept "
+                "apart: FAIL")
         statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
         programs = sorted(p for p in (package / "examples").glob("*.c"))
         if not programs:
             raise Refusal("the package carries no example")
-        failed = 0
         pins_work = pathlib.Path(tmp) / "work-layout"
         pins_work.mkdir()
         verdict = "PASS" if layout_pins_hold(vs, vcvars, package, pins_work) else "did not compile: FAIL"
@@ -2243,6 +2326,21 @@ def selftest() -> int:
            pick(files, ".dll") == pathlib.Path("/t/wz_capi_pico.dll")
            and pick(files, ".dll.lib") == pathlib.Path("/t/wz_capi_pico.dll.lib")
            and pick(files, ".pdb") == pathlib.Path("/t/wz_capi_pico.pdb"))
+    with tempfile.TemporaryDirectory() as tmp:
+        built = pathlib.Path(tmp) / "t"
+        built.mkdir()
+        for suffix in (".dll", ".dll.lib", ".pdb"):
+            (built / f"{LIBRARY}{suffix}").write_bytes(suffix.encode("ascii"))
+        local = report.replace("/t/", built.as_posix() + "/")
+        staged, kept = pathlib.Path(tmp) / "stage", pathlib.Path(tmp) / "kept"
+        copy_library(local, LIBRARY, "release", staged, kept)
+        expect("a package's build carries its DLL and its import library, and its symbols are kept apart",
+               (staged / "release" / "bin" / f"{LIBRARY}.dll").read_bytes() == b".dll"
+               and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
+               and not any(staged.rglob("*.pdb"))
+               and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
+    expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 5)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     expect("the installed headers are the build script's out directory",
            pico_include(report) == pathlib.Path("/t/build/zenoh-pico-sys-1/out/include"))

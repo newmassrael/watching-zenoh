@@ -104,11 +104,8 @@ def _inside(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
 
 
 def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
-    """(rule, what matched) of one run."""
+    """(rule, what matched) of one run, the mapped paths of the build apart (`findings`)."""
     out: list[tuple[str, str]] = []
-    for path in rule.forbidden:
-        if path and path in run:
-            out.append(("a mapped path of the build", path))
     for what, pattern in PATH_RULES:
         if pattern.search(run):
             out.append((what, run))
@@ -148,6 +145,9 @@ def elf_findings(data: bytes) -> list[str]:
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
     """The findings of the bytes of the shipped file named `what`."""
     out = [f"{what}: {finding}" for finding in elf_findings(data)]
+    # Read once over the bytes, not run by run: the list is thousands of paths.
+    out += [f"{what}: a mapped path of the build: {path!r}"
+            for path in build_normalization.ship_leaks(data, [(p, "") for p in rule.forbidden if p])]
     counted: dict[str, int] = {}
     for run in runs(data):
         for kind, matched in run_findings(run, rule):

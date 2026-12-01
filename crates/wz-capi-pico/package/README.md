@@ -21,9 +21,9 @@ the same commit and profile and carry the same headers.
 
 | Path | What it is |
 |---|---|
-| `release/bin/wz_capi_pico.dll`, `release/bin/wz_capi_pico.pdb` | the optimised library and its symbols |
+| `release/bin/wz_capi_pico.dll` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
-| `debug/bin/`, `debug/lib/` | the same three files of the debug build |
+| `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of wz's own doors |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
@@ -102,8 +102,9 @@ is written, compiled, linked and run the same against either.
 
 ## Running a program
 
-Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`; keep the `.pdb` beside
-the DLL for a debugger. The library links the Microsoft C runtime dynamically (`vcruntime140.dll`
+Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`. The symbols of each
+build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
+is read against them there. The library links the Microsoft C runtime dynamically (`vcruntime140.dll`
 and the Universal C runtime), which a machine has with the Visual C++ Redistributable of the
 package's width (x64, or x86 for the x86 package, which a 64-bit Windows runs a 32-bit program
 with).

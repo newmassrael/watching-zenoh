@@ -6,7 +6,8 @@
 # workflow's `package-windows` job and the release workflow's `windows-packages` job both run it, so
 # a package a release attaches is made and tested by the steps the Platform lane reads every push.
 # The caller checks the repository out first, with its submodules (a local action is read from the
-# checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`.
+# checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`, and
+# `outputs.symbols`, the symbols of the package's DLLs kept apart from it.
 #
 # The profile is fixed here, not an input: the package a release ships is the one the Platform lane
 # tests. `preset` builds an original's own default build in wz in its place (`--preset`), the
@@ -20,8 +21,8 @@
 # calls (`os-host`), the only form it has and the one a release ships (owner, 2026-11-23,
 # docs/c-abi-engine-and-memory.md E7). The sizes the Platform lane reads from a package (the size
 # gate's client, and the release DLL under zenoh-pico built as the same build) are its job's own
-# steps after the upload, so a package that passed its test is uploaded with its symbols even when a
-# size reading of it fails.
+# steps after the upload, so a package that passed its test is uploaded, and its symbols beside it,
+# even when a size reading of it fails.
 name: pico library Windows package
 description: Build the pico C ABI library's Windows package of one width and form, then test its zip
 inputs:
@@ -43,6 +44,9 @@ outputs:
   directory:
     description: The directory holding the package's zip and its `.zip.sha256`
     value: ${{ steps.where.outputs.directory }}
+  symbols:
+    description: The directory holding the symbols of the package's DLLs, kept apart from it, as a zip and its `.zip.sha256`
+    value: ${{ steps.where.outputs.directory }}/symbols
 runs:
   using: composite
   steps:
