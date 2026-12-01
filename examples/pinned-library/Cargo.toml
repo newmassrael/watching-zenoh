@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# A repository that pins wz and ships the pico C library under its own name, as small as it can be:
+# this manifest, a build script of one call and a library root of three items. Everything else of
+# the build is wz's, named by its path in the pinned checkout by the command
+# `scripts/lib/capi_library_build.py --print` prints (README.md). It has no profile, no patch table,
+# no cargo configuration and no linker script of its own, which `scripts/lib/pinned_library_gate.py`
+# holds, and its library is held to wz's own of the same presets.
+#
+# A workspace of its own, as a pinning repository is. In this tree the dependency is a path, which
+# stands for the git pin a repository writes (`git = "<wz>", rev = "<commit>"`); the gate also
+# builds it through a git source once.
+
+[workspace]
+
+[package]
+name = "wz-example-pinned-library"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
+publish = false
+description = "A pinning repository's pico C library over wz-capi-pico under its own name, built by reference to wz alone."
+
+[lib]
+# The library's name: the file a C program links (`libpinned_pico.so`, `pinned_pico.dll`), which
+# the import library and the export directory record.
+name = "pinned_pico"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib"]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+# The ABI crate, under the key the build's features are named through (`abi/<feature>`); no
+# default feature, since the presets name every one.
+abi = { package = "wz-capi-pico", path = "../../crates/wz-capi-pico", default-features = false }
+
+[build-dependencies]
+wz-cdylib-build = { path = "../../crates/wz-cdylib-build" }
