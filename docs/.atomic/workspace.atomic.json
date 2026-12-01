@@ -11088,6 +11088,10 @@
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (docs/upstream-parity.md D11, deploy/completeness_ratchet.json a.pico-api.shortfall = 2). Two of zenoh-pico's own API tests pass against the original and not against wz: z_api_source_info_test and z_api_admin_space_test, which call internal `_z_*` functions wz does not export. Closed when both pass on wz (the export or the equivalent public path) and the row is locked at 0."
     },
+    "debt-congestion-reliability-policies-unmeasured": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) have no measured effect on the release pico library, so a deployment cannot choose their values from evidence. Paid when docs/link-policy-effects.md carries the table of each policy row against each of its scenarios (control, stall within and beyond the deadline, cut and re-dial, two faces, lossy group), in client and peer mode, at least three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls and the command that reproduced it."
+    },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
       "source": "open-debt register",
@@ -11102,6 +11106,10 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) was read by the tokio engine alone; the release DLL runs the cooperative engine. PARTLY PAID by the landing of branch link-sets (2026-12-01): the cooperative engine honours a set on the unicast faces in every build form (crates/wz-capi-coop/src/engine/link_sets.rs, cargo feature link-sets: dial role slot 0, a port 1 + its configured row). Still owed: a group's slot (32 + k, from the multicast group work's link names), the pico doors (zext_*_on_links) and zext/entity-links, and link-sets in the release DLL's build (design docs/design/entity-link-sets.md)."
+    },
+    "debt-coop-reads-no-retry-or-gap-reconnect": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
