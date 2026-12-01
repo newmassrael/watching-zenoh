@@ -45,9 +45,9 @@ pub(super) trait QueryFace {
     fn generation(&self) -> u64;
     /// Keep the key form of each query `event` carries, so a reply on its key mirrors it.
     fn keep_query_keys(&self, event: &IterationEvent<'_, '_>);
-    /// Owe the Finals the dispatch of the face's records staged in its set in `faces`.
-    fn owe_staged_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets);
-    /// The query `rid` owes its Final, of `qos`.
+    /// Let go of the queries of the face whose Finals their dispatch owes (`QueryPlane::end_arrivals`).
+    fn end_arrivals(&self);
+    /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
     fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel);
     /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
     /// raised the hold.
@@ -69,8 +69,8 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
         self.note_requests(event);
     }
 
-    fn owe_staged_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
-        self.owe_finals(matching, faces);
+    fn end_arrivals(&self) {
+        RecordsLent::end_arrivals(self);
     }
 
     fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
@@ -115,10 +115,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         let mut room = QueryRoom::default();
         let mut hand = held.0.hand();
-        let pinned = hand.pin_owned_query(records.face(), request, &mut room);
+        let pinned = hand.pin_owned_query(
+            records.face(),
+            request,
+            &mut room,
+            &mut self.plane.arrivals(records.generation()),
+        );
         let Some(query) = pinned else {
-            let core = &mut held.0;
-            records.owe_staged_finals(&core.session.matching, &mut core.session.faces);
+            records.end_arrivals();
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this

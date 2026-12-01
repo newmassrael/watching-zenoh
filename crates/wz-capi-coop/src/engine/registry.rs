@@ -46,8 +46,6 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
-#[cfg(feature = "queryable")]
-use wz_session_core::bounded::Static;
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::driver_loop::InPlaceRecord;
@@ -63,7 +61,7 @@ use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
 #[cfg(feature = "queryable")]
-use wz_session_core::reply_stage::FinalStage;
+use wz_session_core::reply_stage::RequestFinals;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use wz_session_core::slot_observer::NoOtherPeers;
@@ -1222,12 +1220,15 @@ fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
     declared
 }
 
-/// What the read takes of a face's records itself, ahead of the face's dispatch, in a build whose
-/// read steps its one link itself: every query of the link, handed to the queryables (`queries`)
-/// with queryables, and every peer token, handed to the liveliness subscribers (`tokens`) with
-/// liveliness. A build without leaves them to their planes, which hand them through the round.
+/// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
+/// the face, its Final owed in the query's row of the plane (`queries`, with queryables), handed
+/// to the queryables by the read where it steps its one link itself and by
+/// [`Dispatch::dispatch_query_record`] where the round hands them; and, in a build whose read steps
+/// its link itself, every peer token, handed to the liveliness subscribers (`tokens`) with
+/// liveliness. A build without leaves the tokens to their plane, which hands them through the
+/// round.
 const READ_TAKES: TakenAhead = TakenAhead {
-    queries: cfg!(all(feature = "queryable", not(wz_round))),
+    queries: cfg!(feature = "queryable"),
     tokens: cfg!(all(feature = "liveliness", not(wz_round))),
     declares: false,
 };
@@ -1593,24 +1594,6 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         .is_some_and(|face| face.peer.remote_subscribers.initial_declarations_final())
 }
 
-/// The `Final`s the queries of face `face` owe its peer, each with the QoS of its query, taken so
-/// the caller sends them once the last callback that may still answer has.
-// Out of line: its callers are compiled once for each kind of face (a link's records and a
-// group's), and the face's lookup and the stage's move are the same for every kind.
-#[cfg(feature = "queryable")]
-#[inline(never)]
-pub(super) fn take_pending_final_rids(
-    matching: &MatchingRead,
-    faces: &mut dyn FaceSets,
-    face: HeldFace,
-) -> FinalStage<Static> {
-    matching.wrote();
-    faces
-        .set_mut(face)
-        .map(|set| set.peer.finals.take_owed())
-        .unwrap_or_default()
-}
-
 /// The row of the image's allowance the session found for face `face`'s peer
 /// (`SubscriberPeer::class`): what the key gate is asked with of a message that peer sent, as the
 /// face's own dispatch asks it. `None` for a peer the image does not declare, and for a face
@@ -1851,6 +1834,25 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         );
     }
 
+    /// A Request of face `face` lent where its frame lies, where the round hands each query to the
+    /// queryables: dispatched to the queryables' plane against that face's tables, arriving at
+    /// `finals`, the queries' rows of the plane, which keep what it owes of its Final. Every record
+    /// of another kind, and a face the face table no longer holds, dispatches nothing.
+    #[cfg(all(wz_round, feature = "queryable"))]
+    pub(super) fn dispatch_query_record(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        finals: &mut impl RequestFinals,
+    ) {
+        if record.kind() != wz_session_core::driver_loop::RecordKind::Request {
+            return;
+        }
+        self.with_face(face, true, &mut |app, delivery, set, _, _| {
+            app.dispatch_query_record(delivery, &mut set.peer, record, &mut *finals);
+        });
+    }
+
     /// Hand `sample`, which the session itself published, to each of its subscribers that hears
     /// the session's own messages: how many.
     #[cfg(all(feature = "local-subscriber", wz_round))]
@@ -1902,10 +1904,9 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         }
     }
 
-    /// Drain what the last [`Self::dispatch_record`] of face `face` staged, EXCEPT the `Final`s
-    /// the queries owe: the replies, the answers to the peer's interests and the terminated-get
-    /// prunes leave through `actions`. The `Final`s are taken with
-    /// [`take_pending_final_rids`].
+    /// Drain what the last [`Self::dispatch_record`] of face `face` staged: the replies, the answers
+    /// to the peer's interests and the terminated-get prunes leave through `actions`. The `Final`s
+    /// the queries owe are kept in their rows of the plane (`QueryPlane::end_arrivals`).
     #[cfg(feature = "queryable")]
     pub(super) fn flush_pending_replies<S>(&mut self, face: HeldFace, actions: &S)
     where
@@ -2096,15 +2097,16 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 
     /// The query of the Request of face `face` that `record` lends, read over the frame, the face's
     /// peer and `room` under one lookup of the face, for a read that hands it to each queryable it
-    /// reaches with the session let go of (`queries`). `None` for a Request no queryable is handed,
-    /// what it owes staged in the face's Finals, and for a face the face table no longer holds;
-    /// `OwedToProjection` for one the lent form does not represent.
+    /// reaches with the session let go of (`queries`), the Request arriving at `finals`. `None`
+    /// for a Request no queryable is handed, what it owes told to `finals`, and for a face the face
+    /// table no longer holds; `OwedToProjection` for one the lent form does not represent.
     #[cfg(all(not(wz_round), feature = "queryable"))]
     pub(super) fn pin_request<'s, 'r: 's, 'f: 'r>(
         &'s mut self,
         face: HeldFace,
         record: &InPlaceRecord<'r, 'f>,
         room: &'s mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+        finals: &mut impl RequestFinals,
     ) -> Result<
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
         wz_session_core::driver_loop::OwedToProjection,
@@ -2125,7 +2127,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let spaces = face.peer.subscribers.mapping_spaces_over(own);
         face.peer
             .queries
-            .pin_request_in_place(record, spaces, room, &mut face.peer.finals)
+            .pin_request_in_place(record, spaces, room, finals)
     }
 
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
@@ -2386,14 +2388,16 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// does not represent, read for a walk that hands it to each
     /// queryable it reaches with the session let go of (`queries`), what the Request does not
     /// hold kept in `room` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
-    /// the session is held. `None`, with what the Request owes staged in the face's Finals, for
-    /// one no queryable is handed, and for a face the face table no longer holds.
+    /// the session is held, the Request arriving at `finals`. `None`, with what the Request owes
+    /// told to `finals`, for one no queryable is handed, and for a face the face table no longer
+    /// holds.
     #[cfg(all(feature = "queryable", not(wz_round)))]
     pub(super) fn pin_owned_query<'q>(
         &'q mut self,
         face: HeldFace,
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
+        finals: &mut impl RequestFinals,
     ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -2405,9 +2409,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set.peer.subscribers.mapping_spaces_over(own);
-        set.peer
-            .queries
-            .pin_request(request, spaces, room, &mut set.peer.finals)
+        set.peer.queries.pin_request(request, spaces, room, finals)
     }
 
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`

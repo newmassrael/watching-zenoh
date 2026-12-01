@@ -2031,14 +2031,14 @@ fn the_plan_holds_the_queries_its_limit_resolves() {
     assert_eq!(at_one.held_queries(), 1);
 }
 
-/// The Finals held for those queries and the requests a dispatch refused lie in rows of the
-/// arena, one of each for each query the session holds at once, as its limit resolves it, where
-/// the arena lends them; a build of the region's form keeps them in its region
-/// (`StatePlaces::tables`) and its arena lays out none. Turned red by rows sized by the build's
-/// ceiling, by a plan that lends none, or by a region's plan that lends them again.
+/// The rows of the queries a session answers lie in rows of the arena, one for each query the
+/// session holds at once, as its limit resolves it, where the arena lends them; a build of the
+/// region's form keeps them in its region (`StatePlaces::tables`) and its arena lays out none.
+/// Turned red by rows sized by the build's ceiling, by a plan that lends none, by a region's plan
+/// that lends them again, or by a second table of rows for the same queries.
 #[cfg(feature = "queryable")]
 #[test]
-fn the_plan_lends_a_row_of_held_and_refused_finals_for_each_query_held() {
+fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
     let lowered = lowered(|l| l.select_max_pending_finals(Quota::at_most(3)));
     let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
     assert_eq!(plan.held_queries(), 3, "the limit is held either way");
@@ -2052,18 +2052,11 @@ fn the_plan_lends_a_row_of_held_and_refused_finals_for_each_query_held() {
     #[cfg(wz_lent)]
     assert_eq!(
         finals,
-        [
-            (
-                "held finals",
-                3,
-                core::mem::size_of::<crate::engine::FinalHold>()
-            ),
-            (
-                "refused finals",
-                3,
-                core::mem::size_of::<crate::engine::RefusedFinal>()
-            ),
-        ]
+        [(
+            "held finals",
+            3,
+            core::mem::size_of::<crate::engine::FinalHold>()
+        )]
     );
 }
 

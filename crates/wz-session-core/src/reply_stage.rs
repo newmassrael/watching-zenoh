@@ -268,6 +268,25 @@ pub trait ReplyStaging {
     fn drain_parts<F: FnMut(ReplyParts<'_>)>(&mut self, emit: F);
 }
 
+/// What a query's dispatch tells of the `Final` each Request owes, whoever keeps it: the staged
+/// `Final`s of a peer ([`FinalStage`]) or the rows of the queries a session answers
+/// (`crate::query_plane::FinalHolds`). Each Request that may owe one arrives once, before
+/// anything runs for it, and leaves owing it or closed.
+pub trait RequestFinals {
+    /// A request `rid` that may owe a `Final` arrives: whether it is taken, `false` with its
+    /// refusal counted, before anything runs for it. One asked again (its owned projection
+    /// dispatched after its lent form was refused) is taken again and holds nothing more.
+    fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool;
+
+    /// The request `rid`, taken by [`Self::arrive`], owes its `Final`, carrying `qos`.
+    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel);
+
+    /// The request `rid`, taken by [`Self::arrive`], owes no `Final` after all: dropped whole
+    /// (a value that cannot be read, a Request the codec refuses) or not answered by the
+    /// session's rule for a key that resolves nowhere.
+    fn close(&mut self, rid: crate::wire_id::RequestId);
+}
+
 /// How the `ResponseFinal`s owed to a peer are staged, the same for every storage
 /// policy.
 pub trait FinalStaging {
@@ -285,17 +304,6 @@ pub trait FinalStaging {
 
     /// A request refused because no `Final` could be owed for it. Counted.
     fn refuse_request(&mut self);
-
-    /// A request `rid` that may owe a `Final` arrives, before anything runs for it: whether it
-    /// is taken, `false` with its refusal counted ([`Self::refuse_request`]). Each request taken
-    /// leaves by [`Self::owe`] or [`Self::close`]; one asked again (its owned projection
-    /// dispatched after its lent form was refused) is taken again.
-    fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool;
-
-    /// The request `rid`, taken by [`Self::arrive`], owes no `Final` after all: dropped whole
-    /// (a value that cannot be read, a Request the codec refuses) or not answered by the
-    /// session's rule for a key that resolves nowhere.
-    fn close(&mut self, rid: crate::wire_id::RequestId);
 
     /// How many `Final`s are owed.
     fn owed(&self) -> usize;
@@ -1139,6 +1147,23 @@ impl<P: Storage> FinalStage<P> {
     }
 }
 
+impl<P: Storage> RequestFinals for FinalStage<P> {
+    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
+        if self.make_room() {
+            return true;
+        }
+        self.refuse_request();
+        false
+    }
+
+    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+        FinalStaging::owe(self, rid, qos);
+    }
+
+    // A request owes this table nothing until it is owed: there is nothing to let go of.
+    fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+}
+
 impl<P: Storage> IntoIterator for FinalStage<P> {
     type Item = (crate::wire_id::RequestId, QosLevel);
     type IntoIter = <BoundedVec<
@@ -1230,17 +1255,6 @@ impl<P: Storage> FinalStaging for FinalStage<P> {
     fn refuse_request(&mut self) {
         self.refused_requests = self.refused_requests.saturating_add(1);
     }
-
-    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
-        if self.make_room() {
-            return true;
-        }
-        self.refuse_request();
-        false
-    }
-
-    // A request owes this table nothing until it is owed: there is nothing to let go of.
-    fn close(&mut self, _rid: crate::wire_id::RequestId) {}
 
     fn owed(&self) -> usize {
         self.rows.len()

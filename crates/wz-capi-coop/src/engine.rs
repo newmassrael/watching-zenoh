@@ -297,7 +297,7 @@ pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
-pub(crate) use query::{FinalHold, RefusedFinal};
+pub(crate) use query::FinalHold;
 
 // The ring the advanced publishers' caches keep their samples in, as the session's form holds it.
 #[cfg(feature = "advanced-cache")]
@@ -1257,12 +1257,10 @@ const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 /// nothing.
 #[cfg(not(wz_on_use))]
 struct StateTables {
-    /// The Finals the queryables' plane holds and the requests a dispatch refused, a row of each
-    /// for each query held at once (`query::FinalHolds`).
+    /// The rows of the queries the queryables' plane answers, one for each query held at once
+    /// (`query::FinalHolds`).
     #[cfg(all(feature = "queryable", wz_lent))]
     held_finals: query::HeldFinals<wz_session_core::bounded::Lent>,
-    #[cfg(all(feature = "queryable", wz_lent))]
-    refused_finals: query::RefusedFinals<wz_session_core::bounded::Lent>,
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
 }
@@ -1282,8 +1280,6 @@ impl SessionRows {
         StateTables {
             #[cfg(all(feature = "queryable", wz_lent))]
             held_finals: lend.table(self.held_queries()),
-            #[cfg(all(feature = "queryable", wz_lent))]
-            refused_finals: lend.table(self.held_queries()),
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
         }
@@ -1400,8 +1396,6 @@ fn lend_session<Rec: 'static>(
     let StateTables {
         #[cfg(all(feature = "queryable", wz_lent))]
         held_finals,
-        #[cfg(all(feature = "queryable", wz_lent))]
-        refused_finals,
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
     } = plan.session().lent_from(&mut lend);
@@ -1447,8 +1441,6 @@ fn lend_session<Rec: 'static>(
     let PlacedTables {
         #[cfg(feature = "queryable")]
         held_finals,
-        #[cfg(feature = "queryable")]
-        refused_finals,
     } = tables;
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
@@ -1519,7 +1511,7 @@ fn lend_session<Rec: 'static>(
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
-    let final_holds = query::FinalHolds::over(held_finals, refused_finals);
+    let final_holds = query::FinalHolds::over(held_finals);
     // SAFETY: the arena hands a place aligned for the plane and valid for writes of one, where it
     // stays.
     #[cfg(all(feature = "queryable", wz_lent))]
@@ -6345,19 +6337,18 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
                 feature = "declarations-synced-event"
             ))]
             hand.hear_decl_link(|| actions.peer_session_zid());
-            // A record is handed by its kind, an event that is no record to the planes.
+            // A record is handed by its kind, an event that is no record to the planes; a query
+            // arrives at its row of the plane, which keeps what it owes of its Final.
             match event {
-                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.dispatch_query_record(face, &record, &mut plane.arrivals(generation));
+                }
                 event => hand.dispatch_event(face, event),
             }
+            // The Finals the dispatch owes leave after the replies it staged.
             hand.flush_pending_replies(face, actions);
-            for (rid, qos) in
-                registry::take_pending_final_rids(&hand.state.matching, &mut hand.state.faces, face)
-            {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    actions.send_response_final(rid, qos);
-                }
-            }
+            plane.end_arrivals(generation, |rid, qos| actions.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }

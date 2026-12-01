@@ -46,12 +46,12 @@ use super::query;
 use super::registry::FACE_SETS;
 #[cfg(feature = "connectivity")]
 use super::FacePlane;
+#[cfg(all(feature = "queryable", not(wz_on_use)))]
+use super::FinalHold;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
 #[cfg(wz_round)]
 use super::Registered;
-#[cfg(all(feature = "queryable", not(wz_on_use)))]
-use super::{FinalHold, RefusedFinal};
 #[cfg(not(wz_on_use))]
 use super::{RoomPlace, RoomPlaces};
 use super::{SessionReassembly, StepPlaces};
@@ -78,8 +78,6 @@ use crate::arena::{ArenaMemory, ArenaRefused};
 pub(super) struct PlacedTables {
     #[cfg(feature = "queryable")]
     pub(super) held_finals: query::HeldFinals<StatePolicy>,
-    #[cfg(feature = "queryable")]
-    pub(super) refused_finals: query::RefusedFinals<StatePolicy>,
 }
 
 #[cfg(all(feature = "queryable", wz_on_use))]
@@ -91,8 +89,6 @@ impl PlacedTables {
         Self {
             #[cfg(feature = "queryable")]
             held_finals: BoundedVec::counted(rows.held_queries()),
-            #[cfg(feature = "queryable")]
-            refused_finals: BoundedVec::counted(rows.held_queries()),
         }
     }
 }
@@ -125,12 +121,10 @@ pub(crate) struct StatePlaces<Rec: 'static> {
     /// first hold of a wait instead, none in the state (`crate::engine::RoomPlaces`).
     #[cfg(not(wz_on_use))]
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
-    /// The rows of the session's plain tables, each table's at the build's bound: the Finals the
-    /// queryables' plane holds and the requests it refused.
+    /// The rows of the session's plain tables, each table's at the build's bound: the queries the
+    /// queryables' plane answers.
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
-    #[cfg(all(feature = "queryable", not(wz_on_use)))]
-    refused_finals: [MaybeUninit<RefusedFinal>; caps::MAX_PENDING_FINALS],
 }
 
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
@@ -215,11 +209,6 @@ impl<Rec: 'static> StatePlaces<Rec> {
                 #[cfg(feature = "queryable")]
                 held_finals: BoundedVec::placed_over(
                     NonNull::new_unchecked(addr_of_mut!((*at).held_finals)),
-                    rows.held_queries(),
-                ),
-                #[cfg(feature = "queryable")]
-                refused_finals: BoundedVec::placed_over(
-                    NonNull::new_unchecked(addr_of_mut!((*at).refused_finals)),
                     rows.held_queries(),
                 ),
             }
@@ -628,9 +617,7 @@ mod tests {
             let held = rows.held_queries();
             assert!(held <= caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
-            assert_eq!(tables.refused_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
-            assert!(within.contains(&(tables.refused_finals.as_ptr() as usize)));
         }
         drop(tables);
     }
@@ -650,11 +637,7 @@ mod tests {
         {
             let held = rows.held_queries();
             assert_eq!(tables.held_finals.free_slots(), held);
-            assert_eq!(tables.refused_finals.free_slots(), held);
-            assert!(
-                !tables.held_finals.holds_rows() && !tables.refused_finals.holds_rows(),
-                "no row before the first"
-            );
+            assert!(!tables.held_finals.holds_rows(), "no row before the first");
         }
         drop(tables);
     }

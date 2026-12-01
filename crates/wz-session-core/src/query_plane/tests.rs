@@ -20,21 +20,17 @@ use std::time::Duration;
 #[repr(C, align(16))]
 struct Block([u8; ARENA_ALIGN]);
 
-/// Room for the Finals of `rows` queries, in rows lent from an arena over memory the test
-/// process leaks, so it outlives the rows.
+/// Room for `rows` queries, in rows lent from an arena over memory the test process leaks, so it
+/// outlives the rows.
 fn holds(rows: usize) -> FinalHolds<Lent> {
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
-    let refused = Arena::table_bytes::<RefusedFinal>(rows).expect("rows the address space holds");
-    let blocks = (held + refused).div_ceil(ARENA_ALIGN) + 2;
+    let blocks = held.div_ceil(ARENA_ALIGN) + 2;
     let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
     // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds `blocks` whole
     // blocks, and is leaked, so nothing else uses it and it outlives every lent table.
     let mut arena =
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
-    FinalHolds::over(
-        arena.lend(rows).expect("the arena has the rows"),
-        arena.lend(rows).expect("the arena has the rows"),
-    )
+    FinalHolds::over(arena.lend(rows).expect("the arena has the rows"))
 }
 
 /// A plane over `holds`, made in a box of its own.
@@ -219,45 +215,46 @@ fn a_full_table_refuses_the_row_and_keeps_the_one_held() {
     assert!(next, "the row the first let go of takes the next");
 }
 
-/// With its one row taken, the table refuses a second request, which stays refused for the rest
-/// of its dispatch though a row comes free, and whose Final the dispatch does not send; that Final
-/// spends the refusal, so the request is weighed afresh after. The CONTROL is the first request,
-/// held, whose Final waits for its hold.
+/// A Request that arrives with every row taken is refused: no call of a queryable is admitted for
+/// it, and its row is free for the next once the query held lets go. The CONTROL is the first
+/// Request, whose Final its dispatch owes and hands back as it lets go. Turned red by an arrival
+/// that takes a row past the table, or an admission that holds a query with no row.
 #[test]
-fn a_request_no_row_holds_is_refused_with_its_final() {
+fn a_request_that_finds_no_row_is_refused_and_admits_no_call() {
     let mut holds = holds(1);
+    assert!(holds.arrive(1, 7), "CONTROL: the one row holds the first");
+    assert!(!holds.arrive(1, 8), "every row taken: refused");
+    assert!(
+        !holds.admit(1, 8),
+        "no call of the refused query is admitted"
+    );
+    holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(
-        holds.admit(1, 7),
-        Admitted::Held,
-        "CONTROL: the one row holds the first request"
+        holds.end_arrival(1, 7),
+        Some(QosLevel::DEFAULT),
+        "CONTROL: the dispatch, its last hold, hands back the Final owed"
     );
-    assert_eq!(holds.admit(1, 8), Admitted::Refused, "every row taken");
-    assert!(
-        !holds.owe(1, 7, QosLevel::DEFAULT),
-        "CONTROL: the held request's Final waits for its hold"
-    );
-    assert!(
-        holds.release(1, 7).is_some(),
-        "CONTROL: the last hold let go sends the Final owed"
-    );
+    assert!(holds.arrive(1, 8), "the free row holds the next");
+}
+
+/// A Request that arrives again, as its owned projection is dispatched after its lent form was
+/// refused, holds the row it holds and nothing more: its dispatch lets go of it once, and the
+/// Final leaves then. Turned red by an arrival that counts a hold, which would keep the Final
+/// for good.
+#[test]
+fn a_request_that_arrives_again_holds_nothing_more() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7));
+    assert!(holds.arrive(1, 7), "the second arrival is taken");
+    assert_eq!(holds.len(), 1, "one row for the one query");
     assert_eq!(
-        holds.admit(1, 8),
-        Admitted::Refused,
-        "refused for the rest of its dispatch, though a row is free"
+        holds.holds.iter().map(|h| h.holds).sum::<usize>(),
+        0,
+        "and no hold counted for the second arrival"
     );
-    assert!(
-        !holds.owe(1, 8, QosLevel::DEFAULT),
-        "the refused request's Final is not sent"
-    );
-    assert_eq!(
-        holds.admit(1, 8),
-        Admitted::Held,
-        "the refusal spent, the free row holds it"
-    );
-    assert!(
-        holds.release(1, 8).is_none(),
-        "nothing owed yet for the request held afresh"
-    );
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), Some(QosLevel::DEFAULT));
+    assert!(holds.is_empty(), "the row went with the one dispatch");
 }
 
 /// A hold past the most a count holds is refused, and the holds already counted keep the Final
@@ -265,43 +262,46 @@ fn a_request_no_row_holds_is_refused_with_its_final() {
 ///
 /// # Control
 ///
-/// A `take` that wraps or saturates the count reds the refusal or the release.
+/// An `admit` that wraps or saturates the count reds the refusal or the release.
 #[test]
 fn a_hold_past_the_counts_bound_is_refused_and_the_final_stays_held() {
     let mut holds = holds(1);
-    assert!(holds.take(1, 7), "CONTROL: the one row is taken");
+    assert!(holds.arrive(1, 7), "CONTROL: the one row is taken");
     for hold in holds.holds.iter_mut() {
         hold.holds = usize::MAX;
     }
-    assert!(!holds.take(1, 7), "no count past the bound");
+    assert!(!holds.admit(1, 7), "no count past the bound");
+    holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
-        !holds.owe(1, 7, QosLevel::DEFAULT),
+        holds.end_arrival(1, 7).is_none(),
         "the Final waits for the holds counted"
     );
     assert!(
         holds.release(1, 7).is_none(),
         "one release lets go of one hold, not the row"
     );
-    assert_eq!(holds.holds.len(), 1, "the row is still held");
+    assert_eq!(holds.len(), 1, "the row is still held");
 }
 
 /// A query kept past its callback holds its Final, and what its replies are built from, until its
-/// last keep is let go of: a second keep answers what the first kept, the callback's own hold
-/// ending leaves the Final held, and the last keep sends the Final owed and forgets the query. The
-/// CONTROL is the first release, which lets go of a keep and nothing else. Turned red by a release
-/// that sends the Final before the last keep, or that leaves the query kept.
+/// last keep is let go of: a second keep answers what the first kept, the callback's own hold and
+/// its dispatch ending leave the Final held, and the last keep sends the Final owed and forgets the
+/// query. The CONTROL is the first release, which lets go of a keep and nothing else. Turned red by
+/// a release that sends the Final before the last keep, or that leaves the query kept.
 #[test]
 fn a_kept_query_holds_its_final_until_its_last_keep() {
     let mut holds = holds(1);
-    assert_eq!(holds.admit(1, 7), Admitted::Held, "the callback's hold");
+    assert!(holds.arrive(1, 7));
+    assert!(holds.admit(1, 7), "the callback's hold");
     assert_eq!(holds.keep_again(1, 7), None, "not kept yet");
     let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
     assert!(holds.keep(1, 7, answer), "the first keep");
     assert!(!holds.keep(1, 7, answer), "a first keep of a kept query");
     assert_eq!(holds.keep_again(1, 7), Some(Ok(answer)), "a second keep");
     assert!(holds.release(1, 7).is_none(), "the callback returned");
+    holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
-        !holds.owe(1, 7, QosLevel::DEFAULT),
+        holds.end_arrival(1, 7).is_none(),
         "the keeps hold the Final"
     );
     assert_eq!(holds.release_kept(1, 7), None, "CONTROL: one keep is left");
@@ -311,7 +311,7 @@ fn a_kept_query_holds_its_final_until_its_last_keep() {
         "the Final owed goes out with the last keep"
     );
     assert_eq!(holds.keep_again(1, 7), None, "nothing is kept");
-    assert!(holds.holds.is_empty(), "the row went with the last hold");
+    assert!(holds.is_empty(), "the row went with the last hold");
 }
 
 /// A keep of a query no row holds keeps nothing, a keep past the most a count holds is refused and
@@ -321,16 +321,9 @@ fn a_keep_no_row_holds_is_refused_and_a_query_not_kept_releases_nothing() {
     let mut holds = holds(1);
     let answer = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
     assert!(!holds.keep(1, 7, answer), "no row holds the query");
-    assert_eq!(
-        holds.admit(1, 7),
-        Admitted::Held,
-        "CONTROL: the callback's hold"
-    );
+    assert!(holds.arrive(1, 7));
+    assert!(holds.admit(1, 7), "CONTROL: the callback's hold");
     assert_eq!(holds.release_kept(1, 7), None);
-    assert!(
-        !holds.owe(1, 7, QosLevel::DEFAULT),
-        "the callback's hold still holds the Final"
-    );
     assert!(holds.keep(1, 7, answer), "kept");
     for hold in holds.holds.iter_mut() {
         hold.holds = usize::MAX;
@@ -342,17 +335,50 @@ fn a_keep_no_row_holds_is_refused_and_a_query_not_kept_releases_nothing() {
     );
 }
 
-/// A hold taken outside a dispatch (a get of the session's own) and refused notes no refusal: the
-/// Final of that request id is not withheld from the dispatch that owes it.
+/// A query its dispatch closes owes no Final: the call that still holds it lets go with nothing to
+/// send, and the row goes with it. Turned red by a close that leaves a Final owed.
 #[test]
-fn a_refused_take_withholds_no_final() {
+fn a_closed_query_owes_no_final() {
     let mut holds = holds(1);
-    assert!(holds.take(0, 1), "CONTROL: the one row is taken");
-    assert!(!holds.take(0, 2), "every row taken: refused");
+    assert!(holds.arrive(1, 7));
+    assert!(holds.admit(1, 7));
+    holds.close(1, 7);
+    assert_eq!(holds.len(), 1, "the call still holds the row");
+    assert_eq!(holds.release(1, 7), None, "nothing is owed");
+    assert!(holds.is_empty());
+}
+
+/// A dispatch's caller lets go of the queries of its link whose Finals the dispatch owes, each
+/// Final handed back once nothing else holds it, and leaves a query a walk still hands its
+/// queryables, and one of another link, held. Turned red by a walk of the arrivals that lets go of
+/// a query the dispatch owes nothing for yet, or of another link's.
+#[test]
+fn a_dispatch_lets_go_of_the_queries_it_owes_and_no_other() {
+    let plane = plane::<Linked>(holds(4));
+    let mut arrivals = plane.arrivals(5);
+    assert!(arrivals.arrive(1) && arrivals.arrive(2) && arrivals.arrive(3));
+    assert!(plane.arrivals(6).arrive(4));
+    arrivals.owe_final(1, QosLevel::DEFAULT);
+    arrivals.owe_final(3, QosLevel::DEFAULT);
+    plane.arrivals(6).owe_final(4, QosLevel::DEFAULT);
     assert!(
-        holds.owe(0, 2, QosLevel::DEFAULT),
-        "a refused take noted nothing, so the Final goes out"
+        plane.with_holds(|holds| holds.admit(5, 3)),
+        "a call holds 3"
     );
+    let mut sent = std::vec::Vec::new();
+    plane.end_arrivals(5, |rid, _| sent.push(rid));
+    assert_eq!(sent, [1], "the one nothing else holds");
+    assert_eq!(
+        plane.with_holds(|holds| holds.release(5, 3)),
+        Some(QosLevel::DEFAULT),
+        "the call's release sends the Final owed"
+    );
+    assert_eq!(
+        plane.with_holds(|holds| holds.end_owing(5, 2, QosLevel::DEFAULT)),
+        Some(QosLevel::DEFAULT),
+        "the walked query is let go of by its walk"
+    );
+    assert_eq!(plane.with_holds(|holds| holds.len()), 1, "link 6's is held");
 }
 
 /// A link's generation is the counter's next value, and where the counter wraps the session's own
@@ -377,36 +403,32 @@ fn a_links_generation_is_never_the_sessions_own() {
     assert_eq!(plane.generation.load(Ordering::Relaxed), after);
 }
 
-/// A query that reaches a queryable with a row free for its Final begins a call and is offered to
-/// the round under its link's generation; a round that keeps no query ends the call and the hold
-/// goes back. With the one row held, the next query is refused before any call is begun, counted,
-/// and its Final withheld from the dispatch. The CONTROL is the first query, begun. Turned red by
-/// an arrival that begins its call before its Final is admitted, or that counts no refusal.
+/// A query that reaches a queryable with its row held begins a call and is offered to the round
+/// under its link's generation; a round that keeps no query ends the call and the hold goes back.
+/// A Request that finds no row is refused as it arrives, counted, and no call is begun for it.
+/// The CONTROL is the first query, begun. Turned red by an arrival that begins a call for a
+/// query with no row, or that counts no refusal.
 #[test]
 fn a_query_no_row_holds_is_refused_before_its_call_begins() {
     let plane = plane::<Linked>(holds(1));
     let round = crate::round::tests::round::<Linked>();
     let calls = Calls::default();
     plane.set_arriving(5);
+    let mut arrivals = plane.arrivals(5);
+    assert!(arrivals.arrive(7));
     // SAFETY (each call): this thread is the round's one writer.
     unsafe { plane.arrive(&round, || calls.begin(), &Query(7)) };
     assert_eq!(calls.begun(), 1, "CONTROL: a call is begun");
     assert_eq!(calls.ended(), 1, "the round that keeps no query ended it");
-    assert!(
-        plane.with_holds(|holds| holds.owe(5, 7, QosLevel::DEFAULT)),
-        "the hold went back, so the Final goes out"
-    );
-    assert!(
-        plane.with_holds(|holds| holds.take(5, 1)),
-        "the one row held"
-    );
+    arrivals.owe_final(7, QosLevel::DEFAULT);
+    let mut sent = std::vec::Vec::new();
+    plane.end_arrivals(5, |rid, _| sent.push(rid));
+    assert_eq!(sent, [7], "the hold went back, so the Final goes out");
+    assert!(arrivals.arrive(1), "the one row held");
+    assert!(!arrivals.arrive(8), "refused as it arrives");
+    assert_eq!(plane.refused(), 1, "the refusal is counted");
     unsafe { plane.arrive(&round, || calls.begin(), &Query(8)) };
     assert_eq!(calls.begun(), 1, "no call is begun for a refused query");
-    assert_eq!(plane.refused(), 1, "the refusal is counted");
-    assert!(
-        !plane.with_holds(|holds| holds.owe(5, 8, QosLevel::DEFAULT)),
-        "the refused query's Final is withheld"
-    );
 }
 
 /// A query whose queryable begins no call (its row past the most calls its latch counts) gives
@@ -416,25 +438,30 @@ fn a_query_no_call_begins_for_gives_its_hold_back() {
     let plane = plane::<Linked>(holds(1));
     let round = crate::round::tests::round::<Linked>();
     plane.set_arriving(5);
+    let mut arrivals = plane.arrivals(5);
+    assert!(arrivals.arrive(7));
     // SAFETY: this thread is the round's one writer.
     unsafe { plane.arrive(&round, || None, &Query(7)) };
     assert_eq!(plane.refused(), 0, "no refusal");
-    assert!(
-        plane.with_holds(|holds| holds.owe(5, 7, QosLevel::DEFAULT)),
-        "the hold went back, so the Final goes out"
-    );
+    arrivals.owe_final(7, QosLevel::DEFAULT);
+    let mut sent = std::vec::Vec::new();
+    plane.end_arrivals(5, |rid, _| sent.push(rid));
+    assert_eq!(sent, [7], "the hold went back, so the Final goes out");
 }
 
 /// A query that arrives while the session asks its own get is the get's: the call begun is noted
-/// for the get to hand, under the session's own generation, and not offered to the round; once
-/// taken, the list is empty. The CONTROL is a query that arrives outside the get, offered to the
-/// round, which ends its call. Turned red by an arrival that offers the get's query to the round.
+/// for the get to hand, under the session's own generation, and not offered to the round; the
+/// get's row (`OwnFinalHold`) lets go with the call still holding the Final, which the call's end
+/// hands back. The CONTROL is a query that arrives outside the get, offered to the round, which
+/// ends its call. Turned red by an arrival that offers the get's query to the round, or a get's
+/// row that sends its Final while a call holds it.
 #[test]
 fn the_sessions_own_get_notes_the_calls_it_begins() {
     let plane = plane::<Local>(holds(2));
     let round = crate::round::tests::round::<Local>();
     let calls = Calls::default();
     plane.set_arriving(5);
+    assert!(plane.arrivals(5).arrive(7));
     // SAFETY (each call): this thread is the round's one writer.
     unsafe { plane.arrive(&round, || calls.begin(), &Query(7)) };
     assert_eq!(
@@ -443,19 +470,23 @@ fn the_sessions_own_get_notes_the_calls_it_begins() {
         "CONTROL: the link's query went to the round"
     );
     assert!(plane.take_asked().is_empty(), "CONTROL: nothing noted");
+    let own = OwnFinalHold::take(&plane, 9).expect("the get's row");
     plane.asking_locally(|| unsafe { plane.arrive(&round, || calls.begin(), &Query(9)) });
     let asked = plane.take_asked();
     assert_eq!(asked.len(), 1, "the get's call is noted");
     assert_eq!(calls.ended(), 1, "and not offered to the round");
-    assert!(
-        !plane.with_holds(|holds| holds.owe(LOCAL_QUERY, 9, QosLevel::DEFAULT)),
-        "its Final is held under the session's own generation"
-    );
+    plane.with_holds(|holds| holds.owe(LOCAL_QUERY, 9, QosLevel::DEFAULT));
+    assert!(own.release().is_none(), "the call holds the get's Final");
     assert!(plane.take_asked().is_empty(), "the list was left empty");
     for call in asked {
         call.end();
     }
     assert_eq!(calls.ended(), 2);
+    assert_eq!(
+        plane.with_holds(|holds| holds.release(LOCAL_QUERY, 9)),
+        Some(QosLevel::DEFAULT),
+        "the call's release hands back the get's Final"
+    );
 }
 
 /// A session whose own queryables answer none of its gets notes no call: `asking_locally` runs
@@ -467,6 +498,7 @@ fn a_session_whose_own_queryables_answer_none_notes_no_call() {
     let round = crate::round::tests::round::<Linked>();
     let calls = Calls::default();
     plane.set_arriving(5);
+    assert!(plane.arrivals(5).arrive(9));
     let ran = plane.asking_locally(|| {
         // SAFETY: this thread is the round's one writer.
         unsafe { plane.arrive(&round, || calls.begin(), &Query(9)) };
@@ -475,18 +507,18 @@ fn a_session_whose_own_queryables_answer_none_notes_no_call() {
     assert!(ran, "the get was asked");
     assert!(plane.take_asked().is_empty(), "no call is noted");
     assert_eq!(calls.ended(), 1, "the query went to the round");
-    assert!(
-        plane.with_holds(|holds| holds.owe(5, 9, QosLevel::DEFAULT)),
-        "held and let go of under the link's generation"
-    );
+    plane.arrivals(5).owe_final(9, QosLevel::DEFAULT);
+    let mut sent = std::vec::Vec::new();
+    plane.end_arrivals(5, |rid, _| sent.push(rid));
+    assert_eq!(sent, [9], "held and let go of under the link's generation");
 }
 
 /// A session whose read takes each query of its links notes only its own get's calls: a query
-/// that arrives outside the get takes no hold and begins no call, so its Final goes out as one no
-/// queryable was reached by; one that arrives while the get is asked is noted for the get under
-/// the session's own generation, its call not ended. A plane of a session whose own queryables
-/// answer none of its gets begins no call either. The CONTROL is the get's call, noted. Turned red
-/// by an `arrive_own` that begins a call outside the get, or that leaves the get's call unnoted.
+/// that arrives outside the get begins no call; one that arrives while the get is asked is noted
+/// for the get under the session's own generation, its call not ended. A plane of a session whose
+/// own queryables answer none of its gets begins no call either. The CONTROL is the get's call,
+/// noted. Turned red by an `arrive_own` that begins a call outside the get, or that leaves the
+/// get's call unnoted.
 #[test]
 fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
     let plane = plane::<Local>(holds(2));
@@ -495,16 +527,14 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
     plane.arrive_own(|| calls.begin(), &Query(7));
     assert_eq!(calls.begun(), 0, "a link's query begins no call here");
     assert!(plane.take_asked().is_empty(), "nothing is noted for it");
-    assert!(
-        plane.with_holds(|holds| holds.owe(5, 7, QosLevel::DEFAULT)),
-        "no hold is taken, so its Final goes out"
-    );
+    let own = OwnFinalHold::take(&plane, 9).expect("the get's row");
     plane.asking_locally(|| plane.arrive_own(|| calls.begin(), &Query(9)));
     let asked = plane.take_asked();
     assert_eq!(asked.len(), 1, "CONTROL: the get's call is noted");
     assert_eq!(calls.ended(), 0, "and left for the get to end");
+    plane.with_holds(|holds| holds.owe(LOCAL_QUERY, 9, QosLevel::DEFAULT));
     assert!(
-        !plane.with_holds(|holds| holds.owe(LOCAL_QUERY, 9, QosLevel::DEFAULT)),
+        own.release().is_none(),
         "its Final is held under the session's own generation"
     );
     for call in asked {
@@ -523,86 +553,17 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
     assert!(linked.take_asked().is_empty());
 }
 
-/// A request refused with no row left to note its refusal in is answered as such: it runs no
-/// callback, and with nothing noted its Final goes out as one no queryable was reached by, where a
-/// noted refusal withholds it. The CONTROL is the first request, held. Turned red by an `admit`
-/// that answers a refusal it could not note as noted (`Admitted::Refused` for the push's `Err`),
-/// which would leave the dispatch withholding a Final no row remembers.
+/// On a policy that takes a table's rows at its first value, a Request the heap has no row for is
+/// refused as it arrives and counted, and no call is begun for it; with room, it holds its row.
+/// Turned red by an arrival that answers the heap's refusal as taken.
 #[test]
-fn a_refusal_with_no_row_to_be_noted_in_is_unnoted_and_owes_its_final() {
-    let mut holds = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(0));
-    assert_eq!(
-        holds.admit(1, 7),
-        Admitted::Held,
-        "CONTROL: the one row holds the first request"
-    );
-    assert_eq!(
-        holds.admit(1, 8),
-        Admitted::Unnoted,
-        "no row for the refusal"
-    );
-    assert!(
-        holds.owe(1, 8, QosLevel::DEFAULT),
-        "nothing noted: the Final goes out"
-    );
-    assert!(
-        !holds.owe(1, 7, QosLevel::DEFAULT),
-        "CONTROL: the held request's Final waits for its hold"
-    );
-}
-
-/// On a policy that takes a table's rows at its first value, the first request held has the list
-/// of refusals take its rows too, so a later refusal is noted with the heap full and its Final
-/// withheld. Turned red by an `admit` that asks no row for its refusals before a hold
-/// (`FinalHolds::rows_for_refusals` left out): the refusal then asks the heap, which refuses it.
-#[test]
-fn a_refusal_finds_the_row_the_first_hold_had_taken_whatever_the_heap_holds() {
-    let mut holds = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
-    assert_eq!(holds.admit(1, 7), Admitted::Held);
-    assert!(
-        holds.refused.holds_rows(),
-        "the first hold had the refusals' rows taken"
-    );
-    let second = crate::test_heap::refused(|| holds.admit(1, 8));
-    assert_eq!(second, Admitted::Refused, "noted with the heap full");
-    assert!(
-        !holds.owe(1, 8, QosLevel::DEFAULT),
-        "the noted refusal's Final is withheld"
-    );
-}
-
-/// A request whose refusals' rows the heap refuses at the session's first query is refused before
-/// any hold is asked, its Final owed as one no queryable was reached by; with room, it is held.
-/// Turned red by an `admit` that holds a request while no refusal of it could be noted, or that
-/// answers the heap's refusal as noted.
-#[test]
-fn a_request_whose_refusals_rows_the_heap_refuses_is_refused_unnoted() {
-    let mut holds = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
-    let first = crate::test_heap::refused(|| holds.admit(1, 7));
-    assert_eq!(first, Admitted::Unnoted);
-    assert!(!holds.holds.holds_rows(), "no hold was asked");
-    assert!(
-        holds.owe(1, 7, QosLevel::DEFAULT),
-        "nothing noted or held: the Final goes out"
-    );
-    assert_eq!(holds.admit(1, 9), Admitted::Held, "the heap has room again");
-}
-
-/// A query the plane refuses with no row to note the refusal in begins no call and is counted as a
-/// refusal, and its dispatch owes its Final. Turned red by an `admit_call` that begins a call for
-/// an unnoted refusal, or counts none.
-#[test]
-fn a_query_refused_unnoted_begins_no_call_and_is_counted() {
-    let plane = plane::<LinkedOnUse>(FinalHolds::over(
-        BoundedVec::counted(0),
-        BoundedVec::counted(0),
-    ));
+fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
+    let plane = plane::<LinkedOnUse>(FinalHolds::over(BoundedVec::counted(1)));
     let calls = Calls::default();
+    let refused = crate::test_heap::refused(|| plane.arrivals(5).arrive(7));
+    assert!(!refused, "the heap refused the row");
+    assert_eq!(plane.refused(), 1, "the refusal is counted");
     assert!(plane.admit_call(5, 7, || calls.begin()).is_none());
     assert_eq!(calls.begun(), 0, "no call is begun");
-    assert_eq!(plane.refused(), 1, "the refusal is counted");
-    assert!(
-        plane.with_holds(|holds| holds.owe(5, 7, QosLevel::DEFAULT)),
-        "nothing noted: the Final goes out"
-    );
+    assert!(plane.arrivals(5).arrive(7), "the heap has room again");
 }

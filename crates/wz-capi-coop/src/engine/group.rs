@@ -3686,21 +3686,18 @@ pub(super) fn dispatch<
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             plane.set_arriving(generation);
-            // A member's record is handed by its kind, an event that is no record to the planes.
+            // A member's record is handed by its kind, an event that is no record to the planes; a
+            // query arrives at its row of the plane, which keeps what it owes of its Final.
             match event {
-                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.dispatch_query_record(face, &record, &mut plane.arrivals(generation));
+                }
                 event => hand.dispatch_event(face, event),
             }
+            // The Finals the dispatch owes leave after the replies it staged.
             hand.flush_pending_replies(face, replies);
-            for (rid, qos) in super::registry::take_pending_final_rids(
-                &hand.state.matching,
-                &mut hand.state.faces,
-                face,
-            ) {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    replies.send_response_final(rid, qos);
-                }
-            }
+            plane.end_arrivals(generation, |rid, qos| replies.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }

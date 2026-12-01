@@ -300,7 +300,6 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     HeldFinals,
-    RefusedFinals,
     CacheRingFlag,
     CacheRing,
     SessionTables,
@@ -397,7 +396,6 @@ impl ArenaPart {
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
             Self::HeldFinals => ("held finals", "MAX_PENDING_FINALS"),
-            Self::RefusedFinals => ("refused finals", "MAX_PENDING_FINALS"),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
             Self::SessionTables => ("session tables", "MAX_DECLARED_KEYEXPRS"),
@@ -2700,23 +2698,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         } else {
             0
         };
-        // The Finals held for those queries and the requests a dispatch refused for want of a
-        // row, a row of each for each query held (`wz_session_core::query_plane::FinalHolds`),
-        // where the arena lends them; a build of the region's form holds them in its region.
+        // The rows of those queries, one for each query held
+        // (`wz_session_core::query_plane::FinalHolds`), where the arena lends them; a build of the
+        // region's form holds them in its region.
         #[cfg(all(feature = "queryable", wz_lent))]
-        {
-            let held = self.session.held_queries;
-            self.put(
-                ArenaPart::HeldFinals,
-                held,
-                core::mem::size_of::<crate::engine::FinalHold>(),
-            );
-            self.put(
-                ArenaPart::RefusedFinals,
-                held,
-                core::mem::size_of::<crate::engine::RefusedFinal>(),
-            );
-        }
+        self.put(
+            ArenaPart::HeldFinals,
+            self.session.held_queries,
+            core::mem::size_of::<crate::engine::FinalHold>(),
+        );
         #[cfg(feature = "advanced-cache")]
         {
             self.session.cache_bytes = self.lent(

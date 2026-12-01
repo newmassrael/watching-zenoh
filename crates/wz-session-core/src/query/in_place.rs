@@ -47,7 +47,7 @@ use super::{
 };
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{RequestExts, RequestRead};
-use crate::reply_stage::{FinalStaging, ReplyStage};
+use crate::reply_stage::{ReplyStage, RequestFinals};
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -225,7 +225,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
-        F: FinalStaging,
+        F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -265,7 +265,7 @@ impl QueryPeer {
                 if outcome.owes_final(self.answers_unresolved_queries()) {
                     // The terminator carries the query's QoS, read by the rule
                     // the owned path reads it by.
-                    pending_final_rids.owe(request.rid, qos);
+                    pending_final_rids.owe_final(request.rid, qos);
                 } else {
                     pending_final_rids.close(request.rid);
                 }
@@ -286,7 +286,7 @@ impl QueryPeer {
             // requester's query ends with no reply, where a refused one would be left to time out.
             #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
             Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => {
-                pending_final_rids.owe(request.rid, qos);
+                pending_final_rids.owe_final(request.rid, qos);
             }
         }
     }
@@ -313,7 +313,7 @@ impl QueryPeer {
     where
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
-        S: FinalStaging,
+        S: RequestFinals,
     {
         let Some(read) = record.request_read() else {
             return Ok(None);
@@ -335,7 +335,7 @@ impl QueryPeer {
             Ok(Some(keyexpr)) => keyexpr,
             Ok(None) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                    pending_final_rids.owe(request.rid, qos);
+                    pending_final_rids.owe_final(request.rid, qos);
                 } else {
                     pending_final_rids.close(request.rid);
                 }
@@ -364,7 +364,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe(request.rid, qos);
+            pending_final_rids.owe_final(request.rid, qos);
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -473,7 +473,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
-        F: FinalStaging,
+        F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -532,7 +532,7 @@ pub(super) fn project_request(
 /// A Request the lent form does not represent, read for a walk of the queryables: refused, for the
 /// caller to dispatch its owned projection, where the build has one; otherwise owed its Final as a
 /// query that matched nobody is, as [`QueryPeer::dispatch_request_in_place`] owes it.
-fn lent_form_refused<'q, S: FinalStaging>(
+fn lent_form_refused<'q, S: RequestFinals>(
     rid: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
     pending_final_rids: &mut S,
@@ -544,7 +544,7 @@ fn lent_form_refused<'q, S: FinalStaging>(
     }
     #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
     {
-        pending_final_rids.owe(rid, qos);
+        pending_final_rids.owe_final(rid, qos);
         Ok(None)
     }
 }
@@ -563,8 +563,8 @@ mod tests {
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
-    use crate::reply_stage::FinalStage;
     use crate::reply_stage::ReplyStaging as _;
+    use crate::reply_stage::{FinalStage, FinalStaging};
     use crate::request_build::RequestQueryBuilder;
     use crate::sample::{EncodingHint, QosLevel, SourceInfo};
     use alloc::string::String;
@@ -790,6 +790,76 @@ mod tests {
             finals += owned.2.len();
         }
         assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
+    }
+
+    /// What a dispatch tells a keeper of Finals of each Request, in order.
+    #[derive(Default)]
+    struct Told {
+        arrived: Vec<crate::wire_id::RequestId>,
+        owed: Vec<crate::wire_id::RequestId>,
+        closed: Vec<crate::wire_id::RequestId>,
+    }
+
+    impl crate::reply_stage::RequestFinals for Told {
+        fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+            self.arrived.push(rid);
+            true
+        }
+
+        fn owe_final(&mut self, rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+            self.owed.push(rid);
+        }
+
+        fn close(&mut self, rid: crate::wire_id::RequestId) {
+            self.closed.push(rid);
+        }
+    }
+
+    /// A Request whose key is past the bounded buffer is dispatched by its owned projection where
+    /// the fixed backing's lent form refuses it: it arrives twice, once each form, and leaves
+    /// owing its Final once, so a keeper that holds a row for each query (the session's queries'
+    /// rows, which take nothing more for a second arrival) holds it once. The growable backing
+    /// composes the key and arrives once. Turned red by a projection that owes the Final twice, or
+    /// closes the request it owes.
+    #[cfg(not(feature = "rx-lent-only"))]
+    #[test]
+    fn a_request_its_lent_form_refuses_arrives_again_and_owes_its_final_once() {
+        let request = RequestQueryBuilder::new(
+            18,
+            crate::wire_key::WireKey::from_parts(6, Some("/tail")).expect("a key"),
+        )
+        .build()
+        .expect("build");
+        let wire = request
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let peer = peer();
+        let (mut lent, _) = recording();
+        let decoded = read_of(&wire);
+        let mut replies = ReplyStage::new();
+        let mut told = Told::default();
+        QueryPeer::default().dispatch_record(
+            &mut lent,
+            &mut (),
+            &InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            ),
+            &peer,
+            &mut replies,
+            &mut told,
+        );
+        let arrivals = if crate::bounded::ENFORCES_CAPACITY {
+            2
+        } else {
+            1
+        };
+        assert_eq!(told.arrived, alloc::vec![18; arrivals], "once each form");
+        assert_eq!(told.owed, [18], "owed its Final once");
+        assert!(told.closed.is_empty(), "the request is not closed");
     }
 
     /// A Request lent with the shareable storage its unit lies in shows a queryable its value and

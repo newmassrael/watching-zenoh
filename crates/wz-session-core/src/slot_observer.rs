@@ -2309,6 +2309,24 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         );
     }
 
+    /// The queryables' plane of a Request lent where its frame lies, for a caller that takes every
+    /// query ahead of the planes (`TakenAhead::queries`) and keeps what each owes of its Final
+    /// itself (`finals`), the replies staged in `peers` as the plane's own are.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    pub fn dispatch_query_record<T: Storage, F: crate::reply_stage::RequestFinals>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        finals: &mut F,
+    ) {
+        let (own, queryables) = self.tables.queries_mut();
+        let spaces = peers.subscribers.mapping_spaces_over(own);
+        peers
+            .queries
+            .dispatch_record(queryables, cx, record, spaces, &mut peers.replies, finals);
+    }
+
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
     /// it: the peer's tokens told to the liveliness subscribers (or their histories marked alone,
     /// where the caller took each token: `TakenAhead::tokens`), the listeners on what the peer

@@ -228,11 +228,11 @@ pub(super) enum Release {
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
 pub(super) type QueryPlane = wz_session_core::query_plane::QueryPlane<CoopCalls>;
 
-// The rows a form that lays its state out at the open lends the Finals and refusals; the on-use
-// form counts them in its own tables and names neither.
+// The rows a form that lays its state out at the open lends the queries answered; the on-use form
+// counts them in its own tables and names none.
 #[cfg(not(wz_on_use))]
-pub(crate) use wz_session_core::query_plane::{FinalHold, RefusedFinal};
-pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, RefusedFinals};
+pub(crate) use wz_session_core::query_plane::FinalHold;
+pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals};
 
 #[cfg(feature = "local-queryable")]
 pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
@@ -362,16 +362,12 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
-    let refused = Arena::table_bytes::<RefusedFinal>(rows).expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
-        crate::arena::SessionArena::of_bytes(
-            held.saturating_add(refused),
-            &crate::arena::AllocatorMemory,
-        )
-        .expect("the host has the memory"),
+        crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
+            .expect("the host has the memory"),
     ));
     let mut lend = arena.lender();
-    let holds = FinalHolds::over(lend.table(rows), lend.table(rows));
+    let holds = FinalHolds::over(lend.table(rows));
     lend.finish().expect("the arena has the rows");
     holds
 }
@@ -380,7 +376,7 @@ fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
 #[cfg(all(test, wz_on_use))]
 fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     use wz_session_core::bounded::BoundedVec;
-    FinalHolds::over(BoundedVec::counted(rows), BoundedVec::counted(rows))
+    FinalHolds::over(BoundedVec::counted(rows))
 }
 
 /// The query each thread's callback is answering now: the thread, its engine (by address), the

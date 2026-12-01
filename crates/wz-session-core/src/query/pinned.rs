@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::bounded::Storage;
 #[cfg(feature = "alloc")]
-use crate::reply_stage::FinalStaging;
+use crate::reply_stage::RequestFinals;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
@@ -205,7 +205,7 @@ impl QueryPeer {
     /// that cannot be read (owed nothing), one the table has no room to owe a Final for, one
     /// whose key does not resolve and one past the bounds the face holds queries to. The query
     /// handed back owes its Final once the walk is over, which stages nothing here.
-    pub fn pin_request<'q, PS: Storage, OS: Storage, F: FinalStaging>(
+    pub fn pin_request<'q, PS: Storage, OS: Storage, F: RequestFinals>(
         &mut self,
         request: &'q RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
@@ -248,7 +248,7 @@ impl QueryPeer {
         };
         let Some(keyexpr) = keyexpr else {
             if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                pending_final_rids.owe(request.rid, qos);
+                pending_final_rids.owe_final(request.rid, qos);
             } else {
                 pending_final_rids.close(request.rid);
             }
@@ -274,7 +274,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe(request.rid, qos);
+            pending_final_rids.owe_final(request.rid, qos);
             return None;
         }
         *value = projection.shared_value;

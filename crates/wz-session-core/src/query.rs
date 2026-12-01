@@ -119,7 +119,7 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, FinalStaging, PartsBody, PartsKind, ReplyParts, ReplyStage, StagesReplies,
+    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
 };
 // The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
 // with no allocator stages through `ReplyParts`.
@@ -3804,7 +3804,7 @@ impl QueryPeer {
         'a,
         L: LocalQueryables,
         S: Storage,
-        F: FinalStaging,
+        F: RequestFinals,
         PS: Storage,
         OS: Storage,
     >(
@@ -3834,7 +3834,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: Storage,
-        F: FinalStaging,
+        F: RequestFinals,
         PS: Storage,
         OS: Storage,
     >(
@@ -3908,7 +3908,8 @@ impl QueryPeer {
                     // R2595 — the terminator carries the QUERY's QoS, as every
                     // reply before it does: upstream stamps it on the final from
                     // the same `QueryInner::qos` the replies came from.
-                    pending_final_rids.owe(req.rid, crate::declare_ext_qos::read_request_qos(req));
+                    pending_final_rids
+                        .owe_final(req.rid, crate::declare_ext_qos::read_request_qos(req));
                 } else {
                     pending_final_rids.close(req.rid);
                 }
@@ -3927,7 +3928,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: Storage,
-        F: FinalStaging,
+        F: RequestFinals,
         PS: Storage,
         OS: Storage,
     >(
