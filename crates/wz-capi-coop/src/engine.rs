@@ -4268,10 +4268,101 @@ struct DueInputs {
 /// of their handshakes, the bookkeeping their moves owe), the config and the policies the session
 /// opened with, the program's periodic jobs and the ABI's places. Its fields are dropped in the
 /// order they are declared.
+#[repr(C)]
 struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    clock: C,
+    /// The time the session measures on: each link's actions and task are given it, so what one
+    /// link sets a deadline by and another reads it by (the Router's chains among them) are on one
+    /// epoch, whenever each link came up.
+    session_time: CoopTime<C>,
+    /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
+    ledger: Ledger,
+    /// The config the session opened with, which counts its endpoints: their texts are the
+    /// session's rows (`endpoints`).
+    config: CoopConfig<Counted>,
+    /// The policies the session runs under, as its open was handed them: every link's session
+    /// is given them, and the replay and the admission of a second link follow them.
+    policy: SessionPolicy,
+    /// Whether the close let go of what the session holds: its row, its links, its tables' rows.
+    /// Apart from the session's being closed, which a step that loses the dial role's link says
+    /// too, so the close that follows such a step still lets them go, and once.
+    released: bool,
+    /// The session's own due as the last hold that read it left it, with what it was read off
+    /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    due_left: core::cell::Cell<Option<(DueInputs, u64)>>,
+    /// How often the session's own due was read (`Self::quiet_due_ms`), which the tests count.
+    #[cfg(all(
+        test,
+        all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
+    due_readings: core::cell::Cell<usize>,
+    /// How often the step's bookkeeping ran (`CoopEngine::service`), which the tests count.
+    #[cfg(test)]
+    services: core::cell::Cell<usize>,
+    /// How often a read's wait and its step read the session's clock ([`Self::now_us`]), which the
+    /// tests count.
+    #[cfg(test)]
+    clock_reads: core::cell::Cell<usize>,
+    /// How often the links were moved on, which the tests count: each pass over the faces
+    /// (`poll_links`), or each look at the life of the one link a read steps itself (`direct`).
+    #[cfg(test)]
+    link_polls: core::cell::Cell<usize>,
+    /// How often the session's links were let go of ([`Self::end_links`]), which the tests count:
+    /// once by the close, whatever calls it and from where.
+    #[cfg(test)]
+    links_let_go: core::cell::Cell<usize>,
+    /// How often a put looked its write filter's row up (`CoopEngine::filter_row`), which the
+    /// tests count.
+    #[cfg(test)]
+    filter_rows: core::cell::Cell<usize>,
+    /// How often the session's send epoch was read (`Core::send_epoch`), which the tests count.
+    #[cfg(test)]
+    epoch_reads: core::cell::Cell<usize>,
+    /// How many links a put's plan asked how they name its key (`CoopEngine::keep_plan`), which
+    /// the tests count.
+    #[cfg(all(test, feature = "std"))]
+    plan_links: core::cell::Cell<usize>,
+    /// How many places for a group's session the rows of the read slots' table made
+    /// (`CoopEngine::group_turn`), which a test of a group of one thread joined again counts.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        not(feature = "threads")
+    ))]
+    group_places_made: usize,
+    /// How often a pass of the session's tasks read the clock to wake its timers
+    /// ([`Self::run_tasks`]), which the tests count. Kept where the tests that read it build
+    /// (`std`): a build whose read steps its one link itself makes no pass to read it otherwise.
+    #[cfg(all(test, feature = "std"))]
+    task_clock_reads: core::cell::Cell<usize>,
+    /// How many steps in a row read a group's datagram and moved nothing, up to
+    /// the deploy `GROUP_READS_PER_MOVE` limit (`CoopEngine::step`).
+    #[cfg(all(feature = "group", wz_round))]
+    group_reads: usize,
+    /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
+    #[cfg(wz_round)]
+    links_settled: Option<LinksSettled>,
+    /// The session's wake, made by the links' stack at the open, which every read waits on beside
+    /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
+    /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
+    /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
+    /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
+    /// wait names it by value.
+    #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+    wake: Option<StackWake>,
     /// The session's tasks, and the runtime their cells and timers lie in, which the set holds.
     local: CoopLocalSet<C>,
-    clock: C,
     /// The session's table of groups, a row for each group the config states (`group`): what a
     /// group alone has (its join, its member table), which the group's face record names by the
     /// key it holds (`Face::group`). Dropped before `transport`, so each join lets go of its
@@ -4292,14 +4383,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// them where they lie.
     #[cfg(wz_on_use)]
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
-    /// The session's wake, made by the links' stack at the open, which every read waits on beside
-    /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
-    /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
-    /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
-    /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
-    /// wait names it by value.
-    #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
-    wake: Option<StackWake>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer (`Core::payload_cell`).
     /// None where the links take their buffers on use. Held only by the form that hands a lent
@@ -4320,88 +4403,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// driver each placed, goes before it.
     #[cfg(feature = "group")]
     group_pace: group::GroupPace<C, L::Waits>,
-    /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
-    #[cfg(wz_round)]
-    links_settled: Option<LinksSettled>,
-    /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
-    ledger: Ledger,
-    /// The session's own due as the last hold that read it left it, with what it was read off
-    /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
-    due_left: core::cell::Cell<Option<(DueInputs, u64)>>,
-    /// How often the session's own due was read (`Self::quiet_due_ms`), which the tests count.
-    #[cfg(all(
-        test,
-        all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        )
-    ))]
-    due_readings: core::cell::Cell<usize>,
-    /// How often a read's wait and its step read the session's clock ([`Self::now_us`]), which the
-    /// tests count.
-    #[cfg(test)]
-    clock_reads: core::cell::Cell<usize>,
-    /// How often the links were moved on, which the tests count: each pass over the faces
-    /// (`poll_links`), or each look at the life of the one link a read steps itself (`direct`).
-    #[cfg(test)]
-    link_polls: core::cell::Cell<usize>,
-    /// How often the session's links were let go of ([`Self::end_links`]), which the tests count:
-    /// once by the close, whatever calls it and from where.
-    #[cfg(test)]
-    links_let_go: core::cell::Cell<usize>,
-    /// How often the session's send epoch was read (`Core::send_epoch`), which the tests count.
-    #[cfg(test)]
-    epoch_reads: core::cell::Cell<usize>,
-    /// How many steps in a row read a group's datagram and moved nothing, up to
-    /// the deploy `GROUP_READS_PER_MOVE` limit (`CoopEngine::step`).
-    #[cfg(all(feature = "group", wz_round))]
-    group_reads: usize,
-    /// How often a pass of the session's tasks read the clock to wake its timers
-    /// ([`Self::run_tasks`]), which the tests count. Kept where the tests that read it build
-    /// (`std`): a build whose read steps its one link itself makes no pass to read it otherwise.
-    #[cfg(all(test, feature = "std"))]
-    task_clock_reads: core::cell::Cell<usize>,
-    /// The time the session measures on: each link's actions and task are given it, so what one
-    /// link sets a deadline by and another reads it by (the Router's chains among them) are on one
-    /// epoch, whenever each link came up.
-    session_time: CoopTime<C>,
-    /// The config the session opened with, which counts its endpoints: their texts are the
-    /// session's rows (`endpoints`).
-    config: CoopConfig<Counted>,
-    /// The policies the session runs under, as its open was handed them: every link's session
-    /// is given them, and the replay and the admission of a second link follow them.
-    policy: SessionPolicy,
-    /// Whether the close let go of what the session holds: its row, its links, its tables' rows.
-    /// Apart from the session's being closed, which a step that loses the dial role's link says
-    /// too, so the close that follows such a step still lets them go, and once.
-    released: bool,
-    /// How often the step's bookkeeping ran (`CoopEngine::service`), which the tests count.
-    #[cfg(test)]
-    services: core::cell::Cell<usize>,
-    /// How often a put looked its write filter's row up (`CoopEngine::filter_row`), which the
-    /// tests count.
-    #[cfg(test)]
-    filter_rows: core::cell::Cell<usize>,
-    /// How many links a put's plan asked how they name its key (`CoopEngine::keep_plan`), which
-    /// the tests count.
-    #[cfg(all(test, feature = "std"))]
-    plan_links: core::cell::Cell<usize>,
-    /// How many places for a group's session the rows of the read slots' table made
-    /// (`CoopEngine::group_turn`), which a test of a group of one thread joined again counts.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        not(feature = "threads")
-    ))]
-    group_places_made: usize,
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
@@ -4421,6 +4422,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
 /// links and what they run on, the config, the policies, the places) and the session's
 /// ([`SessionState`]: what the session declared and asked), each borrowed apart, then what is
 /// held only to be dropped in its order after both, the arena last.
+#[repr(C)]
 struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// Everything of the engine that is not the session ([`EngineHalf`]): first, so a link is let
     /// go of before the tables and keys its declarations name.
