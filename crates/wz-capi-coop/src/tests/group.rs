@@ -680,7 +680,11 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     let network = Arc::new(Network::default());
     // No beacon falls due while the test runs: the step that finds the link lost waits for
     // nothing before it reads.
-    let mut config = member_config(1, GROUP);
+    // A session that redials nothing joins nothing again: this one redials every 100 ms.
+    let mut config = CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(1, GROUP)
+    };
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -1336,13 +1340,15 @@ mod asked {
 mod watched {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Network, GROUP,
+        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
+        GROUP,
     };
+    use crate::CoopConfig;
 
     #[test]
     fn each_member_is_a_transport_a_watcher_is_told_of_as_it_comes_and_goes() {
@@ -1392,6 +1398,147 @@ mod watched {
                 .any(|(kind, face)| *kind == FaceEventKind::Down && face.zid[..4] == [2; 4])
         });
         assert!(first.face_snapshots().is_empty(), "no member stands");
+        SessionDrive::close(&*first);
+    }
+
+    /// A watcher of `engine`'s faces, and what it was told, each change with the face it names.
+    fn watch(engine: &Engine) -> Told {
+        let told: Told = Arc::default();
+        let into = Arc::clone(&told);
+        engine
+            .watch_faces(FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    into.lock().unwrap().push((kind, face.clone()));
+                },
+            )))
+            .expect("an open session watches its faces");
+        told
+    }
+
+    /// What a watcher was told of its session's faces.
+    type Told = Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>>;
+
+    /// How many times `told` holds `kind` of the member whose zid is four bytes of `member`.
+    fn times(told: &Told, kind: FaceEventKind, member: u8) -> usize {
+        told.lock()
+            .unwrap()
+            .iter()
+            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
+            .count()
+    }
+
+    /// Every reader of the members reads them in the order they came, each a peer row of the
+    /// group's face: the walk of the members by key, the faces that stand, a history of the faces
+    /// and what a watcher is told. The member that came first is read first, though its zid sorts
+    /// after the other's. Turned red by a reader that walks the members by any order but their
+    /// rows' (`Core::face_link_at`, `Core::announced_face_link_at`, `Core::standing_faces`,
+    /// `SessionEngine::next_group_member`).
+    #[test]
+    fn every_reader_reads_the_members_in_the_order_they_came() {
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        eventually("the first to list the third", || {
+            first.group_member_zids() == [vec![3u8; 4]]
+        });
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        eventually("the first to list both, the third first", || {
+            first.group_member_zids() == [vec![3u8; 4], vec![2u8; 4]]
+        });
+        eventually("the watcher to be told both came", || {
+            times(&told, FaceEventKind::Up, 2) == 1
+        });
+
+        let ups: Vec<u8> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, _)| *kind == FaceEventKind::Up)
+            .map(|(_, face)| face.zid[0])
+            .collect();
+        assert_eq!(ups, [3, 2], "told in the order they came");
+        let standing: Vec<u8> = (0..)
+            .map_while(|at| SessionEngine::face_link_at(&*first, at))
+            .map(|(row, _)| row.zid[0])
+            .collect();
+        assert_eq!(standing, [3, 2], "the rows that stand");
+        let announced: Vec<u8> = (0..)
+            .map_while(|at| SessionEngine::announced_face_link_at(&*first, at))
+            .map(|(row, _)| row.zid[0])
+            .collect();
+        assert_eq!(announced, [3, 2], "the rows as told");
+        let snapshots: Vec<u8> = first
+            .face_snapshots()
+            .iter()
+            .map(|face| face.zid[0])
+            .collect();
+        assert_eq!(snapshots, [3, 2], "the faces that stand");
+
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*first);
+    }
+
+    /// Each member's departure is told once: the member that left on its own, as it left, and the
+    /// member that stood when the group's own link was lost, as the group's session ended, and not
+    /// again when the group is joined anew and that member comes back. Turned red by an end of the
+    /// group's session that tells its members nothing (`Core::members_went` not called), whose
+    /// standing member is then never told gone and is listed twice once it comes back, or one that
+    /// tells a member gone again whose departure was told.
+    #[test]
+    fn each_members_departure_is_told_once() {
+        let network = Arc::new(Network::default());
+        let redialling = |member: u8| CoopConfig {
+            redial_ms: Some(100),
+            ..member_config(member, GROUP)
+        };
+        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+        let told = watch(&first);
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+        let third = open_member(&network, 3, redialling(3)).expect("the third joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        eventually("the watcher to be told both came", || {
+            times(&told, FaceEventKind::Up, 2) == 1 && times(&told, FaceEventKind::Up, 3) == 1
+        });
+
+        SessionDrive::close(&*second);
+        eventually("the watcher to be told the second went", || {
+            times(&told, FaceEventKind::Down, 2) == 1
+        });
+
+        network.cut(1);
+        eventually(
+            "the watcher to be told the third went with the group's session",
+            || times(&told, FaceEventKind::Down, 3) == 1,
+        );
+        eventually("the third to come back to the group joined anew", || {
+            times(&told, FaceEventKind::Up, 3) == 2
+        });
+        assert_eq!(
+            first.group_member_zids(),
+            [vec![3u8; 4]],
+            "the third, once, and not the second"
+        );
+        assert_eq!(
+            times(&told, FaceEventKind::Down, 2),
+            1,
+            "the second's, once"
+        );
+        assert_eq!(times(&told, FaceEventKind::Down, 3), 1, "the third's, once");
+        let snapshots: Vec<u8> = first
+            .face_snapshots()
+            .iter()
+            .map(|face| face.zid[0])
+            .collect();
+        assert_eq!(snapshots, [3], "one row for the third");
+
+        SessionDrive::close(&*third);
         SessionDrive::close(&*first);
     }
 }
@@ -2307,7 +2454,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, "demo/group/plain", &wire, b"general", None),
+            member.publish_filtered(bare, b"general", None),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way sends nothing itself"
         );
@@ -2323,7 +2470,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, "demo/group/plain", &wire, b"plain", None),
+                member.publish_filtered(filter, b"plain", None),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"

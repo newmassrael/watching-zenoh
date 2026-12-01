@@ -10,7 +10,6 @@
 
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::face::FaceLinkRow;
 use wz_session_core::group_locator::GroupLocatorError;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::policy::KeyWireForm;
@@ -347,8 +346,8 @@ pub trait LinkCalls<
 
 /// What the transport reads of a multicast group a session joined, each a face of its own: the
 /// group's face, its input and its time due, its stop, and, where the session asks and answers
-/// queries and reports its links, what the group holds of those. A group that does none of them
-/// answers as one that holds nothing.
+/// queries, what the group holds of those. A group that does neither answers as one that holds
+/// nothing. Its members are the peers of its face in the session's face table.
 pub trait GroupRecord {
     /// The face the group's tables are in.
     fn id(&self) -> FaceId;
@@ -385,18 +384,6 @@ pub trait GroupRecord {
     /// session runs: `None` for a query that came in elsewhere.
     fn answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
         let _ = generation;
-        None
-    }
-
-    /// How many rows of members the group reports.
-    fn member_rows(&self) -> usize {
-        0
-    }
-
-    /// The `at`-th of the rows [`Self::member_rows`] counts: a row of its maker's, which names
-    /// the group's endpoint by its row of the session's list of groups.
-    fn member_row(&self, at: usize) -> Option<FaceLinkRow> {
-        let _ = at;
         None
     }
 }
@@ -550,7 +537,7 @@ mod tests {
     }
 
     /// A group that asks and answers no query and reports no link reads as one that holds
-    /// nothing of them: no query is asked of it, no answer goes to it, and it reports no member.
+    /// nothing of them: no query is asked of it and no answer goes to it.
     #[test]
     fn a_group_that_states_none_of_its_readings_holds_nothing() {
         struct Bare;
@@ -578,8 +565,6 @@ mod tests {
         let group = Bare;
         assert!(!group.asks_queries());
         assert!(group.answer_sink(3).is_none());
-        assert_eq!(group.member_rows(), 0);
-        assert!(group.member_row(0).is_none());
         assert_eq!(group.id(), 7);
     }
 }

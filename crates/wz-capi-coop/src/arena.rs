@@ -569,23 +569,54 @@ const CELL_ROWS: usize = 6;
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The flags and the places the ABI keeps its objects of the session's entities in, of each kind
-/// the session keeps rows of and that keeps a place of its own ([`ArenaPlan::holding`],
-/// [`EntityKind::keeps_place`]): queriers, pending gets (`query`), pending liveliness gets
-/// (`liveliness-get`), declaration watches (`remote-declaration-watch` or
-/// `declarations-synced-event`), transport and link events listeners (`connectivity`) and
-/// advanced publishers and subscribers (`advanced`), as many as the
-/// ABI asks places of, at most these. None where the tables take their memory on use, whose
-/// places are each an allocation of their own, taken as the ABI claims it (`EntityPlaces`).
-const ENTITY_PLACE_ROWS: usize = 2
-    * !cfg!(wz_on_use) as usize
-    * (1 + cfg!(feature = "query") as usize
-        + cfg!(feature = "liveliness-get") as usize
-        + cfg!(any(
+/// the build keeps rows of ([`build_keeps`]) and that keeps a place of its own
+/// ([`ArenaPlan::holding`], [`EntityKind::keeps_place`]), as many as the ABI asks places of, at
+/// most these. Read off the two rules the plan lays the places by, so the count and the plan name
+/// the same kinds. None where the tables take their memory on use, whose places are each an
+/// allocation of their own, taken as the ABI claims it (`EntityPlaces`).
+const ENTITY_PLACE_ROWS: usize = if cfg!(wz_on_use) {
+    0
+} else {
+    kinds_with_places().saturating_mul(2)
+};
+
+/// How many kinds the build keeps rows of that keep a place of their own.
+const fn kinds_with_places() -> usize {
+    let mut kinds: &[EntityKind] = &EntityKind::ALL;
+    let mut count = 0usize;
+    while let Some((kind, rest)) = kinds.split_first() {
+        if kind.keeps_place() && build_keeps(*kind) {
+            count = count.saturating_add(1);
+        }
+        kinds = rest;
+    }
+    count
+}
+
+/// Whether the build keeps rows of `kind` at all: a kind whose feature the build leaves out keeps
+/// none, whatever the session's limits say ([`entity_rows`]).
+const fn build_keeps(kind: EntityKind) -> bool {
+    match kind {
+        EntityKind::Publisher
+        | EntityKind::Subscriber
+        | EntityKind::Querier
+        | EntityKind::MatchingListener => true,
+        EntityKind::Queryable => cfg!(feature = "queryable"),
+        EntityKind::Token | EntityKind::LivelinessSubscriber => cfg!(feature = "liveliness"),
+        EntityKind::PendingGet => cfg!(feature = "query"),
+        EntityKind::PendingLivelinessGet => cfg!(feature = "liveliness-get"),
+        EntityKind::DeclWatch => cfg!(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
-        )) as usize
-        + 2 * cfg!(feature = "connectivity") as usize
-        + 2 * cfg!(feature = "advanced") as usize);
+        )),
+        EntityKind::TransportEventsListener | EntityKind::LinkEventsListener => {
+            cfg!(feature = "connectivity")
+        }
+        EntityKind::AdvancedPublisher | EntityKind::AdvancedSubscriber => {
+            cfg!(feature = "advanced")
+        }
+    }
+}
 
 /// The most rows a plan holds: every row of the build, the cells', the ABI's handle's and its
 /// entities' places among them, the sum of the groups' counts.
@@ -3416,7 +3447,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
         ArenaLimit::MaxSubscriptions,
         limits.max_subscriptions(),
     ));
-    let queryables = if cfg!(feature = "queryable") {
+    let queryables = if build_keeps(EntityKind::Queryable) {
         tried!(lent::<{ caps::MAX_QUERYABLES }>(
             ArenaLimit::MaxQueryables,
             limits.max_queryables()
@@ -3424,7 +3455,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let tokens = if cfg!(feature = "liveliness") {
+    let tokens = if build_keeps(EntityKind::Token) {
         tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
             ArenaLimit::MaxLocalTokens,
             limits.max_local_tokens()
@@ -3432,7 +3463,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let liveliness_subscribers = if cfg!(feature = "liveliness") {
+    let liveliness_subscribers = if build_keeps(EntityKind::LivelinessSubscriber) {
         tried!(lent::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
             ArenaLimit::MaxLivelinessSubscriptions,
             limits.max_liveliness_subscriptions(),
@@ -3458,7 +3489,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     ));
     // As many as the session's table of pending gets holds rows of each (`GetTables`): a get the
     // ABI holds pending takes one row of it, so no more are pending at once.
-    let pending_gets = if cfg!(feature = "query") {
+    let pending_gets = if build_keeps(EntityKind::PendingGet) {
         tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
             ArenaLimit::MaxPendingQueries,
             limits.max_pending_queries(),
@@ -3466,7 +3497,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let pending_liveliness_gets = if cfg!(feature = "liveliness-get") {
+    let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
         tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             ArenaLimit::MaxPendingLivelinessGets,
             limits.max_pending_liveliness_gets(),
@@ -3474,10 +3505,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let decl_watches = if cfg!(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )) {
+    let decl_watches = if build_keeps(EntityKind::DeclWatch) {
         tried!(lent::<{ caps::MAX_DECL_WATCHES }>(
             ArenaLimit::MaxDeclWatches,
             limits.max_decl_watches()
@@ -3485,7 +3513,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let transport_events_listeners = if cfg!(feature = "connectivity") {
+    let transport_events_listeners = if build_keeps(EntityKind::TransportEventsListener) {
         tried!(lent::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
             ArenaLimit::MaxTransportEventsListeners,
             limits.max_transport_events_listeners(),
@@ -3493,7 +3521,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let advanced_publishers = if cfg!(feature = "advanced") {
+    let advanced_publishers = if build_keeps(EntityKind::AdvancedPublisher) {
         tried!(lent::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             ArenaLimit::MaxAdvancedPublishers,
             limits.max_advanced_publishers(),
@@ -3501,7 +3529,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let advanced_subscribers = if cfg!(feature = "advanced") {
+    let advanced_subscribers = if build_keeps(EntityKind::AdvancedSubscriber) {
         tried!(lent::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
             ArenaLimit::MaxAdvancedSubscribers,
             limits.max_advanced_subscribers(),
@@ -3509,7 +3537,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let link_events_listeners = if cfg!(feature = "connectivity") {
+    let link_events_listeners = if build_keeps(EntityKind::LinkEventsListener) {
         tried!(lent::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
             ArenaLimit::MaxLinkEventsListeners,
             limits.max_link_events_listeners(),
@@ -3870,7 +3898,7 @@ pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
 /// The groups a session's plan counts at most: as many as its task cells hold in a build that
 /// joins groups, none in one that does not.
-const GROUP_FACES: usize = if cfg!(feature = "group") {
+pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
     caps::MAX_TASKS
 } else {
     0

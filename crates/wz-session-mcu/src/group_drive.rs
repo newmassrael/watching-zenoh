@@ -1935,13 +1935,6 @@ struct GroupHolding {
         feature = "codec-push"
     ))]
     tx_stage: Option<&'static dyn GroupTxAnswers>,
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "face-departures",
-        target_has_atomic = "ptr"
-    ))]
-    member_watch: Option<wz_session_core::multicast_dispatch::MemberWatch>,
 }
 
 /// The loop of a multicast session task over a dispatcher it is lent: the part of
@@ -1978,26 +1971,7 @@ where
             feature = "codec-push"
         ))]
         tx_stage,
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "face-departures",
-            target_has_atomic = "ptr"
-        ))]
-        member_watch,
     } = holding;
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "face-departures",
-        target_has_atomic = "ptr"
-    ))]
-    let dispatcher = {
-        let mut table = dispatcher;
-        // SAFETY: nothing is handed out before the pump is made.
-        unsafe { table.exclusive() }.set_member_watch(member_watch);
-        table
-    };
     let config = MulticastDriveConfig {
         params: &params,
         tick_ms,
@@ -2095,24 +2069,6 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn with_shared(mut self, shared: GroupShared<'static>) -> Self {
         self.holding.shared = Some(shared);
-        self
-    }
-
-    /// The session holds each member's arrival and departure for the watchers `watch` tells, a
-    /// gone member's row kept, and counted at each admission, until its changes are told
-    /// (`MulticastDispatcher::set_member_watch`); the holder takes them off the table the session
-    /// lends it between its steps ([`GroupShared::members`]).
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "face-departures",
-        target_has_atomic = "ptr"
-    ))]
-    pub fn with_member_watch(
-        mut self,
-        watch: wz_session_core::multicast_dispatch::MemberWatch,
-    ) -> Self {
-        self.holding.member_watch = Some(watch);
         self
     }
 

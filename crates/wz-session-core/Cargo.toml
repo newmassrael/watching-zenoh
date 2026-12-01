@@ -217,14 +217,12 @@ publish-statements = []
 
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
-# the departure is told (`link_life::LinkIo::departure`), and a group's member table keeps a gone
-# member's row until its changes are told (`multicast_dispatch::MemberWatch`), counts it at each
-# admission and counts apart the members those rows turn away. Without it no departure is held, as in a build with no watcher of
-# its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
-# `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
-# admits by the members that stand alone. Off by default, so a build that watches no face pays
-# nothing for it: the crates whose builds tell faces to watchers name it (the cooperative engine's
-# and the coop runtime's `connectivity`, the MCU shell's forward).
+# the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a
+# build with no watcher of its faces: a lost link is dialled again at once, and the link machine has
+# no `Departing` state and no `departure.told` (both under this feature in
+# `sources/session/unicast_link.scxml`). Off by default, so a build that watches no face pays nothing
+# for it: the crates whose builds tell faces to watchers name it (the cooperative engine's and the
+# coop runtime's `connectivity`).
 face-departures = []
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
