@@ -472,6 +472,14 @@ object-pool|files::ext_handles_across_threads::"
     # short of its struct refused untouched, run over the same build.
     "wz-capi-pico|hook|segment-sender,peer,object-pool|--test=segment_sender_doors"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|segment_sender::tests::"
+    # An entity, a get or a put limited to a set of the session's links
+    # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
+    # sessions over loopback on the cooperative engine, the default one (a door refused while the
+    # policy is off, and the dialled link's slot that reaches the peer where another slot does
+    # not), and the set a door hands the body it shares with its upstream twin (`door_links`).
+    # Off by default, as zenoh-pico states no such set.
+    "wz-capi-pico|hook|switch-doors|link_sets::"
+    "wz-capi-pico|hook|switch-doors|door_links::"
     # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
     # tests of the module and the file that drives the doors on a model clock, its task half with
     # the default `multi-thread` (`stream_supervision_doors`, whose module is behind the feature).
@@ -603,11 +611,11 @@ object-pool|files::ext_handles_across_threads::"
     # runs here the day it is written, without a row of its own. Among them: the code a refused open
     # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
     # default build does not name), an arena the memory cannot give pico's out of memory and a
-    # session limit over the build's value an invalid value; the limits key recorded unread and a
-    # session opened at the preset's bound (`config::tests::`, `session::opening_limits_tests::`,
-    # gated `not(feature = "config-limits")`); and the doors without the outbound key gate
-    # (`outbound-key-canon`), which read the session core's switch, so a key not in canon form or
-    # one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held
+    # session limit over the build's value an invalid value; the limits key recorded unread
+    # (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
+    # outbound key gate (`outbound-key-canon`), which read the session core's switch, so a key not
+    # in canon form or one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it
+    # is held
     # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.

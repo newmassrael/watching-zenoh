@@ -579,7 +579,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`registry::asks`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`registry::leg_place`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[cfg(not(wz_round))]
 #[test]

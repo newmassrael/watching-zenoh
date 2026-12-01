@@ -1183,6 +1183,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
+            wz_session_core::link_restriction::LinkRestriction::Any,
         )
         .map(|declared| declared.id)
         .map_err(entity_refused)

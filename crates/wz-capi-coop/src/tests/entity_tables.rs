@@ -1261,9 +1261,9 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
     });
 }
 
-/// A key expression declaration the link refuses is not made: nothing is sent for it, the session
-/// keeps no row or block of it, and the replay is left as it was, so the next declaration is the
-/// one the link is told. The CONTROL is a key the link takes, declared after. A build without the
+/// A key expression declaration the wire's key gate refuses is not made: the session judges it
+/// before any face is told, so nothing is sent for it, the session keeps no row or block of it,
+/// and the replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a key the link takes, declared after. A build without the
 /// outbound key gate refuses nothing for the key: it is declared and told as it is held, as
 /// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
 #[test]

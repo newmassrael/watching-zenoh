@@ -131,6 +131,7 @@ use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback};
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -138,6 +139,7 @@ use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
+use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
@@ -1304,16 +1306,18 @@ pub(crate) unsafe fn parameters_in<'a>(
     }
 }
 
-/// Where a get is asked from: a session, with the get's key, its options and the node it is
+/// Where a get is asked from: a session, with the get's key, its options, the node it is
 /// addressed to (`zext_get_to_peer`) or the code that refusal answers (`Ok(None)` for every `z_*`
-/// door), or a querier, with the get's options. The one difference between the get doors, which
-/// [`get_door`] reads.
+/// door) and the set of links it is limited to (`zext_get_on_links`, [`DoorLinks::NONE`] for
+/// every other door), or a querier, with the get's options. The one difference between the get
+/// doors, which [`get_door`] reads.
 pub(crate) enum GetFrom {
     Session {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
         addressed: Result<Option<Vec<u8>>, ZResult>,
+        links: DoorLinks,
     },
     Querier {
         querier: *const crate::querier::z_loaned_querier_t,
@@ -1341,13 +1345,16 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
 }
 
-/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), and
-/// the write filter of the querier asking, by which the engine decides the links the get goes out
-/// on as the session's `write-filter-scope` says
-/// ([`wz_capi_port::SessionEngine::get_through_filter`]). Neither, for a get of the session.
+/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), the
+/// write filter of the querier asking, by which the engine decides the links the get goes out on
+/// as the session's `write-filter-scope` says
+/// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
+/// querier was limited to (`zext_get_on_links`, `zext_declare_querier_on_links`). None of them,
+/// for a get of the session.
 pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
+    pub(crate) links: LinkRestriction,
 }
 
 /// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
@@ -1389,11 +1396,13 @@ pub(crate) unsafe fn get_door(
             keyexpr,
             options,
             addressed,
+            links,
         } => session_source(
             zs,
             keyexpr,
             options,
             addressed,
+            links,
             &mut closure,
             &mut moved.token,
         ),
@@ -1464,8 +1473,9 @@ pub(crate) unsafe fn asked_on_session<'a, 'k>(
     Ok((crate::session::engine_held(handle), ke))
 }
 
-/// What a get on the session `zs` names asks under. A refused target is answered before the
-/// session is read, as the zenoh-c ABI's statement doors answer theirs; a closed session issues
+/// What a get on the session `zs` names asks under. A refused target, then a refused set of
+/// links, is answered before the session is read, as the zenoh-c ABI's statement doors answer
+/// theirs; a closed session issues
 /// no get; the session's close waits for the get's closure to finish and be dropped, and the
 /// place of its handle stands until then; a non-canonical or pico-unsafe key is refused up front,
 /// as the declare paths refuse it: the fan is best-effort per face, so a per-face reject would be
@@ -1479,10 +1489,12 @@ unsafe fn session_source<'a>(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_get_options_t,
     addressed: Result<Option<Vec<u8>>, ZResult>,
+    links: DoorLinks,
     closure: &mut CReplyClosure,
     token: &mut Option<Strong<CancellationToken>>,
 ) -> Result<GetSource<'a>, ZResult> {
     let target_peer = addressed?;
+    let links = links.admitted()?;
     let (engine, ke) = asked_on_session(zs, keyexpr, closure)?;
     Ok(GetSource {
         engine,
@@ -1494,6 +1506,7 @@ unsafe fn session_source<'a>(
         asked_for: GetFor {
             target_peer,
             filter: None,
+            links,
         },
     })
 }
@@ -1621,10 +1634,14 @@ pub(crate) fn issue_get(
     let GetFor {
         target_peer,
         filter,
+        links,
     } = asked_for;
     let written = parameters_has_anyke(ask.parameters);
     let anyke = appends_anyke(written, ask.accept_replies);
     let mut opts = get_options(ask, anyke);
+    // Set where the options lie, as the target is below; an engine that cannot honour a set asks
+    // no link and the get answers `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+    opts.links = links;
 
     // pico's `pen_qry->_anyke` is the OR of the option and the selector the
     // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
@@ -1881,6 +1898,7 @@ pub unsafe extern "C" fn z_get(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                links: DoorLinks::NONE,
             },
             parameters,
             len,
@@ -1908,6 +1926,7 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                links: DoorLinks::NONE,
             },
             parameters,
             parameters_len,

@@ -189,6 +189,12 @@ DECLARED: dict[str, tuple[str, str]] = {
         "the workspace type-check of the pre-push hook; the lanes build the crates themselves",
         "runs on every push through the pre-push hook",
     ),
+    "scripts/measure-link-policies.sh": (
+        "builds the pico C library once per link policy row and runs the ignored measurement "
+        "against each; minutes of runs a row, and its table reader link_policy_table.py is "
+        "selftested in Layer C0",
+        "run through bx when the table of docs/link-policy-effects.md is measured",
+    ),
     "scripts/pico-compare.sh": (
         "the host performance comparison with zenoh-pico; needs idle pinned CPUs on a build "
         "host, and the tools it runs (perf_matrix.py, nodrop.py, parity.py, batch_control.py, fanin.py) are "

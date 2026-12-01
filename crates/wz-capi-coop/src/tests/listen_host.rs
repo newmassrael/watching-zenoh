@@ -572,7 +572,7 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 /// its quiet read: a get's leg held in the session's legs is no write of what the face's peer
 /// declared, so neither the leg nor its answer owes the session's bookkeeping, which would end the
 /// quiet read and turn the face once a get. The CONTROL is the gets, each answered. Turned red by a
-/// leg held as a write of the face's tables (`registry::asks`).
+/// leg held as a write of the face's tables (`registry::leg_place`).
 #[test]
 fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     const GETS: usize = 40;
@@ -1097,4 +1097,220 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             "client {from}'s puts, each handed out once, in order"
         );
     }
+}
+
+/// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
+/// other side's on the key is told to it: whether it was told.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+fn told_of<'p>(peer: &'p Engine, key: &str) -> impl Fn() -> bool + 'p {
+    let filter = filter_on(peer, key);
+    move || !peer.write_filter_active(filter)
+}
+
+/// A subscriber of `session`'s on `key` that hears nothing it counts.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+fn subscribe(session: &Engine, key: &str) {
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+            },
+        )
+        .expect("the listener declares the subscriber");
+}
+
+/// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
+/// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
+/// it held one.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+fn holding_place_beside<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    listener: &'s Engine,
+    at: usize,
+    beside: impl FnOnce(),
+) -> bool {
+    let (held, holds) = std::sync::mpsc::channel();
+    let (go, waits) = std::sync::mpsc::channel::<()>();
+    let holder = scope.spawn(move || {
+        listener.holding_the_send_place_of(at, || {
+            let _ = held.send(());
+            let _ = waits.recv();
+        })
+    });
+    holds.recv().expect("the holder holds the place");
+    beside();
+    let _ = go.send(());
+    holder.join().expect("the holder").is_some()
+}
+
+/// A declaration's leg to one face is written while another face's send place is held: the
+/// operation decides under the session's lock, lets it go, and writes each face's leg under that
+/// face's own place, so the free face's peer is told while the held face's sender holds on, and
+/// the operation returns once the held face's leg is written after its place comes free. The
+/// CONTROL is that no peer knew a subscriber before. Turned red by an operation that holds every
+/// face's place across its decision (`CoopEngine::live_on_link`), which tells neither peer while
+/// one place is held.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[test]
+fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    until("both faces", || listener.faces_up() == 2);
+    let told = [
+        told_of(&peers[0], "demo/legs/x"),
+        told_of(&peers[1], "demo/legs/x"),
+    ];
+    let count = || told.iter().filter(|told| told()).count();
+    assert_eq!(count(), 0, "CONTROL: no peer knows a subscriber yet");
+    std::thread::scope(|scope| {
+        let mut declaring = None;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            let started = scope.spawn(|| subscribe(&listener, "demo/legs/**"));
+            until("the free face's peer to be told", || count() == 1);
+            assert!(
+                !started.is_finished(),
+                "the operation waits for the held face's leg alone"
+            );
+            declaring = Some(started);
+        });
+        assert!(held, "a client's face holds its link at place 1");
+        declaring
+            .expect("the declaration began")
+            .join()
+            .expect("the declaration returns once the held face's leg is written");
+    });
+    until("the held face's peer to be told", || count() == 2);
+}
+
+/// Two declarations decided one after the other are written to one face in that order, though the
+/// later one's writer came to the face first: the earlier waits for the face's held place, the
+/// later for its ticket's turn, and once the place comes free the face is written the earlier's
+/// ticket, then the later's. The CONTROL is the free face, written each at once. Turned red by a
+/// writer that writes a face whatever its ticket (`plan::FaceLegs::at_turn`), or a turn that a
+/// written leg does not pass on.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[test]
+fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    until("both faces", || listener.faces_up() == 2);
+    let first = [
+        told_of(&peers[0], "demo/order/a"),
+        told_of(&peers[1], "demo/order/a"),
+    ];
+    let second = [
+        told_of(&peers[0], "demo/order/b"),
+        told_of(&peers[1], "demo/order/b"),
+    ];
+    let count = |told: &[_; 2]| told.iter().filter(|told| told()).count();
+    let before = listener.legs_written().len();
+    std::thread::scope(|scope| {
+        let mut writers = Vec::new();
+        let held = holding_place_beside(scope, &listener, 1, || {
+            writers.push(scope.spawn(|| subscribe(&listener, "demo/order/a/**")));
+            until("the earlier's leg to the free face", || count(&first) == 1);
+            writers.push(scope.spawn(|| subscribe(&listener, "demo/order/b/**")));
+            until("the later's leg to the free face", || count(&second) == 1);
+            until(
+                "the later writer to wait for its turn on the held face",
+                || listener.plan_writers_waiting() >= 1,
+            );
+        });
+        assert!(held, "a client's face holds its link at place 1");
+        for writer in writers {
+            writer.join().expect("each declaration returns");
+        }
+    });
+    let written = listener.legs_written();
+    let on = |at: usize| -> Vec<u32> {
+        written[before..]
+            .iter()
+            .filter(|(face, _)| *face == at)
+            .map(|(_, ticket)| *ticket)
+            .collect()
+    };
+    let (held, free) = (on(1), on(2));
+    assert_eq!(free.len(), 2, "CONTROL: the free face was written both");
+    assert!(
+        free[0] < free[1],
+        "CONTROL: the free face in the order of the decisions: {free:?}"
+    );
+    assert_eq!(held.len(), 2, "the held face was written both: {held:?}");
+    assert!(
+        held[0] < held[1],
+        "the held face in the order of the decisions, the later's writer first at it: {held:?}"
+    );
+    until("both peers to be told both", || {
+        count(&first) == 2 && count(&second) == 2
+    });
+}
+
+/// A face that went between an operation's decision and its leg's write is written nothing: its
+/// leg was decided on a link the face holds no more, and is counted as reaching no link, while
+/// the face that stays is told and the operation returns once the gone face's place comes free.
+/// The CONTROL is the face that stays, told while the other's place is held. Turned red by a leg
+/// written on a link that went (`plan::FaceLegs::on_its_link`).
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[test]
+fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let mut peers = vec![Some(client(&endpoint, 0xc1)), Some(client(&endpoint, 0xc2))];
+    until("both faces", || listener.faces_up() == 2);
+    let key = "demo/gone/x";
+    let filters: Vec<wz_capi_port::FilterId> = peers
+        .iter()
+        .map(|peer| filter_on(peer.as_ref().expect("the peer stands"), key))
+        .collect();
+    let told = |peers: &[Option<Stepped>], at: usize| {
+        peers[at]
+            .as_ref()
+            .is_some_and(|peer| !peer.write_filter_active(filters[at]))
+    };
+    let off_link = listener.takes.legs_off_link.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let mut declaring = None;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
+            until("CONTROL: the free face's peer to be told", || {
+                told(&peers, 0) || told(&peers, 1)
+            });
+            // The peer whose face's place is held goes, its leg still to be written.
+            let gone = usize::from(told(&peers, 0));
+            peers[gone] = None;
+            until("the held face to go", || listener.faces_up() == 1);
+        });
+        assert!(held, "a client's face holds its link at place 1");
+        declaring
+            .expect("the declaration began")
+            .join()
+            .expect("the declaration returns once the gone face's place is free");
+    });
+    assert_eq!(
+        listener.takes.legs_off_link.load(Ordering::SeqCst) - off_link,
+        1,
+        "the gone face's leg reached no link"
+    );
+}
+
+/// A peer's write filter on `key` ([`told_of`]), by its id.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
+    peer.declare_write_filter(
+        FilterPlane::Subscribers,
+        key,
+        &WireKey::literal(),
+        Some(InterestAsk {
+            mapping_id: 0,
+            suffix: Some(key),
+            aggregate: false,
+        }),
+        false,
+        None,
+    )
+    .expect("the peer declares a write filter")
+    .id
 }

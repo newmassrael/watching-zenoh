@@ -27,6 +27,9 @@
 //! read task beside the program's calls sends from another thread (`threads`); else one place for
 //! every face, the session's lock on the one thread of the form, as the cfg `wz_one_send_place`
 //! reads it (`src/engine/direct.rs`). A build whose only face is the dial role's has neither.
+//! Where a read task beside the program's calls steps the faces (`threads`, the round not kept),
+//! an operation writes its sends to the faces after the session's lock, from a plan decided under
+//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -61,6 +64,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_value_locks)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
@@ -96,6 +100,13 @@ fn main() {
         } else {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
+    }
+    // An operation decides what it sends under the session's lock and writes it to each face after
+    // the lock (`src/engine/plan.rs`) where another thread may be kept waiting for that lock by a
+    // face's write: one thread has no one behind it, and the round reaches each link under the
+    // lock.
+    if threads && !round {
+        println!("cargo:rustc-cfg=wz_plans");
     }
     println!(
         "cargo:engine_rows={}",
