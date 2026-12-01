@@ -3457,13 +3457,11 @@ impl LinkTurn {
     };
 }
 
-/// A link a dial or a port made, as its session is placed in the face's row
-/// (`CoopEngine::place_link_session`): the link, the role its session runs in, and the endpoint
-/// it was dialled to or taken on.
-struct MadeLink<'e, P: SharedPump<LinkCount>> {
-    opened: OpenedLink<P, LinkCount>,
-    role: SessionRole,
-    endpoint: Option<&'e DialEndpoint>,
+/// The two halves of the session's state under its lock, each borrowed apart, handed to a call
+/// as one (`CoopEngine::place_link_session`): the engine's half and the session's.
+struct Halves<'h, L: CoopLinks + 'static, C: ClockSource + 'static> {
+    engine: &'h mut EngineHalf<L, C>,
+    session: &'h mut SessionState<FaceRec<C, L>>,
 }
 
 /// The I/O of the read's look at a face's life (`SessionState::look`, which lends it the session's
@@ -5790,14 +5788,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         debt.owe(face.drop_recorded_link(session, slot));
         match self.place_link_session(
             face,
-            half,
-            session,
-            slot,
-            MadeLink {
-                opened,
-                role: SessionRole::Initiator,
-                endpoint: Some(&endpoint),
+            &mut Halves {
+                engine: &mut *half,
+                session: &mut *session,
             },
+            slot,
+            opened,
+            SessionRole::Initiator,
+            Some(&endpoint),
         ) {
             Ok(placed) => {
                 debt.owe(placed);
@@ -5817,8 +5815,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// The session of the link `made` (the link opened, run in its role and dialled to or taken on
-    /// its endpoint), built in the face's place for it and held by the face's link in its handshake, the row's
+    /// The session of the link `opened`, run in `role` and dialled to or taken on `endpoint`,
+    /// built in the face's place for it and held by the face's link in its handshake, the row's
     /// last link let go of by the caller first (`DirectFace::drop_link`): the change of the face's
     /// send place the placing owes, which stands for the one that drop owed. Never inlined, for
     /// the stack: what is built here lies in this frame alone.
@@ -5826,16 +5824,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn place_link_session(
         &self,
         face: &DirectFace<L, C>,
-        half: &mut EngineHalf<L, C>,
-        session: &mut SessionState<FaceRec<C, L>>,
+        halves: &mut Halves<'_, L, C>,
         slot: &mut RowRead<L, C>,
-        made: MadeLink<'_, L::Pump>,
+        opened: OpenedLink<L::Pump, LinkCount>,
+        role: SessionRole,
+        endpoint: Option<&DialEndpoint>,
     ) -> Result<SiteDebt<L, C>, TransportRefusal> {
-        let MadeLink {
-            opened,
-            role,
-            endpoint,
-        } = made;
+        let half = &mut *halves.engine;
+        let session = &mut *halves.session;
         // The made link's actions are written in the row's room, which the last link's left: a
         // dial's placing owes its handshake while they are placed (`Self::begin_handshake`), and a
         // taken link's row holds none: the look that let its last link go paid what it owed the
@@ -6073,14 +6069,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             debt.owe(face.drop_recorded_link(&core.session, slot));
             let placed = self.place_link_session(
                 face,
-                &mut core.engine,
-                &mut core.session,
-                slot,
-                MadeLink {
-                    opened,
-                    role: SessionRole::Acceptor,
-                    endpoint: endpoint.as_ref(),
+                &mut Halves {
+                    engine: &mut core.engine,
+                    session: &mut core.session,
                 },
+                slot,
+                opened,
+                SessionRole::Acceptor,
+                endpoint.as_ref(),
             );
             if let Ok(made) = placed {
                 debt.owe(made);
