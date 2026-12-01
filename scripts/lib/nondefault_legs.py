@@ -893,7 +893,9 @@ def selftest() -> int:
     # The build and the legs are spelled as cargo is called.
     assert build_argv(by_first[0]) == ["test", "-p", "a", "--features", "x,y", "--no-run",
                                        "--message-format=json-render-diagnostics"]
-    assert build_argv(by_first[2])[3:7] == ["x", "--test", "f", "--test"], build_argv(by_first[2])
+    assert build_argv(by_first[2]) == ["test", "-p", "a", "--features", "x", "--test", "f", "--test",
+                                       "it", "--no-run",
+                                       "--message-format=json-render-diagnostics"], by_first[2]
     assert leg_argv(legs[1]) == ["test", "-p", "a", "--features", "y,x", "m::", "--quiet",
                                  "--", "--skip", "t"]
     assert shown(legs[4].env, leg_argv(legs[4])) == "env WZ_A=off cargo test -p a --features x --quiet"
