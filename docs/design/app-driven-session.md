@@ -249,8 +249,9 @@ Between `z_open` returning (the dial begun, no link up) and the handshake comple
   (the replay of the session's declarations), once. Nothing new is written for it.
 - **A write is refused at once and counted.** A put, a delete or a get made while no link of the
   session is up is not sent and not held: it answers `Z_ERR_TRANSPORT_NOT_AVAILABLE`, the code
-  zenoh-pico answers a write with no transport (`_Z_ERR_TRANSPORT_NOT_AVAILABLE`,
-  `vendor/zenoh-pico/include/zenoh-pico/utils/result.h`), and it is counted: the engine keeps the
+  zenoh-pico answers a write with no transport
+  (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_NOT_AVAILABLE = -103,`),
+  and it is counted: the engine keeps the
   count (`CoopEngine::write_unlinked`, `CoopEngine::take_writes_not_sent`, set for a session
   opened with `OpenUntil::DialBegun`), and the step report hands it out beside `sends_not_made`
   (`writes_not_sent`, 6.2). The doors that check it: `z_put` and `z_delete` (`session_write`),
