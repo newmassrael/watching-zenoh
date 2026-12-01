@@ -547,7 +547,7 @@ pub mod instance_key;
 pub mod key_ids;
 pub mod keyexpr;
 mod last_timestamp;
-#[cfg(any(feature = "app-transport", feature = "connectivity"))]
+#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
@@ -650,7 +650,7 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
-    feature = "connectivity",
+    feature = "link-event-cause",
     feature = "object-pool",
     feature = "session-memory",
     feature = "event-ring",
@@ -669,6 +669,7 @@ mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "app-transport",
+    feature = "link-event-cause",
     feature = "time-base",
     feature = "segment-sender",
     all(

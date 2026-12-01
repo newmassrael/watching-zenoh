@@ -661,6 +661,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_config_transport` and the two `zext_internal_transport_*` doors, and the types
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
+        # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
+        # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
+        # `zext_link_event_t` and `zext_link_event_callback_t`, and in `pub mod connectivity`
+        # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
+        # upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_time_base` and the two `zext_internal_time_base_*` doors, and the types
@@ -734,6 +739,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-supervision",
                 "event-ring",
                 "instance-key",
+                "link-event-cause",
                 "message-catalog",
                 "message-payload",
                 "object-pool",

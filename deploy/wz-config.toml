@@ -1296,6 +1296,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "pico's connectivity plane: transport and link snapshots, and their event listeners."
 
+# wz's link events listener: each event pico's, with why its link left beside it (refused, reset,
+# timed out, unreachable, closed by the peer, with the stack's own number), as the session was
+# told. Off by default: zenoh-pico's link event has no room for a cause, and its listener is
+# handed pico's event as it is. The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "link-event-cause"
+kconfig = "WZ_CAP_LINK_EVENT_CAUSE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
+
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
 # `@/<zid>/pico/**` documents, and the open options' `auto_start_admin_space`. pico's CMake

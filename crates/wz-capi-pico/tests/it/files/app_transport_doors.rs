@@ -1463,29 +1463,28 @@ mod living {
 }
 
 /// Why a link went, through the program's transport: the program fails one end of a link with a
-/// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's link
-/// events listener reads, inside its `DELETE` callback, the cause its link went for
-/// (`zext_link_event_cause`).
-#[cfg(feature = "connectivity")]
+/// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's
+/// link events listener of wz's door (`zext_declare_link_events_listener`) reads, in its
+/// `DELETE`, the cause its link went for (`zext_link_event_cause`).
+#[cfg(feature = "link-event-cause")]
 mod link_cause {
     use super::*;
     use wz_capi_pico::app_transport::zext_transport_failed;
     use wz_capi_pico::connectivity::{
-        z_closure_link_event, z_closure_link_event_move, z_declare_link_events_listener,
-        z_link_event_kind, z_link_events_listener_move, z_loaned_link_event_t,
-        z_owned_closure_link_event_t, z_owned_link_events_listener_t,
-        z_undeclare_link_events_listener,
+        z_link_event_kind, z_link_event_loan, z_link_events_listener_move,
+        z_owned_link_events_listener_t, z_undeclare_link_events_listener,
+        zext_declare_link_events_listener,
     };
     use wz_capi_pico::link_cause::{
-        zext_link_cause_t, zext_link_event_cause, ZEXT_LINK_CAUSE_CLOSED_BY_PEER,
-        ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
+        zext_link_cause_t, zext_link_event_callback_t, zext_link_event_cause, zext_link_event_t,
+        ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
     };
     use wz_capi_pico::{z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
 
     /// What a listener read of each link event: its kind, and the cause's kind and number.
     type Told = Mutex<Vec<(z_sample_kind_t, u8, i32)>>;
 
-    unsafe extern "C" fn on_link_event(event: *mut z_loaned_link_event_t, context: *mut c_void) {
+    unsafe extern "C" fn on_link_event(event: *const zext_link_event_t, context: *mut c_void) {
         let told = &*(context as *const Told);
         let mut cause = zext_link_cause_t {
             struct_size: core::mem::size_of::<zext_link_cause_t>(),
@@ -1494,7 +1493,7 @@ mod link_cause {
             native: -1,
         };
         assert_eq!(zext_link_event_cause(event, &mut cause), Z_OK);
-        let kind = z_link_event_kind(event);
+        let kind = z_link_event_kind(z_link_event_loan(&(*event).event));
         told.lock().unwrap().push((kind, cause.kind, cause.native));
     }
 
@@ -1502,26 +1501,23 @@ mod link_cause {
         drop(Arc::from_raw(context as *const Told));
     }
 
+    /// wz's link listener on `session`: what it is told, and its handle.
     unsafe fn listen_links(
         session: &z_owned_session_t,
     ) -> (Arc<Told>, z_owned_link_events_listener_t) {
         let told = Arc::new(Told::default());
-        let mut closure: z_owned_closure_link_event_t = std::mem::zeroed();
-        assert_eq!(
-            z_closure_link_event(
-                &mut closure,
-                Some(on_link_event),
-                Some(release),
-                Arc::into_raw(Arc::clone(&told)) as *mut c_void,
-            ),
-            Z_OK
-        );
+        let callback = zext_link_event_callback_t {
+            struct_size: core::mem::size_of::<zext_link_event_callback_t>(),
+            call: Some(on_link_event),
+            drop: Some(release),
+            context: Arc::into_raw(Arc::clone(&told)) as *mut c_void,
+        };
         let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
         assert_eq!(
-            z_declare_link_events_listener(
+            zext_declare_link_events_listener(
                 z_session_loan(session),
                 &mut listener,
-                z_closure_link_event_move(&mut closure),
+                &callback,
                 std::ptr::null_mut(),
             ),
             Z_OK
