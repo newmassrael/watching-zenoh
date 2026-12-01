@@ -4700,8 +4700,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let redial_ms = state.engine.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
         }
-        let asks = group_at(&state.session.faces, &state.engine.groups, place)
-            .is_some_and(|group| group.owes_asks());
+        let group = group_at(&state.session.faces, &state.engine.groups, place);
+        // The group's due is the row's, which a read's wait reads as every face's: the next step
+        // of its session, or, once the turn read its end, when the group is joined again.
+        face.read
+            .due
+            .set_pump_us(group.and_then(GroupFace::due_us).unwrap_or(u64::MAX));
+        let asks = group.is_some_and(|group| group.owes_asks());
         drop(held);
         drop(row);
         // What the group owes its members is asked with the row's send place waited for and the

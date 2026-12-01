@@ -2090,6 +2090,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again; once its end was read, when it is joined again. `None`: nothing is
     /// due.
+    // Out of line: the read's wait and the turn of the group's row read it alike.
+    #[inline(never)]
     pub(super) fn due_us(&self) -> Option<u64> {
         match self.finished() {
             Some(true) => Some(0),

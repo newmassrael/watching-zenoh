@@ -90,12 +90,11 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// group.
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
-/// every face's (`CoopEngine::faces_due_us`), so no walk of the session's groups beside the faces
-/// is owed for it. CONTROL: the end was read, and the group waits to be joined again. Turned red
-/// by a join again whose time lies in the group's join alone (`GroupFace::rejoin_at_us`, read by
-/// `Core::dues`), the row due at no time.
+/// every face's (`CoopEngine::faces_due_us`). CONTROL: the end was read, and the group waits to be
+/// joined again. Turned red by a join again whose time lies in the group's join alone
+/// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
+/// (`CoopEngine::group_turn` leaving the row's due unwritten).
 #[test]
-#[ignore = "red until the join again is the group row's due (group-face.md G4)"]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
     let config = CoopConfig {
