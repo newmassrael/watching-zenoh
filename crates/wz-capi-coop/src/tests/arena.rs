@@ -947,6 +947,37 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// The rows of the face table's peers, the groups' members, are a row of the plan apart from the
+/// table: one for each member (`MAX_GROUP_MEMBERS`) of each group the config joins, of the bytes of
+/// the table's row, and none for a config that joins no group. Turned red by member rows the plan
+/// does not lay out (the open that lends them is then refused), a count other than the groups'
+/// members (`ArenaPlan::face_peer_rows`), or a row's bytes other than the table's.
+#[cfg(all(feature = "group", wz_lent))]
+#[test]
+fn a_plan_lays_out_a_row_of_the_face_tables_peers_for_each_member_of_each_group() {
+    let groups = vec![group_join(1_024), group_join(2_048)];
+    let asked = groups.len().min(caps::MAX_TASKS);
+    let plan = ArenaPlan::of(
+        &CoopConfig {
+            groups,
+            ..client_config()
+        },
+        &SessionLimits::defaults(),
+    )
+    .expect("lays an arena out");
+    let members = asked * caps::MAX_GROUP_MEMBERS;
+    assert_eq!(plan.face_peer_rows(), members);
+    let peers = row(&plan, "face peers");
+    assert_eq!(peers.count, members);
+    assert_eq!(peers.entry_bytes, crate::engine::FACE_PEER_ROW_BYTES);
+    let none = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
+    assert_eq!(none.face_peer_rows(), 0);
+    assert!(
+        none.rows().all(|row| row.part() != "face peers"),
+        "a config that joins no group lays out no row of members: {none:?}"
+    );
+}
+
 /// A group the config names, `udp/239.7.7.7:7447` on `lan7`, sending batches of `batch_size`.
 #[cfg(feature = "group")]
 pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {

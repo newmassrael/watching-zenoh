@@ -633,14 +633,14 @@ struct Link {
     /// The program's bytes were refused for the bound since the queue last drained: it is told
     /// when the session has read the queue down.
     refused_full: bool,
-    /// Bytes a writer that cannot wait handed over and the program has not taken yet (an engine
-    /// whose stream seam takes every byte or fails; [`AppLinkTable::hold_remainder`]), in
-    /// storage of the bound taken with the link's row.
+    /// Bytes a writer handed over and the program has not taken yet: the send buffer of a stream
+    /// whose engine copies what the program does not take ([`AppLinkTable::hold_remainder`],
+    /// [`AppLinkTable::hold_remainder_within`]), in storage of the bound taken with the link's row.
     remainder: Remainder,
     /// The most bytes the link queues in either direction: what the program handed in and the
-    /// session has not read, and what a writer that cannot wait handed over and the program has
-    /// not taken. The `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the
-    /// listener it was accepted on.
+    /// session has not read, and what a writer handed over and the program has not taken. The
+    /// `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the listener it was
+    /// accepted on.
     queue: Quota,
     /// The program's close is due ([`Due::Close`]).
     close_due: bool,
@@ -1576,11 +1576,11 @@ impl AppLinkTable {
     }
 
     /// Hold `bytes` a writer sends on `handle` and the program has not taken, behind any held
-    /// before: the remainder of a writer that cannot wait for the program (an engine whose stream
-    /// seam takes every byte or fails), which offers it again (`lend_remainder`) and drops what the
-    /// program took when `give_back_remainder` answers the run it lent. Refused, with nothing held, on a link
-    /// that is closing or closed, and past the bound ([`InboundRefusal::Full`]). The bytes go into
-    /// storage of the bound the link's row holds.
+    /// before, whole or not at all: the remainder of a writer that may not wait for the program (a
+    /// stream on a transport bound to a drive thread), which offers it again (`lend_remainder`)
+    /// and drops what the program took when `give_back_remainder` answers the run it lent.
+    /// Refused, with nothing held, on a link that is closing or closed, and past the bound
+    /// ([`InboundRefusal::Full`]). The bytes go into storage of the bound the link's row holds.
     pub fn hold_remainder(
         &mut self,
         handle: LinkHandle,
@@ -1599,6 +1599,34 @@ impl AppLinkTable {
             return Err(InboundRefusal::Full);
         }
         Ok(())
+    }
+
+    /// Hold as much of the front of `bytes` as the link's bound leaves room for behind what is
+    /// held, as a socket's send takes what its buffer has room for: how many were held, 0 when the
+    /// link holds its bound already. The remainder of a writer that can wait for the program, which
+    /// waits for room ([`Self::poll_stream_room`]) and hands over the rest, where
+    /// [`Self::hold_remainder`] refuses the whole of them past the bound. Refused, with nothing
+    /// held, on a link that is closing or closed.
+    pub fn hold_remainder_within(
+        &mut self,
+        handle: LinkHandle,
+        bytes: &[u8],
+    ) -> Result<usize, InboundRefusal> {
+        let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
+        if link.is_gone() {
+            return Err(InboundRefusal::Closed);
+        }
+        // The room the bound leaves, read as `Link::admits` reads the bound: 0 holds one byte.
+        let room = link.queue.most().map_or(bytes.len(), |most| {
+            most.max(1).saturating_sub(link.remainder.len())
+        });
+        let part = bytes.get(..room.min(bytes.len())).unwrap_or_default();
+        // The storage holds the bound, so a part within it is always pushed; a link of no bound
+        // grows where the build's storage grows.
+        if !part.is_empty() && !link.remainder.push(part, link.queue.most().is_none()) {
+            return Err(InboundRefusal::Full);
+        }
+        Ok(part.len())
     }
 
     /// Whether bytes are held on `handle` for the program.
@@ -2722,6 +2750,37 @@ mod tests {
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
         assert_eq!(
             table.hold_remainder(handle, b"x").unwrap_err(),
+            InboundRefusal::Closed
+        );
+    }
+
+    /// A hold within the bound takes the front of what it is handed that the bound leaves room
+    /// for, behind what is held and in order, and nothing once the bound is held; the room a
+    /// program's take frees is taken again. The CONTROL is the whole hold, which refuses the same
+    /// bytes. Turned red by a hold that takes past the bound, or refuses what fits.
+    #[test]
+    fn a_hold_within_the_bound_takes_the_front_that_fits() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(8));
+        table.hold_remainder(handle, b"abc").unwrap();
+        assert_eq!(
+            table.hold_remainder(handle, b"defghi").unwrap_err(),
+            InboundRefusal::Full,
+            "CONTROL: the whole hold refuses past the bound"
+        );
+        assert_eq!(table.hold_remainder_within(handle, b"defghi"), Ok(5));
+        assert_eq!(held(&table, handle), b"abcdefgh");
+        assert_eq!(
+            table.hold_remainder_within(handle, b"i"),
+            Ok(0),
+            "nothing past the bound"
+        );
+        let _ = take_front(&mut table, handle, 2);
+        assert_eq!(table.hold_remainder_within(handle, b"ijk"), Ok(2));
+        assert_eq!(held(&table, handle), b"cdefghij");
+        let _ = table.event(handle, ProgramEvent::Closed).unwrap();
+        assert_eq!(
+            table.hold_remainder_within(handle, b"x").unwrap_err(),
             InboundRefusal::Closed
         );
     }

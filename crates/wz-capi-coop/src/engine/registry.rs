@@ -731,8 +731,21 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
     FacePlaceStore<Rec>,
     FACE_PLACES,
     Sets,
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES>,
+    FacePeerRows,
 >;
+
+/// The rows of the peers of the face table, a group's members, lying apart from the table: lent
+/// from the session's arena at the open where its tables are lent, taken at the first member where
+/// they take their memory on use. Inline, at the build's bound of every group's members, they made
+/// the table a value of tens of kilobytes that each frame of the open held while writing it.
+#[cfg(feature = "group")]
+pub(super) type FacePeerRows =
+    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, RowPolicy>;
+
+/// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
+/// (`crate::arena::ArenaPart::FacePeers`).
+#[cfg(all(feature = "group", wz_lent))]
+pub(crate) const FACE_PEER_ROW_BYTES: usize = FacePeerRows::ROW_BYTES;
 
 /// The rows of the peers of the face table: the members of every group the plan counts.
 #[cfg(feature = "group")]
@@ -1390,6 +1403,10 @@ pub(super) struct RegistryRows {
     pub(super) app: wz_session_core::session_tables::TableRows,
     pub(super) gets: GetTables,
     pub(super) peers: FacePeers,
+    /// The rows of the face table's peers: a row for each member of each group the plan counts
+    /// (`crate::arena::ArenaPlan::face_peer_rows`).
+    #[cfg(feature = "group")]
+    pub(super) members: usize,
 }
 
 /// Where the parts of the session's state its one walk lends are written (`Self::init`): the
@@ -1452,6 +1469,15 @@ impl<Rec: 'static> PartsAt<Rec> {
         // The places of the session's table of faces: a span of one place's row and told column for
         // each, written by nothing until a face takes the place.
         let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
+        // The rows of the groups' members, a span apart from the table of faces, which holds them
+        // by its handle to it: written by nothing until a member takes a row.
+        #[cfg(feature = "group")]
+        let members = {
+            let mut lend = TableLender::new(arena);
+            let members = FacePeerRows::lent(&mut lend, rows.members);
+            lend.finish()?;
+            members
+        };
         let PartsAt {
             app: app_at,
             #[cfg(feature = "query")]
@@ -1468,6 +1494,11 @@ impl<Rec: 'static> PartsAt<Rec> {
             #[cfg(feature = "query")]
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::rowless());
+            #[cfg(feature = "group")]
+            faces_at
+                .as_ptr()
+                .write(FaceTable::made_with(places, Sets::of(sets), members));
+            #[cfg(not(feature = "group"))]
             faces_at
                 .as_ptr()
                 .write(FaceTable::made_by(places, Sets::of(sets)));
@@ -3660,6 +3691,8 @@ mod tests {
                     app: rows,
                     gets: test_gets(faces),
                     peers: test_peers(faces, pools, dial),
+                    #[cfg(feature = "group")]
+                    members: GROUP_PEERS,
                 },
             )?;
             #[cfg(feature = "query")]
@@ -3712,6 +3745,21 @@ mod tests {
             pools,
             dial,
         }
+    }
+
+    /// The table of faces holds its members' rows by a handle to them and not inline: the open
+    /// writes the table in a frame, and rows inline at the build's bound of every group's members
+    /// carried tens of kilobytes through the frames of the open, on the stack of the program that
+    /// opens the session. Turned red by member rows held inline in the table.
+    #[cfg(feature = "group")]
+    #[test]
+    fn the_face_table_holds_its_members_rows_apart() {
+        let inline = FacePeerRows::ROW_BYTES * GROUP_PEERS;
+        assert!(
+            core::mem::size_of::<FaceTable<()>>() < inline,
+            "a table of {} bytes holds the {inline} of its members' rows",
+            core::mem::size_of::<FaceTable<()>>()
+        );
     }
 
     /// The counts the registry's own lines are lent for a test's registry of `faces` faces.

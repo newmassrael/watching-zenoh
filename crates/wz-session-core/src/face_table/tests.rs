@@ -310,8 +310,8 @@ fn facts(n: u8) -> PeerFacts {
 }
 
 /// Take place `at` of a table of peers for a group's face, its row tagged `tag`.
-fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize>(
-    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, N>>,
+fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, P: Storage>(
+    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, N, P>>,
     at: usize,
     dropped: &Rc<Cell<u32>>,
 ) {
@@ -564,4 +564,110 @@ fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
         Some(other),
         "CONTROL: the other face's stays"
     );
+}
+
+/// The ports of the peers of face place `at` that stand, in the order they came.
+fn peer_ports<S: PlaceStore<Place>, const N: usize, const PN: usize, P: Storage>(
+    table: &FaceTable<Place, S, N, (), PeerRows<PN, N, P>>,
+    at: usize,
+) -> std::vec::Vec<u16> {
+    table
+        .peers_of(at)
+        .map(|(_, facts)| facts.addr.port())
+        .collect()
+}
+
+/// The rows of a face table's peers lie apart from the table, lent from the session's arena, so the
+/// table is the same value whatever rows its peers may take; a row is written only as a peer takes
+/// it, the rows past the most peers held staying as the arena was handed; a peer past the rows the
+/// open lent is refused though the build's bound is far past them, and a row a peer freed is taken
+/// again. Turned red by peer rows held inline in the table (its size then grows with `PN`), by
+/// rows written before a peer takes them (`PeerRows::free_row`), or by a table that takes a row
+/// past its lend.
+#[test]
+fn a_face_tables_peer_rows_lie_apart_and_are_written_as_peers_take_them() {
+    type Lots = PeerRows<1024, 3, Lent>;
+    type Few = PeerRows<4, 3, Lent>;
+    assert_eq!(
+        core::mem::size_of::<FaceTable<Place, Strided<Place>, 3, (), Lots>>(),
+        core::mem::size_of::<FaceTable<Place, Strided<Place>, 3, (), Few>>(),
+        "the table is the same value whatever rows its peers may take"
+    );
+    let dropped = Rc::new(Cell::new(0));
+    let lent_rows = 3;
+    let row = Lots::ROW_BYTES;
+    let (mut arena, base) = arena(4096 + lent_rows * row);
+    let mut lend = TableLender::new(&mut arena);
+    let peers = Lots::lent(&mut lend, lent_rows);
+    lend.finish().expect("the arena has the rows");
+    let store = Strided::<Place>::lent(&mut arena, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), Lots>::made_with(store, (), peers);
+    // SAFETY: the rows are the first span of the leaked arena, lent before the places.
+    let rows = || unsafe { core::slice::from_raw_parts(base, lent_rows * row) };
+    put_group(&mut table, 1, &dropped);
+    assert!(
+        rows().iter().all(|byte| *byte == 0),
+        "no row written before a peer comes"
+    );
+    table.add_peer(1, facts(1)).expect("a lent row");
+    let (first, past) = rows().split_at(row);
+    assert!(
+        first.iter().any(|byte| *byte != 0),
+        "CONTROL: the first peer's row written"
+    );
+    assert!(
+        past.iter().all(|byte| *byte == 0),
+        "the rows past the peers held are not"
+    );
+    let b = table.add_peer(1, facts(2)).expect("a lent row");
+    table.add_peer(1, facts(3)).expect("the last lent row");
+    assert!(
+        table.add_peer(1, facts(4)).is_none(),
+        "past the rows the open lent, under the build's bound"
+    );
+    assert!(table.drop_peer(1, b));
+    table
+        .add_peer(1, facts(5))
+        .expect("the row the peer that went freed");
+    assert_eq!(peer_ports(&table, 1), [1, 3, 5]);
+}
+
+/// A table whose arena has no room for its peers' rows is lent none and the lend keeps the
+/// refusal: the open that asked them refuses. Turned red by a lend that hands out rows past the
+/// arena, or one that forgets it refused.
+#[test]
+fn a_face_tables_peer_rows_past_the_arena_are_refused() {
+    let (mut arena, _) = arena(PeerRows::<64, 3, Lent>::ROW_BYTES);
+    let mut lend = TableLender::new(&mut arena);
+    let peers = PeerRows::<64, 3, Lent>::lent(&mut lend, 2);
+    assert!(lend.finish().is_err(), "two rows past an arena of one");
+    assert!(peers.rows.is_empty() && peers.rows.free_slots() == 0);
+}
+
+/// A face table's peer rows taken on use take no memory until the first peer comes, then the rows
+/// of their count at once, and refuse a peer past the count. Turned red by rows taken when the
+/// table is counted, or a count the table does not hold its peers to.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_face_tables_peer_rows_taken_on_use_take_memory_at_the_first_peer() {
+    let dropped = Rc::new(Cell::new(0));
+    let store = Allocated::<Place>::counted(3).expect("the host has the memory");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<64, 3, OnUse>>::made_with(
+        store,
+        (),
+        PeerRows::counted(2),
+    );
+    put_group(&mut table, 1, &dropped);
+    assert!(
+        !table.peers.rows.holds_rows(),
+        "CONTROL: no peer, no memory taken"
+    );
+    table.add_peer(1, facts(1)).expect("a counted row");
+    assert!(
+        table.peers.rows.holds_rows(),
+        "the first peer took the rows"
+    );
+    table.add_peer(1, facts(2)).expect("the last counted row");
+    assert!(table.add_peer(1, facts(3)).is_none(), "past the count");
+    assert_eq!(peer_ports(&table, 1), [1, 2]);
 }
