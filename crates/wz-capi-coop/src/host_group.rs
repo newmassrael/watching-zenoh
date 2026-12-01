@@ -389,6 +389,10 @@ mod tests {
     /// a second member on this host that states none. What the first group's member sends does not
     /// come back to this host; what the second's sends does. Red when `join` binds every group
     /// with the session's loopback, or the option reaches no socket.
+    ///
+    /// Needs an interface that carries multicast and is not a loopback one: on a loopback
+    /// interface what is sent is what is received, so a member that loops nothing back is still
+    /// heard there, and the test refuses to read such a host's answer as a verdict.
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn each_group_loops_back_as_its_own_option_says() {
@@ -398,7 +402,18 @@ mod tests {
                 .expect("a free port")
                 .port()
         };
-        let iface = std::env::var("WZ_TEST_GROUP_IFACE")
+        let named = std::env::var("WZ_TEST_GROUP_IFACE").ok();
+        let loopback_iface = named.as_deref().is_some_and(|iface| {
+            iface
+                .parse::<std::net::IpAddr>()
+                .map_or(iface == "lo", |address| address.is_loopback())
+        });
+        assert!(
+            !loopback_iface,
+            "WZ_TEST_GROUP_IFACE names a loopback interface, where a group that loops nothing \
+             back is heard all the same: name one that is not"
+        );
+        let iface = named
             .map(|iface| format!("#iface={iface}"))
             .unwrap_or_default();
         let joiner = HostGroups {
