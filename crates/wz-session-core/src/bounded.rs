@@ -4986,12 +4986,17 @@ mod tests {
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
         let region = NonNull::new(block.cast::<TwoTables>()).expect("the test allocator answers");
-        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty.
-        let tables = unsafe { &mut *region.as_ptr() };
-        assert!(tables.names.is_empty() && tables.words.is_empty() && tables.inline.is_empty());
+        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty;
+        // nothing writes it while this reference is read.
+        let zeroed = unsafe { region.as_ref() };
+        assert!(zeroed.names.is_empty() && zeroed.words.is_empty() && zeroed.inline.is_empty());
         // SAFETY: the description names the region's two tables and their own rows, aligned
         // (`SeqPlace::of`), which nothing else reaches while the tables live.
         unsafe { place_seqs(region.cast::<u8>(), &TWO_TABLES) };
+        // The tables are reached only once placed: the placing writes through the region's
+        // pointer, which ends every reference made from that pointer before it.
+        // SAFETY: the region is placed, and nothing but these tables reaches it while they live.
+        let tables = unsafe { &mut *region.as_ptr() };
         for name in 0..4 {
             assert!(tables.names.push(name).is_ok());
         }
