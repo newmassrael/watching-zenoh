@@ -1410,6 +1410,17 @@ pub enum ArenaRefused {
     Lend(LendRefused),
 }
 
+/// A table whose rows are made on use the allocator found no room for is memory the open could
+/// not be given.
+#[cfg(wz_on_use)]
+impl From<wz_runtime_coop::once_rows::OnceRowsRefused> for ArenaRefused {
+    fn from(refused: wz_runtime_coop::once_rows::OnceRowsRefused) -> Self {
+        Self::NoMemory {
+            bytes: refused.bytes,
+        }
+    }
+}
+
 /// How many rows each table the engine keeps of the session's own declarations is lent: the
 /// values of their limits the open resolved, under the build's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -833,27 +833,26 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 
     fn held(&self, id: FaceId) -> HeldFace {
         let at = self
-            .taken()
-            .find(|(at, _)| self.get(*at).is_some_and(|place| holds(place, id)))
+            .held_places()
+            .find(|(_, place)| holds(place, id))
             .map(|(at, _)| at);
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
 
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
-        for (at, _) in self.taken() {
-            if let Some(place) = self.get(at).filter(|place| !place.told.departed()) {
-                each(place.row.id, &place.row);
-            }
+        for (_, place) in self
+            .held_places()
+            .filter(|(_, place)| !place.told.departed())
+        {
+            each(place.row.id, &place.row);
         }
     }
 
     #[cfg(feature = "liveliness")]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceRow) -> bool) {
-        for at in 0..self.places() {
-            if let Some(place) = self.get_mut(at).filter(|place| !place.told.departed()) {
-                if !each(place.row.id, &mut place.row) {
-                    return;
-                }
+        for (_, place) in self.held_places_mut() {
+            if !place.told.departed() && !each(place.row.id, &mut place.row) {
+                return;
             }
         }
     }
@@ -2811,6 +2810,14 @@ unsafe fn let_go(app: &mut ManuallyDrop<App>) {
 #[cfg(all(test, any(wz_lent, wz_on_use)))]
 pub(super) mod test_faces {
     use super::*;
+    #[cfg(any(
+        wz_lent,
+        all(
+            feature = "std",
+            feature = "liveliness",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
     use wz_session_core::face_table::FaceKind;
 
     /// The times the life of a test's face is counted in: nothing steps it.
@@ -2990,7 +2997,16 @@ pub(super) mod test_faces {
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
-    /// as the engine makes a face's: the key it is found by.
+    /// as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
+    /// by the on-use registry's test of owed tokens.
+    #[cfg(any(
+        wz_lent,
+        all(
+            feature = "std",
+            feature = "liveliness",
+            any(feature = "listen", feature = "group")
+        )
+    ))]
     pub(in crate::engine) fn put_in(
         state: &mut super::super::SessionState<()>,
         at: usize,
@@ -3025,7 +3041,10 @@ pub(super) mod test_faces {
     }
 
     /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(all(
+        any(feature = "listen", feature = "group"),
+        any(wz_lent, all(feature = "std", feature = "liveliness"))
+    ))]
     pub(in crate::engine) fn add_in(
         state: &mut super::super::SessionState<()>,
         id: FaceId,
@@ -3036,7 +3055,10 @@ pub(super) mod test_faces {
 
     /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out:
     /// what it still owes kept in `state`'s departed part first, then its place with its row.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(all(
+        any(feature = "listen", feature = "group"),
+        any(wz_lent, all(feature = "std", feature = "liveliness"))
+    ))]
     pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
         // The legs of a test's gets are its own, held apart from what its faces hold.
         state.departed.remove_face(
@@ -3052,7 +3074,10 @@ pub(super) mod test_faces {
     }
 
     /// The row of face `id`, which `faces` holds.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(all(
+        any(feature = "listen", feature = "group"),
+        any(wz_lent, all(feature = "std", feature = "liveliness"))
+    ))]
     pub(in crate::engine) fn row_in(faces: &mut FaceTable<()>, id: FaceId) -> &mut FaceRow {
         let held = faces.held(id);
         faces.set_mut(held).expect("the table holds the face")
