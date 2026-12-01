@@ -268,7 +268,7 @@ mod tests {
         type LivelinessPresence = Absent;
         type FilterPresence = Absent;
         type GetPresence = Absent;
-        type GetLegs = crate::get_legs::OwedLegs<0>;
+        type GetLegs = crate::get_legs::OwedLegs<0, 0>;
     }
 
     type Tables = SessionTables<NoCallbacks, Profile>;

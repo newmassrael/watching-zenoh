@@ -58,7 +58,7 @@ impl RowCallbacks for Latched {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type GetLegs = crate::get_legs::OwedLegs<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 /// The tables of the lent policy, whose rows lie in the arena, with latched callbacks.
@@ -90,7 +90,7 @@ impl RowCallbacks for Calls {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type GetLegs = crate::get_legs::OwedLegs<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 type Tables = SessionTables<Calls>;
@@ -3269,7 +3269,7 @@ impl RowCallbacks for NoQueryables {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type GetLegs = crate::get_legs::OwedLegs<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 /// Tables that keep no queryable lend the one table of entities no queryable's rows, find none
@@ -3386,7 +3386,7 @@ impl RowCallbacks for NoneKept {
     type LivelinessPresence = Absent;
     type FilterPresence = Absent;
     type GetPresence = Absent;
-    type GetLegs = crate::get_legs::OwedLegs<0>;
+    type GetLegs = crate::get_legs::OwedLegs<0, 0>;
 }
 
 /// Tables that keep none of the kinds a build may leave out lend the key expressions, the
@@ -4295,7 +4295,7 @@ impl RowCallbacks for Sinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type GetLegs = crate::get_legs::OwedLegs<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 #[test]
@@ -4937,7 +4937,7 @@ impl RowCallbacks for FrameSinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type GetLegs = crate::get_legs::OwedLegs<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 /// The end of a plain frame is told to every subscriber, whatever it hears.
@@ -8480,24 +8480,14 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
         tables.pending_get(get.request).map(|(_, row)| row.legs()),
         Some(2)
     );
+    assert_eq!(tables.answer_leg(get.handle, 3), None, "a face never asked");
+    assert_eq!(tables.answer_leg(get.handle, 2), Some(LegEnded::Owed(1)));
     assert_eq!(
-        tables.answer_leg(get.handle, 3, false),
-        None,
-        "a face never asked"
-    );
-    assert_eq!(
-        tables.answer_leg(get.handle, 2, false),
-        Some(LegEnded::Owed(1))
-    );
-    assert_eq!(
-        tables.answer_leg(get.handle, 2, false),
+        tables.answer_leg(get.handle, 2),
         None,
         "a face that answered"
     );
-    assert_eq!(
-        tables.answer_leg(get.handle, 5, false),
-        Some(LegEnded::Over)
-    );
+    assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
     assert_eq!(
         tables.pending_get(get.request).map(|(_, row)| row.end()),
         Some(GetEnd::Answered)
@@ -8508,13 +8498,14 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     );
 }
 
-/// A group's leg owes a Final of each member counted at the ask: each member's Final ends one,
-/// and one past the count, or of a group the get was not asked of, is stray. A leg that went
-/// out to nobody is taken back whole and may end the get. Turned red by a group Final that
-/// clears its group's bit at the first member, or by `unsent_leg` ending one leg of a group's.
+/// A group's leg owes a Final of each of its members counted at the ask, kept by the group's
+/// place: each member's Final ends one, one past its count or of a group the get was not asked of
+/// is stray, and two groups count apart. A leg that went out to nobody is taken back whole and may
+/// end the get. Turned red by a member's Final taken from another group's count, or by
+/// `unsent_leg` ending one leg of a group's.
 #[test]
 fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
-    use crate::get_legs::LegOwes;
+    use crate::get_legs::{LegColumn, LegOwes};
     let mut tables = Tables::new();
     let get = begun_get(&mut tables, GetKind::Query, 1);
     assert!(
@@ -8522,46 +8513,47 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "no member"
     );
     assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2), false));
-    assert!(tables.owe_leg(get.handle, 4, LegOwes::Final, false));
-    assert_eq!(
-        tables.pending_get(get.request).map(|(_, row)| row.legs()),
-        Some(4)
+    assert!(tables.owe_leg(get.handle, 11, LegOwes::Members(3), false));
+    assert!(
+        !tables.owe_leg(get.handle, 12, LegOwes::Members(1), false),
+        "past the column's groups"
     );
+    assert!(tables.owe_leg(get.handle, 4, LegOwes::Final, false));
+    let legs = |tables: &Tables| tables.pending_get(get.request).map(|(_, row)| row.legs());
+    assert_eq!(legs(&tables), Some(7));
     assert_eq!(
-        tables.answer_leg(get.handle, 10, true),
+        tables.answer_leg(get.handle, 10),
         None,
         "a group never asked"
     );
-    assert_eq!(
-        tables.answer_leg(get.handle, 9, true),
-        Some(LegEnded::Owed(3))
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed(6)));
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed(5)));
+    assert_eq!(tables.answer_leg(get.handle, 9), None, "past its members");
+    assert!(
+        tables
+            .pending_get(get.request)
+            .is_some_and(|(_, row)| row.owed().group_finals(11) == 3 && !row.owed().owes(9)),
+        "the other group's count is its own"
     );
     assert_eq!(
-        tables.answer_leg(get.handle, 9, true),
-        Some(LegEnded::Owed(2))
+        tables.unsent_leg(get.handle, 11),
+        Some(LegEnded::Owed(2)),
+        "a group's leg is taken back whole"
     );
     assert_eq!(
-        tables.answer_leg(get.handle, 9, true),
-        None,
-        "past the members"
-    );
-    assert_eq!(
-        tables.unsent_leg(get.handle, 4, LegOwes::Final),
+        tables.unsent_leg(get.handle, 4),
         Some(LegEnded::Owed(1)),
         "the asker's own is left"
     );
-    assert_eq!(
-        tables.unsent_leg(get.handle, 4, LegOwes::Final),
-        None,
-        "taken back once"
-    );
+    assert_eq!(tables.unsent_leg(get.handle, 4), None, "taken back once");
     assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Over));
 }
 
 /// A face's loss ends its leg of every standing get, the last ending a get answered, and a
-/// group's loss ends what its members still owe where no other group of the get owes; a face
-/// that left keeps no bit, so the next face at its place is owed nothing. Turned red by
-/// `lose_face_legs` passing over a get past the first, or `forget_face_legs` keeping the bit.
+/// group's loss ends exactly its own count, another group's left standing; a face that left
+/// keeps no bit, so the next face at its place is owed nothing. Turned red by `lose_face_legs`
+/// passing over a get past the first, by a group's loss taking another group's count, or by
+/// `forget_face_legs` keeping the bit.
 #[test]
 fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     use crate::get_legs::{LegColumn, LegOwes};
@@ -8570,25 +8562,28 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     let two = begun_get(&mut tables, GetKind::Query, 2);
     assert!(tables.owe_leg(one.handle, 3, LegOwes::Final, true));
     assert!(tables.owe_leg(two.handle, 3, LegOwes::Final, false));
-    assert!(tables.owe_leg(two.handle, 6, LegOwes::Members(3), true));
-    tables.lose_face_legs(3, false, &|_| false);
+    assert!(tables.owe_leg(two.handle, 6, LegOwes::Members(3), false));
+    assert!(tables.owe_leg(two.handle, 7, LegOwes::Members(2), true));
+    tables.lose_face_legs(3);
     let end =
         |tables: &Tables, get: &GetBegun| tables.pending_get(get.request).map(|(_, row)| row.end());
+    let legs = |tables: &Tables, get: &GetBegun| {
+        tables.pending_get(get.request).map(|(_, row)| row.legs())
+    };
     assert_eq!(
         end(&tables, &one),
         Some(GetEnd::Answered),
         "its one leg was that face's"
     );
-    assert_eq!(
-        end(&tables, &two),
-        Some(GetEnd::Standing),
-        "the group still owes"
-    );
-    tables.lose_face_legs(6, true, &|place| place == 6);
+    assert_eq!(legs(&tables, &two), Some(5), "the groups still owe 3 and 2");
+    tables.lose_face_legs(6);
+    assert_eq!(legs(&tables, &two), Some(2), "the lost group's 3 alone");
+    assert_eq!(tables.answer_leg(two.handle, 7), Some(LegEnded::Owed(1)));
+    tables.lose_face_legs(7);
     assert_eq!(
         end(&tables, &two),
         Some(GetEnd::Answered),
-        "no other group owes"
+        "the last group's loss ends it"
     );
     let three = begun_get(&mut tables, GetKind::Query, 3);
     assert!(tables.owe_leg(three.handle, 8, LegOwes::Final, false));
@@ -8599,7 +8594,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
             .is_some_and(|(_, row)| !row.owed().owes(8)),
         "the bit is forgotten"
     );
-    assert_eq!(tables.answer_leg(three.handle, 8, false), None);
+    assert_eq!(tables.answer_leg(three.handle, 8), None);
 }
 
 /// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id

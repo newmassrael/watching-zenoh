@@ -419,24 +419,27 @@ fn a_legs_part_with_no_snapshots_and_no_own_queryables_holds_neither() {
     assert!(legs.queries.is_empty());
 }
 
-/// A group lost while another group of the get still owes ends none of the shared count, which
-/// says no group's share: what is left ends at the get's deadline, or with the last group's loss.
-/// A place past the column is never owed. Turned red by `lose` taking the count whole while
-/// another group's bit is set.
+/// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
+/// clearing at the last, a group's loss ends its own count alone, and a group past the column's
+/// count of groups, or a place past its words, is refused. Turned red by a `take` that ends the
+/// count of a group other than the one at its place.
 #[test]
-fn a_lost_group_ends_the_shared_count_only_when_no_other_group_owes() {
-    let groups = |place: usize| place == 4 || place == 9;
-    let mut owed = OwedLegs::<1>::NONE;
+fn each_groups_count_is_kept_by_its_place() {
+    let mut owed = OwedLegs::<1, 2>::NONE;
     assert_eq!(owed.owe(4, LegOwes::Members(2)), Some(2));
     assert_eq!(owed.owe(9, LegOwes::Members(3)), Some(3));
+    assert_eq!(owed.owe(12, LegOwes::Members(1)), None, "a third group");
     assert_eq!(owed.owe(64, LegOwes::Final), None, "past the column");
-    assert_eq!(owed.lose(4, true, &groups), 0, "group 9 still owes");
-    assert_eq!(owed.group_finals(), 5);
-    assert_eq!(
-        owed.lose(9, true, &groups),
-        5,
-        "the last group ends what is left"
-    );
+    assert!(owed.answer(4));
+    assert_eq!((owed.group_finals(4), owed.group_finals(9)), (1, 3));
+    assert!(owed.answer(4));
+    assert!(!owed.owes(4), "the last member's Final clears the bit");
+    assert!(!owed.answer(4), "and one after it is stray");
+    assert_eq!(owed.take(9), 3, "a lost group ends its own count");
     assert!(owed.is_empty());
-    assert_eq!(owed.group_finals(), 0);
+    assert_eq!(
+        owed.owe(12, LegOwes::Members(1)),
+        Some(1),
+        "a freed count is taken again"
+    );
 }

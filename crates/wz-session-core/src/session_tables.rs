@@ -5243,51 +5243,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
-    /// went out to nobody: its bit and its Finals are taken back, which may end the get answered,
-    /// as a leg whose Final came would. What is left of the get, `None` for one that no longer
-    /// stands or holds no such leg.
-    pub fn unsent_leg(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        leg: crate::get_legs::LegOwes,
-    ) -> Option<LegEnded> {
-        use crate::get_legs::{LegColumn, LegOwes};
-        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.owed.owes(at) {
-            return None;
-        }
-        row.owed.unowe(at, leg);
-        let finals = match leg {
-            LegOwes::Final => 1,
-            LegOwes::Members(members) => members,
-        };
-        self.end_legs(handle, finals)
-    }
-
-    /// A Final of the get `handle` names came from the face at place `at`, a group's when
-    /// `group`: one of its legs ends when that face owes it one ([`crate::get_legs::LegColumn::answer`]).
-    /// What is left of the get, `None` for a stray Final: of a face the get was not asked of, or
-    /// that answered already, or of a get no longer standing.
-    pub fn answer_leg(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        group: bool,
-    ) -> Option<LegEnded> {
+    /// went out to nobody: what it owed is taken back, which may end the get answered, as a leg
+    /// whose Final came would. What is left of the get, `None` for one that no longer stands or
+    /// holds no leg on that face.
+    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.owed.answer(at, group) {
+        if row.end != GetEnd::Standing {
+            return None;
+        }
+        match row.owed.take(at) {
+            0 => None,
+            owed => self.end_legs(handle, owed),
+        }
+    }
+
+    /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
+    /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
+    /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
+    /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
+        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
+        if row.end != GetEnd::Standing || !row.owed.answer(at) {
             return None;
         }
         self.end_legs(handle, 1)
     }
 
-    /// The face at place `at`, a group's when `group`, lost its link and sends no Final now:
-    /// each standing get it owes ends the legs that loss ends
-    /// ([`crate::get_legs::LegColumn::lose`], `groups` naming the places of the session's groups),
-    /// the last ending a get answered, and no get keeps its bit, standing or ended.
-    pub fn lose_face_legs(&mut self, at: usize, group: bool, groups: &dyn Fn(usize) -> bool) {
+    /// The face at place `at` lost its link and sends no Final now: each standing get it owes
+    /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    pub fn lose_face_legs(&mut self, at: usize) {
         use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, _)) = self
@@ -5300,13 +5287,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             else {
                 continue;
             };
-            if row.end != GetEnd::Standing {
-                row.owed.forget(at);
-                continue;
-            }
-            let ended = row.owed.lose(at, group, groups);
-            if ended > 0 {
-                let _ = self.end_legs(handle, ended);
+            let owed = row.owed.take(at);
+            if owed > 0 && row.end == GetEnd::Standing {
+                let _ = self.end_legs(handle, owed);
             }
         }
     }
@@ -5317,7 +5300,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         use crate::get_legs::LegColumn;
         if let Some(gets) = self.kept_pending_gets_mut() {
             for (_, row) in gets.iter_mut() {
-                row.owed.forget(at);
+                let _ = row.owed.take(at);
             }
         }
     }

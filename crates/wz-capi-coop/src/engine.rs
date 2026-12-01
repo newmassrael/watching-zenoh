@@ -3751,7 +3751,7 @@ impl RowCallbacks for CoopRows {
     #[cfg(not(feature = "query"))]
     type GetPresence = wz_session_core::session_tables::Absent;
     // The legs of this engine's gets are held apart from their rows (`registry::Legs`).
-    type GetLegs = wz_session_core::get_legs::OwedLegs<0>;
+    type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
 }
 
 /// A matching listener's callback as its row holds it. A change of the listener's status is found

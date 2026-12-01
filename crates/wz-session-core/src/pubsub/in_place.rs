@@ -1390,7 +1390,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
-        type GetLegs = crate::get_legs::OwedLegs<1>;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     #[cfg(not(feature = "key-set-closed"))]
