@@ -378,4 +378,59 @@ mod tests {
             "CONTROL: each link reads its own group: {talk:?}"
         );
     }
+
+    /// A link on this Windows host whose joined socket also holds another group's membership on
+    /// its port keeps its own group's datagram and drops the other's, counting it: Winsock hands a
+    /// socket the datagrams of every group it joined, so the destination check meets a foreign one
+    /// here. Turned red by a reader that keeps a datagram whatever its destination.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+        let iface = test_group_iface();
+        let read = foreign_membership::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 37)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            true,
+        )
+        .expect("the link joins both groups");
+        std::println!("a link whose socket also joined another group, judged: {read:?}");
+        assert!(read.heard_its_own, "its own group: {read:?}");
+        assert!(!read.heard_the_other, "not the other group: {read:?}");
+        assert!(
+            read.dropped >= 1,
+            "the other group's datagram counted: {read:?}"
+        );
+    }
+
+    /// The CONTROL: the same socket on this Windows host read with no destination check reads both
+    /// groups. Turned red by a host that does not deliver a membership's datagrams, which would
+    /// leave the judged test proving nothing.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+        let iface = test_group_iface();
+        let read = foreign_membership::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 39)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            false,
+        )
+        .expect("the link joins both groups");
+        std::println!(
+            "a link whose socket also joined another group, unjudged (CONTROL): {read:?}"
+        );
+        assert!(
+            read.heard_its_own && read.heard_the_other,
+            "CONTROL: both groups reach the socket: {read:?}"
+        );
+    }
 }

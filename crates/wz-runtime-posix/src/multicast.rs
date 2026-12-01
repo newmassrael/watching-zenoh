@@ -1610,6 +1610,87 @@ pub(crate) fn port_cross_talk<S: MulticastSocket + 'static>(
     Ok(talk)
 }
 
+/// What one group link read whose joined socket also holds the membership of another group on its
+/// port ([`foreign_membership`]).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForeignMembership {
+    /// The link read the datagram sent to its own group.
+    pub(crate) heard_its_own: bool,
+    /// The link read the datagram sent to the other group.
+    pub(crate) heard_the_other: bool,
+    /// How many datagrams its reader dropped as another group's.
+    pub(crate) dropped: u32,
+}
+
+/// A group link of `own` whose joined socket the host also joined to `other` on the same port, as
+/// a socket another program on the host shares can be: every host hands that socket `other`'s
+/// datagrams, whatever it does for a socket that did not join, so the destination check meets a
+/// foreign datagram on every host. One datagram is sent to each group from a third member's
+/// sender and the link is read for `window_ms`. `judged`: the link keeps its own group's alone, by
+/// destination; otherwise the CONTROL, a reader that keeps everything.
+#[cfg(test)]
+pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
+    own: IpAddr,
+    other: IpAddr,
+    port: u16,
+    iface: Option<&str>,
+    window_ms: u64,
+    judged: bool,
+) -> Result<ForeignMembership, MulticastError<S::Error>> {
+    use std::time::{Duration, Instant};
+    let both = [other];
+    let joined_to_both = SocketConfig {
+        iface,
+        extra_joins: &both,
+        loopback: Loopback::On,
+        ..SocketConfig::default()
+    };
+    let told = if judged {
+        Told::Destination
+    } else {
+        Told::Nothing
+    };
+    let sockets = bind_link_told::<S>(own, port, &joined_to_both, told)?;
+    // The link's own group alone is kept: the second membership is the host's, not the link's.
+    let destinations = if judged {
+        Destinations::of_groups([own], None)
+    } else {
+        Destinations::unjudged()
+    };
+    let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
+    let mut link =
+        HostGroupTransport::with_rx(sockets.read, sockets.write, sockets.group, rx, destinations);
+    let plain = SocketConfig {
+        iface,
+        loopback: Loopback::On,
+        ..SocketConfig::default()
+    };
+    let sender = bind_link_told::<S>(own, port, &plain, Told::Nothing)?;
+    let port = link.group().port();
+    for (group, payload) in [(own, &b"to-own"[..]), (other, &b"to-other"[..])] {
+        sender
+            .write
+            .send_to(SocketAddr::new(group, port), payload)
+            .map_err(MulticastError::Socket)?;
+    }
+    let mut read = ForeignMembership {
+        heard_its_own: false,
+        heard_the_other: false,
+        dropped: 0,
+    };
+    let deadline = Instant::now() + Duration::from_millis(window_ms);
+    while Instant::now() < deadline {
+        while link.recv_with(&mut |got, _| {
+            read.heard_its_own |= got == b"to-own";
+            read.heard_the_other |= got == b"to-other";
+        }) {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    read.dropped = link.foreign();
+    Ok(read)
+}
+
 /// The `#iface=` a test of the host's groups joins on: `WZ_TEST_GROUP_IFACE` where the host's
 /// routing reaches no group, else none, which leaves the choice to routing.
 #[cfg(test)]
@@ -2916,6 +2997,58 @@ mod tests {
         assert!(
             talk.first_heard_its_own && talk.second_heard_its_own,
             "CONTROL: each link reads its own group: {talk:?}"
+        );
+    }
+
+    /// A link whose joined socket also holds another group's membership on its port, so that the
+    /// host hands it that group's datagrams on every host, keeps its own group's datagram and
+    /// drops the other's, counting it. Turned red by a reader that keeps a datagram whatever its
+    /// destination.
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        let iface = test_group_iface();
+        let read = foreign_membership::<PosixUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 37)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            true,
+        )
+        .expect("the link joins both groups");
+        std::println!("a link whose socket also joined another group, judged: {read:?}");
+        assert!(read.heard_its_own, "its own group: {read:?}");
+        assert!(!read.heard_the_other, "not the other group: {read:?}");
+        assert!(
+            read.dropped >= 1,
+            "the other group's datagram counted: {read:?}"
+        );
+    }
+
+    /// The CONTROL of [`a_link_drops_the_datagrams_of_a_group_its_socket_also_joined`]: the same
+    /// socket read with no destination check reads both groups, so the host did hand the link the
+    /// other group's datagram. Turned red by a host that does not deliver a membership's datagrams,
+    /// which would leave the judged test proving nothing.
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        let iface = test_group_iface();
+        let read = foreign_membership::<PosixUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 39)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            false,
+        )
+        .expect("the link joins both groups");
+        std::println!(
+            "a link whose socket also joined another group, unjudged (CONTROL): {read:?}"
+        );
+        assert!(
+            read.heard_its_own && read.heard_the_other,
+            "CONTROL: both groups reach the socket: {read:?}"
         );
     }
 
