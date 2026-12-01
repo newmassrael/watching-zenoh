@@ -542,6 +542,10 @@ impl SessionEngine for SharedSession {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        self.session_limits().max_keyexpr_bytes()
+    }
+
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
@@ -671,6 +675,20 @@ impl SessionEngine for SharedSession {
         // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
         // writes name the whole key by.
         SharedSession::put_plain_filtered(self, filter, payload, params)
+    }
+
+    // A publisher's set, which each write of it that states none of its own is sent on
+    // (`SharedSession::publish_through_filter`); the policy is its door's to apply.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Refusal> {
+        if !links.is_restricted() || SharedSession::limit_write_filter_links(self, filter, links) {
+            Ok(())
+        } else {
+            Err(Refusal::Closed)
+        }
     }
 
     fn keep_write_filter_plain(

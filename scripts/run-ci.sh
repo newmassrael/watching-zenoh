@@ -2859,6 +2859,11 @@ layer_c0_test_discipline() {
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
     _runci_leg runci_plan --after runci_plan.selftest -- python3 scripts/lib/runci_plan.py --check
+    # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
+    # on the integrator, when an item's store meets the tip's, so a fault in it would first show
+    # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
+    # makes and writes this tree's store back byte for byte.
+    _runci_leg atomic_store_merge.selftest -- python3 scripts/lib/atomic_store_merge.py --selftest
     # RFC 0001 stage M1 (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md):
     # a commit's tree read from git's objects, and the cargo package graph a lane's key is computed
     # from, held both ways on this tree as Layer C0d holds the doc-link expansion: a change to
@@ -3720,6 +3725,10 @@ layer_c0_test_discipline() {
     # The reader of scripts/kit-size-delta.sh, which builds a kit image in a base tree and this one
     # in one run: the ceiling gate's cells and the symbol diff, held here by its selftest.
     _runci_leg kit_size_delta.selftest -- python3 scripts/lib/kit_size_delta.py --selftest
+    # The table of scripts/measure-link-policies.sh (docs/link-policy-effects.md): the median and
+    # range of the repeats, a run that carries no value and one that recorded an error, held here
+    # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
+    _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's
     # `pico-upstream-windows`, scripts/pico-upstream-programs.sh on Linux): its program table held to
@@ -4065,6 +4074,11 @@ layer_c0_test_discipline() {
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
     # table held to its own rules.
     _runci_leg inline_copies_gate.selftest -- python3 scripts/lib/inline_copies_gate.py --selftest
+    # The capacity text gate (R4800, debt-pico-preset-table-in-code), which builds the same cases
+    # with every bound at the build's defaults and at an MCU image's values and holds their code to
+    # be the same bytes function by function: its symbol keys, its difference and its ratchet on
+    # synthetic input, and the committed table held to its own rules.
+    _runci_leg capacity_text_gate.selftest -- python3 scripts/lib/capacity_text_gate.py --selftest
     # Z8 -- the harness that runs upstream's tests against the family (Layer Z8) and the gate that
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
@@ -13333,6 +13347,15 @@ layer_c1cf_reduced_features() {
 # which this leg reads and refuses when it is of another build. So it runs after the ledger's leg,
 # and on the shards the ledger reads; it does not lean on the ledger's verdict (an area over its
 # row still leaves the record), only on its record.
+#
+# The fourth leg holds the code to be the same at every capacity (R4800,
+# debt-pico-preset-table-in-code): `capacity_text_gate.py` builds each case of
+# `deploy/capacity_text.json` twice, with every bound limit at the build's defaults and at the
+# values an MCU image's Kconfig gives (the table's `small`), each in a directory of its own, and
+# compares their text function by function, an integer argument of a generic list read as one
+# function. A function whose bytes differ between the two and that the table does not carry fails,
+# and a carried row that no longer differs as much fails too, so the carry only shrinks. It builds its own two directories and reads nothing
+# of the other legs.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -13352,6 +13375,7 @@ layer_c1cs_capability_cost() {
     _runci_leg capability_cost_gate --after kconfig -- python3 scripts/lib/capability_cost_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_leg capacity_text_gate --after kconfig -- python3 scripts/lib/capacity_text_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_legs_close
 }
 
@@ -20369,13 +20393,16 @@ layer_e_ap_demo_round_trip() {
         # stalled, lossy or cut link does to the real zenoh-pico and to the drop-in, read the timing
         # of a stall and join multicast groups, so they run one at a time in Layer S and not in this
         # parallel sweep.
+        # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
+        # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
+        # it once per policy row, with the library of that row.
         (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos) || return 1
+            --skip link_qos --skip link_policy) || return 1
     }
     # The same upstream C programs against the cooperative engine's library
     # (`docs/capi-pico-on-coop-engine.md`, the open item of step L4): one file, linked to a
@@ -22105,6 +22132,18 @@ layer_s_pico_stability() {
     _runci_guarded_test "S link qos against the real zenoh-pico" 4 \
         env WZ_PICO_ENGINE=coop cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --nocapture --test-threads=1 || return 1
+
+    # The link policy measurement (`pico_link_policy_effects.rs`, docs/link-policy-effects.md) once,
+    # on the library the legs above built and on the real zenoh-pico: the control's scenario S0 in
+    # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
+    # holds the control only; the table is the script's.
+    wz_test_args wz-integration-tests pico_link_policy_effects
+    _runci_guarded_test "S link policy measurement, the control and the default build" 1 \
+        env WZ_LINK_POLICY_CDYLIB="$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+        WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
+        WZ_LINK_POLICY_SCENARIOS=S0 \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
+        || return 1
 
     if ! command -v valgrind >/dev/null 2>&1; then
         if (( s_required )); then

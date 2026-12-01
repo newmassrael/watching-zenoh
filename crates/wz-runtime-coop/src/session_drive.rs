@@ -2260,6 +2260,11 @@ impl<
         self.session.due_ms(&mut self.transport, now_ms)
     }
 
+    /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
+    pub fn now_ms(&self) -> u64 {
+        self.session.now_ms()
+    }
+
     /// Whether something was asked of the session from outside its loop
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
@@ -2498,6 +2503,12 @@ impl<
             (Some(session), Some(runtime)) => Some(session.min(runtime)),
             (due, None) | (None, due) => due,
         }
+    }
+
+    /// The session's clock now, in the milliseconds its timers count: the reading a step of the
+    /// session takes ([`Self::step`]).
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_monotonic_ms()
     }
 
     /// Whether something was asked of the session from outside its loop (a close, an exhausted

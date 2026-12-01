@@ -1935,7 +1935,7 @@ impl Sim {
     }
 
     /// The links of a session on the simulated network.
-    fn links(&self) -> SimLinks {
+    pub(super) fn links(&self) -> SimLinks {
         SimLinks {
             net: self.net.clone(),
             host: SESSION_HOST,

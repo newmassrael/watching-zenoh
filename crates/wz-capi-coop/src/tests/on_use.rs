@@ -147,8 +147,8 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
 
 /// A session whose tables take their memory on use makes the read slot of a face past its dial
 /// role's at the place's first face: none at the open, one once a face is attached, which then
-/// comes up. Turned red by an open that makes every place's slot (`DirectFaces::counted` making
-/// the faces of its rows past the dial role's), or by an attach that makes none (`DirectFaces::made_at` left out of
+/// comes up. Turned red by an open that makes every place's slot (`direct::count_face_rows` making
+/// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
 /// `CoopEngine::attach_face`): the attached face then has no slot a read turns and never comes
 /// up.
 #[cfg(all(feature = "listen", not(wz_round)))]

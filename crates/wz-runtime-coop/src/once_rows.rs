@@ -12,16 +12,17 @@
 use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::AtomicPtr;
-#[cfg(any(
-    all(any(feature = "listen", feature = "group"), not(wz_round)),
-    all(test, feature = "std")
-))]
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use wz_session_core::bounded::{BoundedVec, OnUse};
 
-use crate::arena::{ArenaRefused, MAX_FACE_SETS};
+/// Why a table of rows made on use was not made: the allocator had no room for its `bytes` of
+/// rows ([`OnceRows::counted`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnceRowsRefused {
+    /// The bytes of rows the allocator was asked for.
+    pub bytes: usize,
+}
 
 /// One row of a [`OnceRows`]: null until its value is made, then the allocation the value lies in,
 /// which the row owns.
@@ -41,10 +42,6 @@ impl<T> OnceRow<T> {
     }
 
     /// The row's value, once it was made.
-    #[cfg(any(
-        all(any(feature = "listen", feature = "group"), not(wz_round)),
-        all(test, feature = "std")
-    ))]
     fn get(&self) -> Option<&T> {
         // SAFETY: a pointer is stored once, after the whole value was written in its allocation
         // (`OnceRows::made`, whose release this acquire reads), and the value is dropped only by
@@ -84,27 +81,27 @@ unsafe fn let_go<T>(at: NonNull<T>) {
     }
 }
 
-/// A table of rows counted when it is made, at most [`MAX_FACE_SETS`], whose values are made one
+/// A table of rows counted when it is made, at most `N`, whose values are made one
 /// at a time, each at its row's first use, in an allocation of its own (`Self::made`, or
 /// `Self::made_mut` with the table held alone), and kept where they lie until the table is
 /// dropped: a value made once serves every later use of its row. The rows themselves are taken
 /// whole when the table is made, so a row never moves while another is made, and a reader walks
 /// them while a value is made with no lock between them.
-pub(crate) struct OnceRows<T> {
-    rows: BoundedVec<OnceRow<T>, MAX_FACE_SETS, OnUse>,
+pub struct OnceRows<T, const N: usize> {
+    rows: BoundedVec<OnceRow<T>, N, OnUse>,
 }
 
 // SAFETY: the table owns each value made in it, as a `Box` owns its value, so it is sent with
 // the table.
-unsafe impl<T: Send> Send for OnceRows<T> {}
+unsafe impl<T: Send, const N: usize> Send for OnceRows<T, N> {}
 // SAFETY: a shared table hands `&T` to every holder and makes a value on whichever thread asks,
 // which the table's owner drops: the value is shared and sent, as `OnceLock`'s is.
-unsafe impl<T: Send + Sync> Sync for OnceRows<T> {}
+unsafe impl<T: Send + Sync, const N: usize> Sync for OnceRows<T, N> {}
 
-impl<T> OnceRows<T> {
+impl<T, const N: usize> OnceRows<T, N> {
     /// A table of `rows` rows, none holding a value. Refused, having taken nothing, when the
     /// allocator has no room for the rows; a table of no row takes nothing.
-    pub(crate) fn counted(rows: usize) -> Result<Self, ArenaRefused> {
+    pub fn counted(rows: usize) -> Result<Self, OnceRowsRefused> {
         const {
             assert!(
                 core::mem::size_of::<T>() != 0,
@@ -115,7 +112,7 @@ impl<T> OnceRows<T> {
         for _ in 0..rows {
             // The first push takes every row of the count at once; a refused one takes none.
             if table.push(OnceRow::empty()).is_err() {
-                return Err(ArenaRefused::NoMemory {
+                return Err(OnceRowsRefused {
                     bytes: rows.saturating_mul(core::mem::size_of::<OnceRow<T>>()),
                 });
             }
@@ -124,39 +121,28 @@ impl<T> OnceRows<T> {
     }
 
     /// The value of row `row`, once it was made; `None` past the rows or before.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
-    pub(in crate::engine) fn get(&self, row: usize) -> Option<&T> {
+    pub fn get(&self, row: usize) -> Option<&T> {
         self.rows.get(row).and_then(OnceRow::get)
     }
 
     /// Every row in order, each its value once it was made.
-    #[cfg(any(
-        all(any(feature = "listen", feature = "group"), not(wz_round)),
-        all(test, feature = "std")
-    ))]
-    pub(in crate::engine) fn rows(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
+    pub fn rows(&self) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
         self.rows.iter().map(OnceRow::get)
     }
 
     /// The values made, in the order of their rows.
-    #[cfg(any(
-        all(any(feature = "listen", feature = "group"), not(wz_round)),
-        all(test, feature = "std")
-    ))]
-    pub(in crate::engine) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.rows().flatten()
     }
 
     /// The values made, in the order of their rows, with the table held alone.
-    pub(in crate::engine) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.rows.iter_mut().filter_map(OnceRow::get_mut)
     }
 
     /// Row `row` with the table held alone: its value once it was made, `Some(None)` before;
     /// `None` past the rows.
-    pub(in crate::engine) fn row_mut(&mut self, row: usize) -> Option<Option<&mut T>> {
+    pub fn row_mut(&mut self, row: usize) -> Option<Option<&mut T>> {
         self.rows.get_mut(row).map(OnceRow::get_mut)
     }
 
@@ -164,11 +150,7 @@ impl<T> OnceRows<T> {
     /// own where the row holds none yet: what a table under a lock of its own asks, where no other
     /// make of the row runs beside it. `None` past the rows, `make` not called, or when the
     /// allocator has no room for the value, which is dropped.
-    pub(in crate::engine) fn made_mut(
-        &mut self,
-        row: usize,
-        make: impl FnOnce() -> T,
-    ) -> Option<&mut T> {
+    pub fn made_mut(&mut self, row: usize, make: impl FnOnce() -> T) -> Option<&mut T> {
         let slot = self.rows.get_mut(row)?;
         if slot.at.get_mut().is_null() {
             let value = make();
@@ -191,12 +173,7 @@ impl<T> OnceRows<T> {
     /// # Safety
     /// `write` leaves a whole `T` at the pointer it is handed, which is aligned for `T` and valid
     /// for writes of one, and does not unwind; the value is not moved from there.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
-    pub(in crate::engine) unsafe fn made(
-        &self,
-        row: usize,
-        write: impl FnOnce(NonNull<T>),
-    ) -> Option<&T> {
+    pub unsafe fn made(&self, row: usize, write: impl FnOnce(NonNull<T>)) -> Option<&T> {
         let slot = self.rows.get(row)?;
         if let Some(made) = slot.get() {
             return Some(made);
@@ -226,7 +203,7 @@ impl<T> OnceRows<T> {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use core::cell::Cell;
@@ -244,7 +221,6 @@ mod tests {
     }
 
     /// Write `Counted { drops, id }` at `at`.
-    #[cfg(all(feature = "listen", not(wz_round)))]
     fn write_at<'d>(at: NonNull<Counted<'d>>, drops: &'d Cell<usize>, id: usize) {
         // SAFETY: the pointer the table hands is aligned and valid for writes of one value.
         unsafe { at.as_ptr().write(Counted { drops, id }) };
@@ -256,11 +232,10 @@ mod tests {
     /// `counted` that makes its rows' values (a made value in place of `OnceRow::empty`), by a
     /// `made` that makes a second value for a row that holds one, or by `OnceRow`'s drop skipping
     /// a made value or dropping an empty row's.
-    #[cfg(all(feature = "listen", not(wz_round)))]
     #[test]
     fn an_on_use_rows_value_is_made_at_its_first_use_and_kept_there() {
         let drops = Cell::new(0);
-        let table = OnceRows::<Counted<'_>>::counted(3).expect("the test allocator answers");
+        let table = OnceRows::<Counted<'_>, 4>::counted(3).expect("the test allocator answers");
         assert_eq!(
             table.rows().len(),
             3,
@@ -301,11 +276,10 @@ mod tests {
     /// write, the one order in which two makes of a row meet on one thread. Turned red by `made`
     /// storing its value over one another make published (a plain store in place of the exchange),
     /// or by the losing value kept or dropped twice.
-    #[cfg(all(feature = "listen", not(wz_round)))]
     #[test]
     fn an_on_use_row_made_twice_at_once_keeps_the_first_value_published() {
         let drops = Cell::new(0);
-        let table = OnceRows::<Counted<'_>>::counted(1).expect("the test allocator answers");
+        let table = OnceRows::<Counted<'_>, 4>::counted(1).expect("the test allocator answers");
         // SAFETY: each write writes a whole value; the inner make finds the row empty and makes
         // it, the outer one then finds it made when it publishes.
         let kept = unsafe {
@@ -327,7 +301,7 @@ mod tests {
     #[test]
     fn an_on_use_table_of_no_row_holds_none() {
         let mut table =
-            OnceRows::<Counted<'_>>::counted(0).expect("a table of no row takes nothing");
+            OnceRows::<Counted<'_>, 4>::counted(0).expect("a table of no row takes nothing");
         assert_eq!(table.rows().len(), 0);
         assert!(table.row_mut(0).is_none());
         assert!(table
@@ -343,7 +317,7 @@ mod tests {
     #[test]
     fn an_on_use_row_held_alone_is_made_at_its_first_make_and_changed_in_place() {
         let drops = Cell::new(0);
-        let mut table = OnceRows::<Counted<'_>>::counted(2).expect("the test allocator answers");
+        let mut table = OnceRows::<Counted<'_>, 4>::counted(2).expect("the test allocator answers");
         assert!(
             matches!(table.row_mut(1), Some(None)),
             "CONTROL: a row not made is a row, holding no value"

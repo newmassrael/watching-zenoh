@@ -520,6 +520,8 @@ pub mod ext_interface;
 // The node's supervisor, driven from C: wz doors (`zext.h`) of the unstable surface
 // (the supervision deadline of the observation plane).
 mod door;
+// The set of links a door hands the body it shares with its upstream twin.
+mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
@@ -547,6 +549,10 @@ pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+// An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
+// while the session's `entity-link-restriction` policy is off.
+#[cfg(feature = "switch-doors")]
+pub mod link_sets;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;

@@ -1,0 +1,94 @@
+# The program's transport: a TLA+ model for SCE's formal judge
+
+A promise, a protocol that refines it, and their configurations, in the form of
+`docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
+configuration per part that must fail without it, progress with the fairness it stands on). The
+model is of the contract of `zext_transport_t` (`crates/wz-capi-core/include/zext.h`, section
+"the program's transport") as the table of a transport's links keeps it
+(`crates/wz-session-core/src/app_link_table.rs`, the machine `sources/session/app_link.scxml`, the
+host `crates/wz-session-core/src/app_transport.rs`), for every engine: both engines drive the same
+table through the same host.
+
+Status, 2026-12-01: every configuration here was run with TLC 1.7.4 and answered as
+`models.json` declares. The model found four defects of the table, each fixed the same day; the
+configuration that takes the fix out is the record of each (below). The inductive invariant
+`IndInv` of `AppTransport.tla` (with every part in) is checked by Apalache 0.63.0 for base, step
+and implies at two sizes ("Apalache without the judge" below); its TLAPS proof for every number of
+links, writers and bytes is the next step.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `AppTransportService.tla` | The promise: per link, the calls of the session's (open, send, close, drained) one at a time; a send offers the next bytes the program has not taken, and after a would-block none until a writable, unless one came during that send; a run handed in is taken whole or not at all and read in order; drained only after a refusal read down to half, and never once the close is called; a link the program said is gone is never closed on the program; no call after the link is released. Its sentences: `TakenInOrder`, `ReadInOrder`, `NothingAfterRelease`, `CloseOnlyWhenLetGo`. |
+| `AppTransport.tla` | The protocol: the table (machine, send gate, the calls it counts out on each link, the close and drained it owes, the free rule), the host taking one due item at a time (closes before drained), the session's writers and reader, the program as environment. Refines the promise (`Refines`) and states `OffsetIsTaken`, `HandedIsGiven`, `OneCall`, `BlockedOwed`, `CloseOnce`, `NothingOnFreed`, and the progress `Unblocks`, `DrainedTold`, `Forgotten` under `LiveSpec`. |
+| `AppTransport.cfg` | Holds: one stream link, two writers, 3 bytes each way, a bound of 2, two would-blocks, one writable not owed. |
+| `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
+| `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
+| `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
+| `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of two sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link), `TypeOK` with every count bounded (`IndInvA`), and `Safety`, the six invariants `IndInv` implies. |
+| `models.json` | The manifest (`"v": 1`). |
+
+## Each part has a configuration that fails without it
+
+| Part (constant) | What it keeps | Without it TLC finds | Promise |
+|---|---|---|---|
+| `SeeWritables` | a would-block heard after a writable that came during the send is retried | a writer parked although the program owes no writable (`BlockedOwed`): the link never sends again | broken (progress) |
+| `ResumeAtOffset` | a partial send moves the writer's offset by what the program took | bytes offered again that the program took (`OffsetIsTaken`) | broken |
+| `OneCallPerLink` | the table lets one call of the program's through on a link at a time, and next_due passes over a link with a call out | a send let through while the open the program reported up from inside it is still out (`OneCall`) | broken |
+| `RefuseTakesNothing` | a run refused as full takes none of its bytes | bytes taken twice when the program hands the run in again (`HandedIsGiven`) | broken |
+| `DrainedAtHalf` | a link read down to half of its bound after a refusal owes the program drained | the drained the promise owes never told (`Refines`) | broken |
+| `NoCloseOnGone` | a link the program said is gone is let go without a close | the program's close called on a link it ended (`Refines`) | broken |
+| `FreeWhenNoCallOut` | no row is freed while a call of the program's is out on it | a call out on a link whose handle is unknown (`NothingOnFreed`) | broken |
+| `ReleaseOwesNoDrained` | a link the session lets go owes no drained | drained told after the close (`Refines`) | broken |
+| `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | broken (progress) |
+
+## The defects the model found, fixed 2026-12-01
+
+The table before the fix is the protocol with the last four rows taken out: it let a send through
+while the program's open was out (the tokio engine's writer task runs beside the dial; the
+cooperative engine's one drive thread does not reach it), freed the row of a closed link the
+session let go while a call was out on it, handed a close out over a send that was out, told
+drained after the close of a link the session let go, and kept the writables as a count of 2^64
+that a ticket compared with its copy. The table now counts the calls it let through on each link
+(`calls_out`: an open from `reserve_open` to `opened`, a send from `begin_send` to
+`send_answered`, a close or a drained from `next_due` to `close_done` or `drained_done`), lets one
+through at a time, frees no row with one out, clears the drained a released link owed, and marks a
+writable that comes while a send is out. The tests of `app_link_table.rs` whose names say so turn
+red on the table before the fix.
+
+## The inductive invariant
+
+`IndInv` is `TypeOK` and `IndRest`: eight conjuncts about the writers' tickets and the host
+(`G1` to `G8`) and, for every link, thirty-six about that link (`LinkInv`, `L1` to `L36`).
+Each step of `Next` keeps it, and it implies `OffsetIsTaken`, `HandedIsGiven`, `OneCall`,
+`BlockedOwed`, `CloseOnce` and `NothingOnFreed`. The facts it adds to those six are what makes
+it inductive: the calls the table counts out on a link are exactly the call the program has out
+or the answer the table has not heard (`L1`, `L2`), at most one of them at a time (`L3` to
+`L7`), a send's ticket ties the offsets to what the program took (`L11` to `L14`), nothing is
+sent or handed in before the link is up (`L15`), and the close and the drained the table owes,
+holds or has called each have one place at a time (`L18` to `L34`).
+
+### Apalache without the judge
+
+```sh
+APALACHE=~/.local/apalache/0.63.0/bin/apalache-mc
+S=$(mktemp -d)
+cp docs/formal/app-transport/*.tla docs/formal/app-transport/apalache/*.tla "$S"/
+cd "$S"
+for size in ConstInit ConstInitWide; do
+  "$APALACHE" check --cinit=$size --init=Init --inv=IndInvA --length=0 AppTransportInductive.tla
+  "$APALACHE" check --cinit=$size --init=IndInvA --inv=IndInvA --length=1 AppTransportInductive.tla
+  "$APALACHE" check --cinit=$size --init=IndInvA --inv=Safety --length=0 AppTransportInductive.tla
+done
+```
+
+Each must end `EXITCODE: OK` (status 0; 12 is a violation). All six did on 2026-12-01.
+
+## Not modelled yet
+
+Listeners and the links accepted on them, groups and their sources, the receive of a stream
+across chunk boundaries, the remainder a writer that cannot wait hands over, the drive thread of
+the application-driven mode (a call into the program only on the bound thread, and a step
+refused inside a call), and more than one link at once (the host's order across links). Each is a
+next configuration of this model.

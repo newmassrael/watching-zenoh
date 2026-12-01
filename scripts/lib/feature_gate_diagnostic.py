@@ -927,15 +927,10 @@ DEFERRED: dict[str, dict[str, str]] = {
         # off swaps the body and leaves the path in place: nothing disappears for rustc to annotate.
         # `face-departures` holds a face's departure for its watchers. What it gates in public
         # under a simple cfg is METHODS: `link_life::Effects::departs`,
-        # `UnicastLink::read_departure` and `LinkIo::departure` (a provided method); the type
-        # and the dispatcher's readers it gates (`multicast_dispatch::RowsHeld`,
-        # `MulticastDispatcher::set_rows_held`, `join_refusals_held`, `Admission::Held`) are
-        # behind `all(face-departures, alloc)`, for which rustc's note names no feature.
+        # `UnicastLink::read_departure` and `LinkIo::departure` (a provided method).
         "face-departures": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
-            "with no `module::name` path to import, and the type and readers of the group "
-            "dispatcher it gates are behind an `all(..)` with `alloc`, for which rustc's note "
-            "names no feature"
+            "with no `module::name` path to import"
         ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "
