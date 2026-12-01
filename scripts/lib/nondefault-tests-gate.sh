@@ -603,11 +603,11 @@ object-pool|files::ext_handles_across_threads::"
     # runs here the day it is written, without a row of its own. Among them: the code a refused open
     # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
     # default build does not name), an arena the memory cannot give pico's out of memory and a
-    # session limit over the build's value an invalid value; the limits key recorded unread and a
-    # session opened at the preset's bound (`config::tests::`, `session::opening_limits_tests::`,
-    # gated `not(feature = "config-limits")`); and the doors without the outbound key gate
-    # (`outbound-key-canon`), which read the session core's switch, so a key not in canon form or
-    # one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held
+    # session limit over the build's value an invalid value; the limits key recorded unread
+    # (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
+    # outbound key gate (`outbound-key-canon`), which read the session core's switch, so a key not
+    # in canon form or one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it
+    # is held
     # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.
