@@ -324,11 +324,6 @@ pub(crate) struct QueryMarshal {
     keyexpr: *const str,
     /// The query's parameters, where its key lies.
     parameters: *const [u8],
-    /// pico's `_anyke`: whether this query accepts replies under ANY key rather
-    /// than only keys it covers. Derived from `parameters` at marshal time (see
-    /// [`parameters_has_anyke`]) — the same derivation pico does, and the gate
-    /// `z_query_reply` consults.
-    anyke: bool,
     /// R311y559 — the query's `(zid, eid, sn)` source triple, in the pico ABI
     /// shape `z_query_source_info` hands back a POINTER to. Stored rather than
     /// synthesised per call for the same reason every cached view here is: the
@@ -431,7 +426,6 @@ impl QueryMarshal {
         let parameters = view.parameters().unwrap_or_default();
         Self {
             keyexpr: view.keyexpr() as *const str,
-            anyke: parameters_has_anyke(parameters),
             parameters: parameters as *const [u8],
             // Absence collapses to EMPTY here, not to a flag: the accessors
             // must hand C a pointer either way (see the field docs).
@@ -609,7 +603,6 @@ impl QueryMarshal {
         unsafe {
             core::ptr::addr_of_mut!((*at).keyexpr).write(keyexpr);
             core::ptr::addr_of_mut!((*at).parameters).write(parameters);
-            core::ptr::addr_of_mut!((*at).anyke).write(self.anyke);
             core::ptr::addr_of_mut!((*at).encoding).write(encoding);
             core::ptr::addr_of_mut!((*at).source_info).write(self.source_info);
             core::ptr::addr_of_mut!((*at).payload).write(payload);
@@ -1695,19 +1688,18 @@ pub unsafe extern "C" fn z_query_payload(
 }
 
 /// Which replies this query accepts (pico `z_query_accepts_replies`,
-/// `src/api/api.c:469`): `_anyke ? ANY : MATCHING_QUERY`.
-///
-/// This is the accessor for the very flag [`z_query_reply`] gates on, so a C
-/// queryable can ask the same question the library asks before it rejects a
-/// reply with [`Z_ERR_KEYEXPR_NOT_MATCH`]. A null / spent query reports
-/// `MATCHING_QUERY`, the conservative answer (pico would dereference and
-/// crash).
+/// `vendor/zenoh-pico/src/api/api.c` @ `_anyke ? Z_REPLY_KEYEXPR_ANY`): read from the
+/// parameters as zenoh-pico reads them, the reading the session's responder judges a reply by
+/// before [`z_query_reply`] answers [`Z_ERR_KEYEXPR_NOT_MATCH`]. Read on each call rather than
+/// kept: a C queryable asks it seldom, and a kept flag is one more fact every copy of the query
+/// carries. A null / spent query reports `MATCHING_QUERY`, the conservative answer (pico would
+/// dereference and crash).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_accepts_replies(
     query: *const z_loaned_query_t,
 ) -> z_reply_keyexpr_t {
     crate::ffi::guard_val(|| match query_marshal(query) {
-        Some(marshal) if marshal.anyke => Z_REPLY_KEYEXPR_ANY,
+        Some(marshal) if parameters_has_anyke(marshal.parameter_bytes()) => Z_REPLY_KEYEXPR_ANY,
         _ => Z_REPLY_KEYEXPR_MATCHING_QUERY,
     })
 }
@@ -2066,18 +2058,59 @@ mod tests {
         }
     }
 
-    /// The acceptance `z_query_accepts_replies` answers is the one the session's responder judges
-    /// a reply by, both read as zenoh-pico reads them: whatever `_anyke` the ABI reads, the
-    /// responder in the pico ABI's dialect reads too, so `z_query_reply` answers what the
-    /// responder decided and no reply the program was told `Z_OK` for is refused after.
-    ///
-    /// Measured over every list of one to three segments drawn from the shapes on which pico's
-    /// byte scan and zenoh's key split could part (a valued flag, a prefix, a suffix, an `&`
-    /// list, an empty segment), with and without a trailing `;`, and over a list that is not
-    /// UTF-8, where zenoh's reading finds no flag and zenoh-pico's does. Turned red by the ABI or
-    /// the responder reading zenoh's dialect.
+    /// zenoh-pico's reading of a bare `_anyke` as its source spells it
+    /// (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`): every
+    /// occurrence of the token whose left is the list's start or a `;` and whose right is its end
+    /// or a `;`, the search going on past the token and one byte more. The oracle the door's
+    /// answers are held to.
+    fn pico_has_anyke(parameters: &[u8]) -> bool {
+        const TOKEN: &[u8] = b"_anyke";
+        let mut start = 0usize;
+        while let Some(found) = parameters[start..]
+            .windows(TOKEN.len())
+            .position(|window| window == TOKEN)
+        {
+            let at = start + found;
+            let left = at == 0 || parameters[at - 1] == b';';
+            let right =
+                at + TOKEN.len() == parameters.len() || parameters[at + TOKEN.len()] == b';';
+            if left && right {
+                return true;
+            }
+            start = at + TOKEN.len() + 1;
+            if start > parameters.len() {
+                break;
+            }
+        }
+        false
+    }
+
+    /// A [`StagesReplies`](wz_session_core::reply_stage::StagesReplies) that takes every reply and
+    /// counts it.
+    #[derive(Default)]
+    struct CountStaged(usize);
+
+    impl wz_session_core::reply_stage::StagesReplies for CountStaged {
+        fn stage_reply(
+            &mut self,
+            _parts: wz_session_core::reply_stage::ReplyParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    /// The door judges no reply key: the session's responder, reading the query's parameters in
+    /// zenoh-pico's dialect, does, and the door answers its verdict. Over every list of one to
+    /// three segments drawn from the shapes on which zenoh-pico's byte scan and zenoh's key split
+    /// part (a valued flag, a prefix, a suffix, an `&` list, an empty segment), with and without a
+    /// trailing `;`, and a list that is not UTF-8: a reply under the query's key is staged, one off
+    /// it is staged where zenoh-pico finds a bare `_anyke` and answered `Z_ERR_KEYEXPR_NOT_MATCH`,
+    /// staging nothing, where it does not, and `z_query_accepts_replies` answers the same reading.
+    /// Turned red by the responder reading zenoh's dialect (`\xff;_anyke`, `_anyke=true`), or by
+    /// `reply_code` answering `Z_OK` for a refusal.
     #[test]
-    fn the_abi_admits_no_reply_the_core_responder_would_refuse() {
+    fn the_door_answers_the_responders_verdict_as_pico_does() {
         use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
         let segments: [&[u8]; 10] = [
             b"_anyke",
@@ -2107,37 +2140,67 @@ mod tests {
             .collect();
         lists.extend(trailing);
         lists.push(b"\xff;_anyke".to_vec());
+        lists.push(b"\xff;_anyke=1".to_vec());
 
         let mut flagged = 0usize;
         for list in &lists {
+            let shown = String::from_utf8_lossy(list);
+            let anyke = pico_has_anyke(list);
+            flagged += usize::from(anyke);
             let query = ParamsQuery {
                 parameters: list.clone(),
             };
             // SAFETY: the marshal is dropped before `query`.
-            let marshal = unsafe { QueryMarshal::new(&query) };
-            let shown = String::from_utf8_lossy(list);
-            let responder =
-                ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list.as_slice()));
-            assert_eq!(
-                marshal.anyke,
-                responder == ReplyKeyExpr::Any,
-                "the ABI and the responder read {shown:?} alike"
+            let mut marshal = unsafe { QueryMarshal::new(&query) };
+            marshal.bind();
+            let mut staged = CountStaged::default();
+            let mut responder = wz_session_core::query::QueryResponder::borrowing(
+                query.rid(),
+                query.keyexpr(),
+                ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list)),
+                query.qos(),
+                &mut staged,
             );
-            flagged += usize::from(marshal.anyke);
+            marshal.answer_with(&mut responder, |marshal| unsafe {
+                let query = marshal as *const QueryMarshal as *const z_loaned_query_t;
+                let mut own: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::keyexpr::z_view_keyexpr_from_str(&mut own, c"a/b".as_ptr()),
+                    Z_OK
+                );
+                let mut other: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::keyexpr::z_view_keyexpr_from_str(&mut other, c"z/k".as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_query_accepts_replies(query),
+                    if anyke {
+                        Z_REPLY_KEYEXPR_ANY
+                    } else {
+                        Z_REPLY_KEYEXPR_MATCHING_QUERY
+                    },
+                    "{shown:?}"
+                );
+                let own = crate::keyexpr::z_view_keyexpr_loan(&own);
+                assert_eq!(z_query_reply_del(query, own, core::ptr::null()), Z_OK);
+                let other = crate::keyexpr::z_view_keyexpr_loan(&other);
+                assert_eq!(
+                    z_query_reply_del(query, other, core::ptr::null()),
+                    if anyke { Z_OK } else { Z_ERR_KEYEXPR_NOT_MATCH },
+                    "{shown:?}"
+                );
+            });
+            drop(responder);
+            assert_eq!(staged.0, 1 + usize::from(anyke), "{shown:?}");
         }
         assert!(
             flagged > 0 && flagged < lists.len(),
             "the corpus holds both answers: {flagged} of {}",
             lists.len()
         );
-        let valued = b"_anyke=true";
-        assert_eq!(
-            ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(valued.as_slice())),
-            ReplyKeyExpr::MatchingQuery,
-            "a valued flag is no flag to zenoh-pico, whose responder refuses a reply off the key"
-        );
+        assert!(pico_has_anyke(b"\xff;_anyke") && !pico_has_anyke(b"_anyke=true"));
     }
-
     #[test]
     fn bind_points_the_cached_views_at_this_marshals_own_fields() {
         let view = FakeQuery {
