@@ -16,6 +16,7 @@ crates/wz-capi-coop/src/tests/decl_watch.rs	pending	clock,socket,thread,random	s
 crates/wz-capi-coop/src/tests/direct_runtime.rs	pending	clock	names the host clock
 crates/wz-capi-coop/src/tests/face_order.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, Router of the test root
 crates/wz-capi-coop/src/tests/face_table.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, until, Engine of the test root
+crates/wz-capi-coop/src/tests/filter_scope.rs	pending	clock,socket,thread,random	starts two router stand-ins on the host and opens its session on the host links, the host clock and the host entropy; waits on or reads the wall clock; its groups' half waits on the wall clock beside the in-memory group of tests::group_stack; takes config, host_links, until, Engine, Router of the test root
 crates/wz-capi-coop/src/tests/group.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_congested.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_stack.rs	pending	clock,random	names the host clock; draws the host entropy
@@ -170,6 +171,7 @@ crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: rea
 crates/wz-capture/src/transport_build_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	system	clock,thread	a teardown made on one thread against a get's call or a reply's delivery running on another, met at barriers, and a call that must return run on a thread of its own: the host's threads meeting at the subscriber's machine and its teardown's wait are its subject; the clock is read by the sleeps of its polls for what another thread does (a retraction, a callback let go)
 crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-interop-tests/tests/zenohd_handshake.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-interop-tests/tests/zenohd_link_handshakes.rs	system	process	census 2026-11-28: reached before the crate joined the gate
