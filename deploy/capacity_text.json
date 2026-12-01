@@ -106,8 +106,7 @@
    "wz_capi_pico::keyexpr::judge_canon": 3,
    "wz_capi_pico::keyexpr::proof_of_canon": 3,
    "wz_session_core::wireexpr_resolve::resolve_parts::<wz_session_core::bounded::Region, wz_session_core::bounded::Region, wz_session_core::bounded::Region>": 3,
-   "z_declare_keyexpr": 3,
-   "wz_capi_coop::engine::lend_session::<wz_runtime_coop::faces::TablePlace<wz_capi_coop::engine::Face<wz_runtime_posix::PosixClock, wz_runtime_coop::ip_stack::IpLinks<wz_runtime_posix::net::PosixUdpSocket, wz_runtime_posix::stream::PosixTcpDial, wz_runtime_coop::stream_link::NoDial, wz_runtime_coop::group_transport::NoGroups, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>, wz_runtime_coop::session_drive::WaitedByOwner, wz_runtime_coop::ip_link::ClosedSet>>, wz_runtime_coop::session_drive::Dialled<wz_runtime_coop::ip_link::OwnedLink<wz_runtime_coop::ip_link::IpLink<wz_runtime_posix::net::PosixUdpSocket, wz_runtime_posix::stream::PosixTcpSocket, wz_runtime_coop::stream_link::NoStream, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>, wz_runtime_coop::session_drive::WaitedByOwner>, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>>, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>>>>": 2
+   "z_declare_keyexpr": 3
   }
  }
 }
