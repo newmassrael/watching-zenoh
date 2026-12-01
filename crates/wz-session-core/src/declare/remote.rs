@@ -1237,7 +1237,14 @@ mod tests {
     use super::*;
     use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
     use crate::transport_profile::owned::DeclareOwnedVariant;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
     use hashbrown::HashMap;
+    use std::sync::{Arc, Mutex};
+    use wz_codecs::decl_queryable::DeclQueryableView;
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
     use wz_session_core_test_support::*;
 
     type Table = RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>;
@@ -1337,5 +1344,132 @@ mod tests {
             declared_reach(&held, &ordinary_querier),
             "but answers an ordinary one"
         );
+    }
+
+    /// What a peer's declaration leaves in the table and the peer side it is dispatched into: the
+    /// rows as `RemoteDeclPeer::iter_declared_info` reads them, every key the observers were told,
+    /// and the count of keys refused as too long.
+    #[derive(Debug, PartialEq)]
+    struct Left {
+        rows: Vec<(u64, String)>,
+        told: Vec<(u64, String)>,
+        oversize: u32,
+    }
+
+    /// A peer's declaration of `kind` (id 1) on the `M=0` id 7, an id of OUR space the peer read
+    /// off a declaration of ours, dispatched through `spaces` into a fresh table and a fresh peer
+    /// side of that kind (a peer side holds one kind): as an owned record, or as the in-place
+    /// receive lends it.
+    fn declare_on_our_id_seven(
+        spaces: MappingSpaces<'_, crate::bounded::Heap>,
+        kind: DeclKind,
+        lent: bool,
+    ) -> Left {
+        let told: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let told_for_sink = Arc::clone(&told);
+        let mut table = Table::default();
+        table
+            .on_declared_sink(BoxedDeclSink::new(move |decl: &dyn DeclView| {
+                told_for_sink
+                    .lock()
+                    .unwrap()
+                    .push((decl.id(), decl.keyexpr().to_string()));
+            }))
+            .expect("no quota is stated on this table");
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        if lent {
+            let keyexpr = WireexprView {
+                body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: 7,
+                    suffix_len: None,
+                    suffix: None,
+                }),
+            };
+            let body = match kind {
+                DeclKind::Subscriber => {
+                    DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                        id: 1,
+                        keyexpr,
+                        ..Default::default()
+                    })
+                }
+                DeclKind::Queryable => DeclareVariant::CodecZenohDeclQueryable(DeclQueryableView {
+                    id: 1,
+                    keyexpr,
+                    ..Default::default()
+                }),
+                DeclKind::Token => unreachable!("a token is declared to another table"),
+            };
+            table.dispatch_declare_view_with_local(kind, &mut peer, &body, spaces, &|_| false);
+        } else {
+            let body = match kind {
+                DeclKind::Subscriber => DeclareOwnedVariant::CodecZenohDeclSubscriber(
+                    decl_subscriber_nonlocal(1, 7, None),
+                ),
+                DeclKind::Queryable => DeclareOwnedVariant::CodecZenohDeclQueryable(
+                    decl_queryable_nonlocal(1, 7, None),
+                ),
+                DeclKind::Token => unreachable!("a token is declared to another table"),
+            };
+            table.dispatch_declare_with_local(kind, &mut peer, &body, spaces, &|_| false);
+        }
+        let rows = peer
+            .iter_declared_info(kind)
+            .map(|(id, key, _)| (id, key.to_string()))
+            .collect();
+        let told = told.lock().unwrap().clone();
+        Left {
+            rows,
+            told,
+            oversize: peer.oversize,
+        }
+    }
+
+    /// The own-space witness of the table a peer's subscribers and queryables are kept in, for
+    /// both kinds and in the owned and the lent form of a Declare alike: an `M=0` id names OUR
+    /// space, and id 7 is in both spaces under different literals, so a dispatch that read the
+    /// peer's space would keep and tell `theirs/7` as confidently as `ours/7`. Red on a dispatch
+    /// of either form that resolves the key through the peer's half of the pair alone.
+    #[test]
+    fn an_own_space_alias_keeps_and_tells_our_literal_in_the_remote_table() {
+        let mut theirs = HashMap::new();
+        theirs.insert(7u64, "theirs/7".to_string());
+        let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        own.insert(7, "ours/7".to_string());
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            for lent in [false, true] {
+                assert_eq!(
+                    declare_on_our_id_seven(MappingSpaces::with_own(&theirs, &own), kind, lent),
+                    Left {
+                        rows: alloc::vec![(1, "ours/7".to_string())],
+                        told: alloc::vec![(1, "ours/7".to_string())],
+                        oversize: 0,
+                    },
+                    "{kind:?}, lent {lent}: an M=0 alias names OUR space, not the peer's `theirs/7`"
+                );
+            }
+        }
+    }
+
+    /// The anti-vacuity twin of the witness above: with only the peer's space the same
+    /// declarations keep and tell nothing and are not counted as too long, so the witness measures
+    /// the own space it is given rather than a table that holds id 7 whichever space is read.
+    #[test]
+    fn without_an_own_space_the_remote_table_keeps_and_tells_nothing_for_the_same_alias() {
+        let mut theirs = HashMap::new();
+        theirs.insert(7u64, "theirs/7".to_string());
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            for lent in [false, true] {
+                assert_eq!(
+                    declare_on_our_id_seven(MappingSpaces::from(&theirs), kind, lent),
+                    Left {
+                        rows: Vec::new(),
+                        told: Vec::new(),
+                        oversize: 0,
+                    },
+                    "{kind:?}, lent {lent}: with no own space an M=0 alias resolves to nothing"
+                );
+            }
+        }
     }
 }
