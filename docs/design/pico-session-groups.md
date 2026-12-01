@@ -14,14 +14,16 @@ the zenoh-pico preset carries none of it.
 ### 1.1 C
 
 ```c
-typedef struct {
+typedef struct zext_group_options_t {
+  size_t   size;         /* sizeof(zext_group_options_t) as the program's header
+                            declares it: ZEXT_GROUP_OPTIONS_INIT sets it */
   uint8_t  loopback;     /* ZEXT_GROUP_LOOPBACK_SESSION (0): the session's policy;
                             _OS_DEFAULT, _ON, _OFF: the multicast-loopback values */
   uint16_t members;      /* 0: the session's MAX_GROUP_MEMBERS */
   uint16_t batch_bytes;  /* 0: the session's multicast batch */
 } zext_group_options_t;
 
-void zext_group_options_default(zext_group_options_t *options);
+#define ZEXT_GROUP_OPTIONS_INIT { .size = sizeof(zext_group_options_t) }
 
 /* Join the group locator names, beside what the config's keys open. */
 z_result_t zext_config_group(z_loaned_config_t *config, const char *id,
@@ -38,16 +40,26 @@ z_result_t zext_config_link_name(z_loaned_config_t *config, const char *role,
 `zext_config_group` adds one group row to the config. `locator` is a group locator as the listen key
 takes one (`udp/<group>:<port>#iface=...`, with the keys `crates/wz-session-core/src/group_locator.rs`
 reads, or a `reth/` group in a build with the raweth transport). `id` is the row's name (section 2)
-or NULL for an unnamed row; `options` NULL is `zext_group_options_default`. A row whose id another
+or NULL for an unnamed row; `options` NULL states no option. A row whose id another
 row of the config has replaces that row in place (its position, and so its slot, is kept), as a
 second `zp_config_insert` of a key replaces the first. Repeated `zp_config_insert` of
 `Z_CONFIG_LISTEN_KEY` is NOT the door: in zenoh-pico a second insert replaces the first, and a
 program written for the preset that does so must keep that meaning.
 
+The options struct is born with the extensible-struct rule of `docs/design/zext-abi-extensibility.md`
+(branch `zext-abi-1201`, section 1): its first member is `size`, set by the header's initialiser
+in the program, and the library reads `min(size, its own sizeof)` bytes into a zeroed struct of its
+layout. Every member's zero is its default, so a member a newer library adds reads as "not stated"
+from a program built before it; `size` is the one required member. There is no
+`zext_group_options_default`: a default the library writes would write its own layout into a
+struct the program sized by its header, which the rule exists to avoid.
+
 Codes: `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for text that is not UTF-8, a locator
 that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an
 id another link name of the config holds (section 2), a port another row states (section 4), or an
-option outside its range (section 3); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
+option outside its range (section 3), or an options `size` of 0 or below `sizeof(size_t)`;
+`ZEXT_ERR_UNSUPPORTED` for an options `size` past the library's whose bytes past it are not all
+zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
 (the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
 many groups a session joins is judged at the open, against the session's `MAX_SESSION_GROUPS`
 (section 2). A refused call leaves the config as it was.
@@ -259,7 +271,10 @@ host.
 6. **Config** (unit, `wz-capi-pico`): a row replaced by its id keeps its place; a full table answers
    `Z_ERR_CONFIG_FAILED_INSERT`; a unicast locator, a bad option, an unknown row member refused; the
    document's two-group `listen/endpoints` writes the key and one row; a build without
-   `session-groups` refuses both document forms.
+   `session-groups` refuses both document forms. The options struct as the extensible-struct
+   rule's tests take it: the current size; the size of a struct ending after `size` alone, in a
+   buffer exactly that long (every option its default); size 0 and one byte short (`Z_EINVAL`); a
+   larger size with a zero tail (taken) and a non-zero tail (`ZEXT_ERR_UNSUPPORTED`).
 7. **Options:** a row with `members: 1` refuses a second member's Join and counts it; a row with
    `loopback: "off"` beside one with `"on"`: only the second hears the session's own send at
    the socket.
