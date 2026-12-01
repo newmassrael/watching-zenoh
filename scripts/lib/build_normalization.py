@@ -511,11 +511,13 @@ def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
     return sysroot, commit if commit and commit != "unknown" else None
 
 
-def ship_remap(manifest: pathlib.Path, package: str, target: str, directory: pathlib.Path,
-               env: Mapping[str, str] | None = None) -> tuple[pathlib.Path, list[tuple[str, str]]]:
+def ship_remap(manifest: pathlib.Path, package: str, target: str,
+               directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None
+               ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
     """The ship rule for the library `package` of the workspace of `manifest` built for
-    `target`: the configuration file a build names with `--config` (written into `directory`)
-    and the mappings it gives."""
+    `target`: the configuration file a build names with `--config` (written into `directory`,
+    the workspace's target directory's `wz-ship` when not given), the mappings it gives, and the
+    metadata they were read from."""
     env = os.environ if env is None else env
     proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
                            "--filter-platform", target, "--manifest-path", str(manifest)],
@@ -526,7 +528,8 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str, directory: pat
     metadata = json.loads(proc.stdout)
     sysroot, commit = rustc_facts(manifest.parent)
     maps = ship_mappings(ship_sources(metadata, package), ship_prefixes(metadata, env, sysroot, commit))
-    return write_ship_config(maps, directory, target), maps
+    where = pathlib.Path(metadata["target_directory"]) / "wz-ship" if directory is None else directory
+    return write_ship_config(maps, where, target), maps, metadata
 
 
 def selftest() -> int:
@@ -864,8 +867,8 @@ def main(argv: list[str]) -> int:
     if args.ship_remap:
         manifest, package, target, directory = args.ship_remap
         try:
-            config, _ = ship_remap(pathlib.Path(manifest).resolve(), package, target,
-                                   pathlib.Path(directory).resolve())
+            config, _, _ = ship_remap(pathlib.Path(manifest).resolve(), package, target,
+                                      pathlib.Path(directory).resolve())
         except (ValueError, OSError) as e:
             print(f"build-normalization: {e}", file=sys.stderr)
             return 2
