@@ -2173,6 +2173,9 @@ pub(crate) struct Takes {
     /// group it stepped (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) delivers: core::sync::atomic::AtomicUsize,
+    /// Of those, the deliveries that found something owed and entered (`CoopEngine::deliver`).
+    #[cfg(not(wz_round))]
+    pub(crate) deliveries_entered: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
     #[cfg(not(wz_round))]
@@ -12202,8 +12205,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn deliver(&self) -> bool {
         #[cfg(all(test, not(wz_round)))]
         self.takes.delivers.fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(wz_round))]
+        if !self.owes_delivery() {
+            return false;
+        }
+        #[cfg(all(test, not(wz_round)))]
+        self.takes
+            .deliveries_entered
+            .fetch_add(1, Ordering::Relaxed);
         self.deliveries
             .within(|entered| entered && self.hand_out_entered())
+    }
+
+    /// Whether a delivery has anything to hand out, read off the word each plane that queues for
+    /// it sets under the session's lock before the queuer's own delivery: a listener's verdict, a
+    /// change of the faces, a declaration watch's event, a get that ended. A read whose records
+    /// were handed in its walk (a Push to its subscribers) sets none, and enters no delivery: the
+    /// entry reads the thread's word and takes the owner's place, which a read paid for nothing
+    /// at each message. A word set by another thread after this read is handed out by that
+    /// thread's own delivery, or by the next.
+    #[cfg(not(wz_round))]
+    #[inline(always)]
+    fn owes_delivery(&self) -> bool {
+        #[allow(unused_mut)]
+        let mut owes = self.matching_owed.load(Ordering::Acquire);
+        #[cfg(feature = "connectivity")]
+        {
+            owes |= self.faces.owed();
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        {
+            owes |= self.decl_watches.owes();
+        }
+        #[cfg(feature = "query")]
+        {
+            owes |= self.gets_ended.load(Ordering::Acquire);
+        }
+        owes
     }
 
     /// Everything [`Self::deliver`] hands out, inside the delivery it entered: whether its passes
