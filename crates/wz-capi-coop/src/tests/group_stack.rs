@@ -221,6 +221,24 @@ pub(super) fn open_member(
     member: u8,
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
+    let links = member_links(network, member, &config);
+    Engine::open(links, PosixClock, PosixEntropy, config)
+}
+
+/// [`open_member`] under `policy`, the session's policies in place of the build's defaults.
+#[cfg(feature = "threads")]
+pub(super) fn open_member_under(
+    network: &Arc<Network>,
+    member: u8,
+    config: CoopConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let links = member_links(network, member, &config);
+    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+}
+
+/// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
+fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppLinks {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
@@ -231,6 +249,5 @@ pub(super) fn open_member(
         }),
     ));
     *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    Engine::open(links, PosixClock, PosixEntropy, config)
+    app_links(SessionTransport::new(transport, &config.limits))
 }
