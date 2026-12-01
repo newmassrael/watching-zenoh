@@ -668,6 +668,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         };
         self.engine
             .dispatch_records(&mut held, &self.records, event);
+        // What the event owes the program is handed out with the session free: the hand-out takes
+        // the session's lock again, a face's change among what it takes.
+        drop(held);
         self.engine.deliver();
     }
 

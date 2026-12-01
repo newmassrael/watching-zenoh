@@ -608,12 +608,45 @@ impl SessionEngine for SharedSession {
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A closed session declares nothing: a filter on it would hold every write back for good.
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        SharedSession::declare_write_filter(self, plane, keyexpr.to_owned(), wire, ask, count_local)
+        let declared = SharedSession::declare_write_filter(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            wire,
+            ask,
+            count_local,
+        )?;
+        // Stated before the filter's id is handed out, so nothing reads the entry without it.
+        SharedSession::keep_write_filter_schema(self, declared.id, schema);
+        Ok(declared)
+    }
+
+    // The entry's box holds the words, which stay where they are while the entries move.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::filter_key_loan(self, id)
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        SharedSession::filter_facts(self, id)
+    }
+
+    // The entry's boxed bytes stay where they are while the entries move.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        SharedSession::filter_schema(self, id)
     }
 
     fn write_filter_active(&self, id: FilterId) -> bool {
@@ -778,14 +811,41 @@ impl SessionEngine for SharedSession {
         Ok(issued)
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side row's callback too, let go of with it after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            SharedSession::keep_until_let_go(self, id, held)
+        });
+        if tied {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)
@@ -794,7 +854,9 @@ impl SessionEngine for SharedSession {
 
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SharedSession::now_ms(self)
+        });
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.

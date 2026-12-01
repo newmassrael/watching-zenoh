@@ -916,6 +916,13 @@ macro_rules! impl_owned_family {
         $crate::abi::impl_owned_family!(@doors $Owned, $Loaned, $Moved,
             $null, $check, $loan, $loan_mut, $mv, $take);
     };
+    ($Owned:ty, $Loaned:ty, $Moved:ty, block $release:path,
+     $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
+     $mv:ident, $take:ident) => {
+        $crate::abi::impl_type_facts!($Owned, block $release);
+        $crate::abi::impl_owned_family!(@doors $Owned, $Loaned, $Moved,
+            $null, $check, $loan, $loan_mut, $mv, $take);
+    };
     ($Owned:ty, $Loaned:ty, $Moved:ty, $drop:expr,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident) => {
@@ -946,6 +953,20 @@ macro_rules! impl_handle_ownership7 {
         );
 
         /// Drop the entity (pico `z_*_drop`): its undeclaration. Idempotent on a null block.
+        #[no_mangle]
+        pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
+            $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
+        }
+    };
+    ($Owned:ty, $Loaned:ty, $Moved:ty, block $release:path,
+     $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
+     $mv:ident, $take:ident, $drop:ident) => {
+        $crate::abi::impl_owned_family!(
+            $Owned, $Loaned, $Moved, block $release, $null, $check, $loan, $loan_mut, $mv, $take
+        );
+
+        /// Drop the handle whose whole block it is (pico `z_*_drop`): its release. Idempotent on
+        /// a null block.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $Moved) {
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());

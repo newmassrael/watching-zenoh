@@ -99,11 +99,25 @@ pub(crate) enum Declare {
     /// A place of the session's arena, written as the block's handle; for a background door let
     /// go of by the release the row names once declared.
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
+    /// A handle of the kind's own, which the kind writes whole into the owned block once declared
+    /// (a publisher's: its session's engine and its write filter, [`DeclareInto`]). Not for a
+    /// background door, which is handed no block.
+    Written(DeclareInto),
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the
     /// block, and none for a background door, whose row keeps the closure and lets it go itself.
     Entity(&'static EntityFacts),
 }
+
+/// A kind's declaration that writes its own handle: the session and the key the door was handed,
+/// the options read where they lie (null for pico's defaults), and the block it writes the handle
+/// into, which it leaves as it found it when it refuses.
+pub(crate) type DeclareInto = unsafe fn(
+    *const z_loaned_session_t,
+    *const z_loaned_keyexpr_t,
+    *const c_void,
+    *mut c_void,
+) -> Result<(), ZResult>;
 
 /// One door that declares an entity: its row of the one body [`declare`].
 pub(crate) struct DeclareRow {
@@ -173,6 +187,13 @@ pub(crate) unsafe fn declare(
                 Some(let_go) => unsafe { let_go(state) },
                 // SAFETY: the caller's: `out` is a writable block whose first word is the handle.
                 None => unsafe { out.cast::<*mut c_void>().write(state) },
+            }
+        }
+        Declare::Written(kind) => {
+            // SAFETY: the caller's, which the row's kind relies on: `out` is a writable block of
+            // the kind's.
+            if let Err(code) = unsafe { kind(zs, keyexpr, options, out) } {
+                return code;
             }
         }
         Declare::Entity(facts) => {

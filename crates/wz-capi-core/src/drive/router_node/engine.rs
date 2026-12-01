@@ -15,7 +15,7 @@
 //! none.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -128,10 +128,12 @@ pub(super) struct EngineState {
     /// The entity ids the program's declarations take, from 1: `u32`, upstream's `EntityId`, and
     /// refused once spent rather than wrapped ([`Self::entity_id`]).
     next_entity_id: AtomicU64,
-    /// The ids of what the node holds for the program and never names to a peer: its write
-    /// filters and its periodic jobs. A space of their own, so they are not refused when the
-    /// entity ids are spent.
+    /// The ids of what the node holds for the program and never names to a peer: its periodic
+    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     next_local_id: AtomicU64,
+    /// The ids of the program's write filters, which the node names to no peer: a space of their
+    /// own, of the 32 bits a [`FilterId`] holds, an id still held passed over as it comes round.
+    next_filter_id: AtomicU32,
     subscriptions: Mutex<HashMap<SubId, Subscribed>>,
     /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
     /// publisher or a querier is lent its key from ([`SessionEngine::declare_write_filter`]).
@@ -145,7 +147,7 @@ pub(super) struct EngineState {
     tokens: Mutex<HashMap<TokenId, u64>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
     /// which a stop waits on ([`wz_capi_port::HeldTick`]).
-    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<wz_capi_port::HeldTick>)>>,
+    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
@@ -168,6 +170,11 @@ struct FilterRecord {
     plane: FilterPlane,
     count_local: bool,
     listeners: Vec<MatchId>,
+    /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
+    /// that stays where it is while the record moves.
+    words: Box<wz_capi_port::FilterWords>,
+    /// The schema the filter's entity was declared with, as given.
+    schema: Option<Box<[u8]>>,
 }
 
 impl EngineState {
@@ -176,6 +183,7 @@ impl EngineState {
             epoch: Instant::now(),
             next_entity_id: AtomicU64::new(1),
             next_local_id: AtomicU64::new(1),
+            next_filter_id: AtomicU32::new(1),
             subscriptions: Mutex::new(HashMap::new()),
             filters: Mutex::new(HashMap::new()),
             queryables: Mutex::new(HashMap::new()),
@@ -215,25 +223,33 @@ impl EngineState {
         mapping_id: wz_session_core::wire_id::ExprId,
         plane: FilterPlane,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> wz_capi_port::Declared<FilterId> {
-        let id = self.local_id();
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
         let lent = wz_capi_port::KeyView::literal(&key);
-        self.filters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                FilterRecord {
-                    key,
-                    mapping_id,
-                    plane,
-                    count_local,
-                    listeners: Vec::new(),
-                },
-            );
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        // The next id no record holds, `0` passed over: the 32 bits come round only after as many
+        // filters, and the records held are fewer than the ids.
+        let id = loop {
+            let id = self.next_filter_id.fetch_add(1, Ordering::Relaxed);
+            if id != 0 && !filters.contains_key(&id) {
+                break id;
+            }
+        };
+        filters.insert(
+            id,
+            FilterRecord {
+                key,
+                mapping_id,
+                plane,
+                count_local,
+                listeners: Vec::new(),
+                words: Box::new(wz_capi_port::FilterWords::new(id)),
+                schema: schema.map(Box::from),
+            },
+        );
         wz_capi_port::Declared { id, key: lent }
     }
 
@@ -279,6 +295,13 @@ impl EngineState {
 
     /// Filter `id` undeclared: its record goes, the key with it, and is answered with the
     /// listeners on it, for the caller to retire with no lock held.
+    /// What `read` reads off filter `id`'s record, under the records' lock; `None` when no filter
+    /// is `id`.
+    fn filter_record<T>(&self, id: FilterId, read: impl FnOnce(&FilterRecord) -> T) -> Option<T> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        filters.get(&id).map(read)
+    }
+
     fn filter_retracted(&self, id: FilterId) -> Option<FilterRecord> {
         self.filters
             .lock()
@@ -333,7 +356,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let held = crate::held_job::HeldJob::of(tick);
         let runs = Arc::clone(&held);
         let job = PeriodicJob::start(
             Duration::from_millis(period_ms.max(1)),
@@ -563,14 +586,20 @@ impl SessionEngine for RouterState {
             })
     }
 
-    // The entry is the one the id its box keeps names, found by it as every other look does.
+    // The entry is the one the id its box keeps names, found by it as every other look does: an
+    // entity's, or a filter's, whose key its record keeps whole.
     unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> wz_capi_port::KeyView {
         // SAFETY: the caller's: the words are a standing entry's box's.
-        let id = unsafe { wz_capi_port::IdentifiedLoan::id_of(words) };
-        self.entity_key(EntityRow::by_id(id))
+        match unsafe { wz_capi_port::IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
+            wz_capi_port::LoanOwner::Filter(id) => self
+                .engine
+                .filter_record(id, |record| wz_capi_port::KeyView::literal(&record.key))
+                .unwrap_or(wz_capi_port::KeyView::ABSENT),
+        }
     }
 
     // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
@@ -704,13 +733,37 @@ impl SessionEngine for RouterState {
         wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
-        // and what it counts, which its matching listeners read.
+        // what it counts, which its matching listeners read, and its entity's schema.
         Ok(self
             .engine
-            .filter_declared(keyexpr, wire.mapping_id, plane, count_local))
+            .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
+    }
+
+    // The record's box holds the words, which stay where they are while the record moves.
+    fn filter_key_loan(&self, id: FilterId) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        self.engine.filter_record(id, |record| record.words.loan())
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        self.engine.filter_record(id, |record| record.words.facts())
+    }
+
+    // The record's boxed bytes stay where they are while the record moves.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        self.engine
+            .filter_record(id, |record| {
+                record.schema.as_deref().map(wz_capi_port::BytesView::of)
+            })
+            .flatten()
     }
 
     fn write_filter_active(&self, _id: FilterId) -> bool {
@@ -813,14 +866,61 @@ impl SessionEngine for RouterState {
         }
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscription's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| {
+                    self.engine
+                        .subscriptions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&id)
+                        .is_some_and(|subscribed| match &subscribed.held {
+                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Liveliness(..) => false,
+                        })
+                },
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side subscription's callback too, of either kind, let go of with it
+    // after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            self.engine
+                .subscriptions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .is_some_and(|subscribed| match &subscribed.held {
+                    Held::Plain(_, release) | Held::Liveliness(_, release) => {
+                        release.keep_until_let_go(held)
+                    }
+                })
+        });
+        if tied {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)
@@ -829,7 +929,9 @@ impl SessionEngine for RouterState {
 
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SessionEngine::now_ms(self)
+        });
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
@@ -1216,7 +1318,7 @@ mod tests {
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
-        } = state.filter_declared(key, 0, FilterPlane::Subscribers, false);
+        } = state.filter_declared(key, 0, FilterPlane::Subscribers, false, None);
         assert_eq!(lent.own, None, "a node names every key whole");
         assert_ne!(
             lent.start,
@@ -1231,6 +1333,7 @@ mod tests {
                         0,
                         FilterPlane::Subscribers,
                         false,
+                        None,
                     )
                     .id
             })

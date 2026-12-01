@@ -150,6 +150,7 @@ fn until_known_on(peer: &Engine, key: &str) {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("the peer declares a write filter")
         .id;

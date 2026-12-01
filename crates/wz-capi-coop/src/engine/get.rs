@@ -37,6 +37,11 @@ pub(crate) struct GetShown {
     /// Set, with the session held, before a cancellation retires the row; read by each call as
     /// it is made, with no lock held.
     cancelled: AtomicBool,
+    /// The engine's hold of the place of the column that owns the get
+    /// ([`ReplyCallback::owner`]), let go of with the row, after the callback, whose drop is the
+    /// get's end.
+    #[cfg(feature = "advanced")]
+    _hold: Option<wz_capi_port::column::ColumnHold>,
 }
 
 impl GetShown {
@@ -45,6 +50,17 @@ impl GetShown {
         Self {
             expose,
             cancelled: AtomicBool::new(false),
+            #[cfg(feature = "advanced")]
+            _hold: None,
+        }
+    }
+
+    /// The get shown so, holding the place of the column that owns it while its row stands.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn holding(self, hold: Option<wz_capi_port::column::ColumnHold>) -> Self {
+        Self {
+            _hold: hold,
+            ..self
         }
     }
 }

@@ -965,24 +965,39 @@ impl FaceLinkRow {
         kind: Option<LinkKind>,
         is_shm: bool,
     ) -> Option<Self> {
-        let whatami = member.whatami?.to_wire();
+        let peer = crate::face_table::PeerFacts {
+            zid: crate::session_zid::SessionZid::new(member.peer.as_slice()).ok()?,
+            addr: member.locator,
+            whatami: member.whatami?,
+        };
+        Some(Self::of_group_peer(&peer, group, kind, is_shm))
+    }
+
+    /// `peer`, a member of a group as the group's face holds it among its peers, as its row: the
+    /// row [`Self::of_group_member`] makes of the same member.
+    pub fn of_group_peer(
+        peer: &crate::face_table::PeerFacts,
+        group: EndpointId,
+        kind: Option<LinkKind>,
+        is_shm: bool,
+    ) -> Self {
         let mut zid = [0u8; 16];
-        for (into, byte) in zid.iter_mut().zip(member.peer.as_slice()) {
+        for (into, byte) in zid.iter_mut().zip(peer.zid.as_slice()) {
             *into = *byte;
         }
-        Some(Self {
+        Self {
             zid,
-            whatami,
+            whatami: peer.whatami.to_wire(),
             is_qos: false,
             is_multicast: true,
             is_shm,
             link: 0,
             links: 1,
-            ends: RowEnds::Member { at: member.locator },
+            ends: RowEnds::Member { at: peer.addr },
             kind,
             mtu: 0,
             group: Some(group),
-        })
+        }
     }
 }
 
@@ -1652,6 +1667,16 @@ mod tests {
         let kind = member_link_kind(endpoint);
         let row =
             FaceLinkRow::of_group_member(&member, EndpointId::new(1), kind, true).expect("its row");
+        let peer = crate::face_table::PeerFacts {
+            zid: crate::session_zid::SessionZid::new(&[0x0a, 0x0b]).expect("a zid"),
+            addr: member.locator,
+            whatami: crate::WhatAmI::Peer,
+        };
+        assert_eq!(
+            FaceLinkRow::of_group_peer(&peer, EndpointId::new(1), kind, true),
+            row,
+            "a peer of the group's face reads as the member it is"
+        );
         assert_eq!(
             (row.zid, row.whatami, row.is_multicast, row.is_shm, row.link),
             (

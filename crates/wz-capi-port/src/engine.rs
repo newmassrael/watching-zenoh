@@ -554,15 +554,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn entity_key(&self, row: EntityRow) -> crate::KeyView;
 
     /// The key of the entity whose record keeps the ABI's words at `words`
-    /// ([`Self::entity_key_loan`]), as its declaration lent it ([`Self::entity_key`]): the record
-    /// found again from the words' address, so a loan handed out apart from the entity's handle
-    /// reads its key and its declaration where the record holds them and names no record itself.
-    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of no standing record.
+    /// ([`Self::entity_key_loan`], [`Self::filter_key_loan`]), as its declaration lent it
+    /// ([`Self::entity_key`]): the record found again from the words' address, so a loan handed
+    /// out apart from the entity's handle reads its key and its declaration where the record holds
+    /// them and names no record itself. [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of
+    /// no standing record.
     ///
     /// # Safety
-    /// `words` are what [`Self::entity_key_loan`] answered of an entity of this engine that still
-    /// stands: an engine that keeps its records apart from a table of rows reads the entity's id
-    /// beside them ([`IdentifiedLoan::id_of`]).
+    /// `words` are what [`Self::entity_key_loan`] or [`Self::filter_key_loan`] answered of an
+    /// entity of this engine that still stands: an engine that keeps its records apart from a table
+    /// of rows reads whose record they lie beside ([`IdentifiedLoan::owner_of`]).
     unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
@@ -735,6 +736,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
     /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
     /// full count for it; a refused filter leaves the hold with the caller.
+    ///
+    /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
+    /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema
+    /// the engine has no room for refuses the filter as its key would be refused.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -742,7 +747,33 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Refusal>;
+
+    /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
+    /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. A loan written there is read back by [`Self::key_of_loan`] as an entity's is.
+    /// `None` for a filter undeclared and one of a closed session.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
+    /// The words the ABI keeps of the entity holding write filter `id`
+    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. `None` as [`Self::filter_key_loan`] answers none.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
+
+    /// The schema the entity holding write filter `id` was declared with
+    /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
+    /// filter stands. `None` for an entity declared with none, a filter undeclared and one of a
+    /// closed session.
+    fn filter_schema(&self, id: FilterId) -> Option<crate::BytesView>;
 
     /// Whether filter `id` says nothing matches, so a write is not sent (zenoh-pico's
     /// `_z_write_filter_active`).
@@ -872,10 +903,37 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
     /// row's deliveries by, and what a walk stages is made after that lock in the order staged
-    /// ([`crate::column`]). The column stands until the row is retracted. The provided answer
-    /// holds none: an engine without columns refuses it as not built.
-    fn attach_column(&self, row: EntityRow, column: crate::column::Column) -> Result<(), Refusal> {
-        let _ = (row, column);
+    /// ([`crate::column`]). The column stands until the row is retracted.
+    ///
+    /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
+    /// `life` for each of its own reaches of the place (the row, each row tied to it by
+    /// [`Self::tie_to_column`], each get and each job the column owns, by owner, as
+    /// [`ReplyCallback::owner`] and [`crate::Tick::owner`] name it), each hold let go of where the
+    /// engine lets that reach go, and the last runs the let-go once, with no lock of the engine
+    /// held: at once, or once no delivery of the engine in flight can reach the place where the
+    /// engine keeps that list ([`Self::defer_let_go`]). A refusal takes no hold: the place stays its
+    /// caller's. The provided answer holds none: an engine without columns refuses it as not built.
+    ///
+    /// # Safety
+    /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
+    /// handed to one attachment once, with no hold of it taken before.
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        column: crate::column::Column,
+        life: core::ptr::NonNull<crate::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let _ = (row, column, life);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Tie the side subscription `row` (a subscriber's or a liveliness subscriber's) to the column
+    /// of `column_row`: the column's place is let go of only after `row` is retracted too and no
+    /// call of its callback can still run, so a callback that reaches the place stands while it
+    /// does. Refused for a row that stands no more, for a column row with no column, and by an
+    /// engine without columns, the provided answer.
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let _ = (row, column_row);
         Err(Refusal::NotBuilt)
     }
 
@@ -953,15 +1011,31 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 #[repr(C)]
 pub struct IdentifiedLoan {
     loan: wz_session_core::session_tables::KeyLoan,
-    id: EntityId,
+    owner: LoanOwner,
+}
+
+/// Whose record a key loan's words lie beside ([`IdentifiedLoan`]): an entity's, by its id, or a
+/// write filter's, the publisher's or the querier's whose key the loan lends, by the filter's id.
+/// Two names, as the engine keeps the two records apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoanOwner {
+    /// The entity of this id.
+    Entity(EntityId),
+    /// The write filter of this id.
+    Filter(FilterId),
 }
 
 impl IdentifiedLoan {
     /// The zero words of the entity `id`, which its ABI writes once it is declared.
     pub const fn new(id: EntityId) -> Self {
+        Self::owned_by(LoanOwner::Entity(id))
+    }
+
+    /// The zero words of the record `owner` names, which its ABI writes once it is declared.
+    pub const fn owned_by(owner: LoanOwner) -> Self {
         Self {
             loan: wz_session_core::session_tables::KeyLoan::zero(),
-            id,
+            owner,
         }
     }
 
@@ -972,15 +1046,49 @@ impl IdentifiedLoan {
         self.loan.words()
     }
 
-    /// The id of the entity whose words lie at `words`.
+    /// Whose record the words at `words` lie beside.
     ///
     /// # Safety
     /// `words` are what [`Self::words`] answered of a value that still stands where it was.
-    pub unsafe fn id_of(
+    pub unsafe fn owner_of(
         words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> EntityId {
+    ) -> LoanOwner {
         // SAFETY: the caller's: the words lie first in a standing value, at its own address.
-        unsafe { (*words.as_ptr().cast::<Self>()).id }
+        unsafe { (*words.as_ptr().cast::<Self>()).owner }
+    }
+}
+
+/// The words an engine that keeps its write filters' records apart from a table of rows keeps for
+/// one filter's entity, in a place of their own that does not move while the record stands: the
+/// loan of the entity's key, owned by the filter ([`IdentifiedLoan`]), then the facts its ABI
+/// keeps of the entity ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
+#[repr(C)]
+pub struct FilterWords {
+    loan: IdentifiedLoan,
+    facts: wz_session_core::session_tables::FilterFacts,
+}
+
+impl FilterWords {
+    /// The zero words of the write filter `id`.
+    pub const fn new(id: FilterId) -> Self {
+        Self {
+            loan: IdentifiedLoan::owned_by(LoanOwner::Filter(id)),
+            facts: wz_session_core::session_tables::FilterFacts::zero(),
+        }
+    }
+
+    /// The words of the loan, where they lie: at this value's own address.
+    pub fn loan(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The words of the facts, where they lie.
+    pub fn facts(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
+        self.facts.words()
     }
 }
 
@@ -1054,7 +1162,7 @@ impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
 
 #[cfg(test)]
 mod identified_loan_tests {
-    use super::IdentifiedLoan;
+    use super::{FilterWords, IdentifiedLoan, LoanOwner};
 
     /// An entity's words lie at the address of the place that keeps them with its id, and the id
     /// is read back from that address alone, each place its own. Turned red by words laid after the
@@ -1070,8 +1178,32 @@ mod identified_loan_tests {
         );
         // SAFETY: each box stands for the reads.
         unsafe {
-            assert_eq!(IdentifiedLoan::id_of(first.words()), 7);
-            assert_eq!(IdentifiedLoan::id_of(second.words()), 9);
+            assert_eq!(
+                IdentifiedLoan::owner_of(first.words()),
+                LoanOwner::Entity(7)
+            );
+            assert_eq!(
+                IdentifiedLoan::owner_of(second.words()),
+                LoanOwner::Entity(9)
+            );
         }
+    }
+
+    /// A filter's words keep its loan first, read back as the filter's and not as an entity's of
+    /// the same number, and its facts apart from the loan's words. Turned red by a filter's loan
+    /// read back as an entity's (`owner`), or facts that overlap the loan (`apart`).
+    #[test]
+    fn a_filters_loan_is_read_back_as_the_filters() {
+        let words = alloc::boxed::Box::new(FilterWords::new(7));
+        assert_eq!(
+            words.loan().as_ptr().cast::<u8>().cast_const(),
+            core::ptr::from_ref(&*words).cast::<u8>(),
+            "the loan lies first"
+        );
+        // SAFETY: the box stands for the read.
+        let owner = unsafe { IdentifiedLoan::owner_of(words.loan()) };
+        assert_eq!(owner, LoanOwner::Filter(7), "owner");
+        let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
+        assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }
 }

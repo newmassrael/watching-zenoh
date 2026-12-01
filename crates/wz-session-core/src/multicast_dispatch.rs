@@ -151,19 +151,6 @@ use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 use crate::namespace::NamespaceIngress;
 
 use crate::session_zid::SessionZid;
-// A member's arrival and departure held for the session's watchers of its faces, in its row.
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-use crate::face::FaceEventKind;
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-use crate::face_plane::{Announced, PlaceReports, Untold, UntoldChange};
 
 /// Each peer's JOIN-advertised role. The on-group Designated-Router election
 /// (§5.21 router-multicast-faces, I3b) classifies Router members by it, and
@@ -631,26 +618,6 @@ struct PeerSlot<W: WordCell> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
-    /// The member's place in the order of the dispatcher's admissions, which its members are read
-    /// in ([`MulticastDispatcher::members_in_arrival`]); a gone member's row keeps it.
-    admitted: u32,
-    /// Whether the row is kept for a member that went while a change of it is untold to the
-    /// watchers of the session's faces: no member is admitted to it until the change is told, so
-    /// the watchers lose none of a member's changes.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    gone: core::cell::Cell<bool>,
-    /// The member's arrival and departure the watchers are not told yet ([`MemberWatch`]), taken
-    /// out through a shared borrow of the table ([`MulticastDispatcher::take_untold`]).
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    untold: core::cell::Cell<Untold<MulticastMember>>,
 }
 
 impl<W: WordCell> PeerSlot<W> {
@@ -687,19 +654,6 @@ impl<W: WordCell> PeerSlot<W> {
                     keyexpr_table: _,
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
-                admitted: _,
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                    gone: _,
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                    untold: _,
             } = free;
         };
         // SAFETY: `at` points at storage for one slot that holds no value. The machine is built
@@ -735,19 +689,6 @@ impl<W: WordCell> PeerSlot<W> {
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).remote_subs)
                 .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
-            addr_of_mut!((*at).admitted).write(0);
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            addr_of_mut!((*at).gone).write(core::cell::Cell::new(false));
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            addr_of_mut!((*at).untold).write(core::cell::Cell::new(Untold::new()));
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -807,35 +748,14 @@ impl<W: WordCell> PeerSlot<W> {
         self.rx.hold_to(baseline.lease_ms);
     }
 
-    /// Whether no member holds the row and none that went keeps it ([`Self::stands`]).
+    /// Whether no member holds the row ([`Self::stands`]).
     fn is_free(&self) -> bool {
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        if self.gone.get() {
-            return false;
-        }
         self.src.is_none()
     }
 
     /// Whether a member holds the row: it was admitted and has not gone.
     fn stands(&self) -> bool {
         self.src.is_some()
-    }
-
-    /// Whether the row is kept for a member that went while a change of it is untold.
-    fn held_gone(&self) -> bool {
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        if self.gone.get() {
-            return true;
-        }
-        false
     }
 
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
@@ -954,65 +874,6 @@ impl<W: WordCell> PeerSlot<W> {
     }
 }
 
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-impl<W: WordCell> PeerSlot<W> {
-    /// Hold the arrival of the member just admitted to the row untold, while anything watches.
-    fn hold_arrival(&self, watch: Option<&MemberWatch>) {
-        let Some(plane) = watch
-            .map(MemberWatch::plane)
-            .filter(|plane| plane.watches())
-        else {
-            return;
-        };
-        let mut untold = self.untold.get();
-        plane.hold_came(&mut untold);
-        self.untold.set(untold);
-    }
-
-    /// Hold the departure of `went`, the member that held the row, untold while anything watches
-    /// or its arrival is untold still (a watcher told it came is told it went), and keep the row
-    /// gone while it holds a change untold; a row that holds none is free.
-    fn hold_departure(&self, watch: Option<&MemberWatch>, went: Option<MulticastMember>) {
-        let mut untold = self.untold.get();
-        let plane = watch
-            .map(MemberWatch::plane)
-            .filter(|plane| plane.watches() || !untold.is_empty());
-        if let (Some(plane), Some(went)) = (plane, went) {
-            plane.hold_went(&mut untold, went);
-        }
-        self.untold.set(untold);
-        self.gone.set(!untold.is_empty());
-    }
-
-    /// What the row keeps across its reset when its member goes with the session's link: its
-    /// admission and what is untold of it once its departure is held, or of the member that went
-    /// before; `None` when the row holds nothing untold.
-    fn departure_kept(
-        &self,
-        watch: Option<&MemberWatch>,
-    ) -> Option<(u32, Untold<MulticastMember>)> {
-        self.hold_departure(watch, self.as_member());
-        if self.gone.get() {
-            Some((self.admitted, self.untold.get()))
-        } else {
-            None
-        }
-    }
-
-    /// Keep in the row, reset, what [`Self::departure_kept`] read of it before.
-    fn keep_departure(&mut self, kept: Option<(u32, Untold<MulticastMember>)>) {
-        if let Some((admitted, untold)) = kept {
-            self.admitted = admitted;
-            self.untold.set(untold);
-            self.gone.set(true);
-        }
-    }
-}
-
 /// The multicast Router: one session-level FSM plus a pool of per-peer FSMs (the §3.2
 /// `multicast_peer_table`): `MAX_PEERS` fixed rows, and when `Grow` is a table that grows
 /// ([`TableGrowth`]), rows added past them up to the cap its config states
@@ -1047,15 +908,6 @@ pub struct MulticastDispatcher<
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
-    /// How many of [`Self::join_refusals`] the rows kept for untold departures made
-    /// ([`MemberWatch`]): the members that stand alone were below the cap. A slow watcher of the
-    /// faces holds those rows, so this says what it costs, which the total does not.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    join_refusals_held: u32,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
@@ -1103,81 +955,12 @@ pub struct MulticastDispatcher<
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
     /// nothing: the host finds it when its held due comes and the members are read again.
     lapse_rearmed: bool,
-    /// The place the next member admitted takes in the order of the admissions
-    /// ([`PeerSlot::admitted`]); kept across the sessions the table is renewed for
-    /// ([`Self::renew`]), so a member that came later reads later than a gone one kept.
-    admissions: u32,
-    /// What the watchers of the session's faces are told of the members through, a member's
-    /// changes held untold in its row; `None` for a host that tells none
-    /// ([`Self::set_member_watch`]).
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    watch: Option<MemberWatch>,
-}
-
-/// The plane a group's host tells the watchers of the session's faces through, as its dispatcher
-/// holds it ([`MulticastDispatcher::set_member_watch`]): a member admitted and a member gone are
-/// each held untold in the member's row, which a gone member's departure keeps until it is told
-/// ([`MulticastDispatcher::take_untold`]).
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-#[derive(Clone, Copy)]
-pub struct MemberWatch {
-    plane: core::ptr::NonNull<dyn PlaceReports<MulticastMember>>,
-}
-
-// SAFETY: the plane is reached only where the dispatcher is, as `MemberWatch::of` binds its maker.
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-unsafe impl Send for MemberWatch {}
-// SAFETY: as `Send`.
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-unsafe impl Sync for MemberWatch {}
-
-#[cfg(all(
-    feature = "face-departures",
-    feature = "alloc",
-    target_has_atomic = "ptr"
-))]
-impl MemberWatch {
-    /// The watch of `plane`.
-    ///
-    /// # Safety
-    ///
-    /// `plane` stays valid where it lies for as long as any dispatcher given this watch lives, and
-    /// is reached through it only where that dispatcher is stepped and read, under the lock its
-    /// host holds for both, so it is never reached from two threads at once.
-    pub unsafe fn of<R: crate::face_plane::FaceReports + 'static>(plane: &R) -> Self {
-        let plane: &(dyn PlaceReports<MulticastMember> + 'static) = plane;
-        Self {
-            plane: core::ptr::NonNull::from(plane),
-        }
-    }
-
-    fn plane(&self) -> &dyn PlaceReports<MulticastMember> {
-        // SAFETY: the plane outlives the dispatcher that holds the watch (`Self::of`).
-        unsafe { self.plane.as_ref() }
-    }
 }
 
 /// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
 /// through a shared reference while the walk hands its records out ([`Self::get`]), and changed
 /// exclusively ([`Self::exclusive`]) only where no hand-out is under way. What the walk writes for
-/// each record (a member's gates, the instant it was heard, its declarations, the marks of what is
-/// untold of it) lies in cells, so the walk writes it through a shared reference too; what changes
+/// each record (a member's gates, the instant it was heard, its declarations) lies in cells, so the walk writes it through a shared reference too; what changes
 /// the rows (a member admitted on its JOIN, a member let go, the table renewed) is made at a point
 /// between two hand-outs, before the record that caused it is handed out. So a reader that reaches
 /// the table while a record is handed out (its callback, or another thread under the session's lock
@@ -1243,8 +1026,8 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TableRef<'t, MA
 }
 
 /// Where a group's member table lies for as long as the group does, across the sessions of its
-/// joins: built at the first session ([`Self::prepare`]) and renewed for each after it, so a
-/// member's departure untold outlives the session that held the member. Its holders reach it
+/// joins: built at the first session ([`Self::prepare`]) and renewed for each after it, so no
+/// session of the group builds its rows anew. Its holders reach it
 /// through raw places of their own, the stepper of the group's session through a [`TableRef`]
 /// ([`Self::handle`]) and its readers by shared references ([`Self::read`]), so no exclusive
 /// reference a holder keeps covers the table while another reads it.
@@ -1386,23 +1169,6 @@ impl Default for LapseWalk {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// A new member's admission to a group's table ([`MulticastDispatcher::admission`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Admission {
-    /// The members that stand and the rows held are below the cap.
-    Admits,
-    /// The members that stand are below the cap, and the rows held for untold departures fill
-    /// it.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    Held,
-    /// The members that stand fill the cap.
-    Full,
 }
 
 /// The predicate a host installs on a [`MulticastDispatcher`] to admit or drop each inbound
@@ -1673,12 +1439,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 config: _,
                 running: _,
                 join_refusals: _,
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                    join_refusals_held: _,
                 incompatible_joins: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
@@ -1703,13 +1463,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 ))]
                     departed: _,
                 lapse_rearmed: _,
-                admissions: _,
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                    watch: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1737,12 +1490,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            addr_of_mut!((*at).join_refusals_held).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
@@ -1771,13 +1518,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             ))]
             addr_of_mut!((*at).departed).write(alloc::vec::Vec::new());
             addr_of_mut!((*at).lapse_rearmed).write(false);
-            addr_of_mut!((*at).admissions).write(0);
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            addr_of_mut!((*at).watch).write(None);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Idle` leaf.
@@ -1934,139 +1674,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.ingress_gate.as_ref()
     }
 
-    /// Tell the watchers of the session's faces of the members through `watch`: each member
-    /// admitted and each that goes is held untold in its row, and the row of one that went is
-    /// kept, counted against the admission of the next ([`Self::member_cap`]), until its changes
-    /// are told ([`Self::take_untold`]). `None`, the default, holds nothing.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    pub fn set_member_watch(&mut self, watch: Option<MemberWatch>) {
-        self.watch = watch;
+    /// Whether the table admits one more member: the members that stand are fewer than
+    /// [`Self::member_cap`].
+    fn has_room(&self) -> bool {
+        self.active_peers() < self.member_cap()
     }
 
-    /// The rows kept for members that went whose changes are untold.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    fn departures_held(&self) -> usize {
-        self.peers.iter().filter(|peer| peer.gone.get()).count()
-    }
-
-    /// The stamp of the first change of a member the rows hold untold.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    pub fn first_untold(&self) -> Option<u64> {
-        self.peers
-            .iter()
-            .filter_map(|peer| peer.untold.get().first())
-            .min()
-    }
-
-    /// The change of a member of the lowest stamp the rows hold untold, taken out, with the
-    /// member it tells of: an arrival of the member its row holds, or of the one its departure,
-    /// untold too, is of. A gone member's row that holds nothing more untold is free again.
-    /// Taken through a shared borrow, as a reader of the table under its host's lock takes it.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    pub fn take_untold(&self) -> Option<(FaceEventKind, MulticastMember)> {
-        let (_, peer) = self
-            .peers
-            .iter()
-            .filter_map(|peer| Some((peer.untold.get().first()?, peer)))
-            .min_by_key(|(at, _)| *at)?;
-        let mut untold = peer.untold.get();
-        let change = untold.take_first()?;
-        peer.untold.set(untold);
-        if untold.is_empty() {
-            peer.gone.set(false);
-        }
-        match change {
-            UntoldChange::Came(went) => {
-                Some((FaceEventKind::Up, went.or_else(|| peer.as_member())?))
-            }
-            UntoldChange::Went(member) => Some((FaceEventKind::Down, member)),
-        }
-    }
-
-    /// The member of the `at`-th row the watchers were last told stands, among the members of a
-    /// known role, in the order the members came (`Untold::announced`): a row whose arrival is
-    /// untold is not read, one whose departure alone is untold is read as the member it went as,
-    /// and one that holds nothing untold as its member when it stands. Past the last, `None`,
-    /// with `at` moved on by the rows read.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    pub fn announced_member(&self, at: &mut usize) -> Option<MulticastMember> {
-        for peer in self.in_arrival(true) {
-            let member = match peer.untold.get().announced() {
-                Announced::Absent => continue,
-                Announced::As(member) => *member,
-                Announced::AsItStands => match peer.as_member() {
-                    Some(member) => member,
-                    None => continue,
-                },
-            };
-            if member.whatami.is_none() {
-                continue;
-            }
-            match at.checked_sub(1) {
-                Some(rest) => *at = rest,
-                None => return Some(member),
-            }
-        }
-        None
-    }
-
-    /// Whether the table admits one more member: the members that stand, and the rows kept for
-    /// members that went whose changes are untold, are fewer than [`Self::member_cap`]; and when
-    /// not, whether the members that stand alone fill it.
-    fn admission(&self) -> Admission {
-        let standing = self.active_peers();
-        let cap = self.member_cap();
-        if standing >= cap {
-            return Admission::Full;
-        }
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        if standing.saturating_add(self.departures_held()) >= cap {
-            return Admission::Held;
-        }
-        Admission::Admits
-    }
-
-    /// Count a JOIN turned away as `admission` judged it, apart when the rows held made it.
-    fn count_refusal(&mut self, admission: Admission) {
+    /// Count a JOIN turned away for want of room.
+    fn count_refusal(&mut self) {
         self.join_refusals = self.join_refusals.saturating_add(1);
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        if admission == Admission::Held {
-            self.join_refusals_held = self.join_refusals_held.saturating_add(1);
-        }
-        #[cfg(not(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        )))]
-        let _ = admission;
     }
 
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
@@ -2190,42 +1806,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// keeps.
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
-    }
-
-    /// The members of the group in the order they were admitted, which no row's place in the
-    /// table keeps (a row a member left is the next one's): what a host lists the group's members
-    /// in, as the transports its session reports.
-    pub fn members_in_arrival(&self) -> impl Iterator<Item = MulticastMember> + '_ {
-        self.in_arrival(false).filter_map(PeerSlot::as_member)
-    }
-
-    /// The rows that hold a member, and with `with_gone` the rows kept for members that went
-    /// ([`PeerSlot::held_gone`]), in the order their members were admitted
-    /// ([`PeerSlot::admitted`]).
-    fn in_arrival(&self, with_gone: bool) -> impl Iterator<Item = &PeerSlot<W>> + '_ {
-        let mut last: Option<u32> = None;
-        core::iter::from_fn(move || {
-            let next = self.next_in_arrival(last, with_gone)?;
-            last = Some(next.admitted);
-            Some(next)
-        })
-    }
-
-    /// The row of the least admission past `after` among the rows [`Self::in_arrival`] reads,
-    /// `None` past the last. Out of line: inlined, every reader of the order held a copy of the
-    /// walk.
-    #[inline(never)]
-    fn next_in_arrival(&self, after: Option<u32>, with_gone: bool) -> Option<&PeerSlot<W>> {
-        let mut next: Option<&PeerSlot<W>> = None;
-        for peer in self.peers.iter() {
-            if (peer.stands() || (with_gone && peer.held_gone()))
-                && after.is_none_or(|after| peer.admitted > after)
-                && next.is_none_or(|first| peer.admitted < first.admitted)
-            {
-                next = Some(peer);
-            }
-        }
-        next
     }
 
     /// Number of pool slots currently holding a live peer (the
@@ -2394,33 +1974,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             }
             // No member is left to hold an index past the fixed rows, so the grown ones go
             // before the rest are made free.
-            // A grown row is let go of whatever it holds untold: a table that keeps departures is
-            // one of fixed rows.
             self.peers.shed_grown();
             self.by_src.cleared();
             self.members = 0;
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            let watch = self.watch;
             for peer in self.peers.iter_mut() {
-                // The members go with the link, each departure held for the watchers in its row
-                // as a Close or a lapse holds it, and the row kept across its reset.
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                let kept = peer.departure_kept(watch.as_ref());
                 peer.reset_in_place();
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "alloc",
-                    target_has_atomic = "ptr"
-                ))]
-                peer.keep_departure(kept);
             }
         }
         MulticastLinkDuties {
@@ -2517,26 +2075,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             self.lapse_rearmed = true;
             return JoinOutcome::Refreshed;
         }
-        let admission = self.admission();
-        let row = if admission == Admission::Admits {
+        let row = if self.has_room() {
             self.free_row()
         } else {
             None
         };
         // A free row is one of the table's, so its slot is there.
         let Some((idx, peer)) = row.and_then(|idx| Some((idx, self.peers.get_mut(idx)?))) else {
-            self.count_refusal(admission);
+            self.count_refusal();
             return JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         };
         peer.admit(src, zid, baseline, qos_next_sns, now_ms);
-        peer.admitted = self.admissions;
-        self.admissions = self.admissions.wrapping_add(1);
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        peer.hold_arrival(self.watch.as_ref());
         #[cfg(all(
             feature = "alloc",
             feature = "codec-declare",
@@ -2562,12 +2111,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     }
 
     /// Renew the table for the next session of its group, `config`'s: the session's machine
-    /// built anew and its counts read from nothing, while the rows stay, a gone member's with
-    /// what its watchers are not told of it, and the order of the admissions goes on from where it
-    /// stood, so a host's group keeps one member table across its joins as zenoh-pico's multicast
-    /// transport keeps its peer list. A session still running is stopped first, which holds the
-    /// departure of each member that stands; the link that stop asks to close is the caller's,
-    /// which lets it go with the session.
+    /// built anew and its counts read from nothing, while the rows stay, so a host's group keeps
+    /// one member table across its joins as zenoh-pico's multicast transport keeps its peer list.
+    /// A session still running is stopped first, which lets each member that stands go; the link
+    /// that stop asks to close is the caller's, which lets it go with the session.
     pub fn renew(&mut self, config: MulticastConfig) {
         if self.running {
             let _ = self.stop();
@@ -2580,12 +2127,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             config: held,
             running,
             join_refusals,
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-            join_refusals_held,
             incompatible_joins,
             #[cfg(feature = "routing-namespace")]
             namespace,
@@ -2610,13 +2151,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             ))]
             departed,
             lapse_rearmed,
-            admissions: _,
-            #[cfg(all(
-                feature = "face-departures",
-                feature = "alloc",
-                target_has_atomic = "ptr"
-            ))]
-                watch: _,
         } = self;
         debug_assert_eq!(*members, 0, "a stopped session holds no member that stands");
         let at: *mut SessionFsmMulticastMachine<SessionBinding> = session;
@@ -2638,14 +2172,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         *held = config;
         *running = false;
         *join_refusals = 0;
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        {
-            *join_refusals_held = 0;
-        }
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
         {
@@ -2677,17 +2203,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// nor is a JOIN refused for what it advertises.
     pub const fn join_refusals(&self) -> u32 {
         self.join_refusals
-    }
-
-    /// How many of [`Self::join_refusals`] the rows kept for members whose changes are untold
-    /// made ([`Self::set_member_watch`]): with the members that stand alone the table had room.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    pub const fn join_refusals_held(&self) -> u32 {
-        self.join_refusals_held
     }
 
     /// How many members the table may hold at once. A config that states no cap
@@ -2737,11 +2252,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if !self.running || self.find_by_src(src).is_some() {
             return false;
         }
-        let admission = self.admission();
-        if admission == Admission::Admits {
+        if self.has_room() {
             return false;
         }
-        self.count_refusal(admission);
+        self.count_refusal();
         true
     }
 
@@ -3097,24 +2611,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         ))]
         self.retire_member(idx);
         let peer = self.peers.get_mut(idx)?;
-        // The address, and the member the watchers are told went, are read before the eviction
-        // clears them.
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        let went = peer.as_member();
         if let Some(src) = peer.src {
             self.by_src.left(&src);
         }
         let lost = peer.evict(reason);
-        #[cfg(all(
-            feature = "face-departures",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
-        peer.hold_departure(self.watch.as_ref(), went);
         self.members = self.members.saturating_sub(1);
         lost
     }
@@ -4157,261 +3657,6 @@ mod tests {
         assert_eq!((d.active_peers(), d.join_refusals()), (2, 1));
         assert!(d.close_by_src(SRC_A));
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
-    }
-
-    /// A row kept for a member that went counts against the cap: a new member is turned away, in
-    /// either order of judgement, while it fills the cap, and admitted once its changes are told
-    /// and the row is let go of; a member that stands is refreshed whatever the rows keep. Turned
-    /// red by an admission that counts the members that stand alone (`Self::departures_held`).
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    #[test]
-    fn the_rows_kept_for_departures_count_against_the_cap() {
-        let plane = watched_plane();
-        let mut d = running_with::<4>(MulticastConfig::new(5_000).with_max_sessions(Some(2)));
-        // SAFETY: the plane outlives the dispatcher, which this thread alone steps and reads.
-        d.set_member_watch(Some(unsafe { MemberWatch::of(&*plane) }));
-        let src_x = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 9);
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        assert_eq!(
-            d.ingest_join(SessionZid::from_array([0x99; 16]), src_x, sn0(), 0),
-            JoinOutcome::Admitted
-        );
-        assert!(d.close_by_src(src_x));
-        assert_eq!(
-            d.ingest_join(ZID_B, SRC_B, sn0(), 0),
-            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
-            "one member and one row kept fill a cap of two"
-        );
-        assert!(
-            d.turn_away_at_capacity(SRC_B),
-            "turned away before its terms"
-        );
-        assert!(
-            !d.turn_away_at_capacity(SRC_A),
-            "a member is not turned away"
-        );
-        assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, sn0(), 1),
-            JoinOutcome::Refreshed
-        );
-        assert_eq!(
-            (d.join_refusals(), d.join_refusals_held()),
-            (2, 2),
-            "both turned away by the row kept"
-        );
-        while d.take_untold().is_some() {}
-        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 2), JoinOutcome::Admitted);
-        assert_eq!(
-            d.ingest_join(ZID_C, SRC_C, sn0(), 3),
-            JoinOutcome::Refused(JoinRefuse::PeerTableFull)
-        );
-        assert_eq!(
-            (d.join_refusals(), d.join_refusals_held()),
-            (3, 2),
-            "a table its standing members fill is no refusal of a row kept"
-        );
-    }
-
-    /// The members are read in the order they came, which no row's place keeps: a member that
-    /// comes after one left takes the row that one left, first in the table and last in the
-    /// order. The CONTROL is the table's own order, which reads it first. Turned red by a read in
-    /// the table's order, or an admission that takes no place in the order (`PeerSlot::admitted`).
-    #[test]
-    fn the_members_are_read_in_the_order_they_came() {
-        let mut d = running_dispatcher::<4>(5_000);
-        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)] {
-            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
-        }
-        assert!(d.close_by_src(SRC_A));
-        let src_d = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 4);
-        assert_eq!(
-            d.ingest_join(SessionZid::from_array([0xDD; 16]), src_d, sn0(), 1),
-            JoinOutcome::Admitted
-        );
-        let table: std::vec::Vec<SocketAddr> = d.members().map(|m| m.locator).collect();
-        assert_eq!(
-            table,
-            [src_d, SRC_B, SRC_C],
-            "CONTROL: the row A left is the first"
-        );
-        let came: std::vec::Vec<SocketAddr> = d.members_in_arrival().map(|m| m.locator).collect();
-        assert_eq!(came, [SRC_B, SRC_C, src_d]);
-    }
-
-    /// The arrival cursor answers the row of the least admission past the one it is given, and none
-    /// past the last: the one body every reader of the order calls. The CONTROL is the first read,
-    /// from no admission. Turned red by a cursor that answers an admission at or before the one
-    /// given, or the greatest past it (`MulticastDispatcher::next_in_arrival`).
-    #[test]
-    fn the_arrival_cursor_answers_the_least_admission_past_the_one_given() {
-        let mut d = running_dispatcher::<4>(5_000);
-        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)] {
-            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
-        }
-        let (first, a) = d
-            .next_in_arrival(None, false)
-            .map(|peer| (peer.src, peer.admitted))
-            .expect("CONTROL: a member came first");
-        assert_eq!(first, Some(SRC_A), "CONTROL: A came first");
-        assert_eq!(
-            d.next_in_arrival(Some(a), false).and_then(|peer| peer.src),
-            Some(SRC_B),
-            "B came next, not C"
-        );
-        assert!(d.close_by_src(SRC_B));
-        let (after, c) = d
-            .next_in_arrival(Some(a), false)
-            .map(|peer| (peer.src, peer.admitted))
-            .expect("C stands past A");
-        assert_eq!(after, Some(SRC_C), "B left, so C is next");
-        assert!(
-            d.next_in_arrival(Some(c), false).is_none(),
-            "none past the last"
-        );
-    }
-
-    /// A plane watched by a sink that does nothing: what makes a member's change worth holding.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    fn watched_plane(
-    ) -> alloc::boxed::Box<crate::face_plane::FacePlane<crate::plane_lock::StdLocks>> {
-        // SAFETY: the box's place is valid for writes of the plane, which stays there.
-        let plane =
-            crate::plane_lock::boxed_at(|at| unsafe { crate::face_plane::FacePlane::init_at(at) });
-        let sink = crate::face::FaceRowSink::of_arc(alloc::sync::Arc::new(
-            |_: FaceEventKind, _: &crate::face::NumberedRow| {},
-        ));
-        assert!(plane.watch(sink).is_ok());
-        plane
-    }
-
-    /// A fresh announcer's JOIN of a known role, which a member's row is reported by.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    fn peer_join(whatami: WhatAmI) -> JoinBaseline {
-        JoinBaseline {
-            whatami: Some(whatami),
-            ..sn0()
-        }
-    }
-
-    /// A member that goes while it is watched keeps its row until its departure is told: the row
-    /// is no other member's, the admission counts it as a row held, the watchers' history reads
-    /// the member as it went, and once the departure is taken out the row is free for the next.
-    /// The CONTROL is a table nothing watches, whose row is free at once. Turned red by an
-    /// eviction that frees a row whose departure is untold (`PeerSlot::hold_departure`), an
-    /// admission that does not count it (`Self::departures_held`), or a take that keeps the row.
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    #[test]
-    fn a_gone_members_row_is_kept_until_its_departure_is_told() {
-        let config = MulticastConfig::new(5_000).with_max_sessions(Some(2));
-        let mut control = running_with::<4>(config);
-        assert_eq!(
-            control.ingest_join(ZID_A, SRC_A, peer_join(WhatAmI::Peer), 0),
-            JoinOutcome::Admitted
-        );
-        assert!(control.close_by_src(SRC_A));
-        assert_eq!(control.first_untold(), None, "CONTROL: nothing watches");
-        assert_eq!(
-            control.ingest_join(ZID_B, SRC_B, sn0(), 1),
-            JoinOutcome::Admitted
-        );
-        assert_eq!(
-            control.ingest_join(ZID_C, SRC_C, sn0(), 1),
-            JoinOutcome::Admitted
-        );
-
-        let plane = watched_plane();
-        let mut d = running_with::<4>(config);
-        // SAFETY: the plane outlives the dispatcher, which this thread alone steps and reads.
-        d.set_member_watch(Some(unsafe { MemberWatch::of(&*plane) }));
-        assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, peer_join(WhatAmI::Peer), 0),
-            JoinOutcome::Admitted
-        );
-        let a = d.members().next().expect("A stands");
-        assert_eq!(d.take_untold(), Some((FaceEventKind::Up, a)), "its arrival");
-        assert!(d.close_by_src(SRC_A));
-        assert_eq!(d.members().count(), 0, "A no longer stands");
-        let mut at = 0;
-        assert_eq!(d.announced_member(&mut at), Some(a), "announced as it went");
-        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 1), JoinOutcome::Admitted);
-        assert_eq!(
-            d.ingest_join(ZID_C, SRC_C, sn0(), 1),
-            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
-            "B and the row A keeps fill a cap of two"
-        );
-        assert_eq!(d.join_refusals_held(), 1);
-        let b = d.members().next().expect("B stands");
-        assert_eq!(
-            d.take_untold(),
-            Some((FaceEventKind::Down, a)),
-            "A went first"
-        );
-        assert_eq!(d.take_untold(), Some((FaceEventKind::Up, b)));
-        assert_eq!(d.take_untold(), None);
-        assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
-    }
-
-    /// A table renewed for its group's next session keeps the departures its last session held:
-    /// the members that stood when the session stopped are gone, each departure untold until it
-    /// is taken, and a member of the next session reads after them. The CONTROL is the table
-    /// before the stop, which holds no change untold. Turned red by a release that frees the rows
-    /// of the members it lets go (`PeerSlot::departure_kept`), or a renewal that builds the rows
-    /// anew (`MulticastDispatcher::renew`).
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    #[test]
-    fn a_renewed_table_keeps_the_departures_its_last_session_held() {
-        let plane = watched_plane();
-        let mut d = running_dispatcher::<4>(5_000);
-        // SAFETY: the plane outlives the dispatcher, which this thread alone steps and reads.
-        d.set_member_watch(Some(unsafe { MemberWatch::of(&*plane) }));
-        assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, peer_join(WhatAmI::Peer), 0),
-            JoinOutcome::Admitted
-        );
-        let a = d.members().next().expect("A stands");
-        assert_eq!(d.take_untold(), Some((FaceEventKind::Up, a)));
-        assert_eq!(d.first_untold(), None, "CONTROL: everything told");
-
-        assert_eq!(d.stop(), RELEASE_LINK);
-        d.renew(MulticastConfig::new(5_000));
-        assert!(!d.is_running());
-        assert_eq!(d.create(), OPEN_LINK, "the renewed session comes up");
-        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
-        assert!(d.first_untold().is_some(), "A's departure is held");
-        assert_eq!(
-            d.ingest_join(ZID_B, SRC_B, peer_join(WhatAmI::Peer), 1),
-            JoinOutcome::Admitted
-        );
-        let mut at = 1;
-        assert_eq!(
-            d.announced_member(&mut at),
-            None,
-            "only A was announced, and B's arrival is untold"
-        );
-        assert_eq!(d.take_untold(), Some((FaceEventKind::Down, a)));
-        let b = d.members_in_arrival().next().expect("B stands");
-        assert_eq!(d.take_untold(), Some((FaceEventKind::Up, b)));
-        assert_eq!(d.members_in_arrival().count(), 1);
     }
 
     /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the

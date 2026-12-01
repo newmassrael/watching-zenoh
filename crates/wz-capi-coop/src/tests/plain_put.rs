@@ -30,25 +30,28 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id
 }
 
 /// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
-/// names: the filter's row holds it, as a publisher's does once declared (`declare_filtered`).
+/// names: the filter is declared on that wire, so its row holds the declaration and names the key
+/// by it, as a publisher's is declared on its own declaration (`declare_filtered`).
 fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
             key,
-            &WireKey::literal().with_own(wire.declared()),
+            wire,
             Some(InterestAsk {
                 mapping_id: 0,
                 suffix: Some(key),
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id
@@ -558,6 +561,37 @@ fn way_with(
     (hold, filter)
 }
 
+/// A publisher's bare put moves no count the session's send epoch adds up: the links, what the
+/// peers declared and the session's subscribers are as they were, so the plan its first put made
+/// stands for the next. Turned red by a put that counts a change of any of the three.
+#[test]
+fn a_bare_put_moves_no_part_of_the_send_epoch() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", None),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(
+        engine.plan_state(filter),
+        (true, true, Some(true)),
+        "(the way keeps a head, the first put planned it, the head names the key)"
+    );
+    let before = engine.epoch_parts();
+    for _ in 0..3 {
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", None),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        engine.epoch_parts(),
+        before,
+        "(links' changes, peers' declarations written, subscribers' epoch)"
+    );
+}
+
 /// The bare puts of a publisher at one send epoch: the first is sent by its filter's answer and
 /// its key's naming, and plans its way; each after it is written from the plan, its key named no
 /// more, and every one from the head. CONTROL: a way the caller gives (`put_plain_filtered`) names
@@ -660,12 +694,10 @@ fn a_put_looks_its_write_filters_row_up_once() {
         engine.publish_filtered(filter, b"v", Some(&options)),
         FilteredPut::Sent(Ok(_))
     ));
-    // The session's own subscribers are handed the put by a take of their own, which reads the
-    // key the row keeps.
     assert_eq!(
         filter_rows(&engine) - before,
-        1 + usize::from(cfg!(feature = "local-subscriber")),
-        "a put with options looks it up once to send"
+        1,
+        "a put with options looks it up once"
     );
     if cfg!(not(feature = "shared-key-ids")) {
         assert_eq!(
