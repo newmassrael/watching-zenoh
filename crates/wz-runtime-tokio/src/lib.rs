@@ -5571,14 +5571,14 @@ mod udp_multicast_config_tests {
             .expect("a bound socket has an address")
             .port();
 
-        let tx = UdpDriver::bind_multicast_tx(EXTRA, port, defaults())
+        // A plain socket sends, so the kernel routes the datagram out by the interface it chose
+        // for the membership. A link's sender binds the first multicast interface's address, which
+        // on a host whose interfaces come and go is not always the membership's.
+        let tx = UdpSocket::bind(SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0)))
             .await
             .expect("bind a sender");
         let sock = rx.socket.as_ref().expect("bound");
-        tx.socket
-            .as_ref()
-            .expect("bound")
-            .send_to(b"extra-group", SocketAddr::from((EXTRA, port)))
+        tx.send_to(b"extra-group", SocketAddr::from((EXTRA, port)))
             .await
             .expect("send to the extra group");
 
