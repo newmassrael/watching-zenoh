@@ -3811,6 +3811,7 @@ pub(super) fn read_awaited(
 /// thread asks, a stop of the read task, the session's close) is served no later, as zenoh-pico's
 /// read task serves it once its socket's default timeout ends a receive
 /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_CONFIG_SOCKET_TIMEOUT 100`).
+#[cfg(not(wz_round))]
 pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
 
 /// How long a read's wait `on`, bounded at `ms` milliseconds, waits in a group's receive
