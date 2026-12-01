@@ -148,11 +148,12 @@ held by the `RowKind` column being absent without `group`.
 | **G2** | the send place holds the group's transmit parts (3.1); counters as lock-kind words | `put_on_groups`, `publish_to_groups`, `GROUPS_LEG` and its holder mark, `batch_groups`, `GroupTxStage`'s pointer handle, `GroupRow`'s transmit and link places, the `Rc` pace | G1 | -1,500 to -4,000 (the groups' legs 2,846 read at 11-28, the batch and mark arms; less a variant arm in the face leg) | a group's publish leg finds the session's lock free inside the transport's send (a transport double that tries the lock in `try_send_to_group`; red if the leg is sent under the session); a reply the step answers while another thread holds the row's place leaves once that thread lets go, with no drop counted (red if it is dropped, or written with the session held); one past the quota is dropped and counted once; an operation's hold keeps the group row's place (red if `wire_for` of the hold's mark answers none for it) |
 | **G3** | one telling and one drain (MC6, B4): a declaration's, a retraction's, a filter's and an ask's legs walk the face rows and reach a group row through its place; a member's asks drained by the face's drain into the face's sink | the group legs of each operation (`ask_groups_for_keyexprs`, `ask_group_for_keyexprs`, `send_join_on_groups`'s walk, the groups' arms of declare, retract and filter), `GroupKeyexprAnswers`' own drain, `MulticastReplySink`'s second drain instance | G2 | -2,000 to -4,000 (P5 10,830 at 11-28, less what the lane tip took: the entity's and filter's group lists) | a declaration reaches a face and a group by one walk (one send each, counted; red if the group is told by a second walk or twice); a member's ask is answered through the face's drain (red if the answer bypasses the row's place) |
 | **G4** | one wait and one read (MC7, B3): the row's turn is one body over the kind; the group's step the row's pump column; the rejoin the row's life (a lost group's due) | `group_turn`, `step_group`, `DirectSlot`'s group column beside the pump, `poll_groups`, `upkeep_group`, `read_awaited`, `GroupPump`'s own lend | G1 | -2,500 to -5,000 (P4 12,287 at 11-28, less the win-mc and base reads that took the group's own walk) | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`) by the one turn; a lost group is rejoined at its row's due by the turn that reads it (red if the rejoin waits for another walk) |
-| **G5** | the open in place (MC8, B5): a join is the row's open, the link the stack's typed group (U3), the parts placed in the send place, the step in the read slot, the first JOIN sent; a rejoin replaces them in place | `group_joining`, `GroupJoining`, `GroupParts`, `GroupSeat`, `seat_group`, `GroupPlace::build`, the arena's `lay_group_rows` and its plan line | G2, G4 | -6,000 to -12,000 (P1 24,822 and P8 9,191 at 11-28 against 5,970, less U3 G1 and G2's 1,739) | a join places the row's parts where they lie and its JOIN leaves before any frame (red if a frame precedes it); a rejoin drops the old driver before its transport (the lane tip's `place` test, moved); the region plan lays no table of groups |
+| **G5** | the open in place (MC8, B5): a join is the row's open, the link the stack's typed group (U3), the parts placed in the send place, the step in the read slot, the first JOIN sent; a rejoin replaces them in place | `group_joining`, `GroupJoining`, `GroupParts`, `GroupSeat`, `seat_group`, `GroupPlace::build`, the arena's `lay_group_rows` and its plan line; the open's adapters of 5.2 (`GroupSessionSeed`, `FaceCells`, `GroupLabel`, `GroupEnd`, `GroupTurn`) | G2, G4 | -7,500 to -14,500 (P1 24,822 and P8 9,191 at 11-28 against 5,970, less U3 G1 and G2's 1,739; and the open's share of 5.2's adapters) | a join places the row's parts where they lie and its JOIN leaves before any frame (red if a frame precedes it); a rejoin drops the old driver before its transport (the lane tip's `place` test, moved); the region plan lays no table of groups |
 | **G6** | one frame admit over `PeerRx` (TR3's group side, B2's rest): a link's and a member's frame and fragment gated by one body | `ingest_frame_by_src_qos`'s and `ingest_fragment_by_src_qos`'s gates beside `admit_head_in_place` | none (session core) | -800 to -1,500 (TR3's estimate) | the same SN sequences give a link's and a member's `PeerRx` the same verdicts (table-driven; red if either arm judges a stale, a gap or a wrap otherwise) |
+| **G7** | a group's replies take the link's writer and its wait rule (5.2, R1): a reply the step answers is written by the face's writer under the row's send place, and one the place cannot take now waits as a link's write waits | `MulticastReplySink`, `MulticastReply`, `MulticastReplyEnqueue`, `ReplyTable`, `ReplySlots`, `RowReplies`, `owe_final`, `drain_group_replies` (what G3 leaves of them), and the out-of-line reply encoder kept as interim (`RowReplies::enqueue_reply`) | G2, G4 (the lock order: the row's send place before the session's lock, which G2 makes the place and G4 the one turn) | -4,500 to -6,000 (about 6,400 B of the bodies named, main's reading of 12-01) | a reply the step answers while another thread holds the row's place leaves through the face's writer once that thread lets go (red if it is kept in a table of the group's own, or written with the session held); a reply the place cannot take waits as a link's write waits and is counted as one (red if the group drops or queues it by a rule of its own) |
 
-Order: G0, G1, then G2 and G4 (independent, both on G1), G3 on G2, G5 on G2 and G4. G6 touches only
-the session core and may land at any point. Sum of the ranges: -13,300 to -28,500 on the twin from
+Order: G0, G1, then G2 and G4 (independent, both on G1), G3 on G2, G5 on G2 and G4, G7 on G2 and G4. G6 touches only
+the session core and may land at any point. Sum of the ranges: -19,300 to -37,000 on the twin from
 the merged G0 point; the plan's A row (-47,300) was priced from `1a462b7ffa`, before MC5c seam 3, the
 one fragment stage, TR1, TR2 and the lane tip's rows landed, so main's reading at G0 says how much of
 A is left for G1 to G6.
@@ -171,6 +172,31 @@ step against zenoh-pico's 11,244. The steps past G6:
 | U5c | the member's and the group's machines rows of the one transport chart (TR6, SCE ADR 0168): the member table's per-row engine instance compiled out | `multicast_peer`'s and `session_fsm_multicast`'s table-engine instances | -3,000 to -5,000 (row M, `transport-l2.md` section 2) |
 
 U5a and U5b are this lane's after G5; U5c waits on the SCE pin that compiles the chart.
+
+### 5.2 The 12-01 size reading and what it adds to the steps
+
+Main's size analysis of 12-01 (not measured by this lane) found two seams the steps above did not
+name:
+
+- R2: `wz_capi_coop::engine::group` grew from 9,241 to 15,559 B since `multicast-parity.md`'s
+  reading. The group step's three trait parameters (`GroupLink`, `GroupHost`, `GroupChains` in
+  `crates/wz-session-core/src/group_step.rs`) carry about seventeen adapter types in
+  `crates/wz-capi-coop/src/engine/group.rs` that no plan named: `StepLink`, `SendsHost`,
+  `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`,
+  `GroupReads`, `GroupSink` (the step's), `GroupSessionSeed`, `FaceCells`, `GroupLabel`,
+  `GroupEnd`, `GroupTurn` (the open's and the turn's), and `ReplySlots` with `RowReplies` (the
+  replies'). The step's adapters go with U5-6 (`u456-advanced-group-kinds.md`), which walks a
+  member's datagram by the face row's one walk and so leaves the step no trait parameter to adapt;
+  the open's and the turn's go with G5; the replies' with G7. The G steps were priced against
+  12.2 KB of the group's bodies and are priced here against 18.9 KB: G5's range takes the open's
+  share of the adapters, U5-6's the step's, and G7 is new. The shares are set by the adapters'
+  count, not read per symbol: main's reading at G4's tip replaces them.
+- R1: a group's replies are written and waited for by rules of their own (`MulticastReplySink`,
+  `MulticastReply`, `MulticastReplyEnqueue`, `ReplyTable`, `ReplySlots`, `RowReplies`,
+  `owe_final`, `drain_group_replies`, about 6.4 KB). They take the link's writer and its wait rule
+  as G7, after G2 and G4, which set the lock order a reply's write keeps (the row's send place, then
+  the session's lock). The out-of-line reply encoder of `f18ae37323` (`RowReplies::enqueue_reply`)
+  is interim until G7 deletes it with its table.
 
 ## 6. What main measures at each tip
 
