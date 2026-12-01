@@ -957,15 +957,9 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 .acquire_keyexpr("lab/p")
                 .expect("a session with ids left declares");
             let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+            // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    "lab/p",
-                    &WireKey::literal(),
-                    None,
-                    false,
-                    None,
-                )
+                .declare_write_filter(FilterPlane::Subscribers, "lab/p", &wire, None, false, None)
                 .expect("a session with ids left declares")
                 .id;
             sim.turns_until("the client's subscriber to open the filter", || {
@@ -982,7 +976,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             for _ in 0..4 {
                 assert!(
                     matches!(
-                        listener.publish_filtered(filter, "lab/p", &wire, b"v", None),
+                        listener.publish_filtered(filter, b"v", None),
                         FilteredPut::Sent(Ok(_))
                     ),
                     "the bare put goes plain"
