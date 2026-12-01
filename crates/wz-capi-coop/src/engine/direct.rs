@@ -1866,6 +1866,14 @@ enum Pumping<'p, 's, L: CoopLinks + 'static, C: ClockSource + 'static> {
     },
 }
 
+/// What a pass of the pump did with one face's row (`CoopEngine::face_pass`).
+enum FacePass {
+    /// Passed over: no face, a face at rest the pass owes no look, or a slot held elsewhere.
+    Passed,
+    /// Turned (`CoopEngine::row_turn`): its step, `None` where the session closed.
+    Turned(Option<FaceStep>),
+}
+
 /// What a pass of the pump turns and what it answers (`CoopEngine::turn_rows`), as its
 /// `Pumping` asked.
 enum Turning<'t> {
@@ -3971,6 +3979,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Turning::Read { .. } => (false, &mut own),
             Turning::Open(turn) => (true, &mut **turn),
         };
+        // The open's pass owes its dial row a look whether the row rests or not.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if opening {
+            *look_owed = true;
+        }
         let dial = self.direct.dial();
         for face in self
             .direct
@@ -3991,41 +4004,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 continue;
             }
-            #[cfg(any(feature = "listen", feature = "group"))]
-            if face.read.marks.kind() != RowKind::Face {
-                continue;
-            }
-            // A face at rest (`ReadHalf::marks`) is passed over while another face is turned,
-            // whose look serves the session's own bookkeeping (the ledger, the gets, the jobs,
-            // the ports). Where every face the read turns rests, the first is turned all the
-            // same, in its place, for that bookkeeping, so a group's row past it is stepped at
-            // its reading.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let rests = face.read.marks.rests();
-            #[cfg(any(feature = "listen", feature = "group"))]
-            if rests && !opening && !core::mem::take(look_owed) {
-                continue;
-            }
-            // The slot kept across the wait is the dial role's, the one face such a read turns.
-            let mut taken = None;
-            let slot = match kept_slot.as_deref_mut() {
-                Some(held) => &mut held.0,
-                None => match self.try_read_slot(face) {
-                    Some(held) => &mut taken.insert(held).0,
-                    None => continue,
-                },
-            };
-            // A face found quiet is stepped with no look while its look owes it nothing.
-            match self.row_turn(
+            match self.face_pass(
                 face,
-                slot,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                look_owed,
+                kept_slot,
                 &mut wait,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 pass.as_ref(),
                 turn,
             ) {
+                FacePass::Passed => continue,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                Some(FaceStep::Quiet(own)) => {
+                FacePass::Turned(Some(FaceStep::Quiet(own))) => {
                     kept.own(own);
                     #[cfg(feature = "group")]
                     if let Some(pass) = pass.as_ref() {
@@ -4033,8 +4024,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     }
                     continue;
                 }
-                Some(FaceStep::Looked) => {}
-                None => {
+                FacePass::Turned(Some(FaceStep::Looked)) => {}
+                FacePass::Turned(None) => {
                     read = Err(SessionClosed);
                     break;
                 }
@@ -4101,6 +4092,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         (read, again)
+    }
+
+    /// One face's row in a pass of the pump (`Self::turn_rows`): passed over where it holds no
+    /// face, or where it rests and the pass owes no look (`look_owed`), or where its slot is held
+    /// elsewhere; else turned (`Self::row_turn`) with the slot the pass kept across its wait or one
+    /// taken by a try. Out of line, so the pass's walk holds one copy of the turn whatever its mode.
+    #[inline(never)]
+    fn face_pass(
+        &self,
+        face: &DirectFace<L, C>,
+        #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
+        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C>>>>,
+        wait: &mut Option<IdleWait>,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
+            &QuietPass,
+        >,
+        turn: &mut LinkTurn,
+    ) -> FacePass {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if face.read.marks.kind() != RowKind::Face {
+            return FacePass::Passed;
+        }
+        // A face at rest (`ReadHalf::marks`) is passed over while another face is turned,
+        // whose look serves the session's own bookkeeping (the ledger, the gets, the jobs,
+        // the ports). Where every face the read turns rests, the first is turned all the
+        // same, in its place, for that bookkeeping, so a group's row past it is stepped at
+        // its reading.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if face.read.marks.rests() && !core::mem::take(look_owed) {
+            return FacePass::Passed;
+        }
+        // The slot kept across the wait is the dial role's, the one face such a read turns.
+        let mut taken = None;
+        let slot = match kept_slot.as_deref_mut() {
+            Some(held) => &mut held.0,
+            None => match self.try_read_slot(face) {
+                Some(held) => &mut taken.insert(held).0,
+                None => return FacePass::Passed,
+            },
+        };
+        // A face found quiet is stepped with no look while its look owes it nothing.
+        FacePass::Turned(self.row_turn(
+            face,
+            slot,
+            wait,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            pass,
+            turn,
+        ))
     }
 
     /// A try of `face`'s read slot by a read (`Self::pump`), counted by a test.
