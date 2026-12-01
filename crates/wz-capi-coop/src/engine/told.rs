@@ -134,7 +134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     UntoldChange::Went(()) => FaceEventKind::Down,
                 };
                 // A member of a group no longer held at its place is told by no row.
-                let change = self.transport.group_at(at).map(|group| {
+                let change = self.link.transport.group_at(at).map(|group| {
                     let texts = FaceTexts {
                         names: None,
                         groups,
@@ -275,18 +275,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face.facts(place.row)?.snapshot(&link, &texts)
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.transport.placed_groups().flat_map(|(place, group)| {
-            let texts = FaceTexts {
-                names: None,
-                groups,
-            };
-            rows.peers_of(place).map(move |(_, facts)| {
-                let row = group.peer_row(facts);
-                let mut face = FaceSnapshot::of_face_row(&row);
-                face.links.extend(LinkSnapshot::of_row(&row, &texts));
-                face
-            })
-        }));
+        let faces = faces.chain(
+            self.link
+                .transport
+                .placed_groups()
+                .flat_map(|(place, group)| {
+                    let texts = FaceTexts {
+                        names: None,
+                        groups,
+                    };
+                    rows.peers_of(place).map(move |(_, facts)| {
+                        let row = group.peer_row(facts);
+                        let mut face = FaceSnapshot::of_face_row(&row);
+                        face.links.extend(LinkSnapshot::of_row(&row, &texts));
+                        face
+                    })
+                }),
+        );
         faces.collect()
     }
 
@@ -309,7 +314,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // The face is not dialled again: its life, closed with its link, moves no more. Let go of
         // through the faces, which keep what the link counted.
-        self.transport
+        self.link
+            .transport
             .links
             .put_link(&mut self.session.faces, at, Link::Idle);
         // Its tables are given back while its place is kept: the place is no longer found as the
@@ -332,7 +338,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let spent = self.session.faces.face(at).is_some()
             && self.session.faces.get(at).is_some_and(place_is_spent);
         if spent {
-            self.transport.links.drop_face(&mut self.session.faces, at);
+            self.link
+                .transport
+                .links
+                .drop_face(&mut self.session.faces, at);
             self.session.faces.let_go(at);
         }
     }
