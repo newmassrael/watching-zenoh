@@ -1074,6 +1074,13 @@ required-features = ["os-host", "app-transport", "peer", "query", "queryable", "
 name = "open_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
+# The resident pages of a listening session's reservation as faces come and go: the measurement a
+# change of the open's layout (the region form against the lent one) is kept by. Its test is
+# `#[ignore]`d.
+[[test]]
+name = "region_pages"
+required-features = ["os-host", "peer", "multi-thread"]
+
 # The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
 # the full build to talk to. It asks queries and answers them, so the build has both ends of one.
 [[example]]
