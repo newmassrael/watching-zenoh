@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The tables the capacity text gate named are walked as one body over a slice whose length the table keeps in memory: wz_session_core::bounded::PlacedRows<T, N> (storage sized by the build, rows made, walked and dropped through one body each, made in place with no frame of the table's size) holds the connectivity hub's listener rows, the extension listener rows, the hello table, the face table's kinds and peer chains, and the face table drops over its kept count; a held encoding writes its schema in place; the two relations of a get's legs are typed alike. The code that moves with a capacity falls from 131 functions and 9,411 bytes of difference to 96 and 2,568, and the Windows twin's net text difference between a host's and an MCU's capacities from +2,779 to +2 bytes.
+'''
+changes = '''
+- crates/wz-session-core/src/bounded/placed_rows.rs (new), bounded.rs, face_table.rs, get_legs.rs, scouting_host.rs, sample.rs.
+- crates/wz-capi-pico/src/connectivity.rs, session_ext.rs; crates/wz-capi-port/src/ext_listeners.rs; crates/wz-capi-coop/src/engine/registry.rs; crates/wz-runtime-coop/src/faces.rs.
+- deploy/capacity_text.json: the carry the gate reads now (five rows rose 9-181 B where inlining moved once the walks went out of line); scripts/lib/limit_read_gate.py: connectivity rows dropped, the doubled QUERY_LEGS row kept once.
+- crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs: each test takes its program permit first (a main red of 71af6a393e).
+'''
+verification = '''
+- capacity_text_gate.py --check and --selftest pass; limit_read_gate.py --check and --selftest pass.
+- Layer C1pc passes (both engines, it, clippy) on the integration branch.
+- Per crate through bx: wz-session-core --lib 2075 passed; wz-capi-port ext_listeners 9 and 10 (reentrant); wz-capi-coop --lib (group,query,liveliness-get) 513 passed; wz-capi-pico connectivity 12; check and clippy -D warnings of each crate and feature set touched.
+'''
+carry = '''
+- 96 functions still move with a capacity (deploy/capacity_text.json); among them put_on_group_rows (a FaceSlots bitset passed by value) and frames that grow with a table (look, hand_history, call_queryables).
+- Step B of the owner limits decision (branch pico-preset-1201) lands on top of this once the gate reads its moved functions as carried or gone.
+'''
