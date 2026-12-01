@@ -611,16 +611,6 @@ impl<T, K> Answering<T, K> {
     #[cfg(all(
         test,
         any(
-            not(feature = "engine-tokio"),
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        )
-    ))]
-    // Made whole by value by tests alone: a declaration watch's, an advanced beacon's and the
-    // places' own.
-    #[cfg(all(
-        test,
-        any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event",
             all(
