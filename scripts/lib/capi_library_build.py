@@ -29,7 +29,9 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
 * the build script and the library root are the crate's own, one call and three items
   (`wz_cdylib_build::emit_pico_library`, `abi::c_library_runtime!`).
 
-It finds wz's checkout through `cargo metadata` of the repository (the directory of the package
+The build command is `cargo_command`, which wz's own packages build their libraries with too
+(`pico_windows_package.py`), so the command a repository runs and the one wz's release runs are one
+composition. It finds wz's checkout through `cargo metadata` of the repository (the directory of the package
 `wz-capi-pico`), so a git pin and a path pin are read alike, and refuses, by name: a crate that is no
 member, whose cdylib target is not the library, or that does not depend on `wz-capi-pico`; a
 toolchain other than wz's pin (`rust-toolchain.toml`); a package of the library's graph whose
@@ -50,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule and the library's graph)
@@ -237,14 +240,40 @@ def rendered_config(text: str, crates: pathlib.Path) -> str:
     return SCRIPT_PATH_RE.sub(lambda m: m.group(1) + (crates / m.group(2)).as_posix(), text)
 
 
-def command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathlib.Path],
-            feature_args: list[str]) -> list[str]:
-    """The cargo command of the library."""
-    argv = ["cargo", "build", "--manifest-path", str(manifest), "-p", crate, "--lib", "--locked",
-            "--profile", PROFILE]
+def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathlib.Path | str],
+                  feature_args: list[str], *, profile: str | None = PROFILE, tool: str = "build",
+                  target_dir: pathlib.Path | None = None, message_format: str | None = None,
+                  rustc_args: tuple[str, ...] = ()) -> list[str]:
+    """The cargo command that builds the library `crate` of the workspace of `manifest` for
+    `target`: locked to its lock, by `profile` (the dev profile when None), each configuration of
+    `configs` named in order (a file's path, or a `KEY=VALUE` of cargo's), and the features of
+    `feature_args`; `tool` `rustc` hands `rustc_args` to the library's own compile. The one
+    composition of the library's build, wz's packages and a pinning repository's alike."""
+    argv = ["cargo", tool, "--manifest-path", str(manifest), "-p", crate, "--lib", "--locked"]
+    if profile is not None:
+        argv += ["--profile", profile]
     for config in configs:
         argv += ["--config", str(config)]
-    return argv + ["--target", target, *feature_args]
+    argv += ["--target", target, *feature_args]
+    if target_dir is not None:
+        argv += ["--target-dir", str(target_dir)]
+    if message_format is not None:
+        argv += [f"--message-format={message_format}"]
+    if rustc_args:
+        if tool != "rustc":
+            raise Refusal("arguments of the library's own compile are handed by `cargo rustc` alone")
+        argv += ["--", *rustc_args]
+    return argv
+
+
+@dataclass(frozen=True)
+class LibraryCrate:
+    """The crate whose cdylib is the library, as `library_crate` read and held it."""
+    manifest: pathlib.Path
+    crate: str
+    library: str
+    key: str
+    metadata: dict
 
 
 # ---------------------------------------------------------------------------
@@ -252,16 +281,19 @@ def command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathl
 # ---------------------------------------------------------------------------
 
 
-def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
-            extra: list[str], env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
-    """The cargo command and the `NAME=value` environment lines of the library `crate` of the
-    workspace of `manifest` built for `target` from `presets` (module doc)."""
-    env = os.environ if env is None else env
+def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str | None = None) -> LibraryCrate:
+    """The library crate `crate` of the workspace of `manifest` for `target`, held to what its build
+    needs (module doc): a member whose cdylib is the library (`library` when it is named), which
+    depends on `ABI_CRATE` from this checkout, built by wz's toolchain, and, outside wz's own
+    workspace, whose `LOCK_FEATURE` reaches every feature of the ABI crate."""
     workspace = manifest.parent
     metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
                                "--filter-platform", target, "--manifest-path", str(manifest)], workspace))
     pkg = member(metadata, crate)
-    library_name(pkg)
+    name = library_name(pkg)
+    if library is not None and name != library:
+        raise Refusal(f"{crate}'s library target is {name}, not {library}: a library is named by its target, "
+                      "never renamed after the link")
     key = dependency_key(pkg)
     checkout = wz_checkout(metadata)
     if checkout.resolve() != ROOT.resolve():
@@ -275,28 +307,30 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
         findings = lock_feature_findings(pkg, key, abi_features(metadata))
         if findings:
             raise Refusal("; ".join(findings))
-    try:
-        args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
-    except wz_config.PresetError as err:
-        raise Refusal(f"the presets do not resolve: {err}") from err
-    feature_args = respelled(args, key)
-    # The graph of the build as it is asked, not the metadata's of every feature.
-    graph = tree_packages(run(["cargo", "tree", "--manifest-path", str(manifest), "-p", crate, *feature_args,
-                               "--target", target, "-e", "normal,build", "--prefix", "none",
-                               "--format", "{p}"], workspace))
+    return LibraryCrate(manifest, crate, name, key, metadata)
+
+
+def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> None:
+    """Refuse the build of `lib` with `feature_args` when its graph, as that build asks it, is not
+    wz's: a registry package at a version wz's lock does not hold, or a package wz patches."""
+    graph = tree_packages(run(["cargo", "tree", "--manifest-path", str(lib.manifest), "-p", lib.crate,
+                               *feature_args, "--target", target, "-e", "normal,build", "--prefix", "none",
+                               "--format", "{p}"], lib.manifest.parent))
     findings = lock_findings(graph, lock_packages((CRATES / "Cargo.lock").read_text("utf-8")))
     patched = patched_names((CRATES / "Cargo.toml").read_text("utf-8"))
     findings += [f"{name} is a package wz patches ([patch.crates-io]), which reaches no dependent"
                  for name, _, _ in graph if name in patched]
     if findings:
         raise Refusal("; ".join(findings))
+
+
+def extra_configs(extra: list[str], out_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The configurations `--with-config` names, each by its path, or rendered into `out_dir` with
+    its linker scripts named by their absolute path (`rendered_config`)."""
+    configs = []
     for name in extra:
         if name not in EXTRA_CONFIGS:
             raise Refusal(f"{name} is not a configuration a build adds ({', '.join(EXTRA_CONFIGS)})")
-    out_dir = pathlib.Path(metadata["target_directory"]) / RENDERED_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-    configs = [NOSTD_CONFIG]
-    for name in extra:
         text = (CRATES / ".cargo" / f"{name}.toml").read_text("utf-8")
         rendered = rendered_config(text, CRATES)
         if rendered == text:
@@ -305,9 +339,27 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
             path = out_dir / f"{name}.toml"
             path.write_text(rendered, encoding="utf-8", newline="\n")
             configs.append(path)
+    return configs
+
+
+def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
+            extra: list[str], env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """The cargo command and the `NAME=value` environment lines of the library `crate` of the
+    workspace of `manifest` built for `target` from `presets` (module doc)."""
+    env = os.environ if env is None else env
+    lib = library_crate(manifest, crate, target)
+    try:
+        args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
+    except wz_config.PresetError as err:
+        raise Refusal(f"the presets do not resolve: {err}") from err
+    feature_args = respelled(args, lib.key)
+    graph_refusal(lib, target, feature_args)
+    out_dir = pathlib.Path(lib.metadata["target_directory"]) / RENDERED_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    configs: list[pathlib.Path | str] = [NOSTD_CONFIG, *extra_configs(extra, out_dir)]
     ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
     configs.append(ship_config)
-    return command(manifest, crate, target, configs, feature_args), env_lines
+    return cargo_command(manifest, crate, target, configs, feature_args), env_lines
 
 
 def selftest() -> int:
@@ -385,9 +437,9 @@ def selftest() -> int:
         expect(f"the configuration {name} is a file of this checkout", (CRATES / ".cargo" / f"{name}.toml").is_file())
     expect("the profile is defined by the configuration the build names first",
            "[profile.capi-nostd]" in NOSTD_CONFIG.read_text("utf-8"))
-    argv = command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
-                   [pathlib.Path("/w/a.toml"), pathlib.Path("/w/b.toml")],
-                   ["--no-default-features", "--features", "abi/os-host"])
+    argv = cargo_command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
+                         [pathlib.Path("/w/a.toml"), pathlib.Path("/w/b.toml")],
+                         ["--no-default-features", "--features", "abi/os-host"])
     expect("a crate's lock feature reaches every feature of the ABI crate, or the build is refused",
            lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", ["a", "b"])
            == []
@@ -401,6 +453,20 @@ def selftest() -> int:
                     "--profile", PROFILE, "--config", str(pathlib.Path("/w/a.toml")),
                     "--config", str(pathlib.Path("/w/b.toml")), "--target", "x86_64-unknown-linux-gnu",
                     "--no-default-features", "--features", "abi/os-host"])
+    package_argv = cargo_command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-pc-windows-msvc",
+                                 ["k='v'"], ["--features", "abi/os-host"], profile=None, tool="rustc",
+                                 target_dir=pathlib.Path("/t"), message_format="json",
+                                 rustc_args=("-C", "link-arg=/Brepro"))
+    expect("a package's build is the same command by `cargo rustc`: the dev profile when it names none, "
+           "an inline configuration, its target directory, its messages and the library's own arguments",
+           package_argv[:2] == ["cargo", "rustc"] and "--profile" not in package_argv
+           and package_argv[package_argv.index("--config") + 1] == "k='v'" and "--locked" in package_argv
+           and package_argv[package_argv.index("--target-dir") + 1] == str(pathlib.Path("/t"))
+           and "--message-format=json" in package_argv
+           and package_argv[-3:] == ["--", "-C", "link-arg=/Brepro"])
+    expect("the library's own arguments are refused to a `cargo build`, which hands them to no compile",
+           refused(lambda: cargo_command(pathlib.Path("/p/Cargo.toml"), "p", "t", [], [], rustc_args=("-x",)),
+                   "cargo rustc"))
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp) / "run.txt"
         out.write_text(shlex.join(argv) + "\n", encoding="utf-8")

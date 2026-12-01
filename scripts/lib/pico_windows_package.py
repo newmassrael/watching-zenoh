@@ -202,6 +202,7 @@ import wz_config  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -1537,25 +1538,20 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # The workspace the library is built in: wz's own, or a pinning repository's, whose crate builds
     # the library over the ABI crate under the library's own name.
+    # The crate is held as a pinning repository's is (`capi_library_build.library_crate`): its cdylib
+    # is the library, it depends on the ABI crate of this checkout, the toolchain is wz's, and its lock
+    # holds what a build can bring.
     workspace = naming.manifest.parent
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                               "--filter-platform", target, "--manifest-path", str(naming.manifest)], workspace))
+    try:
+        lib_crate = capi_library_build.library_crate(naming.manifest, naming.crate, target, naming.library)
+    except capi_library_build.Refusal as err:
+        raise Refusal(str(err)) from err
+    metadata = lib_crate.metadata
     found = [p for p in metadata["packages"] if p["name"] == CRATE]
     if len(found) != 1:
         raise Refusal(f"{CRATE} is {len(found)} package(s) of the build's graph, not one")
     crate = found[0]
-    lib_pkg = next((p for p in metadata["packages"]
-                    if p["name"] == naming.crate and p["id"] in metadata["workspace_members"]), None)
-    if lib_pkg is None:
-        raise Refusal(f"{naming.crate} is no member of the workspace of {naming.manifest}")
-    cdylib = [t["name"] for t in lib_pkg.get("targets", []) if "cdylib" in t.get("kind", [])]
-    if cdylib != [naming.library]:
-        raise Refusal(f"{naming.crate}'s library target is {cdylib or 'no cdylib'}, not {naming.library}: "
-                      "a package's library is named by its target, never renamed after the link")
-    dependency = next((d.get("rename") or d["name"] for d in lib_pkg.get("dependencies", [])
-                       if d["name"] == CRATE and d.get("kind") is None), None)
-    if dependency is None:
-        raise Refusal(f"{naming.crate} does not depend on {CRATE}, whose features the build names")
+    dependency = lib_crate.key
     libraries = (naming.library,) if form == "single" else FORMS[form]
     ext = next((p for p in metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in metadata["workspace_members"]), None)
@@ -1576,7 +1572,6 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     ship_config, ship_check = ship_rule(
         metadata, target, (naming.crate,) + ((EXT_CRATE,) if form == "split" else ()),
         pathlib.Path(metadata["target_directory"]) / "pico-nostd", libraries)
-    ship_args = ["--config", str(ship_config)]
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
     # of the build's switches is rendered below), so they come from the vendored library's build
@@ -1592,6 +1587,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal("the headers hold what a shipped file must not: " + "; ".join(found))
 
     lib_args = library_args(features, dependency)
+    try:
+        capi_library_build.graph_refusal(lib_crate, target, lib_args)
+    except capi_library_build.Refusal as err:
+        raise Refusal(str(err)) from err
     # The additional library's own list: the profile's features it declares, over none of its
     # defaults, so the two libraries are built from the one list of the profile.
     ext_list = ext_features(features, set(ext["features"]) - {"default"}) if ext is not None else []
@@ -1621,23 +1620,32 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     for where, profile_args in NOSTD_BUILDS:
         build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else env
-        # The configuration by its path in this checkout, so a pinning repository's build reads it too.
-        cargo_profile = [str(CRATES / arg) if arg == NOSTD_CONFIG else arg for arg in profile_args]
+        # The library's one build command (`capi_library_build.cargo_command`), by `cargo rustc` for
+        # the link arguments of the DLL alone: the profile the build names (the dev profile for the
+        # debug build), the configuration by its path in this checkout, so a pinning repository's
+        # build reads it too, and the ship rule.
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config]
         if form == "single":
-            report = run(["cargo", "rustc", "-p", naming.crate, "--lib", "--target", target, *lib_args,
-                          *cargo_profile, *ship_args, "--target-dir", str(nostd_dir),
-                          "--message-format=json-render-diagnostics", "--", *LINK_ARGS], workspace, build_env)
+            report = run(capi_library_build.cargo_command(
+                naming.manifest, naming.crate, target, configs, lib_args, profile=profile, tool="rustc",
+                target_dir=nostd_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
+                workspace, build_env)
             packaged(report, naming.library, where)
             continue
-        apart = [*cargo_profile, *ship_args, "--config", APART_CONFIG, "--target-dir", str(split_dir)]
-        report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target, *lib_args, *apart,
-                      "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, build_env)
+        configs.append(APART_CONFIG)
+        report = run(capi_library_build.cargo_command(
+            CRATES / "Cargo.toml", LIB_CRATE, target, configs, lib_args, profile=profile, tool="rustc",
+            target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
+            CRATES, build_env)
         packaged(report, LIBRARY, where)
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), so its link
         # needs no import library of the core. It takes the core's flags, so the crates both link are
         # compiled once.
-        report = run(["cargo", "rustc", "-p", EXT_CRATE, "--lib", "--target", target, *ext_args, *apart,
-                      "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, build_env)
+        report = run(capi_library_build.cargo_command(
+            CRATES / "Cargo.toml", EXT_CRATE, target, configs, ext_args, profile=profile, tool="rustc",
+            target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
+            CRATES, build_env)
         packaged(report, EXT_LIBRARY, where)
 
     for rel, src in FIXED_FILES:
