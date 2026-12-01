@@ -232,7 +232,8 @@ own alone and counts the other as dropped. Measured on Linux (2026-12-01, `127.0
 (2026-12-01, `192.168.130.43`) alike: CONTROL heard both groups, dropped 0; judged heard its own
 alone, dropped 1. The tokio engine's group driver holds the same pair under the same names
 (`crates/wz-runtime-tokio/src/lib.rs`, `--features transport-multicast,transport-link-udp`, run with
-`--ignored`), and its open joins two groups on one port over the host's sockets where the host
+`--ignored`; measured on Linux, 2026-12-01, `127.0.0.1`: CONTROL heard both, dropped 0; judged heard
+its own alone, dropped 1), and its open joins two groups on one port over the host's sockets where the host
 tells destinations, refusing them over a program's transport (`crates/wz-capi-core/src/drive.rs`).
 Beside them, with no multicast route,
 `a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address, judged
