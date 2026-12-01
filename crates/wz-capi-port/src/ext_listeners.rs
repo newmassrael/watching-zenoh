@@ -364,6 +364,8 @@ impl ExtListenerRows {
     /// call runs it, else with the last call, which this waits for when `wait` is set (the caller is
     /// not inside a callback); without it the callback goes now, the lock taken once no walk holds
     /// it.
+    // Out of line: a C ABI's undeclare and its drop of a listener both reach this one body.
+    #[inline(never)]
     pub fn retract(&self, row: ExtRow, #[cfg(feature = "ext-listeners-reentrant")] wait: bool) {
         let book = self.book.lock();
         let Some(at) = self.named(&book, row) else {
