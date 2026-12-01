@@ -931,6 +931,184 @@ Twin: -1,177 gross (704 + 362 + 111), about +200 to +400 for the kept value's wr
 listener's reach, so -500 to -800 net; client 0 (no connectivity). It is written once K1 has
 merged, since the open's lodgings and the memory's teardown are in `engine.rs`.
 
+### 5.9 2b-core: the split of `Core`, the map
+
+The main session's ruling (a): `Core` becomes two owners and what neither holds, so a look borrows
+the session half and the link half apart: `Core { link: LinkHalf<L, C>, session: SessionState<..>,
+.. }`, `LinkHalf` owning what the links run on. The code cut waits for the size batch to land on
+main (`orw-s3-1130`, `u26-1201`, `adv-1201`, `u5-1201`), so the field moves are made on a main
+that has the other lanes' cuts. This map makes that cut mechanical. It was read off
+`orw-s3-1130` at `fd257c22cb` by walking each `impl Core` block and each method's `self.<field>`
+and `self.<method>(`, closed over the calls between `Core`'s own methods.
+
+`Core` has 106 methods of its own: `engine.rs` 73, `engine/direct.rs` 1, `engine/told.rs` 8, `engine/replay.rs` 18, `engine/faces_added.rs` 6. (The
+430 counted before were every method of `engine.rs`, `CoopEngine`'s among them.) The accesses
+to a field that moves to `LinkHalf` are 121 inside those methods and 121 outside them
+(`engine/faces_added.rs` 4, `engine/direct.rs` 48, `engine.rs` 69), through a guard of the session's lock
+(`held.0`, `core.0`, `state`). Each becomes `<receiver>.link.<field>`; the compiler names any
+receiver the count missed.
+
+**The fields.**
+
+| field | owner after | why |
+|---|---|---|
+| `local` | `LinkHalf` | the tasks and their runtime: the driver of the links |
+| `clock` | `LinkHalf` | the clock the links and the driver read |
+| `transport` | `LinkHalf` | what the links carry |
+| `session` | session half (`SessionState` and its holds) | what the session declared and asked, and its face table |
+| `registry_lend` | session half (`SessionState` and its holds) | where the registry is lent to a pass of the tasks |
+| `rooms` | `LinkHalf` | the links' waits for room |
+| `wake` | `LinkHalf` | the stack's wake a read waits on beside the links |
+| `rx_shares` | `LinkHalf` | the pool of the links' receive buffers |
+| `entropy` | `LinkHalf` | the draws of the links' handshakes (and the zid at the open) |
+| `config` | `Core` (rest) | the config both halves read |
+| `policy` | `Core` (rest) | the policies both halves read |
+| `released` | `Core` (rest) | whether the close let go of both |
+| `retired_groups` | `LinkHalf` | what the groups' links received |
+| `group_pace` | `LinkHalf` | the pace of a group's joins |
+| `links_settled` | `LinkHalf` | the links as the last move left them |
+| `ledger` | `LinkHalf` | when the step's bookkeeping is owed: read off the links' moves |
+| `due_left` | `LinkHalf` | the session's due as the links left it |
+| `due_readings` | `LinkHalf` | a test count of that due |
+| `services` | `Core` (rest) | a test count of the step's bookkeeping |
+| `clock_reads` | `LinkHalf` | a test count of the clock |
+| `link_polls` | `LinkHalf` | a test count of the moves of the links |
+| `links_let_go` | `LinkHalf` | a test count of the links let go of |
+| `filter_rows` | `Core` (rest) | a test count of the write filter's lookups |
+| `epoch_reads` | `LinkHalf` | a test count of the send epoch |
+| `plan_links` | `Core` (rest) | a test count of a put's plan |
+| `group_reads` | `LinkHalf` | the steps that read a group's datagram |
+| `group_places_made` | `Core` (rest) | a test count of the group places made |
+| `task_clock_reads` | `LinkHalf` | a test count of the tasks' clock |
+| `tickers` | `Core` (rest) | the program's periodic jobs |
+| `session_time` | `LinkHalf` | the epoch every link measures on |
+| `places` | `Core` (rest) | the ABI's places of the entities |
+| `_handle` | `Core` (rest) | the ABI handle's allocation (drop only) |
+| `_steps` | session half (`SessionState` and its holds) | the places the registry and Router are lent in (drop only) |
+| `_admission` | `Core` (rest) | the links' admission, after both halves (drop only) |
+| `face_chains` | `Core` (rest) | the chain buffers the faces' Routers lend from |
+| `_state` | session half (`SessionState` and its holds) | the state's hold (drop only) |
+| `arena` | `Core` (rest) | the arena every part lies in, dropped last |
+
+**The methods.** The owner each moves to: `LinkHalf` or `SessionState` where it reaches that half
+alone; `Core` where it reaches one half and the rest (it stays, borrowing that half); "crosses
+both" where it reaches both halves, the reason in the last column. A method that crosses both
+stays on `Core` and takes the two halves apart at its top (`let Core { link, session, .. } =
+self;`); the 19 marked "the session half lent is its face table alone" cross only because the
+transport reads the face table, and take `&mut FaceTable` beside the link half instead, which is
+the borrow cut 2's `SessionState::look` hands its `FaceIo`.
+
+| file | method | cfg | owner after | what it reaches |
+|---|---|---|---|---|
+| `engine.rs` | `hand` |  | SessionState | `session` |
+| `engine.rs` | `free_place` | `any(feature = "listen", feature = "group")` | SessionState | `session` |
+| `engine.rs` | `open_wire` | `wz_round` | crosses both | link: via `start_wire`, `run_tasks`; session: via `start_wire` |
+| `engine.rs` | `start_wire` | `wz_round` | crosses both | link: `transport`, `local`, `entropy`, `session_time`; via `link_params`; session: `session`, `registry_lend`; via `link_tables` |
+| `engine.rs` | `link_tables` |  | Core, session half | session: `session`; rest: `policy` |
+| `engine.rs` | `link_params` |  | Core, link half | link: `entropy`, `transport`; rest: `config`, `policy` |
+| `engine.rs` | `link_times` | `feature = "listen"` | Core | `config` |
+| `engine.rs` | `dial_endpoint` | `wz_round` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine.rs` | `begin_handshake` | `wz_round` | crosses both | link: `transport`; via `open_wire`; session: `session`; via `open_wire` (the session half lent is its face table alone) |
+| `engine.rs` | `move_links` | `wz_round` | crosses both | link: `transport`, `links_settled`; via `poll_links`, `links_settle`; session: via `poll_links`, `links_settle` |
+| `engine.rs` | `links_settle` | `wz_round` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine.rs` | `seen` |  | crosses both | link: `transport`; session: `session` |
+| `engine.rs` | `owes_bookkeeping` | `wz_round` | crosses both | link: `ledger`, `session_time`, `transport`; via `seen`; session: via `seen` |
+| `engine.rs` | `settle_ledger` |  | crosses both | link: `links_settled`, `ledger`; via `seen`; session: `session`; via `seen` |
+| `engine.rs` | `poll_links` | `wz_round` | crosses both | link: `link_polls`, `transport`; via `accept_links`, `poll_groups`, `poll_face`; session: `session`; via `accept_links`, `poll_groups`, `poll_face` (the session half lent is its face table alone) |
+| `engine.rs` | `poll_face` | `wz_round` | crosses both | link: `transport`; via `replay_turn`, `run_tasks`; session: `session`; via `replay_turn`, `carry_out` (the session half lent is its face table alone) |
+| `engine.rs` | `give_face` | `wz_round` | SessionState | `session` |
+| `engine.rs` | `carry_out` | `wz_round` | SessionState | `session` |
+| `engine.rs` | `lose_face_link` |  | crosses both | link: `transport`, `rooms`; session: `session`; via `lose_link` |
+| `engine.rs` | `end_closed_facts` | `not(wz_round)` | SessionState | `session` |
+| `engine.rs` | `redeclare` |  | crosses both | link: `clock`; via `redeclare_on`; session: `session`; via `redeclare_on` (the session half lent is its face table alone) |
+| `engine.rs` | `redeclare_on` |  | crosses both | link: via `begin_replay`; session: via `begin_replay` |
+| `engine.rs` | `settle_faces` | `wz_interest_answer` | crosses both | link: `transport`; session: `session`; via `settle_links` |
+| `engine.rs` | `settle_links` | `all(wz_interest_answer, feature = "interest-answer")` | SessionState | `session` |
+| `engine.rs` | `bring_up` | `wz_round` | crosses both | link: via `bring_up_with`; session: via `bring_up_with` |
+| `engine.rs` | `bring_up_with` |  | crosses both | link: `rooms`, `transport`; via `owe_link_initial_final`, `begin_replay`, `start_replay`; session: `session`; via `owe_link_initial_final`, `begin_replay`, `start_replay` |
+| `engine.rs` | `join_groups` |  | crosses both | link: `transport`; via `join_group`; session: `session`; via `free_place`, `join_group` |
+| `engine.rs` | `group_joining` | `feature = "group"` | crosses both | link: `transport`, `group_pace`; session: `session` |
+| `engine.rs` | `join_group` | `all(feature = "group", wz_round)` | crosses both | link: `local`, `rooms`; via `group_joining`, `run_tasks`; session: `registry_lend`, `session`; via `group_joining` |
+| `engine.rs` | `join_group` | `all(feature = "group", not(wz_round))` | crosses both | link: `rooms`; via `group_joining`; session: `session`; via `group_joining` |
+| `engine.rs` | `next_face_on` | `feature = "query"` | SessionState | `session` |
+| `engine.rs` | `up_wire` | `feature = "query"` | SessionState | `session` |
+| `engine.rs` | `payload_cell` | `all(not(wz_round), not(wz_on_use))` | LinkHalf | `rx_shares` |
+| `engine.rs` | `up_wires_at` |  | SessionState | via `up_wires_on` |
+| `engine.rs` | `up_wires_on` |  | SessionState | `session` |
+| `engine.rs` | `groups_reached` | `feature = "group"` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine.rs` | `batch_groups` | `all(feature = "group", wz_round)` | LinkHalf | `transport` |
+| `engine.rs` | `answer_wire` | `feature = "queryable"` | SessionState | `session` |
+| `engine.rs` | `prefix_retraction` |  | SessionState | `session`; via `place_of` |
+| `engine.rs` | `let_go_of_keyexpr` |  | crosses both | link: via `retract_keyexpr`; session: `session`; via `prefix_retraction`, `retract_keyexpr` |
+| `engine.rs` | `retract_keyexpr` |  | crosses both | link: via `retract_at`; session: via `retract_at` |
+| `engine.rs` | `ask_liveliness_subscriber` | `feature = "liveliness"` | crosses both | link: `transport`; via `announce`; session: `session`; via `announce` |
+| `engine.rs` | `poll_groups` | `all(feature = "group", wz_round)` | crosses both | link: `clock`; via `upkeep_group`; session: `session`; via `upkeep_group` (the session half lent is its face table alone) |
+| `engine.rs` | `members_went` | `feature = "group"` | SessionState | `session` |
+| `engine.rs` | `upkeep_group` | `feature = "group"` | crosses both | link: `transport`, `local`, `retired_groups`; via `rejoin_group_at`, `join_group`; session: `session`; via `lose_link`, `members_went`, `join_group` |
+| `engine.rs` | `ask_groups_for_keyexprs` | `all(feature = "group", wz_round)` | crosses both | link: via `ask_group_for_keyexprs`; session: `session`; via `ask_group_for_keyexprs` (the session half lent is its face table alone) |
+| `engine.rs` | `ask_group_for_keyexprs` | `all(feature = "group", wz_round)` | crosses both | link: `transport`; session: `session` |
+| `engine.rs` | `ask_group` | `all(feature = "group", not(wz_round))` | crosses both | link: `transport`; session: `session` |
+| `engine.rs` | `rejoin_group_at` | `feature = "group"` | LinkHalf | `transport` |
+| `engine.rs` | `accept_links` | `all(feature = "listen", wz_round)` | crosses both | link: `transport`; via `accept_face`; session: via `accept_face` |
+| `engine.rs` | `remove_face` | `feature = "listen"` | crosses both | link: `transport`; via `keep_departed`; session: `session`; via `keep_departed` |
+| `engine.rs` | `lose_link` |  | Core, session half | session: via `hand`, `retract_owed`; rest: via `retract_owed` |
+| `engine.rs` | `retract_owed` | `all(feature = "liveliness", wz_round)` | Core, session half | session: `session`; rest: `config` |
+| `engine.rs` | `move_columns_owed` | `all(feature = "advanced", wz_round)` | SessionState | `session` |
+| `engine.rs` | `tell_decl_watches_owed` |  | SessionState | `session` |
+| `engine.rs` | `next_decl_watch_call` |  | SessionState | `session` |
+| `engine.rs` | `wait_until` |  | no field |  |
+| `engine.rs` | `now_us` |  | LinkHalf | `clock_reads`, `clock` |
+| `engine.rs` | `send_epoch` |  | crosses both | link: `epoch_reads`, `transport`; session: `session` |
+| `engine.rs` | `jobs_due_at` | `feature = "ticker"` | Core | `tickers` |
+| `engine.rs` | `jobs_due_at` | `not(feature = "ticker")` | no field |  |
+| `engine.rs` | `quiet_due_ms` |  | crosses both | link: `due_readings`, `wake`, `ledger`, `transport`, `session_time`; via `seen`; session: `session`; via `seen` |
+| `engine.rs` | `due_inputs` |  | crosses both | link: `ledger`, `transport`; session: `session` |
+| `engine.rs` | `left_due_ms` |  | crosses both | link: `due_left`; via `due_inputs`, `quiet_due_ms`; session: via `due_inputs`, `quiet_due_ms` |
+| `engine.rs` | `idle_wait` |  | crosses both | link: via `dues`, `now_us`, `idle_wait_after`; session: via `dues`, `idle_wait_after` |
+| `engine.rs` | `left_ms` |  | LinkHalf | via `now_us` |
+| `engine.rs` | `step_left_ms` | `wz_round` | Core, link half | link: `local`; via `left_ms`, `now_us`; rest: `config` |
+| `engine.rs` | `dues` |  | crosses both | link: `transport`; session: `session` |
+| `engine.rs` | `idle_wait_after` |  | crosses both | link: `transport`, `clock`, `clock_reads`, `wake`; session: `session` (the session half lent is its face table alone) |
+| `engine.rs` | `run_tasks` | `wz_round` | LinkHalf | `task_clock_reads`, `clock`; via `run_tasks_at` |
+| `engine.rs` | `run_tasks_at` | `wz_round` | LinkHalf | `local`, `transport` |
+| `engine.rs` | `end_links` |  | crosses both | link: `links_let_go`, `transport`, `retired_groups`, `rooms`; via `run_tasks`; session: `session` |
+| `engine.rs` | `sweep_gets` |  | SessionState | `session` |
+| `engine/direct.rs` | `face_router` |  | Core | `policy`, `face_chains` |
+| `engine/told.rs` | `take_face_change` |  | crosses both | link: via `take_first_untold`; session: via `take_first_untold` |
+| `engine/told.rs` | `take_first_untold` |  | crosses both | link: `transport`; via `let_go_if_spent`; session: `session`; via `let_go_if_spent` (the session half lent is its face table alone) |
+| `engine/told.rs` | `face_link_at` |  | Core, session half | session: `session`; rest: `config` |
+| `engine/told.rs` | `announced_face_link_at` |  | Core, session half | session: `session`; rest: `config` |
+| `engine/told.rs` | `standing_faces` |  | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine/told.rs` | `keep_departed` | `feature = "listen"` | crosses both | link: `transport`; session: `session` |
+| `engine/told.rs` | `let_go_if_spent` |  | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine/told.rs` | `full_for_untold` | `feature = "listen"` | Core, session half | session: `session`; rest: `config` |
+| `engine/replay.rs` | `place` |  | SessionState | `session` |
+| `engine/replay.rs` | `place_of` |  | SessionState | `session` |
+| `engine/replay.rs` | `sequence_len` |  | SessionState | `session` |
+| `engine/replay.rs` | `emit` |  | SessionState | `session` |
+| `engine/replay.rs` | `begin_replay` |  | crosses both | link: via `tell_in_one_lap`, `start_replay`, `replay_turn`; session: via `tell_in_one_lap`, `start_replay`, `replay_turn` |
+| `engine/replay.rs` | `start_replay` |  | crosses both | link: `transport`; session: `session`; via `sequence_len` (the session half lent is its face table alone) |
+| `engine/replay.rs` | `tell_in_one_lap` |  | crosses both | link: `transport`; via `end_initial_interest`; session: `session`; via `tell_lap`, `end_initial_interest` (the session half lent is its face table alone) |
+| `engine/replay.rs` | `tell_lap` |  | SessionState | via `sequence_len`, `emit` |
+| `engine/replay.rs` | `owe_link_initial_final` | `any(wz_interest_answer, feature = "listen")` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine/replay.rs` | `end_initial_interest` | `any(wz_interest_answer, feature = "listen")` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine/replay.rs` | `end_initial_interest` | `not(any(wz_interest_answer, feature = "listen"))` | no field |  |
+| `engine/replay.rs` | `replay_turn` |  | crosses both | link: via `tell_turn`, `end_initial_interest`; session: via `tell_turn`, `end_initial_interest` |
+| `engine/replay.rs` | `tell_turn` |  | crosses both | link: `transport`; session: `session`; via `emit` |
+| `engine/replay.rs` | `announce_row` |  | crosses both | link: `transport`; session: `session`; via `place_of` |
+| `engine/replay.rs` | `announce` |  | crosses both | link: via `announce_row`; session: via `announce_row` |
+| `engine/replay.rs` | `announce_or_undo` |  | crosses both | link: via `announce_row`; session: via `announce_row` |
+| `engine/replay.rs` | `end_interest` |  | crosses both | link: via `retract_at`; session: via `place`, `retract_at` |
+| `engine/replay.rs` | `retract_at` |  | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
+| `engine/faces_added.rs` | `accept_face` | `wz_round` | crosses both | link: `transport`, `clock`; via `push_face`, `open_wire`, `remove_face`; session: `session`; via `takes_a_face`, `place_for`, `push_face` (+2) (the session half lent is its face table alone) |
+| `engine/faces_added.rs` | `take_face` | `not(wz_round)` | crosses both | link: `transport`; via `push_face`; session: via `takes_a_face`, `place_for`, `push_face` |
+| `engine/faces_added.rs` | `takes_a_face` |  | Core, session half | session: via `faces_full`; rest: `config`; via `faces_full` |
+| `engine/faces_added.rs` | `faces_full` |  | Core, session half | session: `session`; via `full_for_untold`; rest: `config`; via `full_for_untold` |
+| `engine/faces_added.rs` | `place_for` |  | SessionState | `session`; via `free_place` |
+| `engine/faces_added.rs` | `push_face` |  | crosses both | link: `transport`; session: `session` |
+
+Counts: SessionState 23, crosses both 60, Core, session half 8, Core, link half 2, Core 3, LinkHalf 7, no field 3.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
