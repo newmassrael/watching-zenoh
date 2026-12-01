@@ -722,9 +722,8 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
         core::iter::from_fn(move || self.step(&mut walk))
     }
 
-    /// The held row at `*walk` with its key, and the next row of its chain in `*walk`: one body
-    /// for every walk of a face's peers, so a walk steps through a call rather than a copy.
-    #[inline(never)]
+    /// The held row at `*walk` with its key, and the next row of its chain in `*walk`: the one
+    /// step of every walk of a face's peers, in line in each walk, whose loop it is.
     fn step(&self, walk: &mut u32) -> Option<(PeerId, &PeerRow)> {
         let row = self.rows.get(*walk as usize)?.as_ref()?;
         let id = PeerId {
