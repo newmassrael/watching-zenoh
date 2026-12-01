@@ -1704,7 +1704,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     fn waits_for_chain_buffer(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.waits_for_chain_buffer()
-            && self.router.staging_available() == 0
+            && !self.router.staging_has_room()
     }
 
     /// The written pump, `pump`'s place, with the Router lent where its receive looks for it for

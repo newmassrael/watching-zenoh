@@ -654,6 +654,12 @@ impl<F: CellFlag> LentByteCells<F> {
         self.count
     }
 
+    /// Whether a buffer of the table is free now: the walk of a claim, stopping at the first free
+    /// flag, and taking nothing.
+    pub fn has_free(&self) -> bool {
+        (0..self.count).any(|at| !self.flag(at).load(Ordering::Relaxed))
+    }
+
     /// How many buffers are lent. Out of line, as [`Self::claim`] is: a count over the flags
     /// unrolls into a long loop at each site that reads it.
     #[inline(never)]

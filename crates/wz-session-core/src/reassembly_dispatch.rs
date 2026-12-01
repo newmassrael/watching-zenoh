@@ -1260,6 +1260,11 @@ where
         self.staging.available()
     }
 
+    /// Whether a chain that starts now finds a buffer in the staging ([`ChainStaging::has_room`]).
+    pub fn staging_has_room(&self) -> bool {
+        self.staging.has_room()
+    }
+
     /// Whether a fragment of `peer_key` on (`reliable`, `priority`), marked as a chain's first
     /// (`first`), would open a chain now that finds no room: no chain of its channel is open, it
     /// begins one (where the session uses fragment markers, it carries the start marker), the peer
@@ -1275,7 +1280,7 @@ where
         priority: Priority,
         first: bool,
     ) -> bool {
-        let no_buffer = self.staging.available() == 0;
+        let no_buffer = !self.staging.has_room();
         // A Router whose key tells no peers apart holds one peer's chains, whose own slots it
         // waits on behind the fragment it holds: only its staging leaves such a start no room
         // that another face's chain gives back.
