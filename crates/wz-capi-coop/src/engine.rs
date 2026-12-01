@@ -16090,7 +16090,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map(|row| row.key_loan())
     }
 
-    // As `filter_key_loan`.
+    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
+    // by this one body.
+    #[inline(never)]
     fn filter_facts(
         &self,
         id: FilterId,
@@ -16104,6 +16106,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     // The schema lies where the session keeps its keys, held by the row until it is undeclared.
+    // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
+    #[inline(never)]
     fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
         let handle = row_of(id)?;
         let guard = self.live()?;
