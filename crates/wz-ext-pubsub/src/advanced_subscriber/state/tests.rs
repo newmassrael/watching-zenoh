@@ -268,19 +268,12 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     }
     // SAFETY: the span is the test's box, reached by nothing but the state, and stands while it
     // does.
-    let state = unsafe {
-        State::write_in(
-            &mut place,
-            NonNull::from(&mut *span),
-            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-                d.lock().unwrap().push(s.payload[0])
-            }))),
-            MissHandlers::default(),
-            true,
-            1,
-            usize::MAX,
-        )
-    };
+    let state =
+        unsafe { State::write_in(&mut place, NonNull::from(&mut *span), true, 1, usize::MAX) };
+    // A state written in its place hands nothing on itself until a callback is set.
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        d.lock().unwrap().push(s.payload[0])
+    })));
     assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
     assert!(
         delivered.lock().unwrap().is_empty(),

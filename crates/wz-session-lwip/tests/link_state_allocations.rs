@@ -246,7 +246,7 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
         max_iters: None,
     };
 
-    let (acceptor_actions, acceptor_link) = session_actions(
+    let (acceptor, acceptor_link) = session_actions(
         links.open_acceptor(port).expect("bind the acceptor"),
         params(0xa1),
         CoopTime::new(&runtime),
@@ -255,7 +255,6 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
     let _acceptor = spawn_session(
         &local,
         acceptor_link,
-        acceptor_actions.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
         CoopTime::new(&runtime),
@@ -263,7 +262,7 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
         |_| {},
     );
 
-    let (initiator_actions, initiator_link) = session_actions(
+    let (initiator, initiator_link) = session_actions(
         links
             .open_initiator(Locator::udp(std::net::SocketAddr::from((
                 [127, 0, 0, 1],
@@ -277,7 +276,6 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
     let _initiator = spawn_session(
         &local,
         initiator_link,
-        initiator_actions.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
             .expect("the heap has room"),
         CoopTime::new(&runtime),
@@ -285,13 +283,19 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
         |_| {},
     );
 
+    // Each end read through its key while its task keeps its actions.
+    let both = || {
+        [initiator, acceptor]
+            .into_iter()
+            .all(|key| runtime.held(key).with(|actions| actions.is_established()) == Some(true))
+    };
     for _ in 0..64 {
         local.run_until_idle();
-        if initiator_actions.is_established() && acceptor_actions.is_established() {
+        if both() {
             break;
         }
     }
-    initiator_actions.is_established() && acceptor_actions.is_established()
+    both()
 }
 
 #[test]

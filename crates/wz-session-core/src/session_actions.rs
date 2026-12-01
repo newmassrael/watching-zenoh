@@ -229,7 +229,7 @@ use crate::ext_chain::ExtChainBuf;
 use crate::ext_chain_role::ExtChainRole;
 use crate::link::{BoxedLinkDriver, SessionRuntime};
 #[cfg(not(feature = "session-slot"))]
-use crate::link::{HeapRefused, ShareValues};
+use crate::link::{HeapRefused, ShareValues, WrapsActions};
 use crate::peer_init_caps::PeerInitCaps;
 // A4 — the CachedDeclaration / ReplayDeclarationsError types stay ungated
 // (the reconnect module rides this module's own alloc+session-unicast gate)
@@ -3649,7 +3649,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) -> Result<R::ActionsHandle<T>, HeapRefused>
     where
-        R: ShareValues,
+        R: ShareValues + WrapsActions,
     {
         R::wrap_actions(Self::build(driver, params, clock)?)
     }
@@ -4119,7 +4119,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R2952 — a second binding onto an existing session: `core` shared, `link`
-    /// its own. Built through [`SessionRuntime::wrap_actions`] like the first,
+    /// its own. Built through [`WrapsActions::wrap_actions`] like the first,
     /// so the runtime installs its block-first hand-off on EVERY binding (the
     /// multilink join used to build this struct literally, which would have
     /// left a joined link sending block-first as blocking).
@@ -4132,7 +4132,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn joined(
         core: R::Shared<SessionCore<R, T>>,
         link: R::Shared<LinkState<R>>,
-    ) -> Result<R::ActionsHandle<T>, HeapRefused> {
+    ) -> Result<R::ActionsHandle<T>, HeapRefused>
+    where
+        R: WrapsActions,
+    {
         R::wrap_actions(Self {
             core,
             link,

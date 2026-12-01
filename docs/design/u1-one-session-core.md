@@ -216,6 +216,80 @@ unblocked by it. A get's legs are, by the same ruling, a column of the get's row
 faces it is owed by, written by the get rows' lane): the K2 relation chained by face
 (`get_legs::Legs`) is superseded, and this lane deletes it when that lane asks.
 
+### 3.8.1 How (a) and (b) are built (lane U4)
+
+(a) One reader: the seat.
+- The engine has one reader's seat (`ReaderSeat`, engine/direct.rs). It is a ranked lock, first in the
+  order, before every face's read lock. The read task takes it at its start and keeps it until its stop;
+  a program's read takes it for one read where no read task runs; the open takes it for its handshake's
+  turns.
+- The seat's holder owns every face's read half and the session's buffer of waits. A face's read slot is
+  taken under the seat and is never found held by another reader: a debug assertion, not a try with a
+  fallback. Goes: the `None` arm of `try_read_slot`, `held_elsewhere`, `IdleWait::Behind`, `HandBack`,
+  `ReadWait::behind`, `wait_on_faces`, `hand_back_held`.
+- The buffer of waits moves out of the link half (`LinkSupervisor`) into the seat. The reader waits on
+  it with nothing held and tells what it found under the session's lock in its turn. Goes: `KeptWaits`,
+  `pass_on_kept`, `hand_back_wait`. The steady pass is the reader's ordinary wait, so it needs no
+  mechanism of its own. What remains of `quiet_pass` (the clock and the session's own dues, read once)
+  folds into the turn.
+- A read that finds the seat held reads nothing:
+  - a program's read beside the read task;
+  - a second program thread;
+  - a callback, as now.
+  It waits on the seat's wake for at most `most_ms`, so a program looping on its read does not spin.
+  No face of the session is read on its behalf and none is handed to it: the holder is already
+  reading those links.
+- This bounded wait is the contract of `zp_read` (ruled by the main session, 2026-12-01). zenoh-pico
+  blocks on its receive mutex with no bound. To a program that uses either the read task or `zp_read`,
+  as pico documents, the two are the same; the bound keeps a read from waiting on the read task's
+  whole run. The `zp_read` doc of the C ABI, and its zext note, say so.
+
+(b) Plans and legs.
+- An operation takes the session's lock. The core changes the session's state and writes a bounded plan:
+  - the faces the operation's legs go to, a column of the face table numbered by the take, as a
+    publish's `up_at_take` is now;
+  - the leg each face is owed, a value with no heap: the message with its ids and key form resolved
+    per face.
+- The operation lets the session's lock go. For each face in the table's order, it takes that face's
+  send lock, waiting only for that face's sender, and writes the leg. No lock is held across another
+  face's I/O.
+- A leg belongs to the face the route chose (the peer), not to the link that face had when the plan
+  was made. If the face's link was replaced between the decision and the write (a reconnect), the leg
+  is written on the face's current link. Only a face that departed (its row given up, or its peer gone)
+  answers `WriterGone` and counts as not reached. Otherwise a reconnect in that window would silently
+  drop a reliable put.
+- So the plan carries what does not depend on the link: the message and the face it goes to.
+  Whatever a link's own session decides is resolved at the write, under the face's send lock, from the
+  current link: the key's wire form against the key ids declared on that link, and its sequence
+  numbers.
+- A look that changes a face's link writes the change in the face's row under the session's lock: the
+  link's generation, and the parts to put in or to empty. The face's next holder of the send lock
+  carries it out, whether a writer or the read (which takes the send lock with the session's lock let
+  go). Goes: `SiteDebt` (`owe`, `pay`, `forgo`), `KeptSend`, `FacesMark`, `FacesHeld`, `Held::Every`,
+  `hold_faces`, `live_on_link`'s hold of every face, `FaceSite`'s `owe` and `pay`, `close_or_owe`, and
+  the send-place rank where it orders only the owed pay.
+- The operations that move are each `live_on_link` caller, about fifteen bodies in engine.rs:
+  declarations, interests, get asks, replies, redeclare, key declarations, the replay's turn. Each
+  splits into a decision under the session's lock, which returns its plan, and a leg written per face.
+
+Tests:
+- (a) Two program threads reading a session of two links: each record is handed out once, in its
+  link's order; the seat counts at most one reader inside a turn; both threads return within their
+  bound. With the read task running, a program's read returns within `most_ms` having read nothing.
+- (b) A write to face B completes while face A's send is blocked: a stand-in holds A's send lock,
+  the operation's leg to B is written, and the operation returns.
+- (b) A face's link is replaced between the decision and the write: the leg arrives on the new link,
+  with the key in the form that link declared. A face that departed in that window answers
+  `WriterGone` and is counted as not reached.
+
+The get legs are not built here. A get's legs are the get row's column (the bitset of the faces it
+is owed by), and that column, with the deletion of `get_legs::Legs`, belongs to the get rows' lane
+(U2, U6). What (b) moves of a get is the write of its request to each face, as any other leg;
+which faces owe it a reply stays where that lane puts it.
+
+Commits: this note; (a); (b) split by operation group, one commit each. Each commit carries its
+tests and the pico twin's `.text`, gated.
+
 ### 3.4 Where each engine body goes
 
 | today (`wz-capi-coop/src/engine/direct.rs` unless named) | after |

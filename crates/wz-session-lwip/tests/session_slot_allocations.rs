@@ -395,6 +395,25 @@ mod placing_in_slot {
     pub fn in_use() -> usize {
         SESSIONS.in_use()
     }
+
+    /// The pump of one end over `link`, handed the end's `actions`.
+    pub fn pump(
+        runtime: &Rt,
+        link: LwipSessionLink<Rc<LwipLink>>,
+        actions: &Handle,
+        entropy: SessionEntropy,
+        role: SessionRole,
+    ) -> Pump {
+        Pump::try_new(
+            runtime.clone(),
+            link,
+            actions.clone(),
+            entropy,
+            CoopTime::new(runtime),
+            config(role),
+        )
+        .expect("the heap has room")
+    }
 }
 
 /// See the slot form of this module (two names, because a module declared twice
@@ -441,19 +460,38 @@ mod placing_on_the_heap {
         socket: SessionRxSocket,
         peer: Option<([u8; 4], u16)>,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipLinkParts) {
+    ) -> (Handle, SessionEntropy, LwipLinkParts<Frozen>) {
         let whole = LwipOwnedLink::made(link.clone(), |place| driver_in(place, socket, peer))
             .expect("the heap has room");
         let Ok(opened) = owned_behind_tables(whole) else {
             panic!("a link made just now is its owner's alone");
         };
-        let (actions, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
+        let (_key, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
             .expect("the heap has room");
         (
-            actions,
+            parts.actions().clone(),
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
             parts,
         )
+    }
+
+    /// The pump of one end over `link`, the parts that keep the end's actions, which this
+    /// profile's pump takes from them, so `actions` is the slot profile's alone.
+    pub fn pump(
+        runtime: &Rt,
+        link: LwipLinkParts<Frozen>,
+        _actions: &Handle,
+        entropy: SessionEntropy,
+        role: SessionRole,
+    ) -> Pump {
+        Pump::try_new(
+            runtime.clone(),
+            link,
+            entropy,
+            CoopTime::new(runtime),
+            config(role),
+        )
+        .expect("the heap has room")
     }
 
     /// No slot table on this profile: nothing to come back.
@@ -614,29 +652,25 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
     let (on_acceptor, acceptor_seen) = application(&acceptor_actions);
     let (on_initiator, initiator_seen) = application(&initiator_actions);
     let mut acceptor = End {
-        pump: Pump::try_new(
-            runtime.clone(),
+        pump: placing::pump(
+            &runtime,
             acceptor_link,
-            acceptor_actions.clone(),
+            &acceptor_actions,
             acceptor_entropy,
-            CoopTime::new(&runtime),
-            config(SessionRole::Acceptor),
-        )
-        .expect("the heap has room"),
+            SessionRole::Acceptor,
+        ),
         actions: acceptor_actions,
         on_event: on_acceptor,
         seen: acceptor_seen,
     };
     let mut initiator = End {
-        pump: Pump::try_new(
-            runtime.clone(),
+        pump: placing::pump(
+            &runtime,
             initiator_link,
-            initiator_actions.clone(),
+            &initiator_actions,
             initiator_entropy,
-            CoopTime::new(&runtime),
-            config(SessionRole::Initiator),
-        )
-        .expect("the heap has room"),
+            SessionRole::Initiator,
+        ),
         actions: initiator_actions,
         on_event: on_initiator,
         seen: initiator_seen,

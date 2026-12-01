@@ -10626,6 +10626,23 @@
       "carry_forward_bullets": [
         "Layer Q main reds Q.0n (verus_only cfg), Q.0s (session-slot-bytes record) and Q.frt2 (two-session FreeRTOS run) are on reds2-1201."
       ]
+    },
+    "Round 4798": {
+      "decision_summary": "Import the datagram link trait in the Windows link tests. 73b408acb2 removed OwnedLink's inherent input_wait; the link still answers it through SessionDatagramLink, which the two Windows-only tests in wz-runtime-posix did not import, so the crate's lib test target stopped compiling on Windows.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/links.rs: the tests import SessionDatagramLink; bodies and assertions unchanged."
+      ],
+      "verification_bullets": [
+        "cargo check --target x86_64-pc-windows-msvc --tests -p wz-runtime-posix: exit 0, with and without host-multicast.",
+        "cargo clippy --target x86_64-pc-windows-msvc --all-targets -p wz-runtime-posix -- -D warnings: exit 0.",
+        "Before: the same lib test build on the Windows host failed with E0599 input_wait (x2)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

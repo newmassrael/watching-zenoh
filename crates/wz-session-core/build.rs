@@ -45,7 +45,7 @@ fn main() {
     // `src/link.rs` under the cfg this states.
     let session_unicast = on("CARGO_FEATURE_SESSION_UNICAST");
     let unicast_runtime_items = on("CARGO_FEATURE_STORAGE_PROFILE") && session_unicast;
-    // `SessionRuntime::wrap_actions`: absent under `session-slot`, where a slot hands the
+    // `WrapsActions`: absent under `session-slot`, where a slot hands the
     // handle out and no runtime makes one of a bundle by value.
     let wrap_actions =
         on("CARGO_FEATURE_ALLOC") && session_unicast && !on("CARGO_FEATURE_SESSION_SLOT");

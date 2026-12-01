@@ -4375,7 +4375,7 @@ mod tests {
     /// of this crate that brings the session core's Push codec into its build.
     #[cfg(all(
         feature = "switchboard",
-        feature = "alloc",
+        feature = "held-sessions",
         not(feature = "session-slot")
     ))]
     mod session_room {
@@ -4392,7 +4392,8 @@ mod tests {
         use crate::ip_link::{owned_link, OwnedLink};
         use crate::link_cells::OneTask;
         use crate::link_storage::HeapTx;
-        use crate::owned_session::{owned_actions, OwnedSession};
+        use crate::owned_session::{owned_actions, OwnedLinkParts};
+        use crate::session_runtime::SessionHandle;
         use crate::stream_link::{StreamDriver, STREAM_RX_CAPACITY};
         use crate::sync::Shared;
         use crate::time::{ClockSource, CoopTime};
@@ -4453,18 +4454,23 @@ mod tests {
             .expect("the heap has room")
         }
 
+        /// The session's parts and its handle on its actions, as the session's pump holds both.
+        type Owned = (
+            SessionHandle<Stopped, Heap, Shared>,
+            OwnedLinkParts<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>>,
+        );
+
         /// The actions of a session over `link`, which the session's parts own, on `runtime`'s
-        /// clock: the actions, and the parts, which keep the link while a test reads it through
-        /// their pump.
-        fn owned(
-            link: crate::link_cells::CellRc<Heap>,
-            runtime: &CoopRuntime<Stopped>,
-        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+        /// clock: the session's handle on the actions, and the parts, which keep the link and the
+        /// actions while a test reads them, declared after the handle so it goes first.
+        fn owned(link: crate::link_cells::CellRc<Heap>, runtime: &CoopRuntime<Stopped>) -> Owned {
             let Ok(opened) = owned_link(link) else {
                 panic!("a link made just now has one handle");
             };
-            owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
-                .expect("the heap has room")
+            let (_key, parts) =
+                owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                    .expect("the heap has room");
+            (parts.actions().clone(), parts)
         }
 
         /// [`owned`], established as a session that completed its handshake stands
@@ -4473,7 +4479,7 @@ mod tests {
         fn established(
             link: crate::link_cells::CellRc<Heap>,
             runtime: &CoopRuntime<Stopped>,
-        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+        ) -> Owned {
             let (actions, held) = owned(link, runtime);
             actions.enter_established();
             (actions, held)

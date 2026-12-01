@@ -337,6 +337,8 @@ use ledger::{Due, Ledger, Seen};
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 #[cfg(not(wz_round))]
 mod direct;
+// The seat of the session's one reader, which holds the buffer its waits are gathered in.
+mod seat;
 // The delivery of a lent Push such a read makes, one subscriber at a time (`pinned`).
 #[cfg(not(wz_round))]
 mod pinned;
@@ -1102,6 +1104,8 @@ struct LentApart {
     handed: HandedTable,
     #[cfg(feature = "advanced-cache")]
     cache: CacheRing,
+    /// The buffer a read's waits are gathered in, reserved at the open: the reader's seat's.
+    room: WaitRoom,
 }
 
 /// What the arena of a session lends it at its open ([`lend_session`]), or, where the tables take
@@ -1937,10 +1941,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// Whether a write is refused while no link is up, and how many were since the last take: the
     /// state of a session opened with [`OpenUntil::DialBegun`] ([`CoopEngine::write_unlinked`]).
     unlinked_writes: UnlinkedWrites,
-    /// Where a read waits behind the read that holds the session's buffer of waits. Only a build
-    /// with a read task beside the program's calls has two reads at once.
-    #[cfg(feature = "threads")]
-    hand_back: HandBack,
+    /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
+    /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
+    /// nothing.
+    seat: seat::ReaderSeat<ReaderOwn>,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -2038,6 +2042,15 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     #[cfg(any(feature = "engine-rows", test))]
     reach: ReachEngine<Self>,
 }
+
+/// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
+/// are gathered in, and, where the read steps each face itself, what its last pass left (`direct`).
+#[cfg(wz_round)]
+type ReaderOwn = WaitRoom;
+/// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
+/// are gathered in, and, where the read steps each face itself, what its last pass left (`direct`).
+#[cfg(not(wz_round))]
+type ReaderOwn = direct::ReaderOwn;
 
 /// The bound of a read's wait for input that leaves the config's (`CoopConfig::idle_wait_ms`) the
 /// only one: the read task's and `zp_read`'s, which the program bounds by no step of its own.
@@ -2225,14 +2238,16 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
-    /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `turn_rows`, `HandBack`): a form that keeps the round has no such read.
+    /// The readers inside a pass of the session's rows now (`direct`'s `pump`), which the reader's
+    /// seat holds to one.
     #[cfg(all(feature = "threads", not(wz_round)))]
-    pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
-    /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
-    /// bound.
+    pub(crate) readers_inside: core::sync::atomic::AtomicUsize,
+    /// The most readers [`Self::readers_inside`] ever counted at once.
     #[cfg(all(feature = "threads", not(wz_round)))]
-    pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
+    pub(crate) readers_most: core::sync::atomic::AtomicUsize,
+    /// The reads that found the reader's seat taken and read nothing (`direct`).
+    #[cfg(all(feature = "threads", not(wz_round)))]
+    pub(crate) seat_refusals: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
         not(wz_round),
@@ -2254,8 +2269,8 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
-    /// The waits the read task made on its kept set, with nothing gathered under the session's
-    /// lock (`direct`, `CoopEngine::pass_on_kept`).
+    /// The waits a read made again on the buffer its last pass kept, with nothing gathered under
+    /// the session's lock (`direct`, `CoopEngine::wait_on_kept`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -2368,7 +2383,7 @@ impl Takes {
     ))]
     fn quiet_wait_of(&self, wait: &IdleWait) -> bool {
         let ms = match wait {
-            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) | IdleWait::Behind(ms) => *ms,
+            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) => *ms,
             IdleWait::None => 0,
         };
         self.quiet_wait_bound(ms);
@@ -2453,96 +2468,9 @@ impl Takes {
     fn wait(&self, wait: &IdleWait) {
         let counter = match wait {
             IdleWait::Input { .. } => &self.polls,
-            IdleWait::None | IdleWait::Sleep(_) | IdleWait::Behind(_) => return,
+            IdleWait::None | IdleWait::Sleep(_) => return,
         };
         counter.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// Where a read that found another read leading the session's reads, holding the session's buffer
-/// of waits ([`IdleWait::Behind`]), waits behind it, as a follower: for the buffer to be handed
-/// back, and, where the read steps its faces itself, for each pass the leader ends holding the
-/// buffer still, which served what the follower asked (`direct`). Woken, a read of the round steps
-/// and its next wait is on the links; a read of the faces returns, its read made by the leader's
-/// pass. So no read gathers a second copy of the waits, and a read task behind a program's read
-/// does not sleep out its bound while what arrives after that read waits for it.
-#[cfg(feature = "threads")]
-struct HandBack {
-    /// The reads waiting here now: a hand-back with none takes no lock.
-    behind: core::sync::atomic::AtomicUsize,
-    /// How many times the buffer was handed back to a read waiting here, under the lock its wait
-    /// is made with, so that a hand-back before the wait begins ends it at once.
-    handed: Mutex<u64>,
-    back: os::Condvar,
-}
-
-#[cfg(feature = "threads")]
-impl HandBack {
-    /// A hand-back no read waits at, made in `at` with its lock and condition variable made where
-    /// they stay: a kernel's objects are not moved once made, so neither is built by value.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The hand-back is not moved from `at` until it is dropped there.
-    unsafe fn init_at(at: NonNull<Self>) {
-        let at = at.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once.
-        unsafe {
-            addr_of_mut!((*at).behind).write(core::sync::atomic::AtomicUsize::new(0));
-            os::mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).handed)),
-                |handed| handed.write(0),
-            );
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).back)));
-        }
-    }
-
-    /// Count in a read that waits here, under the session's lock, which a hand-back is made
-    /// under too: the count of hand-backs it waits to see move.
-    fn enter(&self) -> u64 {
-        self.behind.fetch_add(1, Ordering::SeqCst);
-        *lock(&self.handed)
-    }
-
-    /// Wait, with nothing of the session held, for a hand-back after `seen`, for at most `ms`
-    /// milliseconds. A wake that comes early ends it as well: the read steps, and looks again.
-    /// Whether a hand-back ended it, rather than its bound. Out of line: a read waits behind
-    /// another only where two read at once.
-    #[inline(never)]
-    fn wait(&self, seen: u64, ms: u32) -> bool {
-        let handed = lock(&self.handed);
-        let handed = if *handed == seen {
-            self.back.wait_timeout_ms(handed, u64::from(ms)).0
-        } else {
-            handed
-        };
-        let woken = *handed != seen;
-        drop(handed);
-        self.behind.fetch_sub(1, Ordering::SeqCst);
-        woken
-    }
-
-    /// The buffer was handed back, or the read holding it ended a pass: wake every read waiting
-    /// behind it. A hand-back is made under the session's lock, which a read counts itself in under
-    /// (`Self::enter`), so none misses it; a pass's end is not, and a read counted in as a pass
-    /// ends is woken by the end of the next.
-    #[inline(always)]
-    fn handed_back(&self) {
-        if self.behind.load(Ordering::SeqCst) != 0 {
-            self.wake_behind();
-        }
-    }
-
-    /// Wake every read counted in behind (`Self::handed_back`): out of line, as a read waits
-    /// behind another only where two read at once.
-    #[cold]
-    #[inline(never)]
-    fn wake_behind(&self) {
-        let mut handed = lock(&self.handed);
-        *handed = handed.wrapping_add(1);
-        drop(handed);
-        self.back.notify_all();
     }
 }
 
@@ -4038,6 +3966,41 @@ fn tables_mut(app: &mut App) -> &mut CoopTables {
     &mut app.tables
 }
 
+/// The column of the subscriber `row` names, with one more hold of its place: what a side row
+/// walked at its dispatch carries in a build of rounds. None for a row that stands no more or holds
+/// no column.
+#[cfg(all(feature = "advanced", wz_round))]
+fn carried_column(
+    tables: &CoopTables,
+    row: EntityRow,
+) -> Option<(
+    wz_capi_port::column::Column,
+    wz_capi_port::column::ColumnHold,
+)> {
+    let handle =
+        DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)?;
+    let subscriber = tables
+        .subscribers()
+        .get(handle)
+        .and_then(|entity| entity.callback().samples())?;
+    Some((subscriber.column()?, subscriber.another_hold()?))
+}
+
+/// One more hold of the column that lies at `owner`, a get's or a job's owner, taken from the
+/// subscriber row that holds it; none when no row of the session holds a column there.
+// Out of line: a get's first leg and a job's start find the column by this one walk.
+#[cfg(all(feature = "advanced", any(feature = "ticker", feature = "query")))]
+#[inline(never)]
+fn column_hold_of(
+    app: &App,
+    owner: *const core::ffi::c_void,
+) -> Option<wz_capi_port::column::ColumnHold> {
+    tables(app)
+        .subscribers()
+        .iter()
+        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+}
+
 /// The session's registry as the tasks of its links and groups reach it: lent to them for the
 /// length of each pass of the session's tasks ([`Core::run_tasks`], and a group's wait for room in
 /// a publish), and the session state's own value between, read and written by `&` and `&mut`.
@@ -4210,15 +4173,25 @@ pub(crate) struct ReaderBody<L: CoopLinks + 'static, C: ClockSource + Clone + 's
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
+        // Where the read steps each face itself, the task sits in the reader's seat for its whole
+        // run, once a program's read in it stood up: a read of the program's beside it reads
+        // nothing (`direct`).
+        #[cfg(not(wz_round))]
+        let mut seat = loop {
+            if self.engine.reader_run.load(Ordering::Acquire) != self.run {
+                return;
+            }
+            if let Some(seat) = self.engine.seat.sit(NO_STEP_BOUND_MS) {
+                break seat;
+            }
+        };
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while self.engine.reader_run.load(Ordering::Acquire) == self.run {
             #[cfg(wz_round)]
             let read = self.engine.read(false);
-            // A read task's read is no callback's: a face another thread's read holds is waited
-            // behind, not read as nothing (`direct`).
             #[cfg(not(wz_round))]
-            let read = self.engine.read_on_task();
+            let read = self.engine.read_on_task(&mut seat);
             if read.is_err() {
                 break;
             }
@@ -4933,7 +4906,7 @@ type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<C, D>
 
 /// What the end of a link that runs as a task owns, dropped in this order after the task: what
 /// keeps its gates' cell (`GateKeeper`), as the gates read the link, then the link's hold, its
-/// owner with the gate its actions send through.
+/// owner with the gate its actions send through, and the owner of the actions and that gate.
 #[cfg(wz_round)]
 type RoundOwners<C, D> = (
     GateKeeper<C, D>,
@@ -4941,6 +4914,14 @@ type RoundOwners<C, D> = (
         D,
         LinkCount,
         <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+        CellOwner<
+            TaskActionsCell<
+                wz_runtime_coop::CoopRuntime<C, D, SessionLock>,
+                wz_runtime_coop::CoopTime<C>,
+                <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+            >,
+            LinkCount,
+        >,
     >,
 );
 
@@ -5098,15 +5079,17 @@ pub(crate) trait PlainShown: Default {}
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
 impl PlainShown for () {}
 
-#[cfg(all(feature = "advanced", feature = "liveliness"))]
+#[cfg(all(feature = "advanced", feature = "liveliness", wz_round))]
 impl PlainShown for column::TiedShown {}
 
-/// What a liveliness subscriber's callback is shown: where the build holds columns, the hold of the
-/// column its row is tied to as a side row ([`wz_capi_port::SessionEngine::tie_to_column`]).
-#[cfg(all(feature = "advanced", feature = "liveliness"))]
+/// What a liveliness subscriber's callback is shown: where the build holds columns and walks a side
+/// row's changes at its dispatch (the round), the column the row carries, with the engine's hold of
+/// its place ([`wz_capi_port::LivelinessSink::Column`]).
+#[cfg(all(feature = "advanced", feature = "liveliness", wz_round))]
 pub(crate) type LivelinessShown = column::TiedShown;
-/// A build without columns shows a liveliness subscriber's callback nothing.
-#[cfg(all(not(feature = "advanced"), feature = "liveliness"))]
+/// A build without columns, or one that walks a side row's changes by its route where it hands the
+/// call, shows a liveliness subscriber's callback nothing.
+#[cfg(all(not(all(feature = "advanced", wz_round)), feature = "liveliness"))]
 pub(crate) type LivelinessShown = ();
 
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
@@ -5391,16 +5374,15 @@ impl SampleDelivery<SubscriberRow, SubscriberHandle> for RoundDelivery {
                 // SAFETY: as below.
                 unsafe { self.round.begin_fan_out() };
             }
-            let mut staged = column::RoundStaged::new(&self.round, row.row(), Some(sample));
+            // A side row walks its sample as its side, and hands the entry on to no one.
+            let (entry, lent) = match row.row().sink.column_route() {
+                Some(route) => (wz_capi_port::column::Entry::Side(route.side, sample), None),
+                None => (wz_capi_port::column::Entry::Sample(sample), Some(sample)),
+            };
+            let mut staged = column::RoundStaged::new(&self.round, row.row(), lent);
             // SAFETY: the session's tables are dispatched under the session's lock, which
             // serializes the walks of every column; the column stays attached while its row does.
-            unsafe {
-                machine.walk(
-                    wz_capi_port::column::Entry::Sample(sample),
-                    self.now_ms,
-                    &mut staged,
-                );
-            };
+            unsafe { machine.walk(entry, self.now_ms, &mut staged) };
             if staged.owed {
                 self.round.owe(wz_session_core::round::Owing::Columns, true);
             }
@@ -5443,6 +5425,22 @@ impl
         sample: LivelinessSample<'_>,
         held: Option<&KeyRef>,
     ) {
+        // A side row walks the change through the column it carries, under the lock, what the
+        // walk hands on left to the machine and staged again by the column's own row.
+        #[cfg(feature = "advanced")]
+        if let Some(machine) = row.row().shown.column() {
+            // SAFETY: the session's tables are dispatched under the session's lock, which
+            // serializes the walks of every column; the row's hold keeps the column standing.
+            unsafe {
+                machine.walk(
+                    wz_capi_port::column::Entry::Token(&sample),
+                    cx.now_ms,
+                    &mut column::KeepStaged,
+                );
+            };
+            cx.round.owe(wz_session_core::round::Owing::Columns, true);
+            return;
+        }
         // As a subscriber's sample: the row is read where it lies, and one past the most calls
         // its latch counts is handed nothing.
         let Some(call) = RowCallback::begin(row.row()) else {
@@ -8869,7 +8867,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// ready, and none elsewhere. `faces_due_us`: when the faces a read steps itself are next due,
     /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
     /// (`direct`): the session keeps no copy of it.
-    fn idle_wait(&mut self, #[cfg(not(wz_round))] faces_due_us: u64, most_ms: u32) -> IdleWait {
+    fn idle_wait(
+        &mut self,
+        room: &mut WaitRoom,
+        #[cfg(not(wz_round))] faces_due_us: u64,
+        most_ms: u32,
+    ) -> IdleWait {
         let Dues {
             due_ms,
             #[cfg(feature = "group")]
@@ -8891,6 +8894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             None => bound,
         };
         self.idle_wait_after(
+            room,
             most,
             clock_now,
             #[cfg(feature = "group")]
@@ -8995,6 +8999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// as `clock_now` read it if it did.
     fn idle_wait_after(
         &mut self,
+        room: &mut WaitRoom,
         most: u32,
         mut clock_now: Option<u64>,
         #[cfg(feature = "group")] group_took: bool,
@@ -9046,7 +9051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let beside = None;
         self.engine
             .transport
-            .idle_wait(&self.session.faces, most, &mut now_us, beside)
+            .idle_wait(room, &self.session.faces, most, &mut now_us, beside)
     }
 
     /// End every face's link, whatever it is doing, telling an established peer so. The dial
@@ -10353,9 +10358,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 );
             });
             debug_assert!(made.is_some(), "the dial role's place is free at the open");
-            // The supervisor of the links, the room reserved above gathering the waits of every
-            // read: none grows after. The faces it supervises are the session's table's.
-            LinkSupervisor::init_at(addr_of_mut!((*transport).links), links, room);
+            // The supervisor of the links, whose faces are the session's table's; the room
+            // reserved above is the reader's seat's, where every read gathers its waits.
+            LinkSupervisor::init_at(addr_of_mut!((*transport).links), links);
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*transport).groups).write(group_rows);
@@ -10623,6 +10628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 handed: core::ptr::read(&lent.transport.handed),
                 #[cfg(feature = "advanced-cache")]
                 cache: core::ptr::read(&lent.cache),
+                room,
             }
         };
         // The handle of the reassembly table no part of the engine keeps, each Router holding one
@@ -10725,6 +10731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             handed,
             #[cfg(feature = "advanced-cache")]
             cache,
+            room,
         } = apart;
         let this = claim.value();
         let at = this.as_ptr();
@@ -10764,6 +10771,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.engine.rooms.share() };
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         let held_drop = core.engine.config.tx_queue.held_drop;
+        let idle_wait_ms = core.engine.config.idle_wait_ms;
+        #[cfg(wz_round)]
+        let reader_own = room;
+        #[cfg(not(wz_round))]
+        let reader_own = direct::ReaderOwn::new(room);
         #[cfg(all(not(wz_round), feature = "group"))]
         let joins_groups = !core.engine.config.groups.is_empty();
         #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10830,8 +10842,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
             addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
-            #[cfg(feature = "threads")]
-            HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
+            seat::ReaderSeat::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).seat)),
+                reader_own,
+                idle_wait_ms,
+            );
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
@@ -10918,8 +10933,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(wz_round)]
                     input_held: _,
                 unlinked_writes: _,
-                #[cfg(feature = "threads")]
-                    hand_back: _,
+                seat: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
@@ -10981,6 +10995,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(wz_round)]
     #[inline(never)]
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
+        // The open is the session's reader until it returns the engine, which nothing reads before.
+        let mut seat = self.seat.sit_when_free();
         let mut held = self.core.lock();
         let core = &mut held.0;
         core.engine.transport.listen_on_config()?;
@@ -11008,12 +11024,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             while until == OpenUntil::LinkUp
                 && !core.engine.transport.dial_settled(&core.session.faces)
             {
-                let mut wait = core.idle_wait(NO_STEP_BOUND_MS);
+                let mut wait = core.idle_wait(&mut seat, NO_STEP_BOUND_MS);
                 wait.wait(core.engine.rooms.waits(), sleep_ms);
-                core.engine
-                    .transport
-                    .links
-                    .waited(&core.session.faces, wait);
+                core.engine.transport.links.seen(&core.session.faces, &wait);
+                seat.put_back(wait);
                 core.engine
                     .run_tasks(&mut core.session, &mut core.registry_lend);
                 let now_us = core.now_us();
@@ -14270,14 +14284,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // The declaration states no choice about the timestamp, so a subscriber takes the
                 // session's `entity-timestamp-opt-in`, as the policy the session was opened under
                 // resolves it.
-                RowOrder::Subscriber { wire, origin, sink } => EntityAsk::Subscriber {
-                    origin,
-                    callback: SubscriberRow::new(
+                RowOrder::Subscriber { wire, origin, sink } => {
+                    // A side row walked at its dispatch carries the column its route names.
+                    #[cfg(all(feature = "advanced", wz_round))]
+                    let carried = match sink.column_route() {
+                        Some(route) => Some(
+                            carried_column(tables(&core.session.app), route.row)
+                                .ok_or(Declined::NotBuilt)?,
+                        ),
+                        None => None,
+                    };
+                    let callback = SubscriberRow::new(
                         wire.into_anchor(),
                         sink,
                         exposed_by(&core.engine.policy),
-                    ),
-                },
+                    );
+                    #[cfg(all(feature = "advanced", wz_round))]
+                    if let Some((column, hold)) = carried {
+                        // SAFETY: the session's lock is held, and the row is not in the tables yet.
+                        unsafe { callback.attach(column, hold) };
+                    }
+                    EntityAsk::Subscriber { origin, callback }
+                }
                 #[cfg(feature = "queryable")]
                 RowOrder::Queryable {
                     wire,
@@ -14301,10 +14329,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     wire,
                     history,
                     sink,
-                } => EntityAsk::LivelinessSubscriber {
-                    history,
-                    callback: LivelinessRow::new(wire.into_anchor(), sink),
-                },
+                } => {
+                    #[cfg(all(feature = "advanced", wz_round))]
+                    let carried = match sink.column_route() {
+                        Some(row) => Some(
+                            carried_column(tables(&core.session.app), row)
+                                .ok_or(Declined::NotBuilt)?,
+                        ),
+                        None => None,
+                    };
+                    let callback = LivelinessRow::new(wire.into_anchor(), sink);
+                    #[cfg(all(feature = "advanced", wz_round))]
+                    if let Some((column, hold)) = carried {
+                        // SAFETY: the session's lock is held, and the row is not in the tables yet.
+                        unsafe { callback.shown.carry(column, hold) };
+                    }
+                    EntityAsk::LivelinessSubscriber { history, callback }
+                }
                 // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                 // querier's MAX_QUERIERS, in the one table lent for both), a key the session
                 // cannot hold, or an Interest it cannot hold or number refuses the filter,
@@ -15304,12 +15345,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A get a subscriber's column owns holds the column's place in its row while it
                 // stands, the hold let go of after its callback, whose drop is the get's end.
                 #[cfg(feature = "advanced")]
-                let shown = GetShown::new(ask.expose).holding(callback.owner().and_then(|owner| {
-                    tables(&hand.state.app)
-                        .subscribers()
-                        .iter()
-                        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
-                }));
+                let shown = GetShown::new(ask.expose).holding(
+                    callback
+                        .owner()
+                        .and_then(|owner| column_hold_of(&hand.state.app, owner)),
+                );
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
                 let row = ReplyRow::for_get(callback, shown);
@@ -15562,6 +15602,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.deliveries.within(|_| self.tell_history(handle));
     }
 
+    /// Hand `sample` to the liveliness subscriber `call` was begun on, made where this engine hands
+    /// the call: a side row's is walked through the column of the row its route names, a callback's
+    /// handed to it, neither once the subscriber was undeclared.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn tell_token(&self, call: &LivelinessCall, sample: LivelinessSample<'_>) {
+        #[cfg(feature = "advanced")]
+        if let Some(row) = call.route() {
+            if !call.retired() {
+                wz_capi_port::SessionEngine::walk_column(
+                    self,
+                    row,
+                    wz_capi_port::column::Entry::Token(&sample),
+                );
+            }
+            return;
+        }
+        call.hand(sample);
+    }
+
     /// The history [`Self::hand_history`] hands, inside the delivery it entered.
     #[cfg(feature = "liveliness")]
     fn tell_history(&self, handle: LivelinessSubscriberHandle) {
@@ -15605,11 +15664,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             else {
                 break;
             };
-            call.hand(LivelinessSample {
-                kind: LivelinessSampleKind::Put,
-                keyexpr,
-                token_id,
-            });
+            self.tell_token(
+                &call,
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr,
+                    token_id,
+                },
+            );
         }
         // A row whose last call this was, its subscriber undeclared from inside its history, is
         // let go of as the call ends.
@@ -15785,27 +15847,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// One take of the session for a step after `wait`: its links, what publishes handed to it,
+    /// One take of the session for a step after `wait`, what it found told to the links: its links, what publishes handed to it,
     /// and whether a periodic job is due by the clock reading the step made. What publishes handed
     /// to the session while it was held leaves on this step too, so a program that only reads its
     /// session sends it; let go of once the session is. What the step came to, and the time a
     /// job is due.
     #[cfg(wz_round)]
-    fn step_after(&self, wait: IdleWait) -> (Stepped, Option<u64>) {
+    fn step_after(&self, wait: &IdleWait) -> (Stepped, Option<u64>) {
         let Some(mut core) = self.live() else {
             return (Stepped::Closed, None);
         };
-        #[cfg(feature = "threads")]
-        let handed = matches!(wait, IdleWait::Input { .. });
         let held: &mut Core<L, C> = &mut core.0;
-        held.engine
-            .transport
-            .links
-            .waited(&held.session.faces, wait);
-        #[cfg(feature = "threads")]
-        if handed {
-            self.hand_back.handed_back();
-        }
+        held.engine.transport.links.seen(&held.session.faces, wait);
         let stepped = self.step(&mut core.0);
         // A Final the step read, a face it lost or a deadline its bookkeeping passed may have
         // ended a get, handed out by the delivery after the step.
@@ -16112,9 +16165,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         if let Some(task) = task {
-            // The step it is in ends now, not at its wait's bound, and hands the session's buffer
-            // of waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
-            // wake, which every read waits on beside its links.
+            // The step it is in ends now, not at its wait's bound, and the task stands up from the
+            // reader's seat: its wait is ended by the session's wake, which every read waits on
+            // beside its links.
             #[cfg(any(feature = "time-base", feature = "query"))]
             if let Some(waker) = self
                 .live()
@@ -16333,12 +16386,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let now_ms = core.0.engine.clock.now_us() / 1000;
         // A job a subscriber's column owns holds the column's place in its row while it stands.
         #[cfg(feature = "advanced")]
-        let hold = tick.owner().and_then(|owner| {
-            tables(&core.0.session.app)
-                .subscribers()
-                .iter()
-                .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
-        });
+        let hold = tick
+            .owner()
+            .and_then(|owner| column_hold_of(&core.0.session.app, owner));
         #[cfg(not(feature = "advanced"))]
         let hold = ticker::JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
@@ -17251,46 +17301,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Ok(())
     }
 
-    // The side row's own row holds the column, let go of with it after its last call.
-    #[cfg(feature = "advanced")]
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Declined> {
-        let column = DeclaredRow::from_bits(column_row.bits())
-            .and_then(DeclaredRow::handle::<kind::Subscriber>)
-            .ok_or(Declined::NotBuilt)?;
-        let side = DeclaredRow::from_bits(row.bits()).ok_or(Declined::NotBuilt)?;
-        let guard = self.live().ok_or(Declined::Closed)?;
-        let tables = tables(&guard.0.session.app);
-        let hold = tables
-            .subscribers()
-            .get(column)
-            .and_then(|entity| entity.callback().samples())
-            .and_then(SubscriberRow::another_hold)
-            .ok_or(Declined::NotBuilt)?;
-        if let Some(handle) = side.handle::<kind::Subscriber>() {
-            let tied = tables
-                .subscribers()
-                .get(handle)
-                .and_then(|entity| entity.callback().samples())
-                .filter(|subscriber| subscriber.column().is_none())
-                .ok_or(Declined::NotBuilt)?;
-            // SAFETY: the session's lock is held, and a side row holds no column.
-            unsafe { tied.tie(hold) };
-            return Ok(());
-        }
-        #[cfg(feature = "liveliness")]
-        if let Some(handle) = side.handle::<kind::LivelinessSubscriber>() {
-            let tied = tables
-                .liveliness_subscribers()
-                .get(handle)
-                .ok_or(Declined::NotBuilt)?;
-            // SAFETY: the session's lock is held, and the row was tied to no column: a side row
-            // is tied once, as it is declared.
-            unsafe { tied.callback().shown.tie(hold) };
-            return Ok(());
-        }
-        Err(Declined::NotBuilt)
-    }
-
     // Walked under the session's lock, what the walk hands on held in the round or kept by the
     // machine, and the round handed out as the lock is let go of.
     #[cfg(all(feature = "advanced", wz_round))]
@@ -17659,8 +17669,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
 
     fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
-        // reader the program did not choose at the open. A start made while this step runs reads
-        // beside it, as two reads may (`HandBack`).
+        // reader the program did not choose at the open. A start made while this step runs waits
+        // for the reader's seat until the step stands up from it.
         #[cfg(feature = "threads")]
         if SessionDrive::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
@@ -17724,17 +17734,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
     /// config's ([`CoopConfig::idle_wait_ms`]), as in a build whose read steps its faces itself.
+    /// The read sits in the reader's seat for its wait and the step after it, and stands up before
+    /// it hands out what the step delivered: a callback may step its session again here, under the
+    /// session's lock as every step is. A read that finds the seat taken reads nothing: the reader
+    /// in it waits on the links and steps what they bring.
     #[cfg(wz_round)]
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
+        let Some(mut seat) = self.seat.sit(most_ms) else {
+            return if self.closed.load(Ordering::Acquire) {
+                Err(SessionClosed)
+            } else {
+                Ok(())
+            };
+        };
         // The wait comes first and holds nothing of the session, so what arrives during it is
         // read by this call and a publisher on another thread is not held up by it. Input the last
         // step left held makes it none, which it is then without the session taken to say so:
         // under a stream of batches each read takes the session once, for its step.
-        // A read behind another's wait counts itself in under the session's lock, which the
-        // hand-back it waits for is made under too. Without a read task the program's reads are
-        // one at a time, so none is ever behind another.
-        #[cfg(feature = "threads")]
-        let mut seen = None;
         let mut wait = if self.input_held.swap(false, Ordering::Relaxed) {
             IdleWait::None
         } else {
@@ -17743,28 +17759,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // before the session is.
             self.live().map_or(IdleWait::None, |mut core| {
                 let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-                let wait = core.0.idle_wait(most_ms);
-                #[cfg(feature = "threads")]
-                if matches!(wait, IdleWait::Behind(_)) {
-                    seen = Some(self.hand_back.enter());
-                }
-                wait
+                core.0.idle_wait(&mut seat, most_ms)
             })
         };
         #[cfg(test)]
         self.takes.wait(&wait);
-        #[cfg(feature = "threads")]
-        match (&wait, seen) {
-            (IdleWait::Behind(ms), Some(seen)) => {
-                self.hand_back.wait(seen, *ms);
-            }
-            _ => wait.wait(self.rooms.waits(), sleep_ms),
-        }
-        #[cfg(not(feature = "threads"))]
         wait.wait(self.rooms.waits(), sleep_ms);
         // One pass of the session's task reads what its link holds, a batch at a time, and does
         // what is due: `single` asks for one message, and a pass is the least this engine reads.
-        let (mut stepped, mut jobs_due_ms) = self.step_after(wait);
+        let (mut stepped, mut jobs_due_ms) = self.step_after(&wait);
+        seat.put_back(wait);
+        drop(seat);
         let mut handed = self.deliver();
         // A step that read part of what a link took from its stack moved nothing (`Stepped::Read`):
         // the read goes on with the rest, each part read once the callbacks of the one before
@@ -17777,7 +17782,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 && stepped != Stepped::Closed
                 && self.input_held.load(Ordering::Relaxed))
         {
-            let (next, due) = self.step_after(IdleWait::None);
+            let (next, due) = self.step_after(&IdleWait::None);
             stepped = next;
             jobs_due_ms = jobs_due_ms.or(due);
             handed = self.deliver();
@@ -18173,75 +18178,6 @@ mod leg_deadline_tests {
             leg_deadline_ms(u64::MAX, u32::MAX),
             18_446_744_073_709_552 + 4_294_967_295
         );
-    }
-}
-
-#[cfg(all(test, feature = "std", feature = "threads"))]
-mod hand_back_tests {
-    use super::{lock, HandBack};
-    use core::ptr::NonNull;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    /// A hand-back made where it stays, as the engine makes its own.
-    fn made() -> Arc<HandBack> {
-        let mut place = Arc::<HandBack>::new_uninit();
-        let at =
-            NonNull::from(Arc::get_mut(&mut place).expect("the one holder")).cast::<HandBack>();
-        // SAFETY: `at` is the place the Arc holds, aligned for a `HandBack` and holding none,
-        // which the Arc does not move; every field is written before it is read as made.
-        unsafe {
-            HandBack::init_at(at);
-            place.assume_init()
-        }
-    }
-
-    /// A read waiting for another read's buffer wakes when the buffer is handed back, well
-    /// before its bound, and is counted out after. Turned red by a hand-back that wakes no one,
-    /// which leaves a read task asleep for its whole bound behind a program's read.
-    #[test]
-    fn a_read_waiting_for_the_buffer_wakes_when_it_is_handed_back() {
-        let back = made();
-        let seen = back.enter();
-        let handing = {
-            let back = back.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                back.handed_back();
-            })
-        };
-        let started = Instant::now();
-        back.wait(seen, 5_000);
-        let took = started.elapsed();
-        handing
-            .join()
-            .expect("the thread that hands the buffer back");
-        assert!(
-            took < Duration::from_millis(2_500),
-            "the read slept out its bound ({took:?})"
-        );
-        assert_eq!(back.behind.load(core::sync::atomic::Ordering::SeqCst), 0);
-    }
-
-    /// A hand-back made after a read counted itself in and before its wait began ends that wait
-    /// at once. Turned red by a wait that looks for a notification alone, which this one missed.
-    #[test]
-    fn a_hand_back_before_the_wait_begins_ends_it_at_once() {
-        let back = made();
-        let seen = back.enter();
-        back.handed_back();
-        let started = Instant::now();
-        back.wait(seen, 5_000);
-        assert!(started.elapsed() < Duration::from_millis(2_500));
-    }
-
-    /// A hand-back with no read waiting takes no lock and moves no count. Turned red by one
-    /// that counts a hand-back no read waits for.
-    #[test]
-    fn a_hand_back_with_no_read_waiting_counts_nothing() {
-        let back = made();
-        back.handed_back();
-        assert_eq!(*lock(&back.handed), 0);
     }
 }
 
