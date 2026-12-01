@@ -569,6 +569,15 @@ class = "D"
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
 
 [[lane]]
+id = "C1pl"
+fn = "layer_c1pl_pinned_library"
+class = "E"
+reason = "its git-source leg fetches the submodules of this checkout's HEAD from their remotes, which the key does not hold"
+# The fixture is a workspace of its own, which no package of crates/ names.
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["examples/pinned-library/**", "configs/profiles/host-peer-ext.conf", "crates/.cargo/capi-nostd.toml"]
+
+[[lane]]
 id = "Z8"
 fn = "layer_z8_upstream_suite"
 class = "E"

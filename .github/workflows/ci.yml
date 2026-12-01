@@ -2451,6 +2451,44 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
+  # Layer C1pl, in a job of its own: a repository that pins wz builds the pico C library under its
+  # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-shipping.md
+  # section 5.6). Three release builds of the library (wz's own, the fixture's from a path pin and from
+  # a git source), which the capability-cost shards, each near its budget, have no room for. The
+  # fixture's text is read by Layer 0 (`pinned_library_gate.py --lint`).
+  #
+  # NO apt step: the builds compile no C, and the comparison reads the libraries with binutils' `nm`
+  # and `size`, which the runner image carries.
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
+  # measurement, and `timeout-minutes` is a ceiling until then.
+  pinned-library:
+    name: a pinning repository's C library, built by reference (Layer C1pl)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Layer C1pl — a pinning repository's C library, built by reference
+        run: bash scripts/run-ci.sh --layer C1pl
+
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
   # five builds of `wz-capi-pico` (the example, and the client test with and without the
