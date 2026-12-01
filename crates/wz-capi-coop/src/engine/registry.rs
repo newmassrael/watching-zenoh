@@ -46,8 +46,6 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
-#[cfg(feature = "queryable")]
-use wz_session_core::bounded::Static;
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{Arena, LendRefused, RowCount, TableLender};
 use wz_session_core::driver_loop::InPlaceRecord;
@@ -62,8 +60,6 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
-#[cfg(feature = "queryable")]
-use wz_session_core::reply_stage::FinalStage;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use wz_session_core::slot_observer::NoOtherPeers;
@@ -1723,22 +1719,24 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         .is_some_and(|face| face.peer.remote_subscribers.initial_declarations_final())
 }
 
-/// The `Final`s the queries of face `face` owe its peer, each with the QoS of its query, taken so
-/// the caller sends them once the last callback that may still answer has.
+/// Hand each `Final` the queries of face `face` owe its peer, with the QoS of its query, to
+/// `each`, taken so the caller sends them once the last callback that may still answer has. The
+/// `Final`s are read where the face's stage holds them (`FinalStage::hand_owed`), so no table of
+/// the build's length is moved through the caller's frame (R4800).
 // Out of line: its callers are compiled once for each kind of face (a link's records and a
-// group's), and the face's lookup and the stage's move are the same for every kind.
+// group's), and the face's lookup and the stage's walk are the same for every kind.
 #[cfg(feature = "queryable")]
 #[inline(never)]
-pub(super) fn take_pending_final_rids(
+pub(super) fn drain_pending_finals(
     matching: &MatchingRead,
     faces: &mut dyn FaceSets,
     face: HeldFace,
-) -> FinalStage<Static> {
+    each: &mut dyn FnMut(wz_session_core::wire_id::RequestId, wz_session_core::sample::QosLevel),
+) {
     matching.wrote();
-    faces
-        .set_mut(face)
-        .map(|set| set.peer.finals.take_owed())
-        .unwrap_or_default()
+    if let Some(set) = faces.set_mut(face) {
+        set.peer.finals.hand_owed(each);
+    }
 }
 
 /// The row of the image's allowance the session found for face `face`'s peer
@@ -2035,7 +2033,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// Drain what the last [`Self::dispatch_record`] of face `face` staged, EXCEPT the `Final`s
     /// the queries owe: the replies, the answers to the peer's interests and the terminated-get
     /// prunes leave through `actions`. The `Final`s are taken with
-    /// [`take_pending_final_rids`].
+    /// [`drain_pending_finals`].
     #[cfg(feature = "queryable")]
     pub(super) fn flush_pending_replies<S>(&mut self, face: HeldFace, actions: &S)
     where

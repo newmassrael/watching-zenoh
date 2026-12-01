@@ -2418,9 +2418,10 @@ mod enforcement {
             use crate::lent_control::NamedKeyexpr;
             let held = SessionLimits::defaults().max_keyexpr_bytes_held();
             let widest = crate::wire_id::ExprId::MAX;
-            assert!(NamedKeyexpr::new(widest, &at_build, held).is_ok());
-            assert!(NamedKeyexpr::new(widest, &past_build, held).is_err());
-            assert!(NamedKeyexpr::literal(&past_build, held).is_err());
+            let mut named = NamedKeyexpr::empty();
+            assert!(named.name(widest, &at_build, held).is_ok());
+            assert!(named.name(widest, &past_build, held).is_err());
+            assert!(named.name(0, &past_build, held).is_err());
         }
     }
 
@@ -2512,10 +2513,11 @@ mod enforcement {
                 {
                     use crate::lent_control::NamedKeyexpr;
                     let held = limits.max_keyexpr_bytes_held();
-                    assert!(NamedKeyexpr::literal("abc", held).is_err());
-                    assert!(NamedKeyexpr::new(1, "abc", held).is_err());
-                    assert!(NamedKeyexpr::literal("ab", held).is_ok());
-                    assert!(NamedKeyexpr::new(crate::wire_id::ExprId::MAX, "ab", held).is_ok());
+                    let mut named = NamedKeyexpr::empty();
+                    assert!(named.name(0, "abc", held).is_err());
+                    assert!(named.name(1, "abc", held).is_err());
+                    assert!(named.name(0, "ab", held).is_ok());
+                    assert!(named.name(crate::wire_id::ExprId::MAX, "ab", held).is_ok());
                 }
             },
         );
