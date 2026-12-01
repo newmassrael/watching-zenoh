@@ -25,7 +25,8 @@ names differ by (`NAME_TOLERANCE_BYTES` for each byte of that difference, set fr
 library records: its file name, its SONAME or export directory, its symbols' file name). Each
 library is held to `shipped_names.py` too. `--run-git` builds the fixture once more with its
 dependencies on wz taken from a git source, this checkout's committed `HEAD` by a `file://` URL, in
-a directory of its own, so the ship rule is seen to map a cargo git checkout as well. Exit 0 when
+a directory of its own, by the command the PINNED checkout's own `capi_library_build.py` prints, as
+a pinning repository builds it, so the ship rule is seen to map a cargo git checkout as well. Exit 0 when
 nothing is found, 1 on a finding, 2 on a refusal.
 """
 
@@ -167,14 +168,49 @@ def built_library(manifest: pathlib.Path, target: str, library: str) -> pathlib.
     return out / (f"{library}.dll" if "windows" in target else f"lib{library}.so")
 
 
-def build(manifest: pathlib.Path, crate: str, library: str, target: str, presets: list[pathlib.Path]) -> pathlib.Path:
-    """Build `crate`'s library by the command `capi_library_build.resolve` gives; the file."""
-    cmd, env_lines = capi_library_build.resolve(manifest, crate, target, presets, [])
+def run_build(manifest: pathlib.Path, crate: str, library: str, target: str, cmd: list[str],
+              env_lines: list[str]) -> pathlib.Path:
+    """Run the resolved build `cmd` of `crate` with the limits and policies of `env_lines`; the file."""
     env = {**os.environ, **dict(line.split("=", 1) for line in env_lines)}
     print(f"  pinned-library: {shlex.join(cmd)}")
     if subprocess.run(cmd, cwd=manifest.parent, env=env).returncode != 0:
         raise Refusal(f"the build of {crate} failed")
     return built_library(manifest, target, library)
+
+
+def build(manifest: pathlib.Path, crate: str, library: str, target: str, presets: list[pathlib.Path]) -> pathlib.Path:
+    """Build `crate`'s library by the command this checkout's `capi_library_build.resolve` gives; the
+    file. For wz's own library and the fixture's path pin, whose wz is this checkout."""
+    cmd, env_lines = capi_library_build.resolve(manifest, crate, target, presets, [])
+    return run_build(manifest, crate, library, target, cmd, env_lines)
+
+
+def pinned_build(manifest: pathlib.Path, crate: str, library: str, target: str,
+                 presets: list[pathlib.Path]) -> pathlib.Path:
+    """Build `crate`'s library as a repository that pins wz by a git source does: by the command the
+    PINNED checkout's `capi_library_build.py --print` prints, a preset of this checkout named by its
+    path in that one. Kconfig's interpreter is this run's (the one `scripts/provision-kconfiglib.sh`
+    provided), handed to the pinned script on its path, as a pinning repository provides its own."""
+    metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--manifest-path",
+                                          str(manifest)], cwd=manifest.parent, capture_output=True, text=True,
+                                         check=True).stdout)
+    checkout = capi_library_build.wz_checkout(metadata)
+    script = checkout / "scripts" / "lib" / pathlib.Path(capi_library_build.__file__).name
+    pinned = [checkout / p.relative_to(ROOT) if p.is_relative_to(ROOT) else p for p in presets]
+    kconfig = capi_library_build.wz_config.kconfiglib_module()
+    if kconfig is None:
+        raise Refusal("no Kconfig interpreter to hand the pinned checkout (scripts/provision-kconfiglib.sh)")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(pathlib.Path(kconfig.__file__).parent), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    printed = subprocess.run([sys.executable, str(script), "--print", "--manifest-path", str(manifest),
+                              "--crate", crate, "--target", target, *map(str, pinned)],
+                             cwd=manifest.parent, capture_output=True, text=True, env=env)
+    if printed.returncode != 0:
+        raise Refusal(f"the pinned checkout's {script.name} refused the build: {printed.stderr.strip()[-600:]}")
+    lines = printed.stdout.splitlines()
+    if not lines:
+        raise Refusal(f"the pinned checkout's {script.name} printed no build")
+    return run_build(manifest, crate, library, target, shlex.split(lines[0]), lines[1:])
 
 
 def shipped_findings(path: pathlib.Path, own: str) -> list[str]:
@@ -293,7 +329,7 @@ def main(argv: list[str]) -> int:
             return proved(wz_lib, build(FIXTURE / "Cargo.toml", FIXTURE_CRATE, FIXTURE_LIBRARY, target, presets))
         with tempfile.TemporaryDirectory() as tmp:
             manifest = git_fixture(pathlib.Path(tmp) / "pinned")
-            return proved(wz_lib, build(manifest, FIXTURE_CRATE, FIXTURE_LIBRARY, target, presets))
+            return proved(wz_lib, pinned_build(manifest, FIXTURE_CRATE, FIXTURE_LIBRARY, target, presets))
     except (Refusal, capi_library_build.Refusal, wz_package.Refusal, subprocess.CalledProcessError,
             OSError) as err:
         print(f"  pinned-library REFUSED: {err}", file=sys.stderr)

@@ -2461,11 +2461,17 @@ jobs:
   # and `size`, which the runner image carries.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
-  # measurement, and `timeout-minutes` is a ceiling until then.
+  # measurement, and `timeout-minutes` is a ceiling until then. MEASURED on the build fleet
+  # (2026-12-01, tip b0567d353c, before the git-source leg ran the pinned checkout's own script):
+  # the lane took 90 minutes, three cold fat-LTO release builds of the whole library graph (wz's
+  # own, the fixture's from a path pin, the fixture's from a git source, each with a ship rule of its
+  # own and so nothing shared) and the git source's checkout of this repository with its
+  # submodules. A hosted runner has fewer cores than the fleet's grant, so the ceiling is 150 minutes,
+  # to be set from the first hosted reading.
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
     runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    timeout-minutes: 150
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
