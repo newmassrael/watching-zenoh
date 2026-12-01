@@ -775,10 +775,8 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// whose owner has not let go of it.
 #[cfg(any(
-    test,
     feature = "query",
     feature = "connectivity",
-    feature = "advanced",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]

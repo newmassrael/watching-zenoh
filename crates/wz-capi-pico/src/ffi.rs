@@ -272,7 +272,6 @@ impl<C> CClosure<C> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
-        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         test
