@@ -1977,7 +1977,7 @@ mod tests {
                 .expect("a group endpoint");
         for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
-                NoGroups.join(&group, rx),
+                NoGroups.join(&group, GroupOptions::default(), rx),
                 Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
             ));
         }
