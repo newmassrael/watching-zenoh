@@ -63,6 +63,9 @@ impl<T> ReaderSeat<T> {
     /// `0`. A wake that
     /// comes early ends the wait too: the read reads nothing, as it would at its bound. A build
     /// of one thread waits for nothing, since the seat's sitter is then on the calling thread.
+    // Out of line: the read, the read task, the open, the close and a step sit through this one
+    // body, where a copy at each was measured larger.
+    #[inline(never)]
     pub(crate) fn sit(&self, ms: u32) -> Option<Seated<'_, T>> {
         // Marked before a wait: a wait for the seat under a face's slot, a send place or the
         // session's lock would close a cycle with the sitter, and fails a debug build here. A try

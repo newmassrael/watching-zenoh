@@ -75,7 +75,7 @@ use super::{
     WireKey,
 };
 use crate::drive::GroupDeclarations;
-use wz_runtime_tokio::session::{GroupDeclaration, InterestKinds, RetractionKey};
+use wz_runtime_tokio::session::{GroupDeclaration, GroupKey, InterestKinds, RetractionKey};
 use wz_session_core::face::GroupMemberLink;
 use wz_session_core::wire_id::EntityId;
 
@@ -83,14 +83,14 @@ use wz_session_core::wire_id::EntityId;
 /// snapshot of a member (`FaceSnapshot::of_group_member`), which the cooperative engine's
 /// group reports too, over the one link from this node's locator on the group (`src`) to the
 /// member, labelled as every engine labels one (`GroupMemberLink::of_group`): a UDP datagram link,
-/// or a raweth one. `None` for a member whose JOIN named a role this node does not know.
+/// or a raweth one.
 fn member_snapshot(
     member: &MulticastMember,
     src: &str,
     group: &str,
     endpoint: &str,
     is_shm: bool,
-) -> Option<FaceSnapshot> {
+) -> FaceSnapshot {
     FaceSnapshot::of_group_member(
         member,
         GroupMemberLink::of_group(src, member, group, endpoint),
@@ -231,7 +231,7 @@ struct Told<'a> {
 }
 
 /// Tell the group `session` reaches of `entity` as `declarations` says, by the port's rules
-/// (`GroupDeclarations::announced_id`, `key`), which the cooperative engine's groups follow too.
+/// (`GroupDeclarations::announced_id`, `names`), which the cooperative engine's groups follow too.
 /// Best effort, as the group's put is: a key past the codec's bound is announced nowhere, and the
 /// entity still serves the group.
 fn announce_on(session: &TokioMulticastSession, declarations: GroupDeclarations, entity: &Told) {
@@ -254,9 +254,22 @@ fn announce_on(session: &TokioMulticastSession, declarations: GroupDeclarations,
                 return;
             }
         }
-        let key = declarations.key(entity.keyexpr, entity.wire);
+        let key = declarations.names(entity.keyexpr, entity.wire.names_in(entity.keyexpr));
         let _ = session.announce(entity.what, announced, key);
     }
+}
+
+/// The key the group is told `entity`'s retraction under: the key a link's retraction names
+/// (`RetractionKey::names`, read against the entity's own key), or, for an entity a link is told
+/// the retraction of by its id alone, the key it was announced on, as the group names a key
+/// (`GroupDeclarations::names`). What a link and a group are told of one retraction is so one
+/// key, which the cooperative engine's group reads off its row in the same way.
+fn retraction_key<'a>(declarations: GroupDeclarations, entity: &Told<'a>) -> GroupKey<'a> {
+    let told = match entity.retraction.map(|own| own.names(entity.keyexpr)) {
+        Some((mapping_id, rest)) => (mapping_id, Some(rest)),
+        None => entity.wire.names_in(entity.keyexpr),
+    };
+    declarations.names(entity.keyexpr, told)
 }
 
 /// Retract from the group the entity [`announce_on`] told it of. zenoh retracts nothing on a
@@ -272,8 +285,7 @@ fn retract_on(session: &TokioMulticastSession, declarations: GroupDeclarations, 
         if entity.what == GroupDeclaration::Token {
             session.release_token(announced);
         }
-        let key = declarations.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-        let _ = session.retract(entity.what, announced, key);
+        let _ = session.retract(entity.what, announced, retraction_key(declarations, entity));
     }
 }
 
@@ -409,7 +421,7 @@ fn listen_on(
             InterestKinds::TOKENS,
             history,
             /*future=*/ true,
-            Some(declarations.key(keyexpr, wire)),
+            Some(declarations.names(keyexpr, wire.names_in(keyexpr))),
         );
     }
     Some(subscriber)
@@ -641,11 +653,7 @@ impl SharedSession {
                 let Some((src, group)) = labels.as_ref() else {
                     continue;
                 };
-                let Some(snapshot) =
-                    member_snapshot(member, src, group, &face.endpoint, face.is_shm)
-                else {
-                    continue;
-                };
+                let snapshot = member_snapshot(member, src, group, &face.endpoint, face.is_shm);
                 face.announced.push((*member, snapshot.clone()));
                 arrived.push(snapshot);
             }
@@ -934,7 +942,7 @@ impl SharedSession {
                     kinds,
                     /*current=*/ true,
                     /*future=*/ false,
-                    Some(face.declarations.key(keyexpr, wire)),
+                    Some(face.declarations.names(keyexpr, wire.names_in(keyexpr))),
                 );
                 face.filters.insert(filter, interest_id);
             }
@@ -999,4 +1007,56 @@ pub async fn sweep_mcast_face(session: &TokioMulticastSession, revised: &Notify)
 #[cfg(not(feature = "query"))]
 pub async fn sweep_mcast_face(_session: &TokioMulticastSession, _revised: &Notify) {
     std::future::pending::<()>().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group's retraction names the key a link's retraction names, as the group names a key:
+    /// the entity's own declaration on a group told the keyexprs, the whole key on one that is
+    /// not, and the whole key where a link's retraction names it whole although the entity was
+    /// announced by a declaration. An entity a link retracts by its id alone is retracted under
+    /// the key it was announced on. Turned red by a group that keeps a key of its own for a
+    /// retraction (the key it was announced on, for every entity).
+    #[test]
+    fn a_groups_retraction_names_the_key_a_links_retraction_names() {
+        let wire = WireKey::aliased_tail(3, "/a".len());
+        let own = RetractionKey::declared(5, "/a");
+        let whole = RetractionKey::literal();
+        let told = |retraction| Told {
+            what: GroupDeclaration::Subscriber,
+            id: 7,
+            keyexpr: "demo/a",
+            wire: &wire,
+            retraction,
+            allowed_origin: wz_runtime_tokio::locality::Locality::Any,
+        };
+        assert_eq!(
+            retraction_key(GroupDeclarations::Mapped, &told(Some(&own))),
+            GroupKey {
+                mapping_id: 5,
+                suffix: Some("/a")
+            },
+            "the entity's own declaration"
+        );
+        assert_eq!(
+            retraction_key(GroupDeclarations::Mapped, &told(Some(&whole))),
+            GroupKey::literal("demo/a"),
+            "a link's retraction names it whole, and so does the group's"
+        );
+        assert_eq!(
+            retraction_key(GroupDeclarations::Mapped, &told(None)),
+            GroupKey {
+                mapping_id: 3,
+                suffix: Some("/a")
+            },
+            "CONTROL: by its id alone on a link, under the announced key on the group"
+        );
+        assert_eq!(
+            retraction_key(GroupDeclarations::Entities, &told(Some(&own))),
+            GroupKey::literal("demo/a"),
+            "a group told no keyexpr names every key whole"
+        );
+    }
 }

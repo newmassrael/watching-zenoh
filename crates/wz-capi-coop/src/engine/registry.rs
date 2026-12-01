@@ -1892,10 +1892,6 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let faces = &mut self.state.faces;
         match event {
             IterationEvent::MulticastPeerArrived(arrived) => {
-                // A Join of a role the protocol does not define admits no member.
-                let Some(whatami) = arrived.whatami else {
-                    return;
-                };
                 let Ok(zid) =
                     wz_session_core::session_zid::SessionZid::new(arrived.peer.as_slice())
                 else {
@@ -1904,7 +1900,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
                 let facts = wz_session_core::face_table::PeerFacts {
                     zid,
                     addr: arrived.locator,
-                    whatami,
+                    whatami: arrived.whatami,
                 };
                 let Some(id) = faces.add_peer(at, facts) else {
                     return;

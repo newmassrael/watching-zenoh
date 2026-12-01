@@ -407,224 +407,32 @@ pub(crate) fn resolve_open(
     Ok(policy)
 }
 
-/// The limits a session of this ABI opens under before its config states any: zenoh-pico's, as
-/// each ABI opens under its upstream's (`SessionLimits::PICO_PRESET`, each value with its reason in
-/// the declaration's `[limit.pico_preset]`, `deploy/wz-config.toml`), so a listener holds the ten
-/// peers zenoh-pico's `Z_LISTEN_MAX_CONNECTION_NB` admits and not a router's thousand. An entity
-/// table opens at what zenoh-pico's parity programs declare (`[limit.pico_open]`), and the preset
-/// is the bound a config raises it to: zenoh-pico grows its lists on the heap, which an open that
-/// takes no memory after it cannot. A config states more, or less, over them. The process pools
-/// are sized by the same (`crate::process_pool`).
-///
-/// A build whose every session opens by the region of its tables laid out when it is compiled
-/// (`OPENS_BY_REGION`) opens each table at that bound instead (`SessionLimits::PICO_PRESET_BOUND`):
-/// no config resizes a region, so a table opened below its bound would never reach it, and a
-/// session of such a build could hold no second querier or liveliness subscriber whatever its
-/// program stated.
-///
-/// So does a build without the limits key (`config-limits`, off in the zenoh-pico preset): no
-/// config of it raises a table, and zenoh-pico refuses no program for holding more than its
-/// examples declare, so each session holds at its open what a statement could have raised it to.
+/// The limits a session of this ABI opens under before its config states any: the build's own
+/// values (`SessionLimits::BUILD`), the bound its Kconfig states and the most it reserves memory
+/// for. Each table holds what that value admits, as zenoh-pico grows its lists until its heap has
+/// no room, so an unmodified zenoh-pico program that declares a second subscriber, or more keys
+/// than zenoh-pico's examples, runs as it is, and one past the bound is refused as zenoh-pico's
+/// allocation fails. A build that needs fewer, an MCU's, states fewer in its Kconfig; the pico
+/// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
+/// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
+/// The process pools are sized by the same (`crate::process_pool`).
 pub(crate) const fn opening_limits() -> SessionLimits {
-    if OPENS_BY_REGION || !READS_LIMITS_KEY {
-        SessionLimits::PICO_PRESET_BOUND
-    } else {
-        SessionLimits::PICO_PRESET
-    }
+    SessionLimits::BUILD
 }
-
-/// Whether every session of the build opens by the region of its shape the build lays out when it
-/// is compiled (`PRESET`), its limits the regions' and no other: a build of the cooperative engine
-/// whose config states neither a policy nor a limit (`config-policy`, `config-limits`), whose
-/// open walks no plan, whatever role it takes.
-const OPENS_BY_REGION: bool = cfg!(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-));
-
-/// Whether a config states its session's limits through the limits key (`config-limits`).
-const READS_LIMITS_KEY: bool = cfg!(feature = "config-limits");
 
 #[cfg(test)]
 mod opening_limits_tests {
     use super::opening_limits;
-    use wz_session_core::limit_binding::Quota;
     use wz_session_core::limits::SessionLimits;
 
-    /// A session of this ABI opens under zenoh-pico's limits: a listener holds the ten peers
-    /// zenoh-pico admits (`Z_LISTEN_MAX_CONNECTION_NB`), where the build's domain holds ten. A
-    /// build that opens by its region opens under the preset's bound, any other under the preset.
-    /// Turned red by an open under the build's defaults, or by a region build that opens under
-    /// the open values (`opening_limits` answering `PICO_PRESET` whatever `OPENS_BY_REGION` is).
-    /// A build without the limits key opens under the bound too (the test below).
+    /// A session whose config states nothing opens every table at the build's value, so an
+    /// unmodified zenoh-pico program that declares a second subscriber, or more keys than
+    /// zenoh-pico's examples, runs as it is. Turned red by an opening below the build's value,
+    /// such as the counts zenoh-pico's example programs declare (one subscriber, two keys), or a
+    /// preset table the build's Kconfig does not state.
     #[test]
-    fn a_session_opens_under_picos_limits() {
-        #[cfg(feature = "config-limits")]
-        assert_eq!(opening_limits(), SessionLimits::PICO_PRESET);
-        #[cfg(not(feature = "config-limits"))]
-        assert_eq!(opening_limits(), SessionLimits::PICO_PRESET_BOUND);
-        let mut probe = SessionLimits::defaults();
-        if probe.select_max_faces(Quota::at_most(10)).is_ok() {
-            assert_eq!(opening_limits().max_faces(), Quota::at_most(10));
-        }
-    }
-
-    /// A session's entity tables open at what zenoh-pico's parity programs declare on one session
-    /// (`[limit.pico_open]`), where the build's domain holds those counts: one subscriber, two
-    /// queryables with the admin space's, one publisher, two declared keys and one get. Turned red
-    /// by a preset that opens them at the bound the Kconfig keeps. A build that opens by its region
-    /// opens at the bound instead (the test below).
-    #[cfg(feature = "config-limits")]
-    #[test]
-    fn a_session_opens_its_entity_tables_at_the_parity_programs_counts() {
-        let opening = opening_limits();
-        let mut probe = SessionLimits::defaults();
-        if probe.select_max_subscriptions(Quota::at_most(1)).is_ok() {
-            assert_eq!(opening.max_subscriptions(), Quota::at_most(1));
-        }
-        if probe.select_max_queryables(Quota::at_most(2)).is_ok() {
-            assert_eq!(opening.max_queryables(), Quota::at_most(2));
-        }
-        if probe.select_max_publishers(Quota::at_most(1)).is_ok() {
-            assert_eq!(opening.max_publishers(), Quota::at_most(1));
-        }
-        if probe
-            .select_max_declared_keyexprs(Quota::at_most(2))
-            .is_ok()
-        {
-            assert_eq!(opening.max_declared_keyexprs(), Quota::at_most(2));
-        }
-        if probe.select_max_pending_queries(Quota::at_most(1)).is_ok() {
-            assert_eq!(opening.max_pending_queries(), Quota::at_most(1));
-        }
-    }
-
-    /// A session opens two reassembly buffers (`[limit.pico_open]`), where the build's domain
-    /// holds two: one for the reliable chain zenoh-pico's parity programs send and one for the
-    /// message it rejoined while its records are handed out; a config raises it to the bound.
-    /// Turned red by a preset that opens them at the bound the Kconfig keeps.
-    #[cfg(feature = "config-limits")]
-    #[test]
-    fn a_session_opens_two_reassembly_buffers() {
-        let mut probe = SessionLimits::defaults();
-        if probe.select_reassembly_chains(Quota::at_most(2)).is_ok() {
-            assert_eq!(opening_limits().reassembly_chains(), Quota::at_most(2));
-        }
-    }
-
-    /// A session of a build that opens by its region opens each entity table at the preset's
-    /// bound, which no config of it can raise past the region: two queriers, two liveliness
-    /// subscribers and tokens, two matching listeners and two pending gets, where the build's
-    /// domain holds two, as a program of such a build that holds two of a kind needs; and never
-    /// below the open values. The CONTROL is the open values themselves, which hold one of each.
-    /// Turned red by a region laid out under `PICO_PRESET`.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        not(any(feature = "config-policy", feature = "config-limits"))
-    ))]
-    #[test]
-    fn a_session_of_a_region_build_opens_each_table_at_the_presets_bound() {
-        let opening = opening_limits();
-        let open = SessionLimits::PICO_PRESET;
-        let mut probe = SessionLimits::defaults();
-        if probe.select_max_queriers(Quota::at_most(2)).is_ok() {
-            assert_eq!(
-                open.max_queriers(),
-                Quota::at_most(1),
-                "CONTROL: the open value"
-            );
-            assert_eq!(opening.max_queriers(), Quota::at_most(2));
-        }
-        if probe
-            .select_max_liveliness_subscriptions(Quota::at_most(2))
-            .is_ok()
-        {
-            assert_eq!(opening.max_liveliness_subscriptions(), Quota::at_most(2));
-        }
-        if probe.select_max_local_tokens(Quota::at_most(2)).is_ok() {
-            assert_eq!(opening.max_local_tokens(), Quota::at_most(2));
-        }
-        if probe
-            .select_max_matching_listeners(Quota::at_most(2))
-            .is_ok()
-        {
-            assert_eq!(opening.max_matching_listeners(), Quota::at_most(2));
-        }
-        if probe.select_max_pending_queries(Quota::at_most(2)).is_ok() {
-            assert_eq!(opening.max_pending_queries(), Quota::at_most(2));
-        }
-        let at_least = |bound: Quota, open: Quota| match (bound.most(), open.most()) {
-            (Some(bound), Some(open)) => bound >= open,
-            (bound, _) => bound.is_none(),
-        };
-        for (name, bound, open) in [
-            (
-                "MAX_SUBSCRIPTIONS",
-                opening.max_subscriptions(),
-                open.max_subscriptions(),
-            ),
-            (
-                "MAX_QUERYABLES",
-                opening.max_queryables(),
-                open.max_queryables(),
-            ),
-            (
-                "MAX_PUBLISHERS",
-                opening.max_publishers(),
-                open.max_publishers(),
-            ),
-            ("MAX_QUERIERS", opening.max_queriers(), open.max_queriers()),
-            (
-                "MAX_LIVELINESS_SUBSCRIPTIONS",
-                opening.max_liveliness_subscriptions(),
-                open.max_liveliness_subscriptions(),
-            ),
-            (
-                "MAX_LOCAL_TOKENS",
-                opening.max_local_tokens(),
-                open.max_local_tokens(),
-            ),
-            (
-                "MAX_MATCHING_LISTENERS",
-                opening.max_matching_listeners(),
-                open.max_matching_listeners(),
-            ),
-            (
-                "MAX_DECLARED_KEYEXPRS",
-                opening.max_declared_keyexprs(),
-                open.max_declared_keyexprs(),
-            ),
-            (
-                "MAX_PENDING_QUERIES",
-                opening.max_pending_queries(),
-                open.max_pending_queries(),
-            ),
-        ] {
-            assert!(
-                at_least(bound, open),
-                "{name}: {bound:?} below the open value {open:?}"
-            );
-        }
-    }
-
-    /// A session of a build without the limits key (`config-limits`, off in the zenoh-pico
-    /// preset) opens each table at the preset's bound whatever else the build is, a peer or a
-    /// build with policies included: no config of it raises a table. Where the build's domain
-    /// holds two queriers it holds them at the open, where the open values hold one (the
-    /// CONTROL). Turned red by such a build that opens under the open values.
-    #[cfg(not(feature = "config-limits"))]
-    #[test]
-    fn a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound() {
-        assert_eq!(opening_limits(), SessionLimits::PICO_PRESET_BOUND);
-        let mut probe = SessionLimits::defaults();
-        if probe.select_max_queriers(Quota::at_most(2)).is_ok() {
-            assert_eq!(
-                SessionLimits::PICO_PRESET.max_queriers(),
-                Quota::at_most(1),
-                "CONTROL: the open value"
-            );
-            assert_eq!(opening_limits().max_queriers(), Quota::at_most(2));
-        }
+    fn a_session_that_states_nothing_opens_at_the_builds_values() {
+        assert_eq!(opening_limits(), SessionLimits::BUILD);
     }
 }
 
@@ -2154,10 +1962,10 @@ mod scouted_locators_tests {
 
 /// The policies and the session limits an open runs under, as [`OpenRequest`] carries them from
 /// the config's reading to the engine's open. A build whose every session opens by the region of its
-/// shape (`OPENS_BY_REGION`) has no config that states either, so both are the build's own
-/// ([`opening_policy`], [`opening_limits`]): carried as nothing, and read where the open hands the
-/// engine the numbers it takes from them, which are then constants of the build and not values
-/// written into the request and read back.
+/// shape (the cooperative engine without `config-policy` and `config-limits`) has no config that
+/// states either, so both are the build's own ([`opening_policy`], [`opening_limits`]): carried as
+/// nothing, and read where the open hands the engine the numbers it takes from them, which are then
+/// constants of the build and not values written into the request and read back.
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(any(feature = "config-policy", feature = "config-limits"))
@@ -2260,12 +2068,19 @@ mod open_snapshot_tests {
     ))]
     #[test]
     fn a_build_that_states_snapshots_opens_under_what_it_stated() {
-        use super::{SessionLimits, SessionPolicy};
-        let handed = if super::opening_limits() == SessionLimits::PICO_PRESET {
-            SessionLimits::PICO_PRESET_BOUND
-        } else {
-            SessionLimits::PICO_PRESET
-        };
+        use super::SessionPolicy;
+        use wz_session_core::limit_binding::Quota;
+        let opening = super::opening_limits();
+        let mut handed = opening;
+        let moved = [0, 1]
+            .into_iter()
+            .map(Quota::at_most)
+            .filter(|count| *count != opening.max_subscriptions())
+            .any(|count| handed.select_max_subscriptions(count).is_ok());
+        assert!(
+            moved && handed != opening,
+            "CONTROL: the handed limits are not the opening ones"
+        );
         let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), handed);
         assert!(snapshots.limits() == handed);
         assert_eq!(snapshots.policy(), SessionPolicy::defaults());

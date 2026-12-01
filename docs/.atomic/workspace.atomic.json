@@ -10643,6 +10643,90 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4799": {
+      "decision_summary": "Hold the row's read column under its read slot and keep the faces' rows in the runtime's pump row table, then cut what that move cost in the shipped pico library. The cooperative engine's DirectSlot goes: the read slot guards the row's read column, the group pump lies in the row's receiver, and the faces' rows live in wz-runtime-coop's PumpRows (one, lent or made-on-use rows). The size cuts inline what one caller each used and take one face's pass out of line once.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: DirectSlot removed; RowRead over LinkRx; DirectFace carries the drop order; registry test faces built only where tests read them.",
+        "crates/wz-runtime-coop: pump_rows.rs (PumpRows, RowStore, RowBound, OneRow) and once_rows.rs moved from capi-coop.",
+        "crates/wz-session-core: Legs::hold and forget_on inline, PeerRows::step inline, held/free inline, one out-of-line face_pass.",
+        "Merged origin/main c335226f79 (mark_faces_up keeps main's Reach signature)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop clippy --all-targets -D warnings: 12 forms green.",
+        "wz-capi-coop lib tests: default 383, threads+listen 510, group 477, round 584/584, no-threads std 339, std+listen+query+queryable+threads 535, remote-declaration-watch 404, listen on-use 462, group on-use 429; no failure.",
+        "wz-runtime-coop pump_rows tests 7/7; wz-session-core clippy clean, face_table 12, get_legs 12.",
+        "Size ledger explain pico-api-coop-nostd on fd257c22cb: sessions area 244,618 B against 250,607 B on main plus the open red fixes (-5,989); the gated twin .text 792,092 -> 784,140 across the cuts."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "The sessions area is still above its row (225,104 B); the other size lanes (U2, U3, U5) carry their cuts next."
+      ]
+    },
+    "Round 4800": {
+      "decision_summary": "A pico session opens at its build's values (owner decision 2026-12-01): [limit.pico_open] and PICO_PRESET_BOUND are gone, ZEXT_CONFIG_LIMITS_KEY only lowers, and the process pools read the build's value of each limit, so an unmodified zenoh-pico program's second subscriber is no longer refused (-78). On the cooperative engine a declared publisher's bare Drop put is judged droppable by the setting its take read, so beside a Block put on a full link it is dropped at once and told, as zenoh-pico's try-lock does, instead of waiting up to 5 s. The link policy measurement harness lands (shared probe and relays, the measurement test, scripts/measure-link-policies.sh and its table), with the control's S0 as a Layer S leg; its table lands in the next item.",
+      "changes_bullets": [
+        "deploy/wz-config.toml, scripts/lib/wz_config.py, crates/wz-session-core/src/limits_generated.rs and limits.rs: [limit.pico_open] and PICO_PRESET_BOUND removed.",
+        "crates/wz-capi-pico/src/session.rs: opening_limits() is SessionLimits::BUILD; config_limits.rs holds a statement to the build's value; process_pool.rs Bounds::of reads each limit within the build's value; object_slot.rs and tests/object_pool_doors.rs read the build's values.",
+        "crates/wz-capi-coop/src/engine.rs put_on_faces: a plain put's face legs are judged by the reliability and congestion its take read; tests/congestion.rs: a declared publisher's Drop put beside a Block one on a full link.",
+        "crates/wz-integration-tests/tests/it/files/pico_link_harness.rs (probe, relays, shared), pico_link_policy_effects.rs (measurement), pico_link_qos_on_wz_capi.rs uses the shared module; scripts/measure-link-policies.sh, scripts/lib/link_policy_table.py; run-ci.sh: Layer S leg, Layer E skip, C0 table selftest; released_port_gate.py row of the moved listener dropped.",
+        "Register: debt-pico-preset-table-in-code, debt-pico-connect-keeps-one-endpoint, debt-coop-bare-drop-put-waits-other-builds (all OPEN, RELEASE-BLOCKING)."
+      ],
+      "verification_bullets": [
+        "Layer C1pc (both engines, it, clippy) pass on pico-open-1201; wz_config.py --write, --check and --selftest rc 0.",
+        "A C program declaring four subscribers in peer mode on the cooperative library: four Z_OK (was -78 at the second).",
+        "wz-capi-coop: the new congestion test passes with the fix and hangs without it; crate tests 382 passed, clippy clean (listen leg: 660 passed, 5 failures that also fail on origin/main).",
+        "Layer S link_qos on the integration branch: 4 passed, the two congestion tests red before (Drop put took 3000 ms); the policy measurement test 1 passed with its control; clippy -p wz-integration-tests --tests clean.",
+        "Layer A pass; Layer C0's one leg this item moved (released-port) fixed; its other failing legs name files of other landings."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The measurement table (all rows, 3 repeats) is running; its item closes debt-congestion-reliability-policies-unmeasured.",
+        "Step B of the owner's limits decision: debt-pico-preset-table-in-code.",
+        "S4 cannot run on wz until debt-pico-connect-keeps-one-endpoint is paid."
+      ]
+    },
+    "Round 4801": {
+      "decision_summary": "Carry an entity's set of links to the pico ABI and the release DLL (docs/design/entity-link-sets.md 4.4): the cooperative engine numbers a group slot 32 + its configured row and reaches a group its set names; the pico ABI states a set by slot (zext_link_set_from_slots and the zext_*_on_links doors) on both engines, a publisher's set kept by its write filter; the release profile carries the doors, held to the size budget the owner approved on 2026-12-01.",
+      "changes_bullets": [
+        "wz-capi-coop: link_sets::group(row) numbers a group 32 + row; announce, retract, ask, rejoin, gets and puts reach a group by its slot; a publisher's set kept in its write filter row (limit_write_filter_links) and read by every put of it.",
+        "wz-capi-core: the tokio engine keeps a publisher's set in its filter's entry. wz-capi-port: DeclareRequest.links, FilteredRequest.links, SessionEngine::limit_write_filter_links.",
+        "wz-capi-pico: link_sets.rs and door_links.rs, zext_link_set_t, zext_link_set_from_slots, zext_declare_{publisher,subscriber,queryable,querier}_on_links, zext_liveliness_declare_{token,subscriber}_on_links, zext_get_on_links, zext_put_on_links; the capability switch-doors names the pico ABI; configs/profiles/host-peer-ext.conf turns it on.",
+        "deploy/pico_host_ceiling.json: switch-doors locked at its budget (9,086 x64, 11,357 x86), the release rows at their readings; nondefault-tests-gate legs for the pico doors; the coop debt says what is paid."
+      ],
+      "verification_bullets": [
+        "Linux on origin/main: wz_config --check, fmt, silent_skip, sce_feature_model; wz-capi-coop tests and clippy -D warnings in every build form (face places 586, groups 118, one send place 19, dial only 10, round 24, default 383); wz-session-core 161; wz-capi-core 6; wz-capi-pico switch-doors 57, default 625, engine-tokio switch-doors 4, and clippy of each; wz-capi-c checks. nondefault_feature_legs fails only on the session-mcu face-departures leg another session repays.",
+        "Windows (pc3-win, 2026-12-01): the release package of each width built and its regression test passed at x64; --size-judge PASS both widths; --size-features for switch-doors: 8,864 bytes x64 (two builds, same bytes), 11,080 x86; pico_windows_package --selftest and pico_host_ceiling --selftest pass."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "Links named by configured id (zext_link_set_from_ids, zext_config_link_name, zext/link_names) and zext/entity-links wait for the multicast group work's LinkNames and config reader (branch mgroup-1201); then debt-coop-entity-link-restriction-tokio-only closes."
+      ]
+    },
+    "Round 4802": {
+      "decision_summary": "Read a group's row through the row's receiver in the engine's test helper. fd257c22cb moved the group pump into LinkRx, and group_rows_and_places still read it from the read slot, so every wz-capi-coop lib-test build with app-transport and group stopped compiling.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: group_rows_and_places reads held.0.rx().group."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop clippy --all-targets -D warnings, --no-default-features --features std,app-transport,group: green.",
+        "tests::one_thread::group::a_groups_session_lies_in_the_row_of_its_place: 1 passed (ran=1).",
+        "Before: E0609 no field group on FaceRead<LinkRx<..>> in the nondefault-tests gate legs of that form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
@@ -11367,10 +11451,14 @@
       "source": "open-debt register",
       "reason": "CLOSED in the round that lands 'fix(capi-coop): Build the test form the Vtsan library unit runs': take_on is cfg(all(test, std, runtime-plan)) as its callers (lay_region_plan, tests::arena) are; the same commit matches Owed::len/is_empty and seven test accessors (face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told) to their std readers. Layer Vtsan pass (library wz-capi-coop 131, host-lock 380)."
     },
+    "debt-coop-bare-drop-put-waits-other-builds": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on the cooperative engine a declared publisher's bare put (z_publisher_put with no options) reaches the engine as a plain put whose congestion setting is read only under the session's lock, so it is judged not droppable before that; the build with a send place per face (wz_face_places, the default and release build) now judges its face legs by the setting it read (crates/wz-capi-coop/src/engine.rs put_on_faces), but a client-only build with threads (no listen or group) and the build without per-value locks (WZ_COOP_VALUE_LOCKS=off) still take the face's send place or the session's lock before the way is read, so a Drop put waits behind a Block put on a full link up to wait_before_drop (5 s) instead of being dropped at once as zenoh-pico's try-lock does. Paid when every threaded cooperative build drops such a put at once under the pico profile, held by a test of each build."
+    },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) was read by the tokio engine alone; the release DLL runs the cooperative engine. PARTLY PAID by the landing of branch link-sets (2026-12-01): the cooperative engine honours a set on the unicast faces in every build form (crates/wz-capi-coop/src/engine/link_sets.rs, cargo feature link-sets: dial role slot 0, a port 1 + its configured row). Still owed: a group's slot (32 + k, from the multicast group work's link names), the pico doors (zext_*_on_links) and zext/entity-links, and link-sets in the release DLL's build (design docs/design/entity-link-sets.md)."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy was read by the tokio engine alone; the release DLL runs the cooperative engine. PAID in part: the cooperative engine honours a set on unicast faces (d7be0aec5a) and on groups, slot 32 + its row (this landing), the pico ABI states a set by slot through zext_link_set_from_slots and the zext_*_on_links doors on both engines, a publisher's set kept by its write filter, and the release profile carries them (configs/profiles/host-peer-ext.conf, CONFIG_WZ_CAP_SWITCH_DOORS; size budget 9,086 and 11,357 bytes, owner 2026-12-01). Still owed: naming links by configured id (zext_link_set_from_ids, zext_config_link_name, zext/link_names) and the configuration rows zext/entity-links, which wait for the multicast group work's LinkNames and its config reader (branch mgroup-1201)."
     },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",
@@ -11508,6 +11596,10 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a pico C ABI program cannot configure a session from one file: zext_config_document takes JSON5 text and reads the zext member only, so mode and endpoints still need zp_config_insert. Paid when zext_config_from_file(config, path) and the general members (mode, connect/listen endpoints and timeouts, scouting, timestamping) land with the four rules of docs/design/pico-config-file.md (call order, unknown names refused, UTF-8 path through the wide API on Windows, all or nothing), a leading UTF-8 BOM accepted, a size bound, and samples."
     },
+    "debt-pico-connect-keeps-one-endpoint": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a pico program that inserts Z_CONFIG_CONNECT_KEY more than once keeps only the last endpoint on wz's pico C ABI (crates/wz-capi-pico/src/config.rs ConfigEntries::insert replaces a held key; session.rs OpenConfig.connect is one endpoint; the cooperative engine opens to the first of a list that answers), where zenoh-pico pushes every value (vendor/zenoh-pico/src/protocol/config.c @ _z_str_intmap_insert_push) and a peer opens a transport to the first and adds the others (vendor/zenoh-pico/src/net/session.c @ _z_open_locators_peer, _z_add_peers). Found by scenario S4 of docs/link-policy-effects.md (a peer publisher that dials a relay and a second subscriber). Paid when a peer of the release library dials every connect endpoint as zenoh-pico does and S4 measures on it."
+    },
     "debt-pico-declarationless-profile-unnamed": {
       "status": "active",
       "source": "open-debt register",
@@ -11517,6 +11609,10 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (owner: wz smaller than zenoh-pico, ratchet + debt loop, docs/upstream-parity.md D9). The pico C ABI host libraries read 2.49 (cooperative client) to 7.7 (peer, default) times the text of zenoh-pico built as the same build in the same run (Layer C1cs, deploy/pico_host_ceiling.json). Each case is a ratchet row that may only move toward pico; paid largest ratio first, one case or one cause per round, the row tightened by the round's reading. Closed when every row of deploy/pico_host_ceiling.json is locked at WIN."
+    },
+    "debt-pico-preset-table-in-code": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the pico C ABI still carries a preset table of its own in code (SessionLimits::PICO_PRESET, generated from [limit.pico_preset] of deploy/wz-config.toml), and of its 44 values most are reductions of what zenoh-pico bounds by no count (its examples or tests hold N: MAX_PENDING_QUERIES 2, MAX_QUERIERS 2, HELD_* and the payload pools, CONFIG_*, MAX_ADVANCED_* and others), which CONFIG_WZ_LIMITS_ZENOH_PICO=y puts into the pico preset Kconfig. Owner decision 2026-12-01: a session opens at its build's Kconfig values, no separate preset table lives in code, the pico preset defconfig states only bounds zenoh-pico itself has (Z_LISTEN_MAX_CONNECTION_NB=10 for MAX_FACES, UDP_PORT_SLOTS and MAX_TASKS; one accept at a time for MAX_ACCEPT_PENDING; and any other with a cited zenoh-pico constant or structure), each with its zenoh-pico source cited, and size is saved only through an MCU build's Kconfig. Paid when PICO_PRESET is gone from code and tests, [limit.pico_preset] holds only cited zenoh-pico bounds, and the size gates read the result."
     },
     "debt-pico-session-groups-unexposed": {
       "status": "active",

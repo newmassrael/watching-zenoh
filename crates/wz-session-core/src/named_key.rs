@@ -116,6 +116,22 @@ impl<'a> NamedKey<'a> {
         })
     }
 
+    /// How the key is named, apart from its text ([`KeyShape`]): what a holder that copies the
+    /// text keeps, to name the copy as this key is named.
+    pub fn shape(self) -> KeyShape {
+        let (by, rest) = match self.wire {
+            WireKey::Literal(_) => (None, 0),
+            WireKey::Id(id) => (Some(id), 0),
+            WireKey::IdSuffix(id, rest) => (Some(id), rest.as_str().len()),
+        };
+        KeyShape {
+            by,
+            rest,
+            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+            proven: self.proven,
+        }
+    }
+
     /// The whole text.
     pub const fn text(self) -> &'a str {
         self.text.as_str()
@@ -158,9 +174,62 @@ impl<'a> NamedKey<'a> {
     }
 }
 
+/// How a key is named apart from its text ([`NamedKey::shape`]): the declaration it is named by,
+/// if any, how many bytes at the end of its text follow that declaration, and whether its text
+/// was proven where it was kept. It borrows nothing, so a holder that copies a key's text out of
+/// the tables that keep it names the copy by it as the tables named the original.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyShape {
+    by: Option<MappedId>,
+    rest: usize,
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+    proven: bool,
+}
+
+impl KeyShape {
+    /// `text` named as the key this shape was read off was: `None` for an empty text, or one
+    /// shorter than the rest the shape names after its declaration.
+    pub fn name(self, text: &str) -> Option<NamedKey<'_>> {
+        let wire = match self.by {
+            None => WireKey::Literal(KeyText::new(text)?),
+            Some(id) => {
+                let rest = text.get(text.len().checked_sub(self.rest)?..)?;
+                WireKey::mapped(id, KeyText::new(rest))
+            }
+        };
+        Some(NamedKey {
+            text: KeyText::new(text)?,
+            wire,
+            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+            proven: self.proven,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a key's text named by the key's shape is the same key: a literal, one named by a
+    /// declaration with a rest, and one the declaration covers whole. A text shorter than the rest
+    /// names nothing. Turned red by a shape that drops the declaration or measures the rest from
+    /// the front of the text.
+    #[test]
+    fn a_copy_named_by_the_keys_shape_is_the_same_key() {
+        let id = MappedId::new(7).unwrap();
+        let prefix = Prefix::of(id, "home/");
+        let keys = [
+            NamedKey::literal("home/temp").unwrap(),
+            NamedKey::under("home/temp", prefix).unwrap(),
+            NamedKey::under("home/", prefix).unwrap(),
+        ];
+        for key in keys {
+            let copy = std::string::String::from(key.text());
+            assert_eq!(key.shape().name(&copy), Some(key), "{key:?}");
+        }
+        assert_eq!(keys[1].shape().name("tem"), None, "shorter than its rest");
+        assert_eq!(keys[0].shape().name(""), None);
+    }
 
     /// A literal is its text on the wire; a key under a declaration is that declaration's id and
     /// the rest of the text, or the id alone when the declaration covers it all; a text that does

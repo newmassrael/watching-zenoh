@@ -410,6 +410,28 @@ const _: LimitDomain = MaxDeclWatches::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclWatchesHeld = Limited<MaxDeclWatches, { MaxDeclWatches::HELD }>;
 
+/// `PLAN_SLOTS`: The operations of a session of the C ABI's cooperative engine that write
+/// to its faces at once: each decides what it sends under the session's lock into one of
+/// these slots, reserved when the session opens, and writes it to each face after the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanSlots;
+
+impl LimitSpec for PlanSlots {
+    type Value = Quota;
+    const LIMIT: &'static str = "PLAN_SLOTS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::PLAN_SLOTS);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = PlanSlots::DOMAIN;
+
+/// How `PLAN_SLOTS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type PlanSlotsHeld = Limited<PlanSlots, { PlanSlots::HELD }>;
+
 /// `MAX_TRANSPORT_EVENTS_LISTENERS`: The transport events listeners a session holds at
 /// once, each told when a transport to a peer opens or closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1834,6 +1856,7 @@ impl SessionLimits {
         limits.keep(&MaxQueriersHeld::build_default());
         limits.keep(&MaxMatchingListenersHeld::build_default());
         limits.keep(&MaxDeclWatchesHeld::build_default());
+        limits.keep(&PlanSlotsHeld::build_default());
         limits.keep(&MaxTransportEventsListenersHeld::build_default());
         limits.keep(&MaxLinkEventsListenersHeld::build_default());
         limits.keep(&MaxDeclaredKeyexprsHeld::build_default());
@@ -1900,136 +1923,12 @@ impl SessionLimits {
         Self::BUILD
     }
 
-    /// The pico preset: each limit `[limit.pico_open]` states at its open value, each other
-    /// limit `[limit.pico_preset]` states at the preset's value, where the build's domain holds
-    /// it, and the rest at the build's. What an ABI that follows zenoh-pico opens a session
-    /// under before its config states otherwise; laid out when the build is compiled, from the
-    /// declaration and not from the build's environment.
+    /// The pico preset: each limit `[limit.pico_preset]` states at the preset's value, where the
+    /// build's domain holds it, and the rest at the build's. The build's bound an ABI that
+    /// follows zenoh-pico opens a session at before its config states otherwise, which a
+    /// config only lowers; laid out when the build is compiled, from the declaration and not
+    /// from the build's environment.
     pub const PICO_PRESET: Self = {
-        let mut limits = Self::BUILD;
-        limits.keep(&KeyArenaBytesHeld::preset_or_build(
-            4320,
-            LimitValue::Integer(4320),
-        ));
-        limits.keep(&MaxSubscriptionsHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&DeliveryLaneBytesHeld::preset_or_build(
-            4768,
-            LimitValue::Integer(4768),
-        ));
-        limits.keep(&DeliveryLaneCallbacksHeld::preset_or_build(
-            Quota::at_most(64),
-            LimitValue::Integer(64),
-        ));
-        limits.keep(&MaxQueryablesHeld::preset_or_build(
-            Quota::at_most(2),
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&MaxPendingQueriesHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxLivelinessSubscriptionsHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxLocalTokensHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxPublishersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxQueriersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxMatchingListenersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxTransportEventsListenersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxLinkEventsListenersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxDeclaredKeyexprsHeld::preset_or_build(
-            Quota::at_most(2),
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&MaxPendingLivelinessGetsHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxPendingRepliesHeld::preset_or_build(
-            Quota::at_most(2),
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&MaxPendingFinalsHeld::preset_or_build(
-            Quota::at_most(2),
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&MaxAdvancedPublishersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxAdvancedSubscribersHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&MaxFacesHeld::preset_or_build(
-            Quota::at_most(10),
-            LimitValue::Integer(10),
-        ));
-        limits.keep(&MaxAcceptPendingHeld::preset_or_build(
-            Quota::at_most(1),
-            LimitValue::Integer(1),
-        ));
-        limits.keep(&RxPoolBuffersHeld::preset_or_build(
-            2,
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&TxPoolSlotsHeld::preset_or_build(2, LimitValue::Integer(2)));
-        limits.keep(&ReassemblyChainsHeld::preset_or_build(
-            Quota::at_most(2),
-            LimitValue::Integer(2),
-        ));
-        limits.keep(&SessionMaxPeerKeyexprAliasesHeld::preset_or_build(
-            Quota::at_most(32),
-            LimitValue::Integer(32),
-        ));
-        limits.keep(&SessionMaxRemoteDeclsHeld::preset_or_build(
-            Quota::at_most(32),
-            LimitValue::Integer(32),
-        ));
-        limits.keep(&SessionMaxInboundSubInterestsHeld::preset_or_build(
-            Quota::at_most(16),
-            LimitValue::Integer(16),
-        ));
-        limits.keep(&AppLinkQueueBytesHeld::preset_or_build(
-            Quota::at_most(2050),
-            LimitValue::Integer(2050),
-        ));
-        limits.keep(&UdpPortSlotsHeld::preset_or_build(
-            10,
-            LimitValue::Integer(10),
-        ));
-        limits
-    };
-
-    /// The bound of the pico preset: each limit `[limit.pico_preset]` states at the preset's
-    /// value, where the build's domain holds it, and the rest at the build's, no open value of
-    /// `[limit.pico_open]` among them. What a config raises an open value to, and what a
-    /// session opens under where its tables are a region the build laid out when it was
-    /// compiled, which no config resizes; laid out from the declaration and not from the
-    /// build's environment.
-    pub const PICO_PRESET_BOUND: Self = {
         let mut limits = Self::BUILD;
         limits.keep(&KeyArenaBytesHeld::preset_or_build(
             4320,
@@ -2436,6 +2335,23 @@ impl SessionLimits {
     /// Selects `MAX_DECL_WATCHES`, when the build's domain holds `value`.
     pub fn select_max_decl_watches(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxDeclWatchesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `PLAN_SLOTS` as this snapshot holds it.
+    pub const fn plan_slots(&self) -> Quota {
+        self.plan_slots_held().get()
+    }
+
+    /// `PLAN_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn plan_slots_held(&self) -> PlanSlotsHeld {
+        self.limit()
+    }
+
+    /// Selects `PLAN_SLOTS`, when the build's domain holds `value`.
+    pub fn select_plan_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&PlanSlotsHeld::select(value)?);
         Ok(())
     }
 
@@ -3555,8 +3471,14 @@ unsafe impl LimitField<SessionLimits> for MaxDeclWatches {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxTransportEventsListeners {
+unsafe impl LimitField<SessionLimits> for PlanSlots {
     const WORD: usize = word_after::<MaxDeclWatches, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxTransportEventsListeners {
+    const WORD: usize = word_after::<PlanSlots, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3872,7 +3794,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 70;
+pub const SESSION_LIMIT_COUNT: usize = 71;
 
 /// Every limit of [`SessionLimits`] as a reader that names it by its id sees it, in the order of
 /// its words.
@@ -3894,6 +3816,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxQueriers>(),
     LimitEntry::of::<MaxMatchingListeners>(),
     LimitEntry::of::<MaxDeclWatches>(),
+    LimitEntry::of::<PlanSlots>(),
     LimitEntry::of::<MaxTransportEventsListeners>(),
     LimitEntry::of::<MaxLinkEventsListeners>(),
     LimitEntry::of::<MaxDeclaredKeyexprs>(),

@@ -3205,6 +3205,12 @@ impl LinkWaits for WatchedWaits {
     fn wake(&self) -> Option<StackWake> {
         PosixWaits.wake()
     }
+
+    fn attach(&self, on: WaitOn) {
+        if matches!(on, WaitOn::Socket(_)) {
+            WATCHED.attached.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came
@@ -3221,6 +3227,8 @@ struct WaitCounts {
     bound_ms: AtomicUsize,
     /// Whether the last wait begun named a socket.
     on_socket: std::sync::atomic::AtomicBool,
+    /// The sockets registered with the waits as their links were placed.
+    attached: AtomicUsize,
 }
 
 #[cfg(feature = "threads")]
@@ -3233,6 +3241,7 @@ impl WaitCounts {
             by_bound: AtomicUsize::new(0),
             bound_ms: AtomicUsize::new(0),
             on_socket: std::sync::atomic::AtomicBool::new(false),
+            attached: AtomicUsize::new(0),
         }
     }
 
@@ -3309,7 +3318,8 @@ impl ClockSource for StoppedClock {
 /// bound since the read task was found waiting. Turned red by a read task that waits in the link's
 /// own loop or sleeps (no wait on the link's socket is found), one that polls (a wait asked a look
 /// of a millisecond or none), and a wait that leaves the link out or that its input does not end
-/// (the push waits for the wait's bound).
+/// (the push waits for the wait's bound), and a placing that registers no link with its stack's
+/// waits (`LinkWaits::attach` not called where the link is placed).
 // The read task's wait, which a build of one thread does not start.
 #[cfg(feature = "threads")]
 #[test]
@@ -3363,6 +3373,10 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     assert!(
         WATCHED.on_socket.load(Ordering::Relaxed),
         "CONTROL: the read task's wait names its link's socket"
+    );
+    assert!(
+        WATCHED.attached.load(Ordering::Relaxed) >= 1,
+        "the link's socket was registered with the stack's waits as it was placed"
     );
     let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
     assert!(

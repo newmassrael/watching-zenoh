@@ -4381,6 +4381,7 @@ mod arena_key_tests {
             interest: wz_capi_port::InterestRule::WhileRouterPeer,
             count_local: false,
             schema: None,
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared
@@ -4473,6 +4474,7 @@ mod arena_key_tests {
                 held: None,
                 announced_on: Some(WireKey::literal()),
                 retracts_naming_key: true,
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
                 order: wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: wz_session_core::locality::Locality::Any,
                     sink,

@@ -53,6 +53,17 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
+/// Take the next Interest id from `counter`, below the snapshots' ids
+/// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
+/// where it stands.
+fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
+    crate::wire_id::u32_id_taken(counter.fetch_update(
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+        crate::wire_id::next_interest_id,
+    ))
+}
+
 /// The ids a node numbers its entities and its interests by, from one counter every link of the
 /// node takes them from ([`SessionLinkActions::share_node_ids`]): no two links of the node hand
 /// out one id, and a row of the application half the node's faces share is named alike on every
@@ -78,6 +89,13 @@ impl NodeIds {
     /// The next id, now handed out; `None` once every one has been.
     pub fn take(&self) -> Option<crate::wire_id::EntityId> {
         take_u32_id(&self.next)
+    }
+
+    /// The next id as an Interest's, now handed out: `None` once the node's ids have reached the
+    /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
+    /// the node's entities go on numbering past it.
+    pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
+        take_interest_id(&self.next)
     }
 
     /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
@@ -131,6 +149,24 @@ mod node_ids_tests {
         ids.hand_out_from(Some(0));
         assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
     }
+
+    /// A node hands out no Interest an id of the snapshots' range, while its entities go on
+    /// numbering into it. Red on a `take_interest` that takes as `take` does.
+    #[test]
+    fn a_node_hands_out_no_interest_a_snapshots_id() {
+        let ids = NodeIds::new();
+        let first = crate::wire_id::SNAPSHOT_INTERESTS;
+        ids.hand_out_from(Some(first - 1));
+        assert_eq!(ids.take_interest(), Some(first - 1));
+        assert_eq!(
+            ids.take_interest(),
+            None,
+            "the snapshots' first id is refused"
+        );
+        assert_eq!(ids.next(), Some(first), "and the counter did not move");
+        assert_eq!(ids.take(), Some(first), "an entity takes it");
+        assert_eq!(ids.take_interest(), None);
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +188,41 @@ mod take_u32_id_tests {
         let counter = AtomicU64::new(1);
         assert_eq!(take_u32_id(&counter), Some(1));
         assert_eq!(take_u32_id(&counter), Some(2));
+    }
+
+    /// On one link, every Interest id the link's counter hands out lies below the snapshots' ids
+    /// and every snapshot's lies in them, so a subscriber's Interest and a snapshot never share one;
+    /// the counter hands out the last id below and then refuses, staying spent, and refuses a
+    /// counter already in the snapshots' range. Red on an `alloc_next_interest_id` that takes
+    /// through `take_u32_id`, which hands out `SNAPSHOT_INTERESTS` next.
+    #[test]
+    fn a_links_interests_and_its_snapshots_never_share_an_id() {
+        use crate::wire_id::{request_id_at, snapshot_interest_id, SNAPSHOT_INTERESTS};
+        let counter = AtomicU64::new(0);
+        let first = take_interest_id(&counter).expect("the first id");
+        counter.store(u64::from(SNAPSHOT_INTERESTS) - 1, Ordering::Relaxed);
+        let last = take_interest_id(&counter).expect("the last id below the snapshots'");
+        assert_eq!((first, last), (0, SNAPSHOT_INTERESTS - 1));
+        assert_eq!(
+            take_interest_id(&counter),
+            None,
+            "the snapshots' range is refused"
+        );
+        assert_eq!(take_interest_id(&counter), None, "and stays refused");
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            u64::from(SNAPSHOT_INTERESTS)
+        );
+        for rid in [0, request_id_at(1, 0), last, u32::MAX] {
+            let snapshot = snapshot_interest_id(rid);
+            assert!(snapshot != first && snapshot != last, "rid {rid:#x}");
+        }
+        counter.store(u64::from(u32::MAX), Ordering::Relaxed);
+        assert_eq!(
+            take_interest_id(&counter),
+            None,
+            "no id of the range is handed"
+        );
     }
 }
 
@@ -2852,6 +2923,59 @@ pub enum DeclaredKind {
     /// A liveliness token.
     #[cfg(feature = "declare-token")]
     Token,
+}
+
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+impl DeclaredKind {
+    /// What a multicast group is told an entity of this kind as, a queryable with whether it
+    /// answers a query `complete`ly: the one kind a group's announcement and its retraction are
+    /// built for, read off the kind a link is told.
+    pub const fn on_group(self, complete: bool) -> crate::declare_form::GroupDeclaration {
+        use crate::declare_form::GroupDeclaration;
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => GroupDeclaration::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => GroupDeclaration::Queryable { complete },
+            #[cfg(feature = "declare-token")]
+            Self::Token => GroupDeclaration::Token,
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod declared_kind_tests {
+    use super::DeclaredKind;
+    use crate::declare_form::GroupDeclaration;
+
+    /// Each kind is told a group as its own kind, a queryable with the completeness it is
+    /// handed and the other two with none. Turned red by an arm that names another kind, or a
+    /// queryable that drops or inverts its completeness.
+    #[test]
+    fn each_kind_is_told_a_group_as_its_own() {
+        assert_eq!(
+            DeclaredKind::Subscriber.on_group(true),
+            GroupDeclaration::Subscriber
+        );
+        for complete in [false, true] {
+            assert_eq!(
+                DeclaredKind::Queryable.on_group(complete),
+                GroupDeclaration::Queryable { complete }
+            );
+        }
+        assert_eq!(DeclaredKind::Token.on_group(true), GroupDeclaration::Token);
+    }
 }
 
 /// R2952 — the runtime's hand-off: run a [`BlockFirstJob`] off the sending
@@ -12496,12 +12620,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub fn next_id(&self) -> u32 {`): `None` once every one has been
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
+    ///
+    /// The ids from [`crate::wire_id::SNAPSHOT_INTERESTS`] up are the session's liveliness
+    /// snapshots', each named by its get's request id ([`crate::wire_id::snapshot_interest_id`]),
+    /// so this hands out none of them: `None` once the ids below are spent. A peer's Interest ids
+    /// are not held to that split: Interest ids are the declarer's, the peer's Interests answered
+    /// under its ids and the session's under its own, so the two spaces never meet on a link.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
         #[cfg(feature = "shared-application-half")]
         if let Some(ids) = self.shared_node_ids() {
-            return ids.take();
+            return ids.take_interest();
         }
-        take_u32_id(&self.next_outbound_interest_id)
+        take_interest_id(&self.next_outbound_interest_id)
     }
 
     /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a

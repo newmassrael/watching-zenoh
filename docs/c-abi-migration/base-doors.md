@@ -140,6 +140,13 @@ change also names the capability in `crates/wz-capi-pico/Cargo.toml`, `crates/wz
 `crates/wz-fuzz/pico-ext/Cargo.toml`, the host profiles and the tokio legs of
 `scripts/lib/nondefault-tests-gate.sh`, and regenerates the files `wz_config.py --emit` writes.
 
+The owner decided the opening on 2026-12-01: every session that states nothing opens at the build's
+bound, `SessionLimits::PICO_PRESET` (the pico preset's value where the build holds it, else the
+build's own), in every build, with or without the key; `[limit.pico_open]` and
+`PICO_PRESET_BOUND` are gone, and the key only lowers (a count above what a session opens with is
+refused). A build that needs fewer states fewer in its Kconfig. W1 so no longer decides what a
+session opens at, only whether a program can lower it.
+
 W2 is wire-visible both ways: zenoh-pico sends whatever text its key holds, and the pico-safe half
 of the gate keeps a zenoh-pico peer's canonizer from aborting on a key in canon form. A switch would
 take the canon refusal alone or both; that is the owner's to say.
