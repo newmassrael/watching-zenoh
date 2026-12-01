@@ -10512,6 +10512,24 @@
       "carry_forward_bullets": [
         "Group slots in the cooperative engine, the pico doors zext_*_on_links and the release build's link-sets are in another branch now; zext_link_set_from_ids, zext_config_link_name and zext/entity-links wait for the multicast group work's link names and config reader."
       ]
+    },
+    "Round 4792": {
+      "decision_summary": "Gate the place a pico answer makes by value to the tests that make one, and bound the process-pool test's get count by query alone, as resolve() does. Both were main reds: the os-host,link-udp,advanced lib test build failed on an unused Answering::keeping, and its process_pool test expected four gets where an advanced build without query holds none.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: Answering::keeping is built under one gate, all(test, decl-watch | not-tokio+peer+(query|advanced)), in place of two stacked cfgs.",
+        "crates/wz-capi-pico process_pool test: the per-session get bound follows cfg!(feature = \"query\"), the bound resolve() applies since 506a251f1d."
+      ],
+      "verification_bullets": [
+        "wz-capi-pico lib tests, os-host,link-udp,advanced: ran=432, all passed.",
+        "wz-capi-pico lib tests, os-host,link-udp: ran=399, all passed.",
+        "wz-capi-pico clippy --all-targets -D warnings clean for os-host,link-udp,advanced and for the default features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
