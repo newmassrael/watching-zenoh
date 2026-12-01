@@ -1718,6 +1718,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
             .is_some()
     }
 
+    fn time_now(&mut self) -> (u64, bool) {
+        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
+        let pump = unsafe { self.pump.assume_init_mut() };
+        let now_ms = pump.now_ms();
+        let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
+        (now_ms, due)
+    }
+
     fn holds_input(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.link().holds_input()
