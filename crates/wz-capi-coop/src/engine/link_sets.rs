@@ -29,7 +29,7 @@ use super::registry::FaceRow;
 
 /// How many ports of the session's list name a slot of their own: slots 1 to 31, the slots past
 /// them being left to the groups.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", feature = "link-sets"))]
 pub(super) const PORT_SLOTS: usize = 31;
 
 /// The link of the dial role's face: slot 0.
@@ -45,7 +45,7 @@ pub(super) fn dialled() -> FaceLink {
 }
 
 /// The link of a face taken off the port in `row` of the list the session listens on: slot
-/// `row + 1`, and none for a port past [`PORT_SLOTS`].
+/// `row + 1`, and none for a port past `PORT_SLOTS`.
 #[cfg(feature = "listen")]
 pub(super) fn taken(row: usize) -> FaceLink {
     #[cfg(feature = "link-sets")]
@@ -53,7 +53,8 @@ pub(super) fn taken(row: usize) -> FaceLink {
         let slot = u8::try_from(row)
             .ok()
             .filter(|_| row < PORT_SLOTS)
-            .and_then(|row| LinkSlot::new(row + 1));
+            .and_then(|row| row.checked_add(1))
+            .and_then(LinkSlot::new);
         FaceLink::of(slot)
     }
     #[cfg(not(feature = "link-sets"))]
@@ -195,12 +196,8 @@ mod tests {
         assert_eq!(dialled().slot(), slot(0));
         assert_eq!(taken(0).slot(), slot(1));
         assert_eq!(taken(1).slot(), slot(2));
-        assert_eq!(taken(PORT_SLOTS - 1).slot(), slot(31));
-        assert_eq!(
-            taken(PORT_SLOTS).slot(),
-            None,
-            "a port past the slots names none"
-        );
+        assert_eq!(taken(30).slot(), slot(31));
+        assert_eq!(taken(31).slot(), None, "a port past the slots names none");
         assert_eq!(taken(usize::MAX).slot(), None);
         assert_eq!(attached(), FaceLink::UNNAMED);
     }

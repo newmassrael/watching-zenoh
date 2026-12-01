@@ -3149,7 +3149,9 @@ struct Publication<'a> {
     /// for it. `None` for a publish no publisher made, or a way that keeps no head.
     head: Option<lent_push::PutHead>,
     /// The links the publish may be sent on (`link_sets`): every one but for a publish that
-    /// states a set.
+    /// states a set. Where each face's leg is sent apart, the take that decides a put marks the
+    /// faces of its set (`CoopEngine::put_on_faces`), and no publication carries it.
+    #[cfg(not(wz_face_places))]
     links: RowLinks,
 }
 
@@ -3361,7 +3363,10 @@ struct LinkLeg<'a> {
     /// asked how it names the key, and each is sent the head.
     planned: bool,
     /// The links the put goes to (`link_sets`): a face whose link it does not admit is not sent
-    /// it, nor is a group a set does not reach.
+    /// it, nor is a group a set does not reach. Where each face's leg is sent apart, the take that
+    /// decides a put marks the faces of its set (`CoopEngine::put_on_faces`), and no leg carries
+    /// it.
+    #[cfg(not(wz_face_places))]
     links: RowLinks,
 }
 
@@ -3406,7 +3411,8 @@ impl LinkLeg<'_> {
             send,
             head,
             planned,
-            links: _,
+            #[cfg(not(wz_face_places))]
+                links: _,
         } = *self;
         #[cfg(not(all(feature = "listen", feature = "tx-probe")))]
         let _ = how;
@@ -12663,6 +12669,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             PutBy::Options(opts) => Some((opts, opts.push_metadata())),
             PutBy::Plain(_) => None,
         };
+        // The put's set of links is kept here, not in its leg: the take that decides the put marks
+        // the faces of the set alone (`Self::mark_faces_up`), and the groups' rows only where the
+        // set reaches them.
         let links = put.links();
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
@@ -12797,7 +12806,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 send,
                 head,
                 planned: true,
-                links,
             },
             // Every put the take sends is planned or named by a key.
             (None, None) => return (Some(Answer::Through(keyexpr)), Ok(0)),
@@ -12810,7 +12818,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     meta,
                     send,
                     head,
-                    links,
                 };
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
                     return (
@@ -13090,6 +13097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
+            #[cfg(not(wz_face_places))]
             links,
         } = *put;
         // The key as the session's tables name it, by the declaration the ABI named it by while
@@ -13106,6 +13114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             send,
             head,
             planned: false,
+            #[cfg(not(wz_face_places))]
             links,
         })
     }
