@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+"""The check that a shipped file holds no path of its build and no internal name
+(docs/design/capi-library-shipping.md section 3.4).
+
+    shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
+    shipped_names.py --selftest
+
+A file a deployer receives (a C library, its import library, a header) is read as text the way
+`strings` reads it, every run of four printable characters or more, as ASCII and as UTF-16LE, and
+each run is held to the rules below. A finding names the file, the rule and the run. A directory is
+checked file by file.
+
+* A path of the build: a mapped prefix or file left as it was (the ship rule's list of
+  `build_normalization.py`, given by the caller), a drive or home path, the cargo home, the
+  toolchain's own home, a directory of this repository (`crates/`, `scripts/`, `third-party/`), or a
+  source file name (`.rs`, `.py`, `.ld`). The toolchain's library sources are the toolchain's
+  public names (`library/core/src/...` under its virtual root or under the ship rule's neutral
+  name, which the pinned toolchain cannot list file by file) and are not a finding.
+* An internal name: by default the names of the path packages of the library's graph in both
+  spellings (wz's crates and the trees vendored beside them), and the names of the engine's
+  machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
+  name as the export directory and the import library record it) are not a finding.
+* In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
+  (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+
+Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import re
+import sys
+import tempfile
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import build_normalization  # noqa: E402  (the ship rule and the library's graph)
+import elf_facts  # noqa: E402  (the one reader of an ELF's sections)
+
+#: The shortest run read, as `strings` reads by default.
+MIN_RUN = 4
+#: Findings printed for one file and rule before the rest are counted.
+SHOWN = 5
+SHT_SYMTAB = 2
+
+_ASCII_RUN = re.compile(rb"[\x20-\x7e]{%d,}" % MIN_RUN)
+_UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){%d,}" % MIN_RUN)
+
+#: (rule, pattern) of a path of the build in a run.
+PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("a drive path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][A-Za-z0-9_.$-]")),
+    ("a home directory", re.compile(r"(?<![A-Za-z0-9_.-])/(?:home|Users|root)/")),
+    ("the cargo home or a toolchain home",
+     re.compile(r"[\\/]\.cargo[\\/]|registry[\\/]src[\\/]|git[\\/]checkouts[\\/]|[\\/]\.rustup[\\/]")),
+    ("a directory of the repository",
+     re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
+)
+SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
+#: The toolchain's library sources, under its virtual root or the ship rule's neutral name.
+TOOLCHAIN_LIBRARY = re.compile(
+    r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
+    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]")
+#: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
+#: as a schema keyword).
+INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+
+
+@dataclass(frozen=True)
+class Rule:
+    """What a shipped file must not hold: the mapped paths of its build (`forbidden`), the
+    internal names (`internal`, plus `patterns`), except the library's own names (`own`)."""
+    forbidden: tuple[str, ...] = ()
+    internal: tuple[str, ...] = ()
+    own: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = INTERNAL_PATTERNS
+
+
+def runs(data: bytes) -> list[str]:
+    """Every run of printable characters in `data`, as ASCII and as UTF-16LE."""
+    found = [m.group().decode("ascii") for m in _ASCII_RUN.finditer(data)]
+    found += [m.group().decode("utf-16-le") for m in _UTF16_RUN.finditer(data)]
+    return found
+
+
+def _own_spans(run: str, own: Iterable[str]) -> list[tuple[int, int]]:
+    spans = []
+    for name in own:
+        start = run.find(name)
+        while start >= 0:
+            spans.append((start, start + len(name)))
+            start = run.find(name, start + 1)
+    return spans
+
+
+def _inside(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
+    return any(lo <= span[0] and span[1] <= hi for lo, hi in spans)
+
+
+def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
+    """(rule, what matched) of one run."""
+    out: list[tuple[str, str]] = []
+    for path in rule.forbidden:
+        if path and path in run:
+            out.append(("a mapped path of the build", path))
+    for what, pattern in PATH_RULES:
+        if pattern.search(run):
+            out.append((what, run))
+    if not TOOLCHAIN_LIBRARY.search(run):
+        match = SOURCE_FILE.search(run)
+        if match:
+            out.append(("a source file name", match.group()))
+    own = _own_spans(run, rule.own)
+    for name in rule.internal:
+        if name in rule.own:
+            continue
+        start = run.find(name)
+        while start >= 0:
+            if not _inside((start, start + len(name)), own):
+                out.append(("an internal name", name))
+                break
+            start = run.find(name, start + 1)
+    for pattern in rule.patterns:
+        for match in re.finditer(pattern, run):
+            if not _inside(match.span(), own):
+                out.append(("an internal name", match.group()))
+    return out
+
+
+def elf_findings(data: bytes) -> list[str]:
+    """A symbol table or a debug section of an ELF; nothing for another format."""
+    if not data.startswith(b"\x7fELF"):
+        return []
+    try:
+        secs = elf_facts.sections(data)
+    except elf_facts.ElfError as err:
+        return [f"an ELF that cannot be read: {err}"]
+    return [f"the section {s.name}, which a shipped library does not keep" for s in secs
+            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))]
+
+
+def findings(data: bytes, rule: Rule, what: str) -> list[str]:
+    """The findings of the bytes of the shipped file named `what`."""
+    out = [f"{what}: {finding}" for finding in elf_findings(data)]
+    counted: dict[str, int] = {}
+    for run in runs(data):
+        for kind, matched in run_findings(run, rule):
+            counted[kind] = counted.get(kind, 0) + 1
+            if counted[kind] <= SHOWN:
+                out.append(f"{what}: {kind}: {matched!r}")
+    out += [f"{what}: {kind}: {count - SHOWN} more" for kind, count in counted.items() if count > SHOWN]
+    return out
+
+
+def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = None) -> list[str]:
+    """The findings of a file, or of every file under a directory, each named by its path from
+    `root` (the path itself when not given)."""
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += path_findings(child, rule, root or path)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    return findings(path.read_bytes(), rule, name)
+
+
+def internal_names(metadata: Mapping, root: str) -> tuple[str, ...]:
+    """The path packages of the library `root`'s graph, by name in both spellings: wz's crates
+    and the trees vendored beside them. A registry package's name is public and not listed."""
+    names: set[str] = set()
+    for pkg in build_normalization.graph_packages(metadata, root):
+        if pkg.get("source") is None:
+            names.update((pkg["name"], pkg["name"].replace("-", "_")))
+    return tuple(sorted(names))
+
+
+def read_names(path: pathlib.Path) -> tuple[str, ...]:
+    """The names of a names file: one a line, `#` starting a comment, blank lines skipped."""
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            out.append(line)
+    return tuple(out)
+
+
+def selftest() -> int:
+    ok = 0
+    bad = 0
+
+    def expect(name: str, cond: bool) -> None:
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+        else:
+            bad += 1
+            print(f"  shipped-names selftest FAIL: {name}", file=sys.stderr)
+
+    rule = Rule(forbidden=("/srv/tree/crates/a/src/lib.rs",), internal=("wz-session-core", "wz_capi_pico"),
+                own=("wz_capi_pico",))
+    clean = b"\x00z_open\x00wz_capi_pico.dll\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00tx-expiry-keeps-session\x00"
+    expect("a library holding its exports, its own name and the configuration's words is clean",
+           findings(clean, rule, "f") == [])
+    expect("runs are read as ASCII and as UTF-16LE, four characters or more",
+           runs(b"ab\x00abcd\x00\x00" + "path".encode("utf-16-le")) == ["abcd", "path"])
+
+    def one(data: bytes, kind: str) -> bool:
+        found = findings(data, rule, "f")
+        return len(found) >= 1 and all(f.startswith(f"f: {kind}") for f in found)
+
+    expect("a mapped path left as it was is found",
+           any("a mapped path" in f for f in findings(b"/srv/tree/crates/a/src/lib.rs", rule, "f")))
+    expect("a drive path is found", one(b"D:\\a\\tree\\x", "a drive path"))
+    expect("a scheme or a host and port is not a drive path",
+           findings(b"\x00ws://host:7447/\x00tcp/1.2.3.4:7447\x00", rule, "f") == [])
+    expect("a home directory is found", one(b"\x00/home/someone/x\x00", "a home directory"))
+    expect("the cargo home is found", any("cargo home" in f for f in findings(b"C:/u/.cargo/x", rule, "f")))
+    expect("a directory of the repository is found",
+           one(b"\x00see scripts/lib/x\x00", "a directory of the repository"))
+    expect("a source file name is found, alone",
+           findings(b"\x00_/m.rs\x00", rule, "f") == ["f: a source file name: 'm.rs'"])
+    expect("a linker script and a python file are source files",
+           one(b"\x00t.ld\x00", "a source file name") and one(b"\x00g.py\x00", "a source file name"))
+    expect("the toolchain's library sources are public, under its root or the neutral name",
+           findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
+                    b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+    expect("a source file under the neutral name outside the toolchain's library is found",
+           one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
+    expect("an internal name is found, in either encoding",
+           one(b"\x00wz-session-core\x00", "an internal name")
+           and one("x wz-session-core".encode("utf-16-le"), "an internal name"))
+    expect("a machine's name standing alone is internal, inside a keyword it is not",
+           findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
+           and findings(b"\x00x-wz-refusals\x00", rule, "f") == [])
+    other = Rule(internal=("wz_capi_pico",), own=("pinned_pico",))
+    expect("the default library's name in another library is an internal name",
+           findings(b"\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00", other, "f")
+           == ["f: an internal name: 'wz_capi_pico'"])
+    many = b"\x00".join(b"/home/u/f%d" % i for i in range(SHOWN + 3))
+    shown = findings(many, rule, "f")
+    expect("past the shown findings of a rule, the rest are counted",
+           len(shown) == SHOWN + 1 and shown[-1] == "f: a home directory: 3 more")
+    symtab = elf_facts.build_elf([(".dynsym", 11, b"\x00" * 24, None), (".symtab", SHT_SYMTAB, b"\x00" * 24, None),
+                                  (".debug_info", 1, b"\x00" * 8, None)])
+    stripped = elf_facts.build_elf([(".dynsym", 11, b"\x00" * 24, None)])
+    elf_found = elf_findings(symtab)
+    expect("an ELF with a symbol table and a debug section is two findings, one without them none",
+           len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
+           and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+        (top / "include").mkdir()
+        (top / "include" / "a.h").write_text("/* see crates/x/src/lib.rs */\n", encoding="utf-8")
+        (top / "include" / "b.h").write_text("/* the core library */\n", encoding="utf-8")
+        found = path_findings(top, rule)
+        expect("a directory is checked file by file, each named by its path in the tree",
+               found != [] and all(f.startswith("include/a.h: ") for f in found))
+        names = top / "names"
+        names.write_text("# the product's own\nprod-core  # a crate\n\nprod_core\n", encoding="utf-8")
+        expect("a names file is one name a line, comments and blank lines skipped",
+               read_names(names) == ("prod-core", "prod_core"))
+    graph = {
+        "workspace_members": ["a"],
+        "packages": [{"id": "a", "name": "wz-a", "manifest_path": "/w/a/Cargo.toml", "source": None},
+                     {"id": "r", "name": "heapless", "manifest_path": "/c/r/Cargo.toml",
+                      "source": "registry+https://example.invalid/index"}],
+        "resolve": {"nodes": [{"id": "a", "deps": [{"pkg": "r", "dep_kinds": [{"kind": None}]}]},
+                              {"id": "r", "deps": []}]},
+    }
+    expect("the internal names are the graph's path packages in both spellings, not registry ones",
+           internal_names(graph, "wz-a") == ("wz-a", "wz_a"))
+    print(f"  shipped-names selftest: {ok}/{ok + bad} arm(s) pass")
+    return 0 if bad == 0 else 1
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="A shipped file's paths and internal names (see the module doc).")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", nargs="+", metavar="PATH")
+    mode.add_argument("--selftest", action="store_true")
+    ap.add_argument("--own", action="append", default=[], metavar="NAME")
+    ap.add_argument("--internal", action="append", default=[], metavar="NAME")
+    ap.add_argument("--names-file", type=pathlib.Path)
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    try:
+        extra = read_names(args.names_file) if args.names_file else ()
+    except OSError as err:
+        print(f"shipped-names: {err}", file=sys.stderr)
+        return 2
+    rule = Rule(internal=tuple(args.internal) + extra, own=tuple(args.own))
+    rc = 0
+    for name in args.check:
+        path = pathlib.Path(name)
+        if not path.exists():
+            print(f"shipped-names: {path} does not exist", file=sys.stderr)
+            return 2
+        for finding in path_findings(path, rule):
+            print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+            rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
