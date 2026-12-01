@@ -11,9 +11,10 @@ table through the same host.
 
 Status, 2026-12-01: every configuration here was run with TLC 1.7.4 and answered as
 `models.json` declares. The model found four defects of the table, each fixed the same day; the
-configuration that takes the fix out is the record of each (below). The inductive invariant and
-its proof are the next step: Apalache at the sizes of the holding configurations, and TLAPS for
-every number of links, writers and bytes.
+configuration that takes the fix out is the record of each (below). The inductive invariant
+`IndInv` of `AppTransport.tla` (with every part in) is checked by Apalache 0.63.0 for base, step
+and implies at two sizes ("Apalache without the judge" below); its TLAPS proof for every number of
+links, writers and bytes is the next step.
 
 ## Files
 
@@ -25,6 +26,7 @@ every number of links, writers and bytes.
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
+| `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of two sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link), `TypeOK` with every count bounded (`IndInvA`), and `Safety`, the six invariants `IndInv` implies. |
 | `models.json` | The manifest (`"v": 1`). |
 
 ## Each part has a configuration that fails without it
@@ -54,6 +56,34 @@ that a ticket compared with its copy. The table now counts the calls it let thro
 through at a time, frees no row with one out, clears the drained a released link owed, and marks a
 writable that comes while a send is out. The tests of `app_link_table.rs` whose names say so turn
 red on the table before the fix.
+
+## The inductive invariant
+
+`IndInv` is `TypeOK` and `IndRest`: eight conjuncts about the writers' tickets and the host
+(`G1` to `G8`) and, for every link, thirty-six about that link (`LinkInv`, `L1` to `L36`).
+Each step of `Next` keeps it, and it implies `OffsetIsTaken`, `HandedIsGiven`, `OneCall`,
+`BlockedOwed`, `CloseOnce` and `NothingOnFreed`. The facts it adds to those six are what makes
+it inductive: the calls the table counts out on a link are exactly the call the program has out
+or the answer the table has not heard (`L1`, `L2`), at most one of them at a time (`L3` to
+`L7`), a send's ticket ties the offsets to what the program took (`L11` to `L14`), nothing is
+sent or handed in before the link is up (`L15`), and the close and the drained the table owes,
+holds or has called each have one place at a time (`L18` to `L34`).
+
+### Apalache without the judge
+
+```sh
+APALACHE=~/.local/apalache/0.63.0/bin/apalache-mc
+S=$(mktemp -d)
+cp docs/formal/app-transport/*.tla docs/formal/app-transport/apalache/*.tla "$S"/
+cd "$S"
+for size in ConstInit ConstInitWide; do
+  "$APALACHE" check --cinit=$size --init=Init --inv=IndInvA --length=0 AppTransportInductive.tla
+  "$APALACHE" check --cinit=$size --init=IndInvA --inv=IndInvA --length=1 AppTransportInductive.tla
+  "$APALACHE" check --cinit=$size --init=IndInvA --inv=Safety --length=0 AppTransportInductive.tla
+done
+```
+
+Each must end `EXITCODE: OK` (status 0; 12 is a violation). All six did on 2026-12-01.
 
 ## Not modelled yet
 
