@@ -719,8 +719,58 @@ where
             _ => return done(MulticastRxNext::Done),
         }
     }
+    let records_at = resume.unwrap_or(payload_at).min(bytes.len());
+    let walked = lend_member_records(
+        dispatcher,
+        src,
+        bytes.get(records_at..).unwrap_or_default(),
+        (reliable, sn, priority),
+        may_stop,
+        on_event,
+        stats,
+    );
+    // Only a datagram a transport keeps is walked on from where the walk stopped.
+    #[cfg(not(feature = "reassembly"))]
+    let _ = walked;
+    FrameRead {
+        next: MulticastRxNext::Done,
+        #[cfg(feature = "reassembly")]
+        stopped_at: match walked {
+            Ok((read, true)) => Some(records_at.saturating_add(read)),
+            _ => None,
+        },
+    }
+}
+
+/// Lend `records`, the records of a frame the member at `src` sent, each at the frame's place
+/// (`place`: its reliability, SN and band), through what the group keeps of that member (its
+/// scope, its declarations, aliases and namespace) and the host's admission gate, as the group's
+/// receive lends a frame it admitted. Answers what the walk answers
+/// ([`EventSink::walk_lent`](crate::driver_loop::EventSink::walk_lent)).
+pub(crate) fn lend_member_records<
+    F,
+    R,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: crate::runtime_cell::WordCell,
+>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    src: SocketAddr,
+    records: &[u8],
+    place: (bool, u64, crate::qos::Priority),
+    may_stop: bool,
+    on_event: &mut F,
+    stats: &R,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError>
+where
+    F: crate::driver_loop::EventSink + ?Sized,
+    R: MulticastStatsRecorder + ?Sized,
+{
+    let (reliable, sn, priority) = place;
+    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
+    let _ = stats;
     // Each record is asked of the host's admission gate before it is handed, after the member's
-    // scope, as the owned batch is gated after it is scoped. The sink is the gate's type from here,
+    // scope. The sink is the gate's type from here,
     // so the walk's methods are its `EventSink`'s.
     #[cfg(feature = "multicast-ingress-gate")]
     use crate::driver_loop::EventSink as _;
@@ -736,7 +786,6 @@ where
     if let Some(member) = member {
         on_event.event(IterationEvent::MulticastSource(member));
     }
-    let records_at = resume.unwrap_or(payload_at).min(bytes.len());
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut counted = |record: &crate::network_message::RecordClass<'_>| {
         if let Some(member) = &member {
@@ -744,7 +793,7 @@ where
         }
     };
     let walk = crate::driver_loop::LentWalk::new(
-        bytes.get(records_at..).unwrap_or_default(),
+        records,
         reliable,
         sn,
         priority,
@@ -775,18 +824,7 @@ where
         Some(ingress) => walk.with_admission(ingress),
         None => walk,
     };
-    let walked = on_event.walk_lent(walk);
-    // Only a datagram a transport keeps is walked on from where the walk stopped.
-    #[cfg(not(feature = "reassembly"))]
-    let _ = walked;
-    FrameRead {
-        next: MulticastRxNext::Done,
-        #[cfg(feature = "reassembly")]
-        stopped_at: match walked {
-            Ok((read, true)) => Some(records_at.saturating_add(read)),
-            _ => None,
-        },
-    }
+    on_event.walk_lent(walk)
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
@@ -1133,10 +1171,9 @@ fn reassembling_tail<
     }
 }
 
-/// Hand `on_event` the undeclarations of what the members that left since the last call held, in
-/// the form of the walk that dropped them (`LENT`): each lent under its member's tag, as that walk
-/// hands the member's records, or as one owned batch. A heap build with the counters of
-/// `transport-stats` has both forms, one for each walk (see "What a build reads in place").
+/// Hand `on_event` the undeclarations of what the members that left since the last call held,
+/// each lent under its member's tag, as the walk that dropped them (`LENT`) hands the member's
+/// records.
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 fn retract_departed<
     const LENT: bool,
@@ -1500,7 +1537,7 @@ where
     walk.next_due_ms()
 }
 
-// What these read is the owned batch a heap build that does not lend decodes.
+// What these read is each record a group datagram lends.
 #[cfg(all(
     test,
     feature = "session-multicast",
@@ -1509,7 +1546,6 @@ where
 ))]
 mod batch_walk_tests {
     use super::*;
-    use crate::driver_loop::DriverLoopOutcome;
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
     use crate::sn::{self, MulticastTxConduits};
@@ -1726,12 +1762,8 @@ mod batch_walk_tests {
                 PEER,
                 1_000,
                 &mut |event| {
-                    // A delivered record is lent; an owned batch is a heap build's.
-                    if matches!(
-                        event,
-                        IterationEvent::InPlace(_)
-                            | IterationEvent::Poll(DriverLoopOutcome::FramePayload { .. })
-                    ) {
+                    // A delivered record is lent.
+                    if matches!(event, IterationEvent::InPlace(_)) {
                         payloads += 1;
                     }
                 },
@@ -1996,9 +2028,7 @@ mod batch_walk_tests {
                     now_ms: 2 + i as u64,
                 },
                 &mut |event| match event {
-                    IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload {
-                        ..
-                    }) => payloads += 1,
+                    IterationEvent::InPlace(record) if record.push().is_some() => payloads += 1,
                     IterationEvent::MulticastSource(from) => {
                         assert_eq!(from.as_slice(), [0x22; 4]);
                         sources += 1;
@@ -2020,7 +2050,7 @@ mod batch_walk_tests {
         );
         assert_eq!(
             payloads, 1,
-            "the marked chain reassembles into exactly one FramePayload"
+            "the marked chain reassembles into exactly one Push"
         );
     }
 
@@ -2098,9 +2128,7 @@ mod batch_walk_tests {
                     now_ms: 1 + i as u64,
                 },
                 &mut |event| match event {
-                    IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload {
-                        ..
-                    }) => payloads += 1,
+                    IterationEvent::InPlace(record) if record.push().is_some() => payloads += 1,
                     IterationEvent::ReassemblyDropped(reason) => drops.push(reason),
                     _ => {}
                 },

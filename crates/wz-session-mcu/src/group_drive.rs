@@ -82,9 +82,9 @@
 //! ## Fragment RX/TX (R311mf — the AP R311kn/R311ko arms, ported)
 //!
 //! Under `reassembly` the RX path reassembles inbound `T_MID_FRAGMENT` chains
-//! through the shared `ingest_multicast_fragment` SSOT (per-peer SN gate ->
-//! per-(slot, channel) chain -> the completed message fans as the SAME
-//! `FramePayload` `Poll` a whole Frame does), aborts a channel's chain on an
+//! through the shared fragment ingest (per-peer SN gate ->
+//! per-(slot, channel) chain -> the completed message's records lent as a
+//! whole Frame's are), aborts a channel's chain on an
 //! out-of-order Frame, and aborts a departing/evicted peer's chains before its
 //! slot recycles — identical to the AP loop. Under `transport-fragmentation`
 //! (which implies `reassembly`) the transmit state's walk cuts an oversize message
@@ -285,7 +285,7 @@ use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     )
 )]
 mod tx_state;
-pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxPace};
+pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxCounts, GroupTxPace};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
 // onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(

@@ -76,10 +76,10 @@ pub const ZEXT_OBJECT_POOL_CLASSES: usize = process_pool::CLASSES;
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
 /// The entity counts (`publishers`, `queriers`, `keyexprs`, `gets`, `liveliness_gets`,
-/// `matching_listeners`, `decl_watches`, `transport_events_listeners` and
-/// `link_events_listeners`) are per session; the rest are for all sessions together, but for
-/// `subscribers`, `queryables`, `liveliness_tokens`, `liveliness_subscribers` and `bytes`, which
-/// are of no effect.
+/// `decl_watches`, `transport_events_listeners` and `link_events_listeners`) are per session;
+/// the rest are for all sessions together, but for `subscribers`, `queryables`,
+/// `liveliness_tokens`, `liveliness_subscribers`, `matching_listeners` and `bytes`, which are of
+/// no effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
 /// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
 /// count lies whole before `struct_size` or past it.
@@ -144,8 +144,9 @@ pub struct zext_object_pool_counts_t {
     pub gets: usize,
     /// Liveliness gets each session holds pending, at most its `MAX_PENDING_LIVELINESS_GETS`.
     pub liveliness_gets: usize,
-    /// Matching listeners of each session, its publishers' and queriers' together, at most its
-    /// `MAX_MATCHING_LISTENERS`.
+    /// Accepted with any value and of no effect: a matching listener takes no slot of the pools,
+    /// its handle being its engine and its row, which its `MAX_MATCHING_LISTENERS` bounds. Kept so
+    /// that a program's struct keeps its layout and a program that states it is not refused.
     pub matching_listeners: usize,
     /// Declaration watches of each session, at most its `MAX_DECL_WATCHES`; none taken in a build
     /// without the declaration watch.
@@ -228,7 +229,6 @@ impl zext_object_pool_counts_t {
             encodings: self.encodings,
             gets: self.gets,
             liveliness_gets: self.liveliness_gets,
-            matching_listeners: self.matching_listeners,
             decl_watches: self.decl_watches,
             transport_events_listeners: self.transport_events_listeners,
             // At the bound of the session's `MAX_ADVANCED_PUBLISHERS` and
@@ -477,8 +477,8 @@ mod tests {
     use super::*;
 
     /// Each count a program states is read into the count of the same object, and the counts of
-    /// payloads, subscribers, queryables, liveliness tokens and liveliness subscribers, which take
-    /// no slot, into none.
+    /// payloads, subscribers, queryables, liveliness tokens, liveliness subscribers and matching
+    /// listeners, which take no slot, into none.
     #[test]
     fn every_count_the_program_states_is_read() {
         let stated = zext_object_pool_counts_t {
@@ -525,7 +525,6 @@ mod tests {
                 encodings: 16,
                 gets: 17,
                 liveliness_gets: 18,
-                matching_listeners: 19,
                 decl_watches: 20,
                 transport_events_listeners: 21,
                 advanced_publishers: 0,
@@ -535,10 +534,10 @@ mod tests {
         );
     }
 
-    /// The counts of payloads, subscribers, queryables, liveliness tokens and liveliness
-    /// subscribers are accepted whatever they are and change nothing the counts make: none of
-    /// those takes a slot. The CONTROL is the count of publishers, which does. Turned red by a
-    /// `counts` that reads any of the five into a count.
+    /// The counts of payloads, subscribers, queryables, liveliness tokens, liveliness subscribers
+    /// and matching listeners are accepted whatever they are and change nothing the counts make:
+    /// none of those takes a slot. The CONTROL is the count of publishers, which does. Turned red
+    /// by a `counts` that reads any of the six into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
@@ -547,6 +546,7 @@ mod tests {
             queryables: 0,
             liveliness_tokens: 0,
             liveliness_subscribers: 0,
+            matching_listeners: 0,
             ..every_count(size_of::<zext_object_pool_counts_t>())
         };
         let most = zext_object_pool_counts_t {
@@ -555,6 +555,7 @@ mod tests {
             queryables: usize::MAX,
             liveliness_tokens: usize::MAX,
             liveliness_subscribers: usize::MAX,
+            matching_listeners: usize::MAX,
             ..none
         };
         assert_eq!(most.counts(), none.counts());

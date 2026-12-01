@@ -58,15 +58,7 @@ fn a_session_of_two_links(
 }
 
 fn deliver(fwd: &RouterForwarder, on: FaceId, message: NetworkMessage) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![message],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(on, IterationEvent::Poll(&outcome));
+    super::route_frame_lent(fwd, on, &[message], true, Priority::DEFAULT);
 }
 
 /// A client subscribes, and a Put arrives on the peer's JOINED link: the client is sent it,

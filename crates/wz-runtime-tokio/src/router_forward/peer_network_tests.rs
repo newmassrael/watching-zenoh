@@ -196,17 +196,13 @@ impl Network {
                 if !messages.iter().all(|m| matches!(m, NetworkMessage::Oam(_))) {
                     self.carried += 1;
                 }
-                let outcome = DriverLoopOutcome::FramePayload {
-                    priority: Priority::DEFAULT,
-                    reliable: true,
-                    sn: 0,
-                    messages,
-                    has_ext: false,
-                    extensions: Vec::new(),
-                };
-                self.nodes[&node]
-                    .fwd
-                    .forward(FaceId(face), IterationEvent::Poll(&outcome));
+                super::route_frame_lent(
+                    &*self.nodes[&node].fwd,
+                    FaceId(face),
+                    &messages,
+                    true,
+                    Priority::DEFAULT,
+                );
             }
             Far::Endpoint(name) => {
                 let endpoint = self
@@ -266,17 +262,13 @@ impl Network {
 
     fn inject(&mut self, endpoint: u8, message: NetworkMessage) {
         let Endpoint { node, face, .. } = self.endpoints[&endpoint];
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority: Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![message],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
-        self.nodes[&node]
-            .fwd
-            .forward(FaceId(face), IterationEvent::Poll(&outcome));
+        super::route_frame_lent(
+            &*self.nodes[&node].fwd,
+            FaceId(face),
+            &[message],
+            true,
+            Priority::DEFAULT,
+        );
     }
 
     /// Apply `step`, settle the network, and return what the end points received.

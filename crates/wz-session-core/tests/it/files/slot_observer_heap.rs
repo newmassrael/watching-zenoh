@@ -22,6 +22,8 @@
 #![cfg(all(
     not(feature = "bounded-heapless"),
     feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
     feature = "codec-push",
     feature = "codec-declare",
     feature = "codec-request",
@@ -36,7 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_codecs_test_support::TestWire;
 use wz_session_core::bounded::{Arena, Lent, ARENA_ALIGN};
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::{lend_batch, IterationEvent};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
@@ -54,15 +56,25 @@ use wz_session_core_test_support as fx;
 
 type Req = Requesters<BoxedReplySink, BoxedReplySink>;
 
-fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
-    DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+/// `messages` as one frame a peer sent, each record handed to `each` lent where the frame lies,
+/// as a link's receive hands it (`lend_batch`).
+fn lend(messages: Vec<NetworkMessage>, mut each: impl FnMut(IterationEvent<'_, '_>)) {
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    lend_batch(
+        &batch,
+        true,
+        0,
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| each(event),
+    )
+    .expect("the frame walks");
 }
 
 fn declare_alias(id: u64, keyexpr: &str) -> NetworkMessage {
@@ -194,14 +206,9 @@ fn dispatch(
     sent: &Sent,
     messages: Vec<NetworkMessage>,
 ) {
-    let outcome = frame(messages);
-    observer.dispatch(
-        &mut (),
-        peers,
-        requesters,
-        IterationEvent::Poll(&outcome),
-        sent,
-    );
+    lend(messages, |event| {
+        observer.dispatch(&mut (), &mut *peers, &mut *requesters, event, sent);
+    });
 }
 
 /// Two peers number their aliases from the same id; the one subscriber the application registered
@@ -299,13 +306,9 @@ fn the_replies_can_be_drained_with_the_final_held_back() {
     let (mut peers, mut requesters) = (PeerTables::new(), Req::new());
     let held = Sent::default();
 
-    let outcome = frame(vec![ask(7, "demo/q/a")]);
-    observer.dispatch_event(
-        &mut (),
-        &mut peers,
-        &mut requesters,
-        IterationEvent::Poll(&outcome),
-    );
+    lend(vec![ask(7, "demo/q/a")], |event| {
+        observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+    });
     observer.flush_pending_replies(&mut peers, &mut requesters, &held);
     let log = held.log();
     assert_eq!(log.len(), 2, "two replies and no Final: {log:?}");
@@ -385,8 +388,9 @@ fn for_one_session_the_slot_observer_does_what_the_application_observer_does() {
     });
     let ap_sent = Sent::default();
     for messages in frames() {
-        let outcome = frame(messages);
-        ap.dispatch(IterationEvent::Poll(&outcome), &ap_sent);
+        lend(messages, |event| {
+            ap.dispatch(event, &ap_sent);
+        });
     }
 
     assert_eq!(
@@ -455,14 +459,9 @@ fn a_peer_whose_tables_are_lent_is_answered_in_the_rows_it_was_lent() {
     let mut requesters = Req::new();
     let sent = Sent::default();
     for rid in [7, 8] {
-        let outcome = frame(vec![ask(rid, "demo/q/a")]);
-        observer.dispatch(
-            &mut (),
-            &mut peers,
-            &mut requesters,
-            IterationEvent::Poll(&outcome),
-            &sent,
-        );
+        lend(vec![ask(rid, "demo/q/a")], |event| {
+            observer.dispatch(&mut (), &mut peers, &mut requesters, event, &sent);
+        });
     }
     let log = sent.log();
     assert_eq!(log.len(), 6, "two replies and a Final each: {log:?}");

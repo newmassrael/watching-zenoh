@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The flags and words a session's holders write without a lock, in the form the runtime's
-//! concurrency asks for (`SessionRuntime::Flag`, `SessionRuntime::Word`): an atomic
-//! where the holders are threads, a `Cell` where they are one task.
+//! The flags, words and counts a session's holders write without a lock, in the form the runtime's
+//! concurrency asks for (`SessionRuntime::Flag`, `SessionRuntime::Word`,
+//! `SessionRuntime::Count`): an atomic where the holders are threads, a `Cell` where they are one
+//! task.
 //!
 //! The methods take the atomic's ordering, so code over either form states the ordering its
 //! readers rely on once, and a cell, which has no other thread to order against, ignores it.
@@ -13,6 +14,9 @@
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::AtomicU32;
 
 #[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
@@ -49,6 +53,54 @@ pub trait WordCell {
         success: Ordering,
         failure: Ordering,
     ) -> Result<u64, u64>;
+}
+
+/// A `u32` count written through a shared reference: `AtomicU32` or `Cell<u32>`. A count is
+/// read where its holder sends nothing, and kept at the width of the count it holds, so the change
+/// of the lock's kind does not change its room.
+pub trait CountCell {
+    /// A count holding `value`.
+    fn new(value: u32) -> Self;
+    /// The count, read with `order` where it is atomic.
+    fn load(&self, order: Ordering) -> u32;
+    /// Count one more, with `order` where the count is atomic; a count at `u32::MAX` stays there.
+    fn add_one(&self, order: Ordering);
+}
+
+#[cfg(target_has_atomic = "32")]
+impl CountCell for AtomicU32 {
+    #[inline]
+    fn new(value: u32) -> Self {
+        AtomicU32::new(value)
+    }
+
+    #[inline]
+    fn load(&self, order: Ordering) -> u32 {
+        AtomicU32::load(self, order)
+    }
+
+    #[inline]
+    fn add_one(&self, order: Ordering) {
+        let _ =
+            AtomicU32::fetch_update(self, order, Ordering::Relaxed, |count| count.checked_add(1));
+    }
+}
+
+impl CountCell for Cell<u32> {
+    #[inline]
+    fn new(value: u32) -> Self {
+        Cell::new(value)
+    }
+
+    #[inline]
+    fn load(&self, _order: Ordering) -> u32 {
+        self.get()
+    }
+
+    #[inline]
+    fn add_one(&self, _order: Ordering) {
+        self.set(self.get().saturating_add(1));
+    }
 }
 
 impl FlagCell for AtomicBool {
@@ -235,5 +287,29 @@ mod tests {
     fn a_cell_word_counts_and_wraps_as_the_atomic_one() {
         word_round::<AtomicU64>();
         word_round::<Cell<u64>>();
+    }
+
+    fn count_round<N: CountCell>() {
+        let count = N::new(0);
+        count.add_one(Ordering::Relaxed);
+        count.add_one(Ordering::Relaxed);
+        assert_eq!(count.load(Ordering::Relaxed), 2, "two counted");
+        let full = N::new(u32::MAX);
+        full.add_one(Ordering::Relaxed);
+        assert_eq!(
+            full.load(Ordering::Relaxed),
+            u32::MAX,
+            "a full count stays full"
+        );
+    }
+
+    /// The cell counts as the atomic does, at the same width, and stops where the atomic stops.
+    /// Turned red by a count that wraps, or one wider than the `u32` it holds (`CountCell`).
+    #[test]
+    fn a_cell_count_counts_and_stops_as_the_atomic_one_at_its_width() {
+        count_round::<AtomicU32>();
+        count_round::<Cell<u32>>();
+        assert_eq!(core::mem::size_of::<Cell<u32>>(), 4);
+        assert_eq!(core::mem::size_of::<AtomicU32>(), 4);
     }
 }

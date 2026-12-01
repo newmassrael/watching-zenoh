@@ -6,14 +6,14 @@
 //! registry (fixed-memory step S9d).
 //!
 //! Each test feeds one stream of records twice, to two registries built alike: as
-//! the owned messages of a `FramePayload` (what every other profile reads) and as
-//! the records decoded where their frame lies (handed by their kind, what the
-//! slot profile reads). What each registry then did must be the same, and not
-//! empty: a lent record that a registry ignored would pass an equality test of two
-//! empty logs, so every test also pins what the log holds.
+//! owned messages, one at a time (the per-message dispatch the owned projection of a record and
+//! the tables' own tests take), and as the records decoded where their frame lies (handed by
+//! their kind, what every receive hands). What each registry then did must be the same, and not
+//! empty: a lent record that a registry ignored would pass an equality test of two empty logs, so
+//! every test also pins what the log holds.
 //!
-//! In the build that lends every record (the cooperative C library's and the MCU kit's) no owned
-//! message reaches a table, so there is no owned form to compare: both registries read the lent
+//! In the build that lends every record (the cooperative C library's and the MCU kit's) the tables
+//! keep no owned dispatch, so there is no owned form to compare: both registries read the lent
 //! record ([`owned_form`]), and what each test pins of the lent log is the claim it makes there.
 //!
 //! The end-to-end claim (the lent records cost the heap nothing on a real session)
@@ -39,7 +39,7 @@ use crate::declare_build::{
     build_declare_subscriber, build_declare_token, build_declare_token_reply,
     build_undeclare_queryable, build_undeclare_subscriber, build_undeclare_token,
 };
-use crate::driver_loop::{DriverLoopOutcome, InPlaceRecord, IterationEvent, OWNED_RECORDS};
+use crate::driver_loop::{InPlaceRecord, OWNED_RECORDS};
 use crate::locality::Locality;
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
@@ -55,53 +55,37 @@ fn lines(log: &Log) -> Vec<String> {
     log.lock().expect("not poisoned").clone()
 }
 
-/// A received frame carrying `messages`, as the owned form reports it.
-fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
-    DriverLoopOutcome::FramePayload {
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-        priority: Priority::DEFAULT,
-    }
-}
-
-/// What a registry is handed of one record: the frame of owned messages, handed as the event it
-/// raises, or the record read where its frame lies, handed by its kind (a lent record is no event
-/// of a registry's).
+/// What a registry is handed of one record: its owned message, dispatched one at a time, or the
+/// record read where its frame lies, handed by its kind.
 #[derive(Clone, Copy)]
 enum Form<'a, 'r, 'f> {
-    Owned(&'a DriverLoopOutcome),
+    Owned(&'a [NetworkMessage]),
     Lent(&'a InPlaceRecord<'r, 'f>),
 }
 
-/// What the registry fed the owned form is handed for a record: the frame of owned messages
-/// `frame` where this build's tables read owned messages ([`OWNED_RECORDS`]), and the lent record
-/// `lent` where they do not. The build that lends every record (`rx-lent-only`:
-/// the cooperative C library's and the MCU kit's) raises no frame that carries
-/// a message, and its tables read none; a frame of messages is no event that build can see. There
-/// both registries read the one form the build has, and each test's claim is what it pins of the
-/// lent result.
+/// What the registry fed the owned form is handed for a record: its owned messages `messages`
+/// where this build's tables keep their owned dispatch ([`OWNED_RECORDS`]), and the lent record
+/// `lent` where they do not. There both registries read the one form the build has, and each
+/// test's claim is what it pins of the lent result.
 fn owned_form<'a, 'r, 'f>(
-    frame: &'a DriverLoopOutcome,
+    messages: &'a [NetworkMessage],
     lent: &'a InPlaceRecord<'r, 'f>,
 ) -> Form<'a, 'r, 'f> {
     if OWNED_RECORDS {
-        Form::Owned(frame)
+        Form::Owned(messages)
     } else {
         Form::Lent(lent)
     }
 }
 
-/// Hand `declare` to `owned` as the owned message of a frame ([`owned_form`]) and to `lent` as
-/// the record read where its frame lies.
+/// Hand `declare` to `owned` as its owned message ([`owned_form`]) and to `lent` as the record
+/// read where its frame lies.
 fn both_declare(
     declare: &DeclareOwned,
     mut owned: impl FnMut(Form<'_, '_, '_>),
     mut lent: impl FnMut(&InPlaceRecord<'_, '_>),
 ) {
-    let owned_frame = frame(vec![NetworkMessage::Declare(Box::new(declare.clone()))]);
+    let owned_messages = vec![NetworkMessage::Declare(Box::new(declare.clone()))];
     // The record the in-place walk lends, read where the frame lies.
     let wire = declare
         .try_as_borrowed()
@@ -115,44 +99,8 @@ fn both_declare(
         0,
         Priority::DEFAULT,
     );
-    owned(owned_form(&owned_frame, &record));
+    owned(owned_form(&owned_messages, &record));
     lent(&record);
-}
-
-/// A record lent where its frame lies is no event of a registry's: handed as one it is taken by
-/// none, and handed by its kind it is. Turned red by an event entry that still takes a lent record,
-/// a second way into the registry beside `dispatch_record`.
-#[test]
-fn a_lent_record_reaches_a_registry_by_its_kind_and_not_as_an_event() {
-    use super::subscriber::RemoteSubscriberRegistry;
-    let seen = log();
-    let mut registry = RemoteSubscriberRegistry::new();
-    let told = seen.clone();
-    registry
-        .on_subscriber_declared(move |d: &dyn DeclView| {
-            told.lock()
-                .expect("not poisoned")
-                .push(format!("+{} {}", d.id(), d.keyexpr()));
-        })
-        .expect("no quota is stated on this table");
-    let table: HashMap<u64, String> = HashMap::new();
-    let declare = build_declare_subscriber(1, 0, Some("a/b")).expect("build");
-    let wire = declare
-        .try_as_borrowed()
-        .expect("a borrowed view")
-        .encode_to_vec();
-    let view =
-        wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = InPlaceRecord::of_frame(
-        crate::driver_loop::RecordView::Declare(&view),
-        true,
-        0,
-        Priority::DEFAULT,
-    );
-    registry.dispatch_iteration_event(IterationEvent::InPlace(record), &table);
-    assert!(lines(&seen).is_empty(), "as an event, taken by none");
-    registry.dispatch_record(&record, &table);
-    assert_eq!(lines(&seen), vec!["+1 a/b"], "by its kind, taken");
 }
 
 #[test]
@@ -187,9 +135,7 @@ fn a_lent_subscriber_declaration_reaches_the_remote_subscribers_as_the_owned_one
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record(record, &table),
             },
             |record| lent.dispatch_record(record, &table),
@@ -226,9 +172,7 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record(record, &table),
             },
             |record| lent.dispatch_record(record, &table),
@@ -245,9 +189,7 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     both_declare(
         &build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
         |form| match form {
-            Form::Owned(frame) => {
-                owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-            }
+            Form::Owned(messages) => owned.dispatch_messages(messages, &table),
             Form::Lent(record) => owned.dispatch_record(record, &table),
         },
         |record| lent.dispatch_record(record, &table),
@@ -297,9 +239,7 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record(record, &table),
             },
             |record| lent.dispatch_record(record, &table),
@@ -364,9 +304,7 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record_unclaimed(record, &table, &|_| false),
             },
             |record| lent.dispatch_record_unclaimed(record, &table, &|_| false),
@@ -417,9 +355,7 @@ fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_comp
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record(record, &table),
             },
             |record| lent.dispatch_record(record, &table),
@@ -476,9 +412,7 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
         both_declare(
             &declare,
             |form| match form {
-                Form::Owned(frame) => {
-                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-                }
+                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
                 Form::Lent(record) => owned.dispatch_record(record, &table),
             },
             |record| lent.dispatch_record(record, &table),
@@ -522,7 +456,7 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
     ] {
         let mut owned_pending: TokenAnswers = TokenAnswers::default();
         let mut lent_pending: TokenAnswers = TokenAnswers::default();
-        let owned_frame = frame(vec![NetworkMessage::Interest(interest.clone())]);
+        let owned_messages = vec![NetworkMessage::Interest(interest.clone())];
         let wire = interest
             .try_as_borrowed()
             .expect("a borrowed view")
@@ -535,10 +469,8 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             0,
             Priority::DEFAULT,
         );
-        match owned_form(&owned_frame, &record) {
-            Form::Owned(frame) => {
-                owned_pending.answer_iteration_event(&registry, IterationEvent::Poll(frame), &table)
-            }
+        match owned_form(&owned_messages, &record) {
+            Form::Owned(messages) => owned_pending.answer_messages(&registry, messages, &table),
             Form::Lent(record) => owned_pending.answer_record(&registry, record, &table),
         }
         lent_pending.answer_record(&registry, &record, &table);
@@ -615,7 +547,7 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
         build_response_final(99, QosLevel::default()),
         build_response_final(7, QosLevel::default()),
     ] {
-        let owned_frame = frame(vec![NetworkMessage::ResponseFinal(done.clone())]);
+        let owned_messages = vec![NetworkMessage::ResponseFinal(done.clone())];
         let wire = done
             .try_as_borrowed()
             .expect("a borrowed view")
@@ -628,10 +560,8 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
             0,
             Priority::DEFAULT,
         );
-        match owned_form(&owned_frame, &record) {
-            Form::Owned(frame) => {
-                owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
-            }
+        match owned_form(&owned_messages, &record) {
+            Form::Owned(messages) => owned.dispatch_messages(messages, &table),
             Form::Lent(record) => owned.dispatch_record(record, &table),
         }
         lent.dispatch_record(&record, &table);
@@ -668,7 +598,11 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     both_declare(
         &build_declare_kexpr(5, "i/area").expect("build"),
         |form| match form {
-            Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+            Form::Owned(messages) => {
+                for message in messages {
+                    owned.dispatch(message, crate::reliability::Reliability::Reliable);
+                }
+            }
             Form::Lent(record) => owned.dispatch_record(record),
         },
         |record| lent.dispatch_record(record),
@@ -691,7 +625,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     // A CURRENT and FUTURE subscriber interest: the row is kept and the answer is
     // staged; its FINAL retires the row.
     let interest = build_interest_subscribers(11, true, true, 0, Some("i/**")).expect("build");
-    let owned_frame = frame(vec![NetworkMessage::Interest(interest.clone())]);
+    let owned_messages = vec![NetworkMessage::Interest(interest.clone())];
     let wire = interest
         .try_as_borrowed()
         .expect("a borrowed view")
@@ -704,8 +638,12 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         0,
         Priority::DEFAULT,
     );
-    match owned_form(&owned_frame, &record) {
-        Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+    match owned_form(&owned_messages, &record) {
+        Form::Owned(messages) => {
+            for message in messages {
+                owned.dispatch(message, crate::reliability::Reliability::Reliable);
+            }
+        }
         Form::Lent(record) => owned.dispatch_record(record),
     }
     lent.dispatch_record(&record);
@@ -720,7 +658,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         "and answered alike"
     );
     let done = build_interest_final(11);
-    let owned_frame = frame(vec![NetworkMessage::Interest(done.clone())]);
+    let owned_messages = vec![NetworkMessage::Interest(done.clone())];
     let wire = done
         .try_as_borrowed()
         .expect("a borrowed view")
@@ -733,8 +671,12 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         0,
         Priority::DEFAULT,
     );
-    match owned_form(&owned_frame, &record) {
-        Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+    match owned_form(&owned_messages, &record) {
+        Form::Owned(messages) => {
+            for message in messages {
+                owned.dispatch(message, crate::reliability::Reliability::Reliable);
+            }
+        }
         Form::Lent(record) => owned.dispatch_record(record),
     }
     lent.dispatch_record(&record);

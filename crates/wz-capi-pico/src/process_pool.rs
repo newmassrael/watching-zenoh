@@ -174,8 +174,6 @@ pub(crate) struct Counts {
     pub(crate) gets: usize,
     /// Liveliness gets each session holds pending.
     pub(crate) liveliness_gets: usize,
-    /// Matching listeners of each session, its publishers' and queriers' together.
-    pub(crate) matching_listeners: usize,
     /// Declaration watches of each session.
     pub(crate) decl_watches: usize,
     /// Transport events listeners of each session.
@@ -204,7 +202,6 @@ impl Counts {
         encodings: 0,
         gets: 0,
         liveliness_gets: 0,
-        matching_listeners: 0,
         decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
@@ -458,7 +455,6 @@ pub(crate) struct Bounds {
     keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
-    matching_listeners: Option<usize>,
     decl_watches: Option<usize>,
     transport_events_listeners: Option<usize>,
     advanced_publishers: Option<usize>,
@@ -475,7 +471,6 @@ impl Bounds {
             keyexprs: limits.max_declared_keyexprs().most(),
             gets: limits.max_pending_queries().most(),
             liveliness_gets: limits.max_pending_liveliness_gets().most(),
-            matching_listeners: limits.max_matching_listeners().most(),
             decl_watches: limits.max_decl_watches().most(),
             transport_events_listeners: limits.max_transport_events_listeners().most(),
             advanced_publishers: limits.max_advanced_publishers().most(),
@@ -568,12 +563,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             sessions,
             stated.liveliness_gets,
             bounds.liveliness_gets,
-        )),
-        matching_listeners: planned!(bounded(
-            true,
-            sessions,
-            stated.matching_listeners,
-            bounds.matching_listeners,
         )),
         decl_watches: planned!(bounded(
             cfg!(any(
@@ -738,13 +727,6 @@ impl Plan {
         {
             plan = plan
                 .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
-        }
-        #[cfg(feature = "engine-tokio")]
-        {
-            plan = plan.with::<crate::matching::MatchingPlace>(
-                Kind::MatchingListener,
-                objects.matching_listeners,
-            );
         }
         #[cfg(all(
             feature = "engine-tokio",
@@ -1298,9 +1280,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
         ),
-        matching_listeners: each::<{ caps::MAX_MATCHING_LISTENERS }>(
-            limits.max_matching_listeners(),
-        ),
         decl_watches: each::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches()),
         transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
             limits.max_transport_events_listeners(),
@@ -1334,7 +1313,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         gets: 0,
         liveliness_gets: 0,
-        matching_listeners: 0,
         decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
@@ -1416,11 +1394,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
         liveliness_gets: planned!(entity_count::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             cfg!(feature = "liveliness-get"),
             limits.max_pending_liveliness_gets(),
-            sessions,
-        )),
-        matching_listeners: planned!(entity_count::<{ caps::MAX_MATCHING_LISTENERS }>(
-            true,
-            limits.max_matching_listeners(),
             sessions,
         )),
         decl_watches: planned!(entity_count::<{ caps::MAX_DECL_WATCHES }>(
@@ -1555,7 +1528,6 @@ impl Counts {
             encodings,
             gets,
             liveliness_gets,
-            matching_listeners,
             decl_watches,
             transport_events_listeners,
             advanced_publishers,
@@ -1577,7 +1549,6 @@ impl Counts {
             encodings: each(encodings),
             gets: each(gets),
             liveliness_gets: each(liveliness_gets),
-            matching_listeners: each(matching_listeners),
             decl_watches: each(decl_watches),
             transport_events_listeners: each(transport_events_listeners),
             advanced_publishers: each(advanced_publishers),
@@ -1847,7 +1818,6 @@ mod tests {
             encodings: 17,
             gets: 18,
             liveliness_gets: 19,
-            matching_listeners: 20,
             decl_watches: 21,
             transport_events_listeners: 22,
             advanced_publishers: 23,
@@ -1870,7 +1840,6 @@ mod tests {
                 encodings: 51,
                 gets: 54,
                 liveliness_gets: 57,
-                matching_listeners: 60,
                 decl_watches: 63,
                 transport_events_listeners: 66,
                 advanced_publishers: 69,
@@ -1979,7 +1948,6 @@ mod tests {
         keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
-        matching_listeners: Some(10),
         decl_watches: Some(11),
         transport_events_listeners: Some(12),
         advanced_publishers: Some(10),
@@ -1992,7 +1960,6 @@ mod tests {
         keyexprs: None,
         gets: None,
         liveliness_gets: None,
-        matching_listeners: None,
         decl_watches: None,
         transport_events_listeners: None,
         advanced_publishers: None,
@@ -2051,22 +2018,26 @@ mod tests {
         let stated = Counts {
             sessions: 2,
             queriers: 0,
-            keyexprs: 2,
-            matching_listeners: 12,
+            keyexprs: 9,
+            gets: 2,
             ..counts()
         };
         let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
         assert_eq!(objects.sessions, 2);
-        assert_eq!(objects.keyexprs, 4, "two under the bound, per session");
+        assert_eq!(
+            objects.keyexprs, 14,
+            "nine held to the bound, seven, per session"
+        );
         if cfg!(feature = "query") {
             assert_eq!(objects.queriers, 12, "the bound, six, per session");
         } else {
             assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
         }
-        assert_eq!(
-            objects.matching_listeners, 20,
-            "twelve held to the bound, ten, per session"
-        );
+        if cfg!(any(feature = "query", feature = "advanced")) {
+            assert_eq!(objects.gets, 4, "two under the bound, per session");
+        } else {
+            assert_eq!(objects.gets, 0, "a build that asks nothing holds none");
+        }
     }
 
     /// What no limit bounds is as stated: the publishers per session, the rest for all; the kept
@@ -2087,7 +2058,6 @@ mod tests {
             encodings: 12,
             gets: 1,
             liveliness_gets: 1,
-            matching_listeners: 1,
             decl_watches: 1,
             transport_events_listeners: 1,
             advanced_publishers: 1,
@@ -2485,12 +2455,6 @@ mod tests {
             Kind::LivelinessGet,
             core::mem::size_of::<crate::get_row::GetRecord>(),
         );
-        #[cfg(feature = "engine-tokio")]
-        row(
-            "matching_listener",
-            Kind::MatchingListener,
-            core::mem::size_of::<crate::matching::MatchingPlace>(),
-        );
         #[cfg(all(
             feature = "engine-tokio",
             any(
@@ -2660,7 +2624,7 @@ mod tests {
             limits.push(lowered);
         }
         if lowered
-            .select_max_matching_listeners(Quota::at_most(1))
+            .select_max_pending_queries(Quota::at_most(1))
             .is_ok()
         {
             limits.push(lowered);
@@ -2774,8 +2738,6 @@ mod tests {
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::MatchingListener);
         #[cfg(all(
             feature = "engine-tokio",
             any(
@@ -2806,10 +2768,6 @@ mod tests {
         assert_eq!(
             bounds.liveliness_gets,
             limits.max_pending_liveliness_gets().most()
-        );
-        assert_eq!(
-            bounds.matching_listeners,
-            limits.max_matching_listeners().most()
         );
         assert_eq!(bounds.decl_watches, limits.max_decl_watches().most());
         assert_eq!(

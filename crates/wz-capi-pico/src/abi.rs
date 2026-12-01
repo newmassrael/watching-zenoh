@@ -488,13 +488,24 @@ impl TypeFacts {
     /// stands, so the block's null value is all zero bits as every family's is.
     pub(crate) const fn of_entity(size: usize) -> Self {
         assert!(
-            size >= core::mem::size_of::<crate::entity_handle::EntityHandle>()
-                && size <= u16::MAX as usize,
-            "an owned block holds the entity's handle and its size fits its facts"
+            size >= core::mem::size_of::<crate::entity_handle::EntityHandle>(),
+            "an owned block holds the entity's handle"
+        );
+        Self::of_block(size, crate::entity_handle::release_entity_handle)
+    }
+
+    /// The facts of an owned block of `size` bytes that holds a handle of more than one word,
+    /// which `release` lets go of given the whole block (a matching listener's engine and id). Its
+    /// first word is never null while the handle stands, so the block's null value is all zero
+    /// bits as every family's is.
+    pub(crate) const fn of_block(size: usize, release: unsafe fn(*mut u8)) -> Self {
+        assert!(
+            size <= u16::MAX as usize,
+            "an owned block's size fits its facts"
         );
         Self {
             size: size as u16,
-            release: Release::Block(crate::entity_handle::release_entity_handle),
+            release: Release::Block(release),
         }
     }
 
@@ -812,6 +823,18 @@ pub(crate) use impl_closure_doors;
 /// emits it, and a family written out by hand (a loan that is not a reinterpretation, a drop of its
 /// own) names it so that its null, take and drop are the shared bodies too.
 macro_rules! impl_type_facts {
+    ($Owned:ty, block $release:path) => {
+        impl $Owned {
+            /// The facts of this type the families' shared bodies read: a handle the whole block
+            /// holds.
+            #[inline(always)]
+            pub(crate) fn facts() -> &'static $crate::abi::TypeFacts {
+                static FACTS: $crate::abi::TypeFacts =
+                    $crate::abi::TypeFacts::of_block(::core::mem::size_of::<$Owned>(), $release);
+                &FACTS
+            }
+        }
+    };
     ($Owned:ty, entity) => {
         impl $Owned {
             /// The facts of this type the families' shared bodies read: an entity's handle.

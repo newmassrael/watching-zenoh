@@ -195,9 +195,15 @@ impl RouterState {
         self.liveliness.watch(plane, key, origin, handler)
     }
 
-    /// End the watch `id`.
+    /// End the watch `id`, its handler let go of by the face's thread in its turn.
     pub fn unwatch_matching(&self, id: u64) {
-        self.liveliness.unwatch(id);
+        self.unwatch_matching_then(id, false);
+    }
+
+    /// End the watch `id`; with `wait`, return once its handler is let go of, which the face's
+    /// thread does after any call of it running there has returned.
+    pub(crate) fn unwatch_matching_then(&self, id: u64, wait: bool) {
+        self.liveliness.unwatch(id, wait);
         self.forwarder.unwatch_matching();
     }
 

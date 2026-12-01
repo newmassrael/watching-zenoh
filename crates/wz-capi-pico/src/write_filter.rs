@@ -52,7 +52,6 @@ use wz_capi_port::{
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
-use crate::matching::FilterListeners;
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
@@ -97,13 +96,13 @@ impl<'a> PicoSession<'a> {
 }
 
 /// A publisher's or querier's write filter, and the matching listeners declared on it.
-/// Dropping it retracts the listeners, then the filter, which releases the Interest it took. It
-/// lies in its entity's place, and does not move while a listener is on its list.
+/// Retracting it retires its listeners and releases the Interest it took.
 ///
 /// A matching listener is the filter's: pico registers its callback on the entity's
 /// filter (`vendor/zenoh-pico/src/api/api.c` @
 /// `ret = _z_matching_listener_register(&_listener_id, _Z_RC_IN_VAL(&sess_rc), &querier->_filter.ctx,`),
-/// so it counts what the filter counts, and goes when the filter goes. A background
+/// so it counts what the filter counts, and goes when the filter goes: the engine keeps the
+/// listener as a callback of the filter's row and retires it with the filter. A background
 /// listener, which has no handle, goes with it too.
 ///
 /// It names no engine: its owner reaches the engine of the session it is declared in (through its
@@ -115,17 +114,12 @@ pub(crate) struct WriteFilter {
     /// What the filter counts, on which key and whether the session's own entities count are the
     /// engine's, kept with this id, and its listeners count the same.
     id: FilterId,
-    /// The listeners declared on it and not undeclared yet, each linked through its own place,
-    /// which the list holds: a listener goes with its entity, and zenoh-pico's entity is gone only
-    /// once no callback of its listeners is running and their closures' drops have run.
-    listeners: FilterListeners,
 }
 
 impl WriteFilter {
     /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
     /// the entity's filter): `sink` is told whether what the filter counts matches, now and
-    /// each time that changes. The caller puts the listener on the filter's list
-    /// ([`Self::listeners`]), which retracts it with the filter.
+    /// each time that changes. The engine retires it with the filter ([`Self::retract`]).
     ///
     /// A listener the engine refuses is answered by its cause, with `sink` let go of.
     pub(crate) fn declare_matching_listener(
@@ -134,11 +128,6 @@ impl WriteFilter {
         sink: MatchingSink,
     ) -> Result<MatchId, Refusal> {
         engine.declare_filter_matching_listener(self.id, sink)
-    }
-
-    /// The listeners declared on this filter that its drop retracts.
-    pub(crate) fn listeners(&self) -> &FilterListeners {
-        &self.listeners
     }
 
     /// pico `_z_write_filter_active`: `true` when nothing has said it matches,
@@ -170,25 +159,25 @@ impl WriteFilter {
     }
 
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
-    /// engine's one entry for it (`publish_filtered`). A write with no options of its own goes
-    /// the plain way the row keeps ([`Self::keep_plain`]), or comes back `NotPlain`.
+    /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
+    /// keeps and names. A write with no options of its own goes the plain way the row keeps
+    /// ([`Self::keep_plain`]), or comes back `NotPlain`, for the caller to send it again with the
+    /// options it is sent with.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&wz_session_core::publish_options::PublishOptions>,
     ) -> FilteredPut {
-        engine.publish_filtered(self.id, keyexpr, wire, payload, opts)
+        engine.publish_filtered(self.id, payload, opts)
     }
 
-    /// Retract the filter from `engine`, the session it was declared in: its listeners, each waited
-    /// for until its closure's `drop(context)` has run (unless this is inside a callback), then the
-    /// filter, which releases the Interest it took. Its owner calls it once, on every path that
-    /// lets go of the filter (`z_undeclare_*` and `z_*_drop` alike), and uses the filter no more.
+    /// Retract the filter from `engine`, the session it was declared in: the engine retires its
+    /// listeners first, each closure's `drop(context)` run by the time it returns (unless this is
+    /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it
+    /// once, on every path that lets go of the filter (`z_undeclare_*` and `z_*_drop` alike), and
+    /// uses the filter no more.
     pub(crate) fn retract(&self, engine: &EngineHold) {
-        self.listeners.retract_all(EngineHold::as_ref(engine));
         engine.undeclare_write_filter(self.id);
     }
 }
@@ -292,7 +281,6 @@ impl FilteredKey {
             .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
         let filter = WriteFilter {
             id: declared.filter,
-            listeners: FilterListeners::default(),
         };
         // The key is lent from the filter's record, and an engine that keeps none refuses the
         // entity, its filter undeclared.

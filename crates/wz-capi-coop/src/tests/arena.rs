@@ -3211,14 +3211,13 @@ fn the_places_of_pending_gets_are_the_rows_of_a_table_of_them() {
     );
 }
 
-/// The ABI's places of matching listeners are as many as the rows of the engine's table of them,
-/// counted by `MAX_MATCHING_LISTENERS`, in every build. Turned red by places counted by another
-/// limit, or none laid out for the kind.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
+/// A matching listener keeps no place of the ABI's, its handle being its engine and its row,
+/// which holds its callback: an ABI that names a place for the kind is laid out none, while the
+/// engine's table of them keeps as many rows as `MAX_MATCHING_LISTENERS` admits. Turned red by
+/// places laid out for the kind, or a table no longer counted by its limit.
 #[cfg(not(wz_on_use))]
 #[test]
-fn the_places_of_matching_listeners_are_the_rows_of_their_table() {
+fn a_matching_listener_keeps_no_place_beside_its_row() {
     use crate::arena::{EntityKind, HeldPlaces};
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::MatchingListener, place);
@@ -3228,11 +3227,11 @@ fn the_places_of_matching_listeners_are_the_rows_of_their_table() {
         .expect("the build's limits lay the places out");
     let rows = plan.entities().of_kind(EntityKind::MatchingListener);
     assert!(rows > 0, "the build's limits admit matching listeners");
-    let laid = plan
-        .rows()
-        .find(|row| row.part() == "matching listener places")
-        .map(|row| (row.basis(), row.count));
-    assert_eq!(laid, Some(("MAX_MATCHING_LISTENERS", rows)));
+    assert!(
+        plan.rows()
+            .all(|row| row.basis() != "MAX_MATCHING_LISTENERS" || !row.part().contains("place")),
+        "no place is laid out for a matching listener"
+    );
     assert_eq!(plan.tables().matching_listeners, rows);
 }
 

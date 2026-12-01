@@ -37,7 +37,7 @@ use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::InterestAsk;
-use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::locality::Locality;
@@ -490,21 +490,6 @@ fn a_router_port_is_below_the_ephemeral_ports_and_handed_once() {
     assert_ne!(first, second, "each port is handed once");
 }
 
-/// How `response` named its key on the wire: its id, the rest and the mapping bit (`true` is the
-/// sender's space).
-#[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-fn reply_key_of(
-    response: &wz_session_core::wire::ResponseOwned,
-) -> (wz_session_core::wire_id::ExprId, Option<String>, bool) {
-    let body = &response.keyexpr.body;
-    let (id, rest) = wz_session_core::wireexpr_resolve::id_and_suffix(body);
-    let sender = matches!(
-        body,
-        wz_session_core::wire::parts::WireexprOwnedVariant::WireexprLocal(_)
-    );
-    (id, rest.map(str::to_owned), sender)
-}
-
 /// The slots the router stand-in's link lends its session. The stand-in is built with the session
 /// core the engine under test is built with, so a lend-only build (`tx-lend-only`) gives it the
 /// send that has no heap frame to fall back on: a frame with no slot free is not sent, the InitAck
@@ -539,8 +524,8 @@ enum StandInEnd {
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, staged and drained as the
 /// session core does where it answers a peer's Interest (`interest-answer`), through the same
-/// staging (`TokenAnswers::answer_record` for a lent Interest, `answer_iteration_event` for an
-/// owned frame's), answered from the stand-in's tokens. The
+/// staging (`TokenAnswers::answer_record` for the Interest the receive lends), answered from the
+/// stand-in's tokens. The
 /// router stand-in's session is built with the session core of the engine under test, and a core
 /// built without `interest-answer` (`wz_interest_answer`, the zenoh-pico preset's peer that joins
 /// no group) answers none; a router answers every one, so the stand-in answers here.
@@ -556,13 +541,9 @@ fn answer_token_interests<S>(
     observer.read_parts(|app, face| {
         let mut answers: TokenAnswers = TokenAnswers::default();
         let spaces = face.subscribers.mapping_spaces();
-        // A lent Interest is taken by its kind, as the session core's own planes take it: the
-        // event entry reads owned frames alone.
-        match event {
-            IterationEvent::InPlace(record) => {
-                answers.answer_record(app.local_tokens, &record, spaces);
-            }
-            event => answers.answer_iteration_event(app.local_tokens, event, spaces),
+        // A lent Interest is taken by its kind, as the session core's own planes take it.
+        if let IterationEvent::InPlace(record) = event {
+            answers.answer_record(app.local_tokens, &record, spaces);
         }
         assert_eq!(
             answers.refusals(),
@@ -762,106 +743,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 max_iters: None,
             },
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    let mut seen = counted.lock().unwrap();
-                    for m in messages {
-                        match m {
-                            NetworkMessage::Declare(declare) => {
-                                seen.declares += 1;
-                                match &declare.body {
-                                    wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(
-                                        subscriber,
-                                    ) => seen.subscribers.push(subscriber.id),
-                                    #[cfg(not(wz_round))]
-                                    wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(
-                                        gone,
-                                    ) => seen.undeclared_subscribers.push(gone.id),
-                                    _ => {}
-                                }
-                                if declare.interest_id
-                                    == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
-                                    && matches!(
-                                        &declare.body,
-                                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(_)
-                                    )
-                                {
-                                    let at = seen.declares;
-                                    seen.initial_finals.push(at);
-                                }
-                                #[cfg(any(wz_interest_answer, feature = "listen"))]
-                                if let Some(interest) = declare.interest_id {
-                                    use wz_codecs::declare::DeclareOwnedVariant as Body;
-                                    match &declare.body {
-                                        Body::CodecZenohDeclSubscriber(_) => {
-                                            seen.subscriber_answers.push(interest);
-                                        }
-                                        Body::CodecZenohDeclFinal(_) => {
-                                            seen.interest_finals.push(interest);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            NetworkMessage::Interest(_interest) => {
-                                seen.interests += 1;
-                                #[cfg(all(
-                                    feature = "shared-key-ids",
-                                    feature = "listen",
-                                    feature = "query",
-                                    feature = "queryable"
-                                ))]
-                                if let Some(keyexpr) =
-                                    wz_session_core::interest_build::interest_body(
-                                        &_interest.header_c_or_f,
-                                    )
-                                    .and_then(|body| body.keyexpr.as_ref())
-                                {
-                                    let (id, rest) =
-                                        wz_session_core::wireexpr_resolve::id_and_suffix(
-                                            &keyexpr.body,
-                                        );
-                                    seen.interest_keys.push((id, rest.map(str::to_owned)));
-                                }
-                            }
-                            NetworkMessage::Push(_) => seen.pushes += 1,
-                            #[cfg(feature = "queryable")]
-                            NetworkMessage::Response(_response) => {
-                                seen.answers.push("reply");
-                                #[cfg(feature = "shared-key-ids")]
-                                seen.reply_keys.push(reply_key_of(_response));
-                            }
-                            #[cfg(feature = "queryable")]
-                            NetworkMessage::ResponseFinal(_) => seen.answers.push("final"),
-                            #[cfg(feature = "query")]
-                            NetworkMessage::Request(request) => {
-                                seen.queries += 1;
-                                seen.request_ids.push(request.rid);
-                            }
-                            _ => {}
-                        }
-                    }
-                    #[cfg(feature = "query")]
-                    if silenced.get()
-                        && messages
-                            .iter()
-                            .any(|m| matches!(m, NetworkMessage::Request(_)))
-                    {
-                        return;
-                    }
-                    #[cfg(feature = "liveliness-get")]
-                    if muted.get()
-                        && messages
-                            .iter()
-                            .any(|m| matches!(m, NetworkMessage::Interest(_)))
-                    {
-                        return;
-                    }
-                }
-                // The records the router's session reads where their frame lies: a Push, a Request and a
-                // Response on every in-place receive, and the control records where the build lends them.
-                // Counted as their owned forms are, and dropped on the same rules.
+                // The records the router's session reads where their frame lies, counted by kind.
                 if let IterationEvent::InPlace(record) = event {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
@@ -2611,13 +2493,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         .plain_put_params()
         .expect("a plain put");
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -2635,13 +2511,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         !engine.write_filter_active(filter)
     });
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0)),
     );
     until(&engine, "the router to receive the put", || {
@@ -2679,14 +2549,13 @@ fn a_filtered_publish_is_held_back_then_sent() {
         router.seen(|s| s.interests) > 0
     });
     let opts = PublishOptions::put();
-    let literal = WireKey::literal();
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -2704,14 +2573,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::NotPlain,
         "a row that keeps no plain form sends nothing itself"
     );
@@ -2724,7 +2593,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
@@ -3712,7 +3581,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::MatchingListener, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::Publisher, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
             host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3733,46 +3602,45 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::MatchingListener);
-    assert!(rows > 0, "the session keeps matching listeners");
-    assert_eq!(one.place_counts(EntityKind::MatchingListener), (0, rows));
+        .of_kind(EntityKind::Publisher);
+    assert!(rows > 0, "the session keeps publishers");
+    assert_eq!(one.place_counts(EntityKind::Publisher), (0, rows));
     assert_eq!(
-        one.place_counts(EntityKind::Publisher),
+        one.place_counts(EntityKind::Subscriber),
         (0, 0),
         "a kind the open was asked for no place of has none"
     );
-    assert_eq!(one.claim_place(EntityKind::Publisher), None);
+    assert_eq!(one.claim_place(EntityKind::Subscriber), None);
 
     let mut lent: Vec<_> = (0..rows)
         .map(|_| {
-            one.claim_place(EntityKind::MatchingListener)
+            one.claim_place(EntityKind::Publisher)
                 .expect("a place for each row")
         })
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::MatchingListener
-            && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == EntityKind::Publisher && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
     assert_eq!(
-        one.claim_place(EntityKind::MatchingListener),
+        one.claim_place(EntityKind::Publisher),
         None,
         "none past them"
     );
     let theirs = other
-        .claim_place(EntityKind::MatchingListener)
+        .claim_place(EntityKind::Publisher)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::MatchingListener), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::Publisher), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::MatchingListener), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::Publisher), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::MatchingListener)
+        .claim_place(EntityKind::Publisher)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -3783,8 +3651,8 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::MatchingListener), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::MatchingListener), (0, rows));
+    assert_eq!(one.place_counts(EntityKind::Publisher), (0, rows));
+    assert_eq!(other.place_counts(EntityKind::Publisher), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
@@ -3802,7 +3670,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::MatchingListener, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::Publisher, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3818,8 +3686,8 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     )
     .expect("the session opens");
     let place = engine
-        .claim_place(EntityKind::MatchingListener)
-        .expect("a place for a matching listener");
+        .claim_place(EntityKind::Publisher)
+        .expect("a place for a publisher");
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 

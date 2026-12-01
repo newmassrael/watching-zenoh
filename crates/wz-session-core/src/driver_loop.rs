@@ -653,13 +653,10 @@ pub fn owned_records(
 }
 
 /// The test stand-in for this build's receive: `outcome`, a frame a test wrote as owned messages
-/// (a `FramePayload`), is handed to `on_event` as the
-/// receive of this build delivers that frame. Where the tables read owned records
-/// ([`OWNED_RECORDS`]) that is the outcome itself. The build that lends every record raises no
-/// outcome that carries a message, and its tables read none, so there the frame's batch is walked
-/// where it lies and each record handed on lent (`report_lent_record`), as its receive hands it;
-/// an outcome that carries no batch is handed as it is. A test of a table states its claim once
-/// and checks it in the form the build ships.
+/// (a `FramePayload`), is walked where its batch lies and each record handed to `on_event` lent
+/// (`report_lent_record`), as every receive hands a frame's records; an outcome that carries no
+/// batch is handed as it is. A build with no receive (no `codec-frame`, no link and no group
+/// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
 // the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a
@@ -667,6 +664,8 @@ pub fn owned_records(
 #[cfg(all(
     test,
     feature = "alloc",
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     any(
         feature = "query-queryable",
         all(
@@ -695,41 +694,48 @@ pub(crate) fn deliver_frame(
     outcome: &DriverLoopOutcome,
     mut on_event: impl FnMut(IterationEvent<'_, '_>),
 ) {
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-unicast",
-        feature = "rx-lent-only",
-    ))]
     if lent_delivery::deliver(outcome, &mut on_event) {
         return;
     }
     on_event(IterationEvent::Poll(outcome));
 }
 
-/// `deliver_frame` in the build that lends every record: the build [`OWNED_RECORDS`] names, with
-/// the unicast receive whose walk lends the records.
+/// The walk behind `deliver_frame`, gated as it is.
 #[cfg(all(
     test,
     feature = "alloc",
     feature = "codec-frame",
-    feature = "session-unicast",
-    feature = "rx-lent-only",
+    any(feature = "session-unicast", wz_group_frames),
+    any(
+        feature = "query-queryable",
+        all(
+            feature = "codec-push",
+            any(
+                feature = "pubsub-put",
+                feature = "declare-subscriber",
+                all(feature = "liveliness-get", feature = "liveliness-subscriber")
+            )
+        ),
+        all(
+            feature = "declare-subscriber",
+            any(not(feature = "interest-answer"), feature = "codec-declare")
+        ),
+        all(
+            feature = "session-multicast",
+            feature = "codec-frame",
+            feature = "codec-declare",
+            feature = "declare-final",
+            feature = "storage-profile",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
+    )
 ))]
 mod lent_delivery {
     use super::{
-        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent,
-        RecordPlace, OWNED_RECORDS,
+        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent, RecordPlace,
     };
-    use crate::network_message::{try_for_each_record, NetworkMessage};
+    use crate::network_message::try_for_each_record;
     use alloc::vec::Vec;
-
-    // The gate of this module is the condition of `OWNED_RECORDS`, written again: a condition
-    // added to one and not to the other stops this build rather than feeding its tables a form
-    // they do not read.
-    const _: () = assert!(
-        !OWNED_RECORDS,
-        "the lent delivery of the tests is the build whose tables read no owned record"
-    );
 
     /// Walk the batch `outcome` carries where it lies and hand each record to `on_event` lent, a
     /// batch with no record as the empty frame the walk reports; `false`, with nothing handed,
@@ -746,7 +752,7 @@ mod lent_delivery {
                 messages,
                 ..
             } => (
-                batch_of(messages),
+                super::test_batch(messages),
                 messages.len(),
                 *reliable,
                 *sn,
@@ -782,42 +788,62 @@ mod lent_delivery {
         }
         true
     }
+}
 
-    /// The batch a peer writes for `messages`: each record's bytes, in order.
-    fn batch_of(messages: &[NetworkMessage]) -> Vec<u8> {
-        let mut batch = Vec::new();
-        for message in messages {
-            let record = match message {
-                #[cfg(feature = "codec-request")]
-                NetworkMessage::Request(request) => {
-                    request.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                #[cfg(feature = "codec-push")]
-                NetworkMessage::Push(push) => {
-                    push.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                #[cfg(feature = "codec-response-final")]
-                NetworkMessage::ResponseFinal(done) => {
-                    done.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                NetworkMessage::Oam(oam) => oam.try_as_borrowed().expect("a view").encode_to_vec(),
-                NetworkMessage::Interest(interest) => {
-                    interest.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                #[cfg(feature = "codec-response")]
-                NetworkMessage::Response(response) => {
-                    response.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                #[cfg(feature = "codec-declare")]
-                NetworkMessage::Declare(declare) => {
-                    declare.try_as_borrowed().expect("a view").encode_to_vec()
-                }
-                NetworkMessage::Unknown { body, .. } => body.clone(),
-            };
-            batch.extend_from_slice(&record);
-        }
-        batch
-    }
+/// The batch a peer writes for `messages`: each record's bytes, in order. What a test that writes a
+/// frame as messages lends to a walk.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    any(
+        all(
+            feature = "codec-frame",
+            any(feature = "session-unicast", wz_group_frames),
+            any(
+                feature = "query-queryable",
+                all(
+                    feature = "codec-push",
+                    any(
+                        feature = "pubsub-put",
+                        feature = "declare-subscriber",
+                        all(feature = "liveliness-get", feature = "liveliness-subscriber")
+                    )
+                ),
+                all(
+                    feature = "declare-subscriber",
+                    any(not(feature = "interest-answer"), feature = "codec-declare")
+                ),
+                all(
+                    feature = "session-multicast",
+                    feature = "codec-frame",
+                    feature = "codec-declare",
+                    feature = "declare-final",
+                    feature = "storage-profile",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                )
+            )
+        ),
+        all(
+            wz_group_frames,
+            any(
+                feature = "routing-namespace",
+                feature = "multicast-ingress-gate",
+                feature = "multicast-declarations"
+            )
+        )
+    )
+))]
+pub(crate) fn test_batch(
+    messages: &[crate::network_message::NetworkMessage],
+) -> alloc::vec::Vec<u8> {
+    messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect()
 }
 
 /// The records a [`DriverLoopOutcome::FramePayload`] carries: the owned messages where the tables
@@ -855,16 +881,6 @@ mod no_records {
         pub const fn new() -> Self {
             Self
         }
-
-        /// The list's records `keep` answers `true` for, as `Vec::retain` keeps them: a filter of
-        /// an owned batch (a group's admission gate) reads the list in either form, and this one
-        /// holds none to judge.
-        pub fn retain(&mut self, _keep: impl FnMut(&NetworkMessage) -> bool) {}
-
-        /// The list's records `keep` answers `true` for, each lent mutably to it, as
-        /// `Vec::retain_mut` keeps them: a strip of an owned batch (a namespace's) reads the list in
-        /// either form, and this one holds none to judge.
-        pub fn retain_mut(&mut self, _keep: impl FnMut(&mut NetworkMessage) -> bool) {}
     }
 
     // A table reads the list as a slice (`owned_records`, `iter`, `is_empty`) in either form;
@@ -1342,6 +1358,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
+        feature = "storage-profile"
     ))]
     pub(crate) fn is_past_sender_bound(&self) -> bool {
         self.past_sender_bound
@@ -1593,27 +1610,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 }
 
 impl IterationEvent<'_, '_> {
-    /// Whether the event hands the application a `Push`: a record lent where its
-    /// frame lies ([`IterationEvent::InPlace`]), or, on the heap profile, an owned
-    /// batch with a Push in it ([`IterationEvent::Poll`] of a `FramePayload`).
-    ///
-    /// The one question a consumer that only wants to know a Push arrived asks, whichever
-    /// profile delivered it: the two forms are different events, and a reader that
-    /// matched only one of them would miss every Push the other delivers.
+    /// Whether the event hands the application a `Push`: a record lent where its frame lies
+    /// ([`IterationEvent::InPlace`]) that is one. The one question a consumer that only wants to
+    /// know a Push arrived asks.
     #[cfg(feature = "codec-push")]
     pub fn delivers_push(&self) -> bool {
-        match self {
-            IterationEvent::InPlace(record) => record.push().is_some(),
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                owned_records(messages).is_some_and(|messages| {
-                    messages
-                        .iter()
-                        .any(|m| matches!(m, crate::network_message::NetworkMessage::Push(_)))
-                })
-            }
-            _ => false,
-        }
+        matches!(self, IterationEvent::InPlace(record) if record.push().is_some())
     }
 }
 
@@ -1910,8 +1912,8 @@ pub(crate) struct RecordPlace<'c, 'f> {
 ))]
 impl RecordPlace<'_, '_> {
     /// A record of a frame of `reliable`, `sn` and `priority`, lying in no shared frame, of no
-    /// group member.
-    #[cfg(test)]
+    /// group member: a batch's record a host lends of its own bytes (`lend_batch`).
+    #[cfg(any(test, feature = "session-unicast"))]
     pub(crate) fn of_frame(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
         Self {
             reliable,
@@ -2077,6 +2079,51 @@ fn member_literal(
         } if id != 0 => key.resolve_in(crate::wireexpr_resolve::MappingSpaces::peer_only(aliases)),
         _ => None,
     }
+}
+
+/// Walk `batch`, the records of a frame whose bytes the host holds itself (a capture it replays,
+/// a frame a test writes), where they lie, and hand each to `sink` as a link's receive hands a
+/// frame's records ([`report_lent_record`]), `reliable`, `sn` and `priority` being the frame's own.
+/// A batch with no record is reported as a link's walk reports an empty frame. Answers how far
+/// the walk read, or the error of the record it stopped at, the records before it handed.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+pub fn lend_batch<S: EventSink + ?Sized>(
+    batch: &[u8],
+    reliable: bool,
+    sn: u64,
+    priority: crate::qos::Priority,
+    sink: &mut S,
+) -> Result<usize, crate::parse_error::InboundParseError> {
+    let mut handed = false;
+    let walked = crate::network_message::try_for_each_record(batch, |one| {
+        report_lent_record(
+            one,
+            RecordPlace::of_frame(reliable, sn, priority),
+            &mut *sink,
+        );
+        handed = true;
+        Ok(())
+    });
+    sink.end_records();
+    let walked = walked?;
+    if !handed {
+        #[cfg(feature = "alloc")]
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
+            reliable,
+            sn,
+            messages: FrameRecords::new(),
+            has_ext: false,
+            extensions: alloc::vec::Vec::new(),
+            priority,
+        }));
+        #[cfg(not(feature = "alloc"))]
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
+            reliable,
+            sn,
+            priority,
+        }));
+    }
+    Ok(walked)
 }
 
 /// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
@@ -2462,8 +2509,8 @@ impl<'a> LentWalk<'a> {
     }
 
     /// The same walk of a frame that carried an extension chain or not, `has_ext`, which a frame
-    /// with no record reports.
-    #[cfg(feature = "alloc")]
+    /// with no record reports. Only a link's walk is handed the frame's chain (`drive`).
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     pub(crate) fn with_ext(self, has_ext: bool) -> Self {
         Self { has_ext, ..self }
     }
@@ -2494,8 +2541,7 @@ impl<'a> LentWalk<'a> {
 
 /// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
 /// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
-/// borrow, one past the ids it may hold marked so, and every record under the member's tag, as the
-/// owned form scopes a batch (`MulticastDispatcher::apply_member_scope`).
+/// borrow, one past the ids it may hold marked so, and every record under the member's tag.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
@@ -2525,88 +2571,6 @@ fn scope_lent_record<'a, 'f>(
         }
         Some(Err(PastBound)) => record.past_sender_bound().sent_by(tag),
         Some(Ok(None)) | None => record.sent_by(tag),
-    }
-}
-
-/// Build the [`DriverLoopOutcome`] a completed reassembly chain re-enters
-/// the loop with: the reassembled bytes go back through
-/// [`parse_frame_payload_lending`](crate::network_message::parse_frame_payload_lending),
-/// so the application's per-MID dispatch sees the reassembled message exactly
-/// as it sees a `T_MID_FRAME` payload, and what it is handed holds a copy of
-/// its own and not a slice of the reassembler's slot. The reassembled bytes are the inner
-/// NetworkMessage batch; transport ext chains were per-fragment, so the
-/// reassembled outcome carries none. The multicast
-/// [`crate::multicast_dispatch::ingest_multicast_fragment`] completion
-/// closures (one re-entry SSOT). `reassembly` implies `codec-frame`, so
-/// the payload parser is in scope.
-///
-/// R311y221 — `priority` is the reassembled chain's band (keyed on
-/// `(peer, reliable, priority)` at ingest): the unicast caller passes the
-/// chain's real decoded priority, the multicast caller passes DEFAULT (its
-/// per-priority conduits stay deferred, R311y215 step 8), so the synthesized
-/// whole-frame outcome carries the same band the un-fragmented path would.
-#[cfg(all(feature = "alloc", feature = "reassembly"))]
-pub fn reassembled_frame_outcome(
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
-    msg: &[u8],
-) -> DriverLoopOutcome {
-    reassembled_chain_outcome(
-        reliable,
-        sn,
-        priority,
-        crate::reassembly_dispatch::ChainBytes::Borrowed(msg),
-    )
-}
-
-/// [`reassembled_frame_outcome`] over the chain as the Router delivers it
-/// ([`ChainBytes`](crate::reassembly_dispatch::ChainBytes)), which is what the
-/// receive loops call.
-///
-/// ARCHITECTURE section 9.3 -- a LENT chain is decoded where it lies: every
-/// message is a range of the reassembly staging itself (the pooled arena's
-/// slot, or the heap arena's buffer moved, not copied), so the payload the
-/// application is handed IS the bytes the fragments were staged into, and the
-/// staging goes home when the last of those ranges drops. A BORROWED chain is
-/// the arena that cannot lend: its bytes are valid for this call only, and they
-/// are copied once into a buffer the messages share
-/// ([`parse_frame_payload_lending`](crate::network_message::parse_frame_payload_lending)),
-/// as before.
-#[cfg(all(feature = "alloc", feature = "reassembly"))]
-pub fn reassembled_chain_outcome(
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
-    chain: crate::reassembly_dispatch::ChainBytes<'_>,
-) -> DriverLoopOutcome {
-    use crate::reassembly_dispatch::ChainBytes;
-    // The participant refuses a batch whose chains hold an extension the message
-    // does not define, with the M bit set, as the unfragmented path does. The
-    // refusal is reported and the batch dropped, as upstream drops a reassembled
-    // message it cannot read without closing the link
-    // (`io/zenoh-transport/src/common/defragmentation.rs` @
-    // `let res: Option<NetworkMessage> = rcodec.read(&mut reader).ok();`).
-    let parsed = match &chain {
-        ChainBytes::Borrowed(msg) => crate::network_message::admit_frame_payload_lending(msg),
-        #[cfg(feature = "rx-shared-bytes")]
-        ChainBytes::Lent(bytes) => crate::network_message::admit_frame_payload_in(bytes),
-        // A kept buffer is a cell of its session's table, which no message may outlive: copied
-        // once, as a borrowed chain is.
-        ChainBytes::Kept(kept) => {
-            crate::network_message::admit_frame_payload_lending(kept.as_slice())
-        }
-    };
-    match parsed {
-        Ok(messages) => DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages: frame_records(messages),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority,
-        },
-        Err(parse_err) => DriverLoopOutcome::ParseError(parse_err),
     }
 }
 
@@ -3105,60 +3069,6 @@ pub enum DriverOutcome {
 // a message in it that holds an extension it does not define, with the M bit set,
 // refuses the batch (`commons/zenoh-codec/src/common/extension.rs` @
 // `if u.is_mandatory() {`).
-#[cfg(all(test, feature = "reassembly", feature = "codec-push"))]
-mod reassembled_batch_tests {
-    use super::*;
-    use crate::wire::parts::{ExtEntryOwned, ExtEntryOwnedVariant};
-    use wz_codecs::ext_unit::ExtUnit;
-    use wz_codecs_test_support::TestWire as _;
-
-    fn push_with_put_ext(header: u8) -> Vec<u8> {
-        let mut push = crate::push_build::build_push_literal("k", b"v").unwrap();
-        match &mut push.body {
-            crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
-                // The chain's `Z` flag on the Put header follows the chain.
-                crate::put_payload::set_chain(
-                    put,
-                    [ExtEntryOwned {
-                        header,
-                        body: ExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
-                    }],
-                )
-                .unwrap();
-            }
-            other => panic!("a literal push carries a Put, got {other:?}"),
-        }
-        push.wire()
-    }
-
-    /// A test build keeps the owned list, so a reassembled batch hands its one record on whole.
-    #[test]
-    fn a_reassembled_batch_keeps_its_records_where_the_outcome_holds_owned_ones() {
-        let priority = crate::qos::Priority::DEFAULT;
-        let outcome = reassembled_frame_outcome(true, 1, priority, &push_with_put_ext(0x03));
-        let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {
-            panic!("a batch that decodes is a frame's payload, got {outcome:?}");
-        };
-        assert_eq!(messages.len(), 1);
-        assert!(matches!(
-            messages[0],
-            crate::network_message::NetworkMessage::Push(_)
-        ));
-    }
-
-    #[test]
-    fn a_reassembled_batch_with_a_mandatory_look_alike_is_refused() {
-        let priority = crate::qos::Priority::DEFAULT;
-        assert!(matches!(
-            reassembled_frame_outcome(true, 1, priority, &push_with_put_ext(0x03)),
-            DriverLoopOutcome::FramePayload { .. }
-        ));
-        assert!(matches!(
-            reassembled_frame_outcome(true, 1, priority, &push_with_put_ext(0x13)),
-            DriverLoopOutcome::ParseError(InboundParseError::UnknownMandatoryExt { eid: 0x13 })
-        ));
-    }
-}
 
 // The walk's view of a record is the record the sink is lent: no kind is matched on the way.
 #[cfg(all(
@@ -3445,6 +3355,78 @@ mod admission_tests {
             host.handed,
             Some(Some(gives)),
             "handed once, carrying the host's QoS"
+        );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-push",
+    feature = "rx-push"
+))]
+mod lend_batch_tests {
+    use super::{lend_batch, DriverLoopOutcome, IterationEvent, RecordKind};
+    use crate::qos::Priority;
+    use alloc::vec::Vec;
+
+    /// What `lend_batch` hands a sink of `batch`: each lent record's kind, reliability, SN and
+    /// band, and each empty frame reported.
+    fn lent(batch: &[u8]) -> (Vec<(RecordKind, bool, u64, Priority)>, usize) {
+        let mut records = Vec::new();
+        let mut empty = 0usize;
+        let walked = lend_batch(
+            batch,
+            false,
+            7,
+            Priority::DataHigh,
+            &mut |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) => records.push((
+                    record.kind(),
+                    record.reliable(),
+                    record.sn(),
+                    record.priority(),
+                )),
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    assert!(messages.is_empty(), "no record is handed owned");
+                    empty += 1;
+                }
+                _ => {}
+            },
+        )
+        .expect("the batch walks");
+        assert_eq!(walked, batch.len(), "the walk reads the whole batch");
+        (records, empty)
+    }
+
+    /// Each record of a batch the host holds is lent with the frame's own reliability, SN and
+    /// band, in order, and a batch of none is the empty frame. Turned red by a walk that hands a
+    /// record owned, drops one, or reports the frame's place of another frame.
+    #[test]
+    fn a_batch_the_host_holds_is_lent_record_by_record() {
+        let push = |key: &str| {
+            crate::push_build::build_push_literal(key, b"v")
+                .expect("a literal put")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec()
+        };
+        let place = (false, 7, Priority::DataHigh);
+        let (records, empty) = lent(&[push("a/1"), push("a/2")].concat());
+        assert_eq!(
+            records,
+            [
+                (RecordKind::Push, place.0, place.1, place.2),
+                (RecordKind::Push, place.0, place.1, place.2)
+            ]
+        );
+        assert_eq!(empty, 0, "a frame with records is no empty frame");
+        assert_eq!(
+            lent(&[]),
+            (Vec::new(), 1),
+            "CONTROL: no record, one empty frame"
         );
     }
 }

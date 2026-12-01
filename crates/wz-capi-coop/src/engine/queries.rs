@@ -19,9 +19,9 @@
 //! declares is handed the next query and not this one. With no call left the query owes its
 //! Final, which waits for any hold a callback kept. Nothing of the query is held in the round.
 //!
-//! A Request the copying receive decoded is walked the same way, read off the owned record of the
-//! frame (`QueryPeer::pin_request`), and so is one the lent form does not represent, read off its
-//! owned projection: what the record does not hold itself lies in a room of the walk's frame. No
+//! A Request the lent form does not represent is walked the same way, read off its owned projection
+//! (`QueryPeer::pin_request`): what the record does not hold itself lies in a room of the walk's
+//! frame. No
 //! query of the frame then reaches the queries' plane of its dispatch: the walk owes the Final of
 //! one no queryable answers as of one some did.
 
@@ -88,8 +88,7 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// The hand-off of a lent Request (`DirectSink::hand_request`) for one the lent form does not
-    /// represent: its owned projection, read under `held`, handed as one the copying receive
-    /// decoded. Out of line, so the lent walk's frame does not hold the projection's.
+    /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
     pub(super) fn hand_projected_query(
         &self,
@@ -102,8 +101,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Hand the query of `request`, a Request of the face `records` reads that the copying
-    /// receive decoded or the owned projection of a lent one, read under `held`, to each queryable
+    /// Hand the query of `request`, the owned projection of a Request of the face `records` reads
+    /// that the lent form does not represent, read under `held`, to each queryable
     /// it reaches, one call at a time with the session let go of, then owe its Final. A Request
     /// no queryable is handed sends what its dispatch owes. Out of line, so the room the query's
     /// parts lie in is in a frame of its own.

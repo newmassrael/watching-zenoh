@@ -1847,7 +1847,7 @@ pub fn build_frame_wire(
 /// twin of `TxRoute::emit_frame_or_fragments`, hosted here
 /// (pure, driver-free) so the AP drive loop and a future MCU multicast
 /// loop share one egress SSOT — the TX mirror of
-/// `crate::multicast_dispatch::ingest_multicast_fragment`.
+/// the group's fragment ingest (`multicast_dispatch::ingest_multicast_fragment_in_place`).
 ///
 /// SN policy (pico parity, `_z_transport_tx_send_fragment_inner`): the
 /// oversize frame's already-minted `sn` IS the first fragment SN, and

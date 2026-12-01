@@ -1691,8 +1691,7 @@ impl PlainPublisher {
         // A put or a delete on a publisher whose session was closed answers
         // `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
         // default), and before the write filter is consulted.
-        let FilteredKey { filter, wire, .. } = &self.entity;
-        let key = self.entity.keyexpr();
+        let filter = &self.entity.filter;
         if engine.is_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
@@ -1700,15 +1699,19 @@ impl PlainPublisher {
             self.declared.apply(opts);
         }
         let opts = opts.as_deref();
-        match filter.publish(engine, key, wire, payload, opts) {
+        match filter.publish(engine, payload, opts) {
             FilteredPut::Suppressed => Z_OK,
             FilteredPut::Sent(sent) => publish_code(sent),
             // The filter let a bare put through and it is not plain on this node (no plain form
-            // kept, a subscriber of the session, a group or a link that rewrites keys).
+            // kept, a subscriber of the session, a group or a link that rewrites keys): sent again
+            // the general way, with the options it was declared with.
             FilteredPut::NotPlain => {
                 let mut bare = put_options();
                 self.declared.apply(&mut bare);
-                publish_code(engine.publish_on_wire_all(key, wire, payload, &bare))
+                match filter.publish(engine, payload, Some(&bare)) {
+                    FilteredPut::Sent(sent) => publish_code(sent),
+                    FilteredPut::Suppressed | FilteredPut::NotPlain => Z_OK,
+                }
             }
         }
     }
@@ -4245,12 +4248,12 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A publisher and its matching listener and a querier each reach their session's engine
-    /// through the count their place's lender keeps, and take none of their own; a liveliness token
-    /// and a queryable hold one count in their handles: each declaration adds its one count, and
-    /// each undeclaration gives it back. Turned red by a state or a write filter that holds the
-    /// engine again (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`), a
-    /// handle that takes more than its one count, or an undeclaration that leaves its count.
+    /// A publisher and a querier each reach their session's engine through the count their place's
+    /// lender keeps, and take none of their own; a matching listener, a liveliness token and a
+    /// queryable hold one count in their handles: each declaration adds its one count, and each
+    /// undeclaration gives it back. Turned red by a state or a write filter that holds the engine
+    /// again (`PublisherState`, `WriteFilter`, `QuerierState`), a handle that takes more than its
+    /// one count, or an undeclaration that leaves its count.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -4317,12 +4320,12 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(counted(), 2, "the listener's place holds one more");
+            assert_eq!(counted(), 2, "the listener's handle holds one more");
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the listener gave its place's count back");
+            assert_eq!(counted(), 1, "the listener's handle gave its count back");
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK

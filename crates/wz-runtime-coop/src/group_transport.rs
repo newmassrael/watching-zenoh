@@ -296,6 +296,17 @@ pub trait GroupReceive {
         false
     }
 
+    /// As [`GroupTransport::carrier_up`]: whether the interface the group is joined on has a
+    /// carrier, read off the half its reader holds, apart from the half the group's senders share.
+    /// The provided answer is up while no receive failed ([`Self::failed`]).
+    fn carrier_up(&self) -> bool {
+        !self.failed()
+    }
+
+    /// As [`GroupTransport::service`]: one pass of the stack's input path, made by the reader that
+    /// holds this half. The provided form does nothing, for a stack whose input runs on its own.
+    fn service(&self) {}
+
     /// Receive nothing more: this half's part of [`GroupTransport::close`].
     fn close(&mut self);
 }
@@ -334,6 +345,14 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
 
     fn failed(&self) -> bool {
         (**self).failed()
+    }
+
+    fn carrier_up(&self) -> bool {
+        (**self).carrier_up()
+    }
+
+    fn service(&self) {
+        (**self).service();
     }
 
     fn awaits_input(&self) -> bool {
@@ -827,6 +846,14 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn failed(&self) -> bool {
         on_group!(self, half => half.failed())
+    }
+
+    fn carrier_up(&self) -> bool {
+        on_group!(self, half => half.carrier_up())
+    }
+
+    fn service(&self) {
+        on_group!(self, half => half.service())
     }
 
     fn awaits_input(&self) -> bool {

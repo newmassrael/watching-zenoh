@@ -573,7 +573,15 @@ impl ApplicationLayerObserver {
         half: alloc::sync::Arc<dyn HalfLock>,
         limits: &crate::limits::SessionLimits,
     ) -> Self {
-        Self::over(AppHalf::Shared(half)).limited_own(limits)
+        let observer = Self::over(AppHalf::Shared(half)).limited_own(limits);
+        // Tables of the static policy start with the voter every such peer shares.
+        #[cfg(feature = "session-matching")]
+        let observer = {
+            let mut observer = observer;
+            observer.peers.vote_apart();
+            observer
+        };
+        observer
     }
 
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are
@@ -836,57 +844,12 @@ impl ApplicationLayerObserver {
         }
     }
 
-    /// Stage the interest-response chain a peer's QUERYABLE `Interest` is owed.
-    ///
-    /// Only a CURRENT interest solicits a dump, only a queryables interest (the
-    /// `Q` bit) is answered here, and a keyexpr naming an undeclared peer mapping
-    /// drops silently, as every sibling registry drops one: answering a partial
-    /// key is worse than not answering. A FINAL (neither bit set) cancels an
-    /// interest and owes nothing, because nothing about a CURRENT answer is
-    /// retained.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "interest-answer"
-    ))]
-    fn stage_queryable_interest<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-        queryables: &QueryableRegistry<crate::query_sink::BoxedQuerySink>,
-        staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
-        interest: &crate::transport_profile::owned::InterestOwned,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
-        to: crate::link_restriction::FaceLink,
-    ) {
-        if !interest.c() {
-            return;
-        }
-        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            return;
-        };
-        if !body.qu() {
-            return;
-        }
-        let pattern = match &body.keyexpr {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_in(&w.body, peer_table) {
-                Some(p) => Some(p),
-                None => return,
-            },
-            None => None,
-        };
-        queryables.respond_to_queryable_interest(
-            interest.interest_id,
-            pattern.as_deref(),
-            body.ag(),
-            staged,
-            to,
-        );
-    }
-
-    /// [`Self::stage_queryable_interest`] for an `Interest` lent where its frame lies: the same
-    /// reading of it (only a CURRENT queryables interest is answered, a key naming an undeclared
-    /// mapping drops), its key resolved by the rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed`]).
+    /// Stage the reply to a peer's queryables `Interest`, lent where its frame lies, from the
+    /// queryables this session holds. Only a CURRENT interest solicits a dump, only a queryables
+    /// interest (the `Q` bit) is answered here, and a keyexpr naming an undeclared peer mapping
+    /// drops silently, as every sibling registry drops one: answering a partial key is worse than
+    /// not answering. A FINAL (neither bit set) cancels an interest and owes nothing. Its key is
+    /// resolved by [`crate::wireexpr_resolve::resolve_wireexpr_viewed`].
     #[cfg(all(
         feature = "query-queryable",
         feature = "declare-queryable",
@@ -1001,40 +964,9 @@ impl ApplicationLayerObserver {
             app.dispatch_event(&mut (), &mut *peers, requesters, event);
             then(peers)
         });
-        // A peer's QUERYABLE Interest is answered from the queryables this
-        // session holds (see `QueryableRegistry::respond_to_queryable_interest`).
-        // Staged here and drained with the other interest-response chains, so no
-        // sink runs under the observer lock.
-        #[cfg(all(
-            feature = "alloc",
-            feature = "query-queryable",
-            feature = "declare-queryable",
-            any(feature = "liveliness-token", feature = "declare-subscriber"),
-            feature = "interest-answer"
-        ))]
-        if let IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload {
-            messages,
-            ..
-        }) = event
-        {
-            for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                if let crate::network_message::NetworkMessage::Interest(interest) = message {
-                    let to = self.peers.queries.face_link();
-                    let staged = &mut self.pending_queryable_replies;
-                    let spaces = self.peers.subscribers.mapping_spaces();
-                    self.app.read(|app| {
-                        Self::stage_queryable_interest(
-                            &app.tables.queryables,
-                            staged,
-                            interest,
-                            spaces,
-                            to,
-                        )
-                    });
-                }
-            }
-        }
-        // The same Interest lent where its frame lies, on a build that lends control records.
+        // A peer's QUERYABLE Interest is answered from the queryables this session holds (see
+        // `QueryableRegistry::respond_to_queryable_interest`), staged here and drained with the
+        // other interest-response chains, so no sink runs under the observer lock.
         #[cfg(all(
             feature = "query-queryable",
             feature = "declare-queryable",
@@ -1663,7 +1595,11 @@ mod tests {
     // the `NetworkMessage::Push` type; firing additionally needs the
     // data plane. R311gi exposed this: `switchboard = ["codec-push"]` is
     // the first combo with codec-push ON but pubsub-put OFF.
-    #[cfg(feature = "pubsub-put")]
+    #[cfg(all(
+        feature = "pubsub-put",
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
     mod pubsub_put {
         use super::super::ApplicationLayerObserver;
         use super::fixtures::make_outcome;
@@ -1697,6 +1633,8 @@ mod tests {
     // delivers its next record: the fan reconciles before it dispatches, and every record a face
     // delivers goes through the fan.
     #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
         feature = "shared-application-half",
         feature = "interest-future",
         feature = "declare-subscriber",
@@ -1786,6 +1724,8 @@ mod tests {
     // A face that loses its link withdraws its peer's votes from the watches of a half it shares,
     // in the step that retracts what its peer declared.
     #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
         feature = "shared-application-half",
         feature = "session-matching",
         feature = "declare-subscriber"
@@ -1870,7 +1810,11 @@ mod tests {
     // R311dz — references `observer.remote_subscribers`
     // (declare-subscriber slot) + the DeclSubscriber fixture, so gate on
     // `declare-subscriber` rather than relying on the workspace default.
-    #[cfg(feature = "declare-subscriber")]
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
     mod declare_subscriber {
         use super::super::ApplicationLayerObserver;
         use super::decl_fixtures::declare_decl_subscriber;
@@ -1914,6 +1858,8 @@ mod tests {
     // declaration planes read no Put, so the module keeps their gate and holds
     // the Push plane to what the build delivers (`put_delivered`).
     #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "liveliness-token"
@@ -2247,7 +2193,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "query-queryable")]
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
     mod query_queryable {
         use super::super::ApplicationLayerObserver;
         use super::fixtures::make_outcome;
@@ -2337,6 +2287,8 @@ mod tests {
     /// distinguishes "route by whether a pending GET owns this id" from the
     /// cruder "drop every solicited declare".
     #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
         feature = "liveliness-get",
         feature = "liveliness-subscriber",
         feature = "alloc"
@@ -2587,6 +2539,8 @@ mod tests {
 // when it is SENT, and until this round the AGGREGATE arm checked only that
 // the peer's INTEREST row still existed — a row an undeclare never touches.
 #[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     test,
     feature = "declare-subscriber",
     feature = "interest-future",
@@ -3147,6 +3101,8 @@ mod sub_interest_reply_tests {
 /// taken is everything owed. The build that answers is held by
 /// `a_member_interest_on_its_own_alias_is_answered`.
 #[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     test,
     feature = "declare-subscriber",
     not(feature = "interest-answer"),
@@ -3340,6 +3296,8 @@ mod history_replay_is_peer_scoped {
 // before the filter was created. These tests drive the answer through
 // `flush_declare_replies`, the door the session tier calls.
 #[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     test,
     feature = "alloc",
     feature = "query-queryable",
@@ -3742,6 +3700,8 @@ mod accessor_tests {
 // one face registers the others hold, and what several faces' peers declare is told as the
 // session's one view of it.
 #[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     test,
     feature = "shared-application-half",
     feature = "liveliness-subscriber",
@@ -3853,6 +3813,8 @@ mod shared_half_tests {
 // A half the faces of one node share is the serializer of their one deferred queue: what a
 // dispatch stages, its handlers' jobs and the `Final`s owed after them, is staged in one hold of it.
 #[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     test,
     feature = "shared-application-half",
     feature = "query-queryable",

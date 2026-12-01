@@ -561,6 +561,174 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
+/// A batch step reaches each group through the group row's send place, as a put's leg does:
+/// held once for the one group before the session is taken, and the group's window counted.
+/// Turned red by a step written through the join's stage with the row's place not held
+/// (`CoopEngine::batch_group_rows`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    for step in [BatchStep::Start, BatchStep::Flush, BatchStep::Stop] {
+        let held = member.takes.group_places_held.load(Ordering::Relaxed);
+        assert_eq!(
+            member.batch_all(step),
+            1,
+            "the group's window took {step:?}"
+        );
+        assert_eq!(
+            member.takes.group_places_held.load(Ordering::Relaxed),
+            held + 1,
+            "{step:?} held the group's row's send place once"
+        );
+    }
+    SessionDrive::close(&*member);
+}
+
+/// The beacon a group's session owes at its due leaves through the group row's send place: the
+/// read waits for that place before it takes the session, so a beacon that falls due while
+/// another thread holds the place leaves only once that thread lets go of it. Turned red by a
+/// step whose own sends reach the group's stage with the row's place not held
+/// (`CoopEngine::step_group`, `group::SendsHost`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    // The member's beacon is due every 100 ms (`member_config`).
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    let held_at = member
+        .holding_the_group_place(|| {
+            let beacons = network.beacons_of(1);
+            let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // The witness that a beacon fell due: the read's step at the due waits for the place.
+            eventually("the read to wait for the group's place at its due", || {
+                member.takes.group_step_waits.load(Ordering::Relaxed) > waits
+            });
+            assert_eq!(
+                network.beacons_of(1),
+                beacons,
+                "no beacon leaves while the group's place is held"
+            );
+            beacons
+        })
+        .expect("the group's row holds its send part");
+    eventually("the beacon once the place is let go of", || {
+        network.beacons_of(1) > held_at
+    });
+    SessionDrive::close(&*member);
+}
+
+/// A close leaves its group through the group row's send place: the session's stop, whose own
+/// sends end with its Close, waits for whatever holds that place, before the session's lock is
+/// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
+/// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
+/// `CoopEngine::leave_group_row`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_close_leaves_the_group_through_its_rows_send_place() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let engine: &Engine = &member;
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    std::thread::scope(|scope| {
+        let closer = engine
+            .holding_the_group_place(|| {
+                let closer = scope.spawn(move || SessionDrive::close(engine));
+                // The witness that the close reached the group: its leave waits for the place.
+                eventually("the close to wait for the group's place", || {
+                    engine.takes.group_leave_waits.load(Ordering::Relaxed) > 0
+                });
+                assert_eq!(
+                    closes(),
+                    0,
+                    "no Close leaves while the group's place is held"
+                );
+                closer
+            })
+            .expect("the group's row holds its send part");
+        assert!(closer.join().is_ok(), "the close returns");
+    });
+    assert_eq!(closes(), 1, "the Close left once the place was let go of");
+}
+
+/// A session whose link was lost lets the link go, and its group is joined again, under the group
+/// row's send place, which the read takes before the session as it reads the end: while another
+/// thread holds the place, the read waits there and no join again is made. Turned red by an end
+/// read, and a join again placed in the row, with the row's place not held
+/// (`CoopEngine::group_turn`, `GroupFace::changes_send_half`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
+    let network = Arc::new(Network::default());
+    // No beacon falls due while the test runs: the step that finds the link lost waits for
+    // nothing before it reads.
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    let member = open_member(&network, 1, config).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    member
+        .holding_the_group_place(|| {
+            network.cut(1);
+            eventually("the read to wait for the group's place at the end", || {
+                member.takes.group_end_waits.load(Ordering::Relaxed) > 0
+            });
+            assert_eq!(
+                network.joins_of(1),
+                1,
+                "no join again while the group's place is held"
+            );
+        })
+        .expect("the group's row holds its send part");
+    eventually("the group joined again once the place is let go of", || {
+        network.joins_of(1) == 2
+    });
+    SessionDrive::close(&*member);
+}
+
+/// A put on a group is written with the session free: the group's leg holds the group row's send
+/// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
+/// datagram of the put whether the session's lock could be taken, finds it free every time. The
+/// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
+/// the session's lock (`CoopEngine::group_leg_held`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_put_on_a_group_is_written_with_the_session_free() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let asks = member.clone();
+    *network.probe.lock().unwrap() = Some((1, Box::new(move || asks.session_is_free())));
+    put(&member, "demo/group/a", b"with-the-session-free");
+    let seen = network.probed.lock().unwrap().clone();
+    // The probe holds a count of the engine: it goes before the close.
+    *network.probe.lock().unwrap() = None;
+    assert!(!seen.is_empty(), "CONTROL: the put reached the stack");
+    assert!(
+        seen.iter().all(|free| *free),
+        "every datagram of the put left with the session free: {seen:?}"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// An operation reaches each group through the group row's send place its hold keeps: a member
 /// that declares a subscriber tells its group through that place. Turned red by an operation's
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
@@ -979,6 +1147,37 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
+    /// takes the session and writes the query, and the get is answered as before. Turned red by a
+    /// leg written through the join's stage with the row's place not held
+    /// (`CoopEngine::ask_legs`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        serve(&second, "demo/group/**", b"through-the-held-place");
+        until_members_know_each_other(&first, &second);
+
+        let held = first.takes.group_places_held.load(Relaxed);
+        let (issued, seen) = ask(&first, "demo/group/ask");
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        assert_eq!(
+            first.takes.group_places_held.load(Relaxed),
+            held + 1,
+            "the group's leg held its row's send place once"
+        );
+        eventually("the leg to end", || seen.lock().unwrap().ended);
+        assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is queued and neither sent nor dropped while
     /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
@@ -1001,8 +1200,11 @@ mod asked {
             .holding_the_group_place(|| {
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
-                // The second reads the query and owes its Final while this thread holds the place.
-                std::thread::sleep(Duration::from_millis(200));
+                // The second reads the query and queues the Final it owes, which finds the place
+                // this thread holds: the queue is the witness that the Final was made.
+                eventually("the second to queue the Final it owes", || {
+                    second.group_replies_queued() > 0
+                });
                 assert!(
                     !seen.lock().unwrap().ended,
                     "no Final leaves while the group's place is held"
