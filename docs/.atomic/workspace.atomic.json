@@ -10989,6 +10989,35 @@
       "carry_forward_bullets": [
         "The TLAPS proof of Refines (the protocol refines AppTransportService under StOf and CallOf) is the next item of the debt."
       ]
+    },
+    "Round 4815": {
+      "decision_summary": "Owner instruction 2026-12-01 (repay every red no other session owns): the reds of hosted run 46581468226 and of the local gates on main are repaid as one integration: the codegen lanes (B, B2, F), test layers C1ak, C1c, C1m, C1bk and E, Layer Vmiri (three Stacked Borrows faults) and the kit images' rows (Qzb chains, the admin image's bound and text). The slot reply table keeps the boxed slots c16f10b447 chose: a refused reply is refused before it is boxed, and the tests state one box a held reply.",
+      "changes_bullets": [
+        "codegen: each generated unit in a module of its own (one document digest a unit), out/ regenerated, backends that refuse the Query entry's variant named, footprint witness of codec-keep-alive by the read the demo links.",
+        "Vmiri: a placed region's tables reached after placing it, a row's lend cell borrowed shared across a pump step, the cells whose actions point into them marked !Unpin.",
+        "runtime-tokio and integration: the shm reactor ends with the last thing it polls, frame test helpers gated by their callers, the iface arm's device picked from the test's netns.",
+        "session-core and session-lwip: lent record classes built where the walk is, MappingSpaces imported only where named, one-kind payloads and a group test's Push read by let.",
+        "session-mcu: a session's layer made inside its pump's future (the zephyr-fixed chain 16032 to 11352), a slot reply refused before it is boxed; C1ak, C1c and C1m guards held to the tests added.",
+        "deploy rows: zephyr-fixed and zephyr-fixed-tcp chains, admin image bound 11316 and text 356088 with owners."
+      ],
+      "verification_bullets": [
+        "run-ci.sh --layer B, F, C1ak, C1c, C1bk, C1m and E on the integration tree: pass (C1m and C1bk again after the last fixes).",
+        "run-ci.sh --layer Vmiri on the Miri lane: pass, 139, 106, 42, 50 and 16 tests.",
+        "kit-lane.sh build of the eight Zephyr images on the integration tree after the rebase: every stack, bound and text gate holds; the parent of the layer fix reads the zephyr-fixed chain 16032.",
+        "resource_budget_gate.py --check: 8 images held; stack_frame_gate.py --selftest OK; cargo fmt --check of the touched crates.",
+        "validate-workspace: T1 orphan total 14 before and after."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "rfc--sce-forge-extensions-for-wire-protocol-synthesis/5.j-codegen-backend-coverage"
+      ],
+      "carry_forward_bullets": [
+        "Layer Bc waits on the SCE fix of the tag-except lowering, then the pin moves and the UNLOWERED_ON rows go.",
+        "C1co not reproduced locally; zping line 956 not attributed.",
+        "Vtsan leaves deploy/soft_jobs.json after two consecutive green completed main runs."
+      ]
     }
   },
   "inventory_entries": {
