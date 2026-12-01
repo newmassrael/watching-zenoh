@@ -62,6 +62,7 @@ use core::ptr::addr_of_mut;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
+use crate::session_state::{SessionParts, SessionState};
 use crate::unicast_link::{
     UnicastLinkActions, UnicastLinkEvent, UnicastLinkMachine, UnicastLinkPolicy, UnicastLinkState,
 };
@@ -952,6 +953,381 @@ pub fn look<I: LinkIo>(
     };
     let effects = life.input(input, now_us);
     carry(io, effects, now_us)
+}
+
+/// The lives of a session's faces, each in the place of the session's table of faces its face
+/// holds ([`SessionParts::Faces`]): what [`SessionState::look`] reads and tells.
+pub trait FaceLives {
+    /// The life of the face at place `at`; `None` where no face holds the place.
+    fn life_mut(&mut self, at: usize) -> Option<&mut UnicastLink>;
+}
+
+/// What an engine does for a look at one of its session's faces ([`SessionState::look`]): the
+/// I/O of each effect the face's life asks for (its dial, its handshake, the link it brought up
+/// or lost), each handed the session's state the look holds and the face's place. The state is
+/// lent to each call whole, the face's life among it, so an engine reaches the face's row as the
+/// look does; the link half of the engine (its links, its clock) is the implementer's own.
+pub trait FaceIo<P: SessionParts> {
+    /// Whether the session holds faces taken beside the dial role's ([`LinkIo::TAKES_FACES`]).
+    const TAKES_FACES: bool;
+
+    /// The time now, in microseconds.
+    fn now_us(&mut self) -> u64;
+
+    /// Let go of the dial under way of the face at `at` to endpoint `row`, given up at its
+    /// deadline ([`LinkIo::give_up_dial`]).
+    fn give_up_dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize);
+
+    /// End the handshake of the link of the face at `at` dialled to endpoint `row`
+    /// ([`LinkIo::end_handshake`]).
+    fn end_handshake(&mut self, state: &mut SessionState<P>, at: usize, row: usize);
+
+    /// Lose the established link of the face at `at`; `ends_session` when no link follows it
+    /// ([`LinkIo::lose`]).
+    fn lose(&mut self, state: &mut SessionState<P>, at: usize, ends_session: bool);
+
+    /// Bring the link of the face at `at` up, its handshake told completed at `now_us`
+    /// ([`LinkIo::bring_up`]).
+    fn bring_up(&mut self, state: &mut SessionState<P>, at: usize, now_us: u64);
+
+    /// Take the face at `at` out, its link gone ([`LinkIo::take_out`]).
+    fn take_out(&mut self, state: &mut SessionState<P>, at: usize);
+
+    /// Begin the handshake of the link the last dial of the face at `at` made
+    /// ([`LinkIo::begin_handshake`]).
+    fn begin_handshake(&mut self, state: &mut SessionState<P>, at: usize) -> LinkInput;
+
+    /// Dial the endpoint of `row` for the face at `at` ([`LinkIo::dial`]).
+    fn dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> LinkInput;
+
+    /// Whether the departure of the lost link of the face at `at` is told
+    /// ([`LinkIo::departure`]): told at once by an engine that holds no departure.
+    #[cfg(feature = "face-departures")]
+    fn departure(&mut self, state: &mut SessionState<P>, at: usize) -> LinkInput {
+        let _ = (state, at);
+        LinkInput::DepartureTold
+    }
+}
+
+/// What a look at the face at `at` of `state` holds while it carries out the life's effects
+/// ([`look`], [`carry`]): the life read off the state's faces, each I/O the engine's `io`.
+struct StateLook<'l, P: SessionParts, I> {
+    state: &'l mut SessionState<P>,
+    at: usize,
+    io: &'l mut I,
+}
+
+impl<P: SessionParts, I: FaceIo<P>> LinkIo for StateLook<'_, P, I>
+where
+    P::Faces: FaceLives,
+{
+    const TAKES_FACES: bool = I::TAKES_FACES;
+
+    fn life(&mut self) -> Option<&mut UnicastLink> {
+        self.state.faces.life_mut(self.at)
+    }
+
+    fn now_us(&mut self) -> u64 {
+        self.io.now_us()
+    }
+
+    fn give_up_dial(&mut self, row: usize) {
+        self.io.give_up_dial(self.state, self.at, row);
+    }
+
+    fn end_handshake(&mut self, row: usize) {
+        self.io.end_handshake(self.state, self.at, row);
+    }
+
+    fn lose(&mut self, ends_session: bool) {
+        self.io.lose(self.state, self.at, ends_session);
+    }
+
+    fn bring_up(&mut self, now_us: u64) {
+        self.io.bring_up(self.state, self.at, now_us);
+    }
+
+    fn take_out(&mut self) {
+        self.io.take_out(self.state, self.at);
+    }
+
+    fn begin_handshake(&mut self) -> LinkInput {
+        self.io.begin_handshake(self.state, self.at)
+    }
+
+    fn dial(&mut self, row: usize) -> LinkInput {
+        self.io.dial(self.state, self.at, row)
+    }
+
+    #[cfg(feature = "face-departures")]
+    fn departure(&mut self) -> LinkInput {
+        self.io.departure(self.state, self.at)
+    }
+}
+
+impl<P: SessionParts> SessionState<P>
+where
+    P::Faces: FaceLives,
+{
+    /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
+    /// to its life, and the effects carried out with the engine's I/O `io` ([`look`]): when the
+    /// life is next to be looked at, `None` for no time of its own or a place no face holds.
+    /// [`SessionEnded`] once the life ends the session. Under the session's lock, which the state
+    /// is held under; the engine's link half is `io`'s own, so the look borrows the two apart.
+    #[inline(always)]
+    pub fn look<I: FaceIo<P>>(
+        &mut self,
+        at: usize,
+        input: LinkInput,
+        now_us: u64,
+        io: &mut I,
+    ) -> Result<Option<u64>, SessionEnded> {
+        look(
+            &mut StateLook {
+                state: self,
+                at,
+                io,
+            },
+            input,
+            now_us,
+        )
+    }
+}
+
+#[cfg(test)]
+mod state_look_tests {
+    use super::*;
+    use crate::bounded::Profile;
+    use crate::session_state::{LocalRequests, MatchingRead};
+    use crate::session_tables::{Absent, RowCallbacks, SessionTables};
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+
+    const TIMES: LinkTimes = LinkTimes {
+        open_timeout_ms: 1000,
+        redial_ms: Some(5000),
+        dial_look_ms: 1,
+        accept_timeout_ms: 2000,
+    };
+
+    /// Rows that hold no callback, of no optional kind.
+    enum NoCallbacks {}
+
+    impl RowCallbacks for NoCallbacks {
+        type Subscriber = ();
+        type Queryable = ();
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = Absent;
+        type LivelinessPresence = Absent;
+        type FilterPresence = Absent;
+        type GetPresence = Absent;
+    }
+
+    type Tables = SessionTables<NoCallbacks, Profile>;
+
+    /// The faces of a test's session: one dial role's life a place, each where the test leaks it.
+    struct Lives(Vec<&'static mut UnicastLink>);
+
+    impl FaceLives for Lives {
+        fn life_mut(&mut self, at: usize) -> Option<&mut UnicastLink> {
+            self.0.get_mut(at).map(|life| &mut **life)
+        }
+    }
+
+    /// The parts of a session whose faces are `Lives` and that keeps no other part.
+    enum Parts {}
+
+    impl SessionParts for Parts {
+        type Faces = Lives;
+        type App = Tables;
+        type Departed = ();
+        type Callbacks = NoCallbacks;
+        type Storage = Profile;
+        type Keys = ();
+        type Watchers = ();
+        type DeclWatches = ();
+        type Delivery = ();
+        type Entities = ();
+        type Queryables = ();
+        type Gets = ();
+        type Lane = ();
+        type KeyIds = ();
+        type LocalRequests = LocalRequests;
+
+        fn tables(app: &Tables) -> &Tables {
+            app
+        }
+
+        fn tables_mut(app: &mut Tables) -> &mut Tables {
+            app
+        }
+    }
+
+    /// A state whose table of faces holds `faces` dial roles' lives, each of `endpoints`.
+    fn state(faces: usize, endpoints: usize) -> SessionState<Parts> {
+        let lives = (0..faces)
+            .map(|_| {
+                UnicastLink::init_in(
+                    Box::leak(Box::new(MaybeUninit::uninit())),
+                    TIMES,
+                    LinkRole::Dial,
+                    endpoints,
+                )
+            })
+            .collect();
+        SessionState {
+            faces: Lives(lives),
+            app: Tables::default(),
+            departed: (),
+            watchers: (),
+            decl_watches: (),
+            delivery: (),
+            entities: (),
+            keys: (),
+            key_ids: (),
+            local_requests: LocalRequests::default(),
+            matching: MatchingRead::default(),
+            replay_pacing: None,
+            plane: (),
+            gets: (),
+            lane: (),
+        }
+    }
+
+    /// One I/O call the look made: what, at which place, with which endpoint, and the phase the
+    /// face's life stood in, read off the state lent to the call.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Call {
+        what: &'static str,
+        at: usize,
+        row: usize,
+        phase: Option<LinkPhase>,
+    }
+
+    /// An engine whose dials are answered at once and whose handshakes begin.
+    #[derive(Default)]
+    struct Io {
+        calls: Vec<Call>,
+    }
+
+    impl Io {
+        fn note(
+            &mut self,
+            state: &mut SessionState<Parts>,
+            what: &'static str,
+            at: usize,
+            row: usize,
+        ) {
+            let phase = state.faces.life_mut(at).map(|life| life.phase());
+            self.calls.push(Call {
+                what,
+                at,
+                row,
+                phase,
+            });
+        }
+    }
+
+    impl FaceIo<Parts> for Io {
+        const TAKES_FACES: bool = false;
+
+        fn now_us(&mut self) -> u64 {
+            0
+        }
+
+        fn give_up_dial(&mut self, state: &mut SessionState<Parts>, at: usize, row: usize) {
+            self.note(state, "give_up_dial", at, row);
+        }
+
+        fn end_handshake(&mut self, state: &mut SessionState<Parts>, at: usize, row: usize) {
+            self.note(state, "end_handshake", at, row);
+        }
+
+        fn lose(&mut self, state: &mut SessionState<Parts>, at: usize, _ends_session: bool) {
+            self.note(state, "lose", at, 0);
+        }
+
+        fn bring_up(&mut self, state: &mut SessionState<Parts>, at: usize, _now_us: u64) {
+            self.note(state, "bring_up", at, 0);
+        }
+
+        fn take_out(&mut self, state: &mut SessionState<Parts>, at: usize) {
+            self.note(state, "take_out", at, 0);
+        }
+
+        fn begin_handshake(&mut self, state: &mut SessionState<Parts>, at: usize) -> LinkInput {
+            self.note(state, "begin_handshake", at, 0);
+            LinkInput::HandshakeBegun
+        }
+
+        fn dial(&mut self, state: &mut SessionState<Parts>, at: usize, row: usize) -> LinkInput {
+            self.note(state, "dial", at, row);
+            LinkInput::DialMade
+        }
+    }
+
+    /// An open looked at through the state dials the face's first endpoint and begins the
+    /// handshake of the link the dial made, each through the engine's I/O at the face's own
+    /// place, with the state lent to it whole: the I/O reads the face's life off it, in the phase
+    /// the life stands in at that effect. The face at the other place is not looked at. CONTROL:
+    /// the face looked at stood idle before the look. Turned red by a look that hands the I/O
+    /// another place than the one looked at, or that holds the life borrowed across the I/O (the
+    /// I/O then could not read it off the state).
+    #[test]
+    fn a_look_through_the_state_carries_the_faces_effects_at_its_place() {
+        let mut state = state(2, 2);
+        assert_eq!(
+            state.faces.life_mut(1).map(|life| life.phase()),
+            Some(LinkPhase::Idle),
+            "CONTROL: the face stands idle"
+        );
+        let mut io = Io::default();
+        let wake = state.look(1, LinkInput::Open, 0, &mut io);
+        assert!(wake.is_ok(), "the open does not end the session");
+        assert_eq!(
+            io.calls,
+            [
+                Call {
+                    what: "dial",
+                    at: 1,
+                    row: 0,
+                    phase: Some(LinkPhase::Dialing { row: 0 }),
+                },
+                Call {
+                    what: "begin_handshake",
+                    at: 1,
+                    row: 0,
+                    phase: Some(LinkPhase::Dialing { row: 0 }),
+                },
+            ],
+            "the dial of the first endpoint, then the handshake of its link"
+        );
+        assert!(
+            matches!(
+                state.faces.life_mut(1).map(|life| life.phase()),
+                Some(LinkPhase::Handshaking { row: 0, .. })
+            ),
+            "the handshake of the first endpoint's link runs"
+        );
+        assert_eq!(
+            state.faces.life_mut(0).map(|life| life.phase()),
+            Some(LinkPhase::Idle),
+            "the other face is not looked at"
+        );
+    }
+
+    /// A look at a place no face holds tells nothing and makes no I/O: no time of its own.
+    /// Turned red by a look that answers a place with no life as the session's end, or that asks
+    /// the I/O anything for it.
+    #[test]
+    fn a_look_at_a_place_no_face_holds_makes_no_io() {
+        let mut state = state(1, 1);
+        let mut io = Io::default();
+        assert_eq!(state.look(3, LinkInput::Open, 0, &mut io), Ok(None));
+        assert!(io.calls.is_empty());
+    }
 }
 
 #[cfg(test)]

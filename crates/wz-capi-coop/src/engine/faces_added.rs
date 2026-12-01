@@ -29,7 +29,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.link.transport.links.next_face_id();
         // The face's record first, with its tables: the link's task dispatches to them from its
         // first step. A link past the places the open counted is closed unread, as one past
         // `max_faces` is.
@@ -45,14 +45,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.remove_face(at);
             return;
         };
-        self.transport.links.advance_face_id();
-        self.transport
+        self.link.transport.links.advance_face_id();
+        self.link
+            .transport
             .links
             .put_link(&mut self.session.faces, at, Link::Wire(wire));
         // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
-        let now_us = self.clock.now_us();
+        let now_us = self.link.clock.now_us();
         if let Some(place) = self.session.faces.get_mut(at) {
             // A taken link's handshake asks for nothing of the session.
             let _ = place.row.life.input(LinkInput::Taken, now_us);
@@ -76,14 +77,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return None;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.link.transport.links.next_face_id();
         let held = self.place_for(id)?;
         // The read's row of the place is made before the place takes a face: one the allocator has
         // no room for refuses the link.
         if !make_row(self, held.at()) {
             return None;
         }
-        self.transport.links.advance_face_id();
+        self.link.transport.links.advance_face_id();
         let at = held.at();
         self.push_face(held, Link::Idle, 0, super::link_sets::taken(port))
             .then_some(at)
@@ -146,7 +147,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> bool {
         let times = self.link_times();
         let Self {
-            transport, session, ..
+            link: LinkHalf { transport, .. },
+            session,
+            ..
         } = self;
         let at = held.at();
         // The face's row first, its life and its tables where they lie in the session's table of
@@ -221,7 +224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if core.faces_full() {
             return Err(refused(Refusal::FacesFull));
         }
-        let id = core.transport.links.next_face_id();
+        let id = core.link.transport.links.next_face_id();
         let Some(held) = core.place_for(id) else {
             return Err(refused(Refusal::FacesFull));
         };
@@ -234,16 +237,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = match core.transport.begin_dial(endpoint) {
+        let begun = match core.link.transport.begin_dial(endpoint) {
             Ok(begun) => begun,
             Err(why) => return Err(refused(why)),
         };
-        core.transport.links.advance_face_id();
+        core.link.transport.links.advance_face_id();
         let at = held.at();
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
         if core.push_face(held, Link::Idle, 1, super::link_sets::attached()) {
-            core.transport.links.put_dial(
+            core.link.transport.links.put_dial(
                 &mut core.session.faces,
                 at,
                 Dial::named(DialNamed::apart(named), begun),
