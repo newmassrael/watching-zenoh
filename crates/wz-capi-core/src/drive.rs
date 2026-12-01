@@ -4142,7 +4142,12 @@ impl ResolvedGroup {
         policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Option<Self> {
-        let link = Self::link_of(&join.endpoint, policy)?;
+        let mut link = Self::link_of(&join.endpoint, policy)?;
+        // A group that states its own loopback takes it over the session's; the ABI admitted
+        // only a value the build's domain holds.
+        if let (GroupLinkSpec::Udp { opts, .. }, Some(loopback)) = (&mut link, join.loopback) {
+            opts.loopback = loopback;
+        }
         Some(Self {
             endpoint: join.endpoint.clone(),
             is_shm: join.is_shm,
@@ -6873,7 +6878,7 @@ mod tests {
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
     fn groups_on_one_port(first: &str, second: &str, port: u16) -> Vec<GroupJoin> {
         use wz_capi_port::group::{GroupDeclarations, GroupProfile};
-        let join = |endpoint: String| GroupJoin {
+        let join = |endpoint: String, index: usize| GroupJoin {
             endpoint,
             profile: GroupProfile {
                 lease_ms: 10_000,
@@ -6888,10 +6893,12 @@ mod tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
         };
         vec![
-            join(format!("udp/{first}:{port}#iface=127.0.0.1")),
-            join(format!("udp/{second}:{port}#iface=127.0.0.1")),
+            join(format!("udp/{first}:{port}#iface=127.0.0.1"), 0),
+            join(format!("udp/{second}:{port}#iface=127.0.0.1"), 1),
         ]
     }
 
@@ -7884,6 +7891,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         for value in [MulticastLoopback::On, MulticastLoopback::Off] {
             let mut policy = SessionPolicy::defaults();
@@ -7913,6 +7922,59 @@ mod multicast_face_tests {
             assert_eq!(opts.loopback, value);
             assert_eq!(opts.link_requires_iface, requires);
         }
+    }
+
+    /// A group that states its own loopback opens its sockets with it, whatever the session's
+    /// policy, and a group that states none takes the session's. Red when `ResolvedGroup::resolve`
+    /// drops `GroupJoin::loopback`.
+    #[test]
+    fn a_groups_own_loopback_is_taken_over_the_sessions() {
+        use wz_runtime_tokio::policy::MulticastLoopback;
+        let policy = SessionPolicy::defaults();
+        let join = |loopback| GroupJoin {
+            endpoint: ENDPOINT.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback,
+        };
+        let loopback_of = |loopback| {
+            let group = ResolvedGroup::resolve(
+                &join(loopback),
+                wz_session_core::session_zid::SessionZid::from_array([0x0A]),
+                WhatAmI::Peer,
+                TxQueueConf::of_snapshot(&policy, &wz_session_core::limits::SessionLimits::BUILD),
+                LinkRxConf::default(),
+                &policy,
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+            .expect("a udp multicast endpoint names a group");
+            match group.link {
+                GroupLinkSpec::Udp { opts, .. } => opts.loopback,
+                // The other variants exist only in builds with their transports.
+                #[allow(unreachable_patterns)]
+                _ => panic!("a udp/ endpoint is a UDP group"),
+            }
+        };
+        for stated in [
+            MulticastLoopback::OsDefault,
+            MulticastLoopback::On,
+            MulticastLoopback::Off,
+        ] {
+            assert_eq!(loopback_of(Some(stated)), stated, "{stated:?}");
+        }
+        assert_eq!(loopback_of(None), policy.multicast_loopback());
     }
 
     /// `TX_NO_PROGRESS_WINDOW_US` stated in the session's limits reaches its group: the group's
@@ -7950,6 +8012,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         let group = ResolvedGroup::resolve(
             &join,

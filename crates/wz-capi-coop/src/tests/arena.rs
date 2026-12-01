@@ -514,6 +514,8 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let most = admitted_faces(&SessionLimits::defaults()).expect("the build's limits");
     let groups = crate::arena::GROUP_FACES;
@@ -1003,6 +1005,8 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     }
 }
 
@@ -2865,6 +2869,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let groups = usize::from(cfg!(feature = "group"));
     let place = core::alloc::Layout::new::<u64>();
@@ -2942,6 +2948,8 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let mut plan = ArenaPlan::of(
         &CoopConfig {

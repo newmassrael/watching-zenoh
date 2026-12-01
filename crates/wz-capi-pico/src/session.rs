@@ -4274,6 +4274,9 @@ unsafe fn open_on_coop(
             profile: pico_group(sn_resolution, &limits),
             is_shm: false,
             declarations: group_declarations(&policy),
+            // The one group the listen key names is the first of the session's groups.
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         _ => Vec::new(),
     };

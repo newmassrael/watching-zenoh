@@ -110,6 +110,8 @@ fn open_member_with(
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     };
@@ -143,6 +145,8 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
                 profile,
                 is_shm: false,
                 declarations,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
             }],
             ..client_config()
         };
@@ -261,6 +265,8 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }];
     });
     let listed = groups_of(&member);

@@ -5200,6 +5200,8 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                    loopback: None,
                 }],
                 ..client_config()
             },
@@ -5247,6 +5249,8 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     };
