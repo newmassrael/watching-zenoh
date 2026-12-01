@@ -2149,6 +2149,18 @@ pub(crate) struct Takes {
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_steps_own_clock: core::sync::atomic::AtomicUsize,
+    /// The events of a group's step handed with the lock the step is made under let go of: those
+    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
+    /// The records of a group's step handed with the lock the step is made under let go of and
+    /// taken again for the record's own hand: every kind but a Push (`direct`).
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
+    /// The ends of a group's frames made with the lock the step is made under let go of: those
+    /// that owe a drain (`direct`).
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_frame_ends_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     #[cfg(not(wz_round))]
@@ -4350,7 +4362,17 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     lane: &'a Round,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static> LiveCore<'_, L, C> {
+impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> LiveCore<'a, L, C> {
+    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
+    /// hold: a group's step hands the hold it is made under to a member's Push. A build that
+    /// keeps the round seals it at each hold's end and makes its holds by `CoopEngine::live`.
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    fn of(core: CoreGuard<'a, L, C>) -> Self {
+        Self {
+            core: core::mem::ManuallyDrop::new(core),
+        }
+    }
+
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
@@ -9579,6 +9601,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
     /// as `clock_now` read it if it did.
+    /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
+    /// whose one link input is a group's to leave out and wait in that group's receive instead
+    /// (`group::awaited_alone`): none where the session has no wake, and none where the clock is
+    /// one the program moves, whose word that it moved only the wake carries.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+        #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+        {
+            #[cfg(feature = "time-base")]
+            if self.config.clock_moves.is_some() {
+                return None;
+            }
+            self.wake
+                .as_ref()
+                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on))
+        }
+        #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
+        {
+            None
+        }
+    }
+
     fn idle_wait_after(
         &mut self,
         most: u32,

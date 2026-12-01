@@ -1374,6 +1374,109 @@ impl<T, const N: usize> BoundedVec<T, N, Lent> {
     }
 }
 
+/// Where one pin of a table puts the calls it begins (`SessionTables::pin_subscribers`): how
+/// many more fit, and each one put after the last.
+pub trait PinRoom<T> {
+    /// How many more values are guaranteed to fit.
+    fn room_left(&self) -> usize;
+
+    /// Put `value` after the last; handed back where none fits.
+    fn put(&mut self, value: T) -> Result<(), T>;
+}
+
+impl<T, const N: usize, P: Storage> PinRoom<T> for BoundedVec<T, N, P> {
+    fn room_left(&self) -> usize {
+        self.free_slots()
+    }
+
+    fn put(&mut self, value: T) -> Result<(), T> {
+        self.push(value).map_err(|CapacityFull(value)| value)
+    }
+}
+
+/// Room for at most `N` calls one pin begins, in the order it begins them, taken back from the
+/// last ([`Self::pop`]) as the walk that makes them goes: a table of the static policy whose rows
+/// are written only as calls are put in. Made in the frame of every delivery, so its rows are left
+/// unwritten where a `heapless::Vec` of the same rows is written whole by its empty value: a
+/// hundred calls of sixteen bytes, about 100 instructions of `memset` for every sample handed.
+pub struct PinnedCalls<T, const N: usize> {
+    len: usize,
+    rows: [core::mem::MaybeUninit<T>; N],
+}
+
+impl<T, const N: usize> PinnedCalls<T, N> {
+    /// No calls, with nothing of the rows written.
+    #[inline(always)]
+    pub fn new() -> Self {
+        Self {
+            len: 0,
+            rows: [const { core::mem::MaybeUninit::uninit() }; N],
+        }
+    }
+
+    /// How many calls it holds.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Turn the calls it holds end for end, so that [`Self::pop`] takes them in the order they
+    /// were put.
+    pub fn reverse(&mut self) {
+        if let Some(held) = self.rows.get_mut(..self.len) {
+            held.reverse();
+        }
+    }
+
+    /// Take the last call out.
+    pub fn pop(&mut self) -> Option<T> {
+        let last = self.len.checked_sub(1)?;
+        let row = self.rows.get(last)?;
+        self.len = last;
+        // SAFETY: the rows below the length were written by `put` and not taken since; the length
+        // is lowered past this row, so it is read once and dropped by nothing else.
+        Some(unsafe { row.assume_init_read() })
+    }
+}
+
+impl<T, const N: usize> Default for PinnedCalls<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> PinRoom<T> for PinnedCalls<T, N> {
+    fn room_left(&self) -> usize {
+        N.saturating_sub(self.len)
+    }
+
+    fn put(&mut self, value: T) -> Result<(), T> {
+        let Some(row) = self.rows.get_mut(self.len) else {
+            return Err(value);
+        };
+        row.write(value);
+        // Below `N`, a row having been found at it.
+        self.len = self.len.saturating_add(1);
+        Ok(())
+    }
+}
+
+impl<T, const N: usize> Drop for PinnedCalls<T, N> {
+    fn drop(&mut self) {
+        let Some(held) = self.rows.get_mut(..self.len) else {
+            return;
+        };
+        for row in held {
+            // SAFETY: the rows below the length were written by `put` and not taken since.
+            unsafe { row.assume_init_drop() };
+        }
+    }
+}
+
 // The `const` constructors are written per concrete policy, because a `const fn`
 // cannot call a trait function and a trait constant would be materialised at every
 // use (see [`SeqBacking::empty`]). Generic code constructs through `Default`.
@@ -5249,5 +5352,79 @@ mod region_held_tests {
             3,
             "a count past the rows is held to them"
         );
+    }
+}
+
+#[cfg(test)]
+mod pinned_calls_tests {
+    use super::*;
+    use alloc::rc::Rc;
+    use alloc::vec::Vec;
+
+    /// A value that counts its drops in `drops`.
+    struct Counted(u32, Rc<Cell<u32>>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    /// Calls are put in order until the room is full, a call past it handed back; reversed, they
+    /// are taken back in the order they were put. Turned red by a room that takes a call past `N`
+    /// (`PinnedCalls::put` without its bound), counts its room wrong, or takes calls back out of
+    /// order.
+    #[test]
+    fn calls_put_until_full_come_back_in_their_order_once_reversed() {
+        let mut calls = PinnedCalls::<u32, 3>::new();
+        assert!(calls.is_empty());
+        assert_eq!(calls.room_left(), 3);
+        for call in 1..=3 {
+            assert_eq!(calls.put(call), Ok(()));
+        }
+        assert_eq!(calls.room_left(), 0);
+        assert_eq!(calls.put(4), Err(4), "a call past the room is handed back");
+        assert_eq!(calls.len(), 3);
+        calls.reverse();
+        let mut taken = Vec::new();
+        while let Some(call) = calls.pop() {
+            taken.push(call);
+        }
+        assert_eq!(taken, [1, 2, 3]);
+        assert!(calls.is_empty());
+        assert_eq!(calls.room_left(), 3, "the room is whole again");
+    }
+
+    /// The calls still held when the room goes are dropped once each, and a call taken out is
+    /// dropped by its taker alone; a room nothing was put in drops nothing. Turned red by a room
+    /// that drops an unwritten row or a call it handed out (`PinnedCalls`'s drop past its
+    /// length), or leaks the calls it holds.
+    #[test]
+    fn a_room_drops_the_calls_it_holds_once_and_no_unwritten_row() {
+        let drops = Rc::new(Cell::new(0));
+        let empty = PinnedCalls::<Counted, 4>::new();
+        drop(empty);
+        assert_eq!(drops.get(), 0, "CONTROL: an empty room drops nothing");
+        let mut calls = PinnedCalls::<Counted, 4>::new();
+        for at in 0..3 {
+            assert!(calls.put(Counted(at, Rc::clone(&drops))).is_ok());
+        }
+        let last = calls.pop().expect("the last call");
+        assert_eq!(last.0, 2);
+        drop(last);
+        assert_eq!(drops.get(), 1, "the call taken out, by its taker");
+        drop(calls);
+        assert_eq!(drops.get(), 3, "the two left, once each");
+    }
+
+    /// A static table is a room too: what a pin into one puts is pushed, and a full one hands the
+    /// call back.
+    #[test]
+    fn a_static_table_is_a_pin_room() {
+        let mut table = BoundedVec::<u32, 1, Static>::new_static();
+        assert_eq!(PinRoom::room_left(&table), 1);
+        assert_eq!(table.put(7), Ok(()));
+        assert_eq!(table.put(8), Err(8));
+        assert_eq!(table.pop(), Some(7));
     }
 }

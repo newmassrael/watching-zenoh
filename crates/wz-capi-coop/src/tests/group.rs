@@ -2423,6 +2423,42 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
+    /// A read that waits in its group's receive asks after each datagram whether the session owes
+    /// it a turn of its own, off the session's due word with no take of the session's lock, at any
+    /// reading of the clock; a closed session owes the read its end, asked with no take either.
+    /// Turned red by an ask that takes the session's lock where the word is read with nothing held
+    /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
+    /// another thread then waits behind.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, _stack, _transport) = open_alone(PosixClock, 5_000);
+        // A put lets the session go, which writes its due.
+        put(&member, "demo/group/now", b"due");
+        let takes = member.takes.core.load(SeqCst);
+        let now_us = PosixClock.now_us();
+        for at in [0, now_us, u64::MAX] {
+            let _ = member.group_read_owed(at);
+        }
+        assert!(
+            member.group_read_owed(u64::MAX),
+            "every due has come by the end of the clock"
+        );
+        assert_eq!(
+            member.takes.core.load(SeqCst),
+            takes,
+            "no take of the session's lock"
+        );
+        SessionDrive::close(&*member);
+        let takes = member.takes.core.load(SeqCst);
+        assert!(
+            member.group_read_owed(0),
+            "a closed session owes the read its end"
+        );
+        assert_eq!(member.takes.core.load(SeqCst), takes, "asked with no take");
+    }
+
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
@@ -3020,6 +3056,98 @@ mod in_place {
             "the group stepped at the reading of the look before it"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
+    /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
+    /// every frame's sample is delivered.
+    #[cfg(not(wz_round))]
+    fn over_member_samples(count: fn(&crate::engine::Takes) -> usize) -> usize {
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/held/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/held/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        let before = count(&session.takes);
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/held/{sn}")]),
+            );
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample"
+        );
+        let moved = count(&session.takes) - before;
+        SessionDrive::close(&*session);
+        moved
+    }
+
+    /// The member a group's walk names ahead of each datagram's records is handed with the lock the
+    /// group's step is made under held across it: a stream of samples from one member lets that
+    /// lock go for no event. Turned red by a step that lets its lock go and takes it again around
+    /// an event no plane reads (`DirectSink::event` without its `passed_over` branch), one release
+    /// and one take of the session's lock a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_events_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no event of a sample's datagram let the step's lock go"
+        );
+    }
+
+    /// A member's Push is handed under the hold the group's step is made under, which its hand
+    /// lets go of before the subscriber's callback: no sample lets the step's lock go and takes
+    /// the session again for its own hand. Turned red by a Push handed as every other record is
+    /// (`DirectSink::record` without its Push arm), one release and one take a sample.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_push_is_handed_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_records_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no sample let the step's lock go for its hand"
+        );
+    }
+
+    /// The end of a member's frame of samples owes no drain, and is made with the lock the group's
+    /// step is made under held. Turned red by a frame's end that lets the lock go and takes it again
+    /// whatever it owes (`DirectSink::end_records` without its early end), one release and one take
+    /// a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_frame_of_samples_ends_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_frame_ends_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no frame's end let the step's lock go"
+        );
     }
 
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the

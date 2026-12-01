@@ -66,9 +66,9 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    seq_bytes, Arena, BoundedVec, ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker,
-    KeyUnkept, LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts,
-    SeqPlace, Static, Storage, TableLender, ZeroEmpty,
+    seq_bytes, Arena, ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept,
+    LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace,
+    Storage, TableLender, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -5398,10 +5398,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// pin is not among them, and a row undeclared after it keeps its slot until its call here has
     /// ended. End each call with [`RowCallback::end`]; when it was the last call of a row
     /// undeclared meanwhile, let the row go with [`Self::release_drained_subscriber`].
-    pub fn pin_subscribers<const N: usize>(
+    pub fn pin_subscribers(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
-        calls: &mut BoundedVec<<SubscriberCallback<F> as RowCallback>::Call, N, Static>,
+        calls: &mut impl crate::bounded::PinRoom<<SubscriberCallback<F> as RowCallback>::Call>,
     ) -> bool {
         const {
             assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
@@ -5419,12 +5419,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if !fan_reaches(fan, row) {
                 continue;
             }
-            if calls.free_slots() == 0 {
+            if calls.room_left() == 0 {
                 fan.next = place;
                 return false;
             }
             if let Some(call) = row.callback.begin() {
-                let kept = calls.push(call).is_ok();
+                let kept = calls.put(call).is_ok();
                 debug_assert!(kept, "room for the call was found before it began");
             }
         }
@@ -5495,7 +5495,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn pin_queryables<C, const N: usize>(
         &self,
         query: &mut crate::query::pinned::PinnedQuery<'_>,
-        calls: &mut BoundedVec<C, N, Static>,
+        calls: &mut crate::bounded::BoundedVec<C, N, crate::bounded::Static>,
         mut begin: impl FnMut(&F::Queryable) -> Option<C>,
     ) -> bool {
         const {
@@ -6251,7 +6251,7 @@ pub struct PinnedFanOut<'k> {
 /// own session from inside the call holds a second one in a frame above the first, as a put holds
 /// the calls the round captured for it.
 pub type PinnedSubscribers<F> =
-    BoundedVec<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS, Static>;
+    crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 
 /// The most rows of one kind the subscribers' one table holds: what one pin takes at once
 /// ([`PinnedSubscribers`]).

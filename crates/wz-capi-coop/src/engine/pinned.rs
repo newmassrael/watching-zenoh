@@ -39,11 +39,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// for a Push the lent form does not represent, its owned projection. A closed session hands
     /// nothing.
     pub(super) fn hand_lent_push(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let mut room = PeerRoom::default();
-        let owned: Option<Sample>;
-        let Some(mut held) = self.live() else {
+        let Some(held) = self.live() else {
             return;
         };
+        self.hand_lent_push_held(held, face, record);
+    }
+
+    /// [`Self::hand_lent_push`] under `held`, a hold of the session its caller made and hands
+    /// over: the hold a group's step is made under, so a member's Push takes the session no second
+    /// time. The hold is let go of before the first callback, as the subscribers' walk lets it go.
+    // Out of line: the read's two hands of a Push send it through this one body.
+    #[inline(never)]
+    pub(super) fn hand_lent_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
+        let mut room = PeerRoom::default();
+        let owned: Option<Sample>;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.session.delivery.counts.lookups();
         let mut hand = held.0.hand();
@@ -146,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let sample = news.sample();
         let mut fan =
             PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        let mut calls = PinnedSubscribers::<CoopRows>::new_static();
+        let mut calls = PinnedSubscribers::<CoopRows>::new();
         let Some(mut held) = self.pin_hold(past_close) else {
             return;
         };
@@ -164,7 +178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         sample: &SampleRef<'_>,
         fan: &mut PinnedFanOut<'_>,
     ) -> usize {
-        let mut calls = PinnedSubscribers::<CoopRows>::new_static();
+        let mut calls = PinnedSubscribers::<CoopRows>::new();
         let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
         drop(held);
         self.hand_pinned(calls, whole, Handed::Sample(sample), fan, false)

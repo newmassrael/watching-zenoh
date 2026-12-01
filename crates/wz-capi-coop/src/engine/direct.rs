@@ -516,6 +516,22 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 }
 
+/// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
+/// link's own timers (its lease, its keep-alive) and a unit that only stamped the lease (a peer's
+/// keep-alive), which carry no record, and the member a group's walk names ahead of each
+/// datagram's records, which none of the session's planes reads. Dispatched, each would count as a
+/// write of the peers' tables (`MatchingRead::wrote`) and owe the session's bookkeeping at the
+/// face's next look, for every datagram of a stream of samples.
+fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
+    matches!(
+        event,
+        IterationEvent::Lease(_)
+            | IterationEvent::KeepAlive(_)
+            | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
+            | IterationEvent::MulticastSource(_)
+    )
+}
+
 /// What a step of a face's read hands the face's records to, whatever the face's kind: each
 /// dispatched under the session's lock, which is let go of before the record is handed out, so its
 /// callback finds the session free and the next record is read after the callback returned. One
@@ -631,6 +647,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
+    /// Whether the run of Pushes this sink handed owes its face a settle (`Self::drain_pushes`),
+    /// read with no lock as the drain reads it.
+    #[cfg(all(feature = "group", feature = "threads"))]
+    fn owes_settle(&self) -> bool {
+        #[cfg(wz_interest_future)]
+        {
+            *self.records.after_pushes
+                && self
+                    .engine
+                    .settle_owed_since(*self.records.settled)
+                    .is_some()
+        }
+        #[cfg(not(wz_interest_future))]
+        {
+            false
+        }
+    }
+
     /// Hand `event`, which lends no record of a frame ([`Self::hand_record`] hands each by its
     /// kind), out as the face's records are: dispatched under the session's lock, which no caller
     /// holds.
@@ -660,22 +694,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 .keep_alives
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // A verdict of the link's own timers (its lease, its keep-alive) and a unit that only
-        // stamped the lease (a peer's keep-alive) carry no record, and no plane reads one:
-        // dispatched, each would count as a write of the peers' tables (`MatchingRead::wrote`) and
-        // owe the session's bookkeeping at the face's next look.
-        if matches!(
-            event,
-            IterationEvent::Lease(_)
-                | IterationEvent::KeepAlive(_)
-                | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
-        ) {
-            return;
-        }
-        // The member a group's walk names ahead of each datagram's records is read by none of
-        // the session's planes: dispatched, it would hand the face's tables out to a write and
-        // so owe the read its bookkeeping for every datagram of a stream of samples.
-        if matches!(event, IterationEvent::MulticastSource(_)) {
+        if passed_over(&event) {
             return;
         }
         // What the Pushes before this event put off is done before it, as it was after each.
@@ -764,6 +783,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         self.engine.hand_lent_push(self.records.face, record);
         *self.records.after_pushes = true;
         RecordHanded::Done
+    }
+
+    /// A group's Push under `held`, the hold its step is made under (`Self::record`), as
+    /// [`Self::hand_push`] hands one under a take of its own; counted as `Self::hand_record`
+    /// counts each record, with no take of its own. A closed session hands nothing, as
+    /// `CoopEngine::live` refuses it.
+    #[cfg(all(feature = "group", feature = "threads"))]
+    fn hand_push_held(&mut self, held: super::CoreGuard<'a, L, C>, record: &InPlaceRecord<'_, '_>) {
+        #[cfg(test)]
+        self.engine.takes.record_hands[RecordKind::Push as usize].fetch_add(1, Ordering::Relaxed);
+        if self.engine.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.engine
+            .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
+        *self.records.after_pushes = true;
     }
 
     /// A Request: its query read under the session's lock and handed to each queryable it reaches
@@ -945,6 +980,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         if let Some(group) = &self.group {
             group.notes.note(&event);
         }
+        // One no plane reads is handed nothing and calls nothing: the lock stays held across it,
+        // so the member named ahead of each datagram's records costs no let-go and no take again.
+        if passed_over(&event) {
+            self.hand(event);
+            return;
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_events_let_go
+                .fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
         self.hand(event);
@@ -958,6 +1010,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&IterationEvent::InPlace(record));
+        }
+        // A member's Push is handed under the hold the step is made under, which its hand lets go
+        // of before the first callback: the session is taken once for it, not let go of and taken
+        // again around it.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        if record.kind() == RecordKind::Push {
+            if let Some(held) = self.group.as_mut().and_then(|group| group.held.take()) {
+                self.hand_push_held(held, &record);
+                self.hold_again(true);
+                return;
+            }
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_records_let_go
+                .fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
@@ -984,6 +1058,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
     // A group's frame ends its run of Pushes as a link's does: its drains are made at its end,
     // and the replies its session queued while another holder had the row's send place are sent.
     fn end_records(&mut self) {
+        // A group's frame whose end owes neither drain (no settle the program owed the face since
+        // it last settled, no reply queued while another holder had the row's send place) needs
+        // nothing the step's lock keeps out, and ends with it held: each drain takes the session
+        // itself where it is owed.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some() && !group.notes.owes_replies())
+            && !self.owes_settle()
+        {
+            *self.records.after_pushes = false;
+            return;
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_frame_ends_let_go
+                .fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
         self.drain_pushes(false);
@@ -4855,12 +4954,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Whether the read owes the session a turn of its own at `now_us`: its bookkeeping
     /// (`Ledger::owes`, what a face's turn looks at first) or a periodic job due. A closed
     /// session is owed the read's end.
+    ///
+    /// Where the session's due is a word read with nothing held, it is read off that word, which
+    /// the step that read the datagram wrote as it let the session go, and which a hold of any
+    /// other thread since wrote again (`SessionDue`): a read waiting in a group's receive so asks
+    /// once a datagram with no take of the session's lock, as zenoh-pico's read task handles a
+    /// datagram with no look at its session's timers, and the word owes a turn wherever the
+    /// bookkeeping or a periodic job does.
     #[cfg(feature = "group")]
     fn read_owed(&self, now_us: u64) -> bool {
+        #[cfg(feature = "threads")]
+        if <LinkWord as RowWordRead>::UNLOCKED {
+            return self.closed.load(Ordering::Acquire)
+                || self
+                    .core
+                    .1
+                    .due_us(self.epoch_us)
+                    .is_none_or(|due_us| now_us >= due_us);
+        }
         let Some(held) = self.live() else {
             return true;
         };
         held.0.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
+    }
+
+    /// Whether a read waiting in a group's receive owes the session a turn at `now_us`
+    /// (`Self::read_owed`): what the group's tests ask.
+    #[cfg(all(test, feature = "group", feature = "threads"))]
+    pub(crate) fn group_read_owed(&self, now_us: u64) -> bool {
+        self.read_owed(now_us)
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
@@ -5186,12 +5308,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wait = held.0.idle_wait(due_us, most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
+        // A wait on one group's input, with the session's wake beside it or not, is made in the
+        // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(feature = "group")]
-        if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &wait) {
-            if let [only] = on.as_slice() {
-                if held.0.transport.groups().any(|group| group.awaits(only)) {
-                    *awaits = Some(u64::from(*ms) * 1000);
-                }
+        let mut wait = wait;
+        #[cfg(feature = "group")]
+        if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &mut wait) {
+            let core = &held.0;
+            if let Some(most) =
+                super::group::awaited_alone(on, *ms, core.wake_left_to_groups(), |only| {
+                    core.transport.groups().any(|group| group.awaits(only))
+                })
+            {
+                *awaits = Some(u64::from(most) * 1000);
             }
         }
         #[cfg(not(feature = "group"))]
