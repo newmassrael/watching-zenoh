@@ -19,7 +19,7 @@ use wz_ap_demo_app::{new_engine, register_bindings, SensorMonitorInjector, Senso
 use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::push::PushOwnedVariant;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::session_glue::{DriverLoopOutcome, IterationEvent, NetworkMessage};
+use wz_runtime_tokio::session_glue::{IterationEvent, NetworkMessage};
 use wz_session_core::wire::{PushOwned, WireStorage};
 
 /// Encode a temp_payload frame (single big-endian uint16 centidegrees) the way
@@ -53,15 +53,31 @@ fn put_push(keyexpr: &str, payload: &[u8]) -> PushOwned {
     push
 }
 
-fn frame_event(push: PushOwned) -> DriverLoopOutcome {
-    DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![NetworkMessage::Push(Box::new(push))],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+/// The bytes of a frame that carries `push`, as the peer sends it.
+fn frame_event(push: PushOwned) -> Vec<u8> {
+    NetworkMessage::Push(Box::new(push))
+        .encode_to_vec()
+        .expect("a put encodes")
+}
+
+/// The switchboard's injections of the frame `frame`, its record lent as the receive lends it.
+fn switch(
+    observer: &ApplicationLayerObserver,
+    frame: &[u8],
+    injector: &mut dyn wz_session_core::switchboard::EventInjector,
+) -> usize {
+    let mut fired = 0usize;
+    wz_session_core::driver_loop::lend_batch(
+        frame,
+        true,
+        0,
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| {
+            fired += observer.dispatch_switchboard(event, &mut *injector);
+        },
+    )
+    .expect("the frame walks");
+    fired
 }
 
 #[test]
@@ -76,7 +92,7 @@ fn inbound_temp_push_drives_app_engine_to_hot_via_fan_out() {
     let outcome = frame_event(put_push("demo/sensor/temp", &temp_wire(3500)));
     let fired = {
         let mut injector = SensorMonitorInjector::new(&mut engine);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
     engine.step();
 
@@ -98,7 +114,7 @@ fn inbound_cold_temp_push_leaves_app_engine_idle_via_fan_out() {
     let outcome = frame_event(put_push("demo/sensor/temp", &temp_wire(2000)));
     let fired = {
         let mut injector = SensorMonitorInjector::new(&mut engine);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
     engine.step();
 
@@ -120,7 +136,7 @@ fn inbound_reset_push_returns_app_engine_to_idle_via_fan_out() {
     let hot = frame_event(put_push("demo/sensor/temp", &temp_wire(3500)));
     {
         let mut injector = SensorMonitorInjector::new(&mut engine);
-        observer.dispatch_switchboard(IterationEvent::Poll(&hot), &mut injector);
+        switch(&observer, &hot, &mut injector);
     }
     engine.step();
     assert_eq!(engine.get_current_state(), SensorMonitorState::Hot);
@@ -129,7 +145,7 @@ fn inbound_reset_push_returns_app_engine_to_idle_via_fan_out() {
     let reset = frame_event(put_push("demo/sensor/reset", b"whatever"));
     let fired = {
         let mut injector = SensorMonitorInjector::new(&mut engine);
-        observer.dispatch_switchboard(IterationEvent::Poll(&reset), &mut injector)
+        switch(&observer, &reset, &mut injector)
     };
     engine.step();
 
@@ -146,7 +162,7 @@ fn inbound_unmapped_keyexpr_injects_nothing_via_fan_out() {
     let outcome = frame_event(put_push("office/temp", &temp_wire(3500)));
     let fired = {
         let mut injector = SensorMonitorInjector::new(&mut engine);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
     engine.step();
 

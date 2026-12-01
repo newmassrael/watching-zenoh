@@ -201,8 +201,16 @@ key-matching-listener = []
 # it comes, which is all a half one face uses needs, and neither a peer half nor a watch keeps a
 # vote. On by default, for the tokio engine whose C sessions share a half across their faces; the
 # cooperative engine and the pico C ABI take this crate without its defaults and leave it off, so
-# their peer halves and watches keep no vote.
-shared-application-half = ["alloc"]
+# their peer halves and watches keep no vote. Its rows keep their entity's links (`link-sets`).
+shared-application-half = ["alloc", "link-sets"]
+
+# `link-sets`: the rows of the application half keep the set of links their entity is limited to
+# (policy `entity-link-restriction`) and each face's peer half the link it came in on
+# (`link_restriction::RowLinks`, `link_restriction::FaceLink`), so a row hears, answers and is
+# told only through the faces of its set. Without it both hold no byte and every row admits every
+# face, which is all an engine that states no set needs. Named by a half several faces share
+# (`shared-application-half`) and by the cooperative engine's `link-sets`.
+link-sets = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a

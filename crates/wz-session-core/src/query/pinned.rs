@@ -77,6 +77,9 @@ pub struct PinnedQuery<'q> {
     /// The timestamp stack the Request carried, decoded off its chain.
     #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
     pub(super) ts_stack: Option<crate::ts_stack::TsStack>,
+    /// The link of the face the query came over, which a queryable answers it through only when
+    /// its links admit it ([`crate::link_restriction::RowLinks::admits`]).
+    pub(super) face: crate::link_restriction::FaceLink,
     /// The place in the queryables' table the walk goes on from.
     pub(super) next: usize,
 }
@@ -97,10 +100,10 @@ impl PinnedQuery<'_> {
         self.next
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query. The walk
-    /// is over the table set's rows, which state no links, so no face is named.
+    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query, through
+    /// the face it came over.
     pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
-        let heard = crate::pubsub::HeardFrom::Peer(crate::link_restriction::FaceLink::UNNAMED);
+        let heard = crate::pubsub::HeardFrom::Peer(self.face);
         row.reaches(self.keyexpr, self.facts, heard, self.target)
     }
 
@@ -311,6 +314,7 @@ impl QueryPeer {
             attachment_shared: attachment.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack,
+            face: self.face,
             next: 0,
         })
     }

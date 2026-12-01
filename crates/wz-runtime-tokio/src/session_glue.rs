@@ -1467,41 +1467,42 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
     usize::from(matches!(event, IterationEvent::InPlace(_)))
 }
 
-/// Hand `outcome`, a frame a test wrote as owned messages, to `on_event` as the receive hands a
-/// frame: each record lent where the frame lies (`driver_loop::lend_batch`). An outcome that
-/// carries no frame is handed as it is.
+/// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
+/// the receive hands a frame (`deliver_frame_at_for_test`).
 #[cfg(test)]
 pub(crate) fn deliver_frame_for_test(
-    outcome: &DriverLoopOutcome,
+    messages: &[NetworkMessage],
+    on_event: impl FnMut(IterationEvent<'_, '_>),
+) {
+    deliver_frame_at_for_test(messages, true, 0, on_event);
+}
+
+/// Hand `messages`, the records of a frame a test wrote owned, `reliable` and at `sn`, to
+/// `on_event` as the receive hands a frame: encoded, and each record lent where the frame lies
+/// (`driver_loop::lend_batch`).
+#[cfg(test)]
+pub(crate) fn deliver_frame_at_for_test(
+    messages: &[NetworkMessage],
+    reliable: bool,
+    sn: u64,
     mut on_event: impl FnMut(IterationEvent<'_, '_>),
 ) {
-    if let DriverLoopOutcome::FramePayload {
-        messages,
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    wz_session_core::driver_loop::lend_batch(
+        &batch,
         reliable,
         sn,
-        priority,
-        ..
-    } = outcome
-    {
-        let batch: Vec<u8> = messages
-            .iter()
-            .flat_map(|message| {
-                message
-                    .encode_to_vec()
-                    .expect("a message a test writes encodes")
-            })
-            .collect();
-        wz_session_core::driver_loop::lend_batch(
-            &batch,
-            *reliable,
-            *sn,
-            *priority,
-            &mut |event: IterationEvent<'_, '_>| on_event(event),
-        )
-        .expect("the frame walks");
-        return;
-    }
-    on_event(IterationEvent::Poll(outcome));
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| on_event(event),
+    )
+    .expect("the frame walks");
 }
 
 impl EventSink for DriveSink<'_> {
@@ -2476,10 +2477,9 @@ mod tests {
     }
 
     /// The Pushes one reliable frame carrying one Push hands the observer of an established
-    /// session's drive loop, driven with `intake`: lent where the frame lies, and in an owned
-    /// batch.
+    /// session's drive loop, driven with `intake`, lent where the frame lies.
     #[cfg(feature = "codec-push")]
-    async fn pushes_handed<H: RecordIntake>(intake: H) -> (usize, usize) {
+    async fn pushes_handed<H: RecordIntake>(intake: H) -> usize {
         pushes_handed_on(intake, |_, wire| wire).await
     }
 
@@ -2489,7 +2489,7 @@ mod tests {
     async fn pushes_handed_on<H: RecordIntake>(
         intake: H,
         prepare: impl FnOnce(&Arc<SessionLinkActions>, Vec<u8>) -> Vec<u8>,
-    ) -> (usize, usize) {
+    ) -> usize {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
             Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
@@ -2518,7 +2518,7 @@ mod tests {
         wire.extend(push);
         let wire = prepare(&actions, wire);
         let mut link = OneFrame(Some(wire));
-        let (mut lent, mut owned) = (0usize, 0usize);
+        let mut lent = 0usize;
         let _ = drive_session_until_terminal_with_extra_deadline(
             &mut link,
             &actions,
@@ -2526,15 +2526,10 @@ mod tests {
             Some(1),
             &TokioTime::new(),
             &SessionTimeouts::spec_defaults(),
-            |event: IterationEvent<'_, '_>| match event {
-                IterationEvent::InPlace(record) if record.push().is_some() => lent += 1,
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                    owned += messages
-                        .iter()
-                        .filter(|message| matches!(message, NetworkMessage::Push(_)))
-                        .count();
+            |event: IterationEvent<'_, '_>| {
+                if event.delivers_push() {
+                    lent += 1;
                 }
-                _ => {}
             },
             ExtraDeadline {
                 next_ms: || None,
@@ -2546,13 +2541,12 @@ mod tests {
             },
         )
         .await;
-        (lent, owned)
+        lent
     }
 
     /// A session that compresses its batches reads a frame out of the batch inflated where the
-    /// inflate put it: its Push is lent as an uncompressed frame's is, and no owned batch carries
-    /// it. Red on a receive that reads a compressed batch through the copying path, which hands
-    /// the Push owned.
+    /// inflate put it: its Push is lent as an uncompressed frame's is. Red on a receive that hands
+    /// nothing out of a compressed batch.
     #[cfg(all(feature = "codec-push", feature = "session-extcompression"))]
     #[tokio::test]
     async fn a_compressed_batch_is_read_where_it_is_inflated() {
@@ -2564,13 +2558,12 @@ mod tests {
             wz_session_core::compression::compress_batch(&wire)
         })
         .await;
-        assert_eq!(handed, (1, 0), "the Push is lent out of the inflated batch");
+        assert_eq!(handed, 1, "the Push is lent out of the inflated batch");
     }
 
-    /// The drive loop reads a frame where the link returned it: its Push is lent to the observer
-    /// and no owned batch carries it, whatever host reads it; and a host whose ingress refuses it
-    /// is asked once and hands nothing on. Red on a loop that decodes every frame into an owned
-    /// batch (the copying receive), and on one that asks no ingress.
+    /// The drive loop reads a frame where the link returned it: its Push is lent to the observer,
+    /// whatever host reads it; and a host whose ingress refuses it is asked once and hands nothing
+    /// on. Red on a loop that hands the Push nowhere, and on one that asks no ingress.
     #[cfg(feature = "codec-push")]
     #[tokio::test]
     async fn the_drive_loop_lends_a_frames_push_and_asks_its_ingress() {
@@ -2587,13 +2580,13 @@ mod tests {
         }
         assert_eq!(
             pushes_handed(()).await,
-            (1, 0),
+            1,
             "the Push is lent where its frame lies"
         );
         let asked = core::cell::Cell::new(0);
         assert_eq!(
             pushes_handed(Refuses(&asked)).await,
-            (0, 0),
+            0,
             "a record its ingress refuses is handed nowhere"
         );
         assert_eq!(
@@ -7721,7 +7714,6 @@ mod reconnect_tx_tests {
     #[test]
     fn inbound_decl_final_prunes_cached_liveliness_get_interest() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::driver_loop::DriverLoopOutcome;
         use wz_session_core::network_message::NetworkMessage;
         use wz_session_core::observer::ApplicationLayerObserver;
 
@@ -7768,14 +7760,7 @@ mod reconnect_tx_tests {
                     .expect("DeclFinal::default owns no borrowed data"),
             ),
         };
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(declare))],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![NetworkMessage::Declare(Box::new(declare))];
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
             observer.dispatch(event, &actions)
         });
@@ -8084,7 +8069,9 @@ mod reconnect_tx_tests {
     }
 
     /// A frame the peer sends that holds one `Declare(DeclFinal)` with the given interest id.
-    fn final_outcome(interest_id: Option<u64>) -> wz_session_core::driver_loop::DriverLoopOutcome {
+    fn final_outcome(
+        interest_id: Option<u64>,
+    ) -> Vec<wz_session_core::network_message::NetworkMessage> {
         use wz_session_core::network_message::NetworkMessage;
         let declare = wz_codecs::declare::DeclareOwned {
             header: wz_codecs::wire_const::N_MID_DECLARE,
@@ -8096,20 +8083,13 @@ mod reconnect_tx_tests {
                     .expect("DeclFinal::default owns no borrowed data"),
             ),
         };
-        wz_session_core::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(declare))],
-            has_ext: false,
-            extensions: Vec::new(),
-        }
+        vec![NetworkMessage::Declare(Box::new(declare))]
     }
 
     /// Hands the actions the frame the peer sent, as the inbound dispatch does.
     fn deliver(
         actions: &super::SessionLinkActions,
-        outcome: &wz_session_core::driver_loop::DriverLoopOutcome,
+        outcome: &[wz_session_core::network_message::NetworkMessage],
     ) {
         super::deliver_frame_for_test(outcome, |event| actions.note_declare_finals_in(event));
     }

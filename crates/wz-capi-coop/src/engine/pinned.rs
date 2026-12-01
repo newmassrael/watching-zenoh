@@ -78,7 +78,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         let class = super::registry::peer_class(&held.0.session.faces, face);
-        let mut fan = PinnedFanOut::new(sample.keyexpr, class);
+        let link = super::registry::peer_link(&held.0.session.faces, face);
+        let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
         let reached = self.hand_row_by_row(held, &sample, &mut fan);
         #[cfg(test)]
         if reached > 0 {
@@ -149,7 +150,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_peer_token(&self, news: &TokenNews, past_close: bool) {
         let sample = news.sample();
-        let mut fan = PinnedFanOut::token(sample.keyexpr, news.historical());
+        let mut fan =
+            PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
         let mut calls = PinnedSubscribers::<CoopRows>::new_static();
         let Some(mut held) = self.pin_hold(past_close) else {
             return;

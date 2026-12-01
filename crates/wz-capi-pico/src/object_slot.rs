@@ -758,10 +758,11 @@ pub(crate) unsafe fn closures_of<'a, T, K>(object: *const T) -> &'a crate::ffi::
 ///
 /// # Safety
 /// As [`closures_of`]; what is kept there is read and taken out only as the entity's closures
-/// say.
+/// say. Read by the kinds that keep something there: the advanced entities, a listener
+/// (`connectivity`) and the declaration watch.
 #[cfg(any(
-    feature = "connectivity",
     feature = "advanced",
+    feature = "connectivity",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]

@@ -353,7 +353,7 @@ mod tests {
     use wz_codecs::lent::{Push, PushVariant, Wireexpr, WireexprNonlocal, WireexprVariant};
     use wz_runtime_coop::session_drive::SessionLinks;
     use wz_runtime_coop::CoopRuntime;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -460,7 +460,7 @@ mod tests {
         }
     }
 
-    fn put(key: &str, payload: &[u8]) -> DriverLoopOutcome {
+    fn put(key: &str, payload: &[u8]) -> Vec<NetworkMessage> {
         let mut push = Push {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
@@ -478,17 +478,10 @@ mod tests {
                 payload: wz_codecs::Bounded::new(payload).unwrap(),
             };
         }
-        DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Push(Box::new(
-                push.try_into_owned_in::<wz_session_core::wire::WireStorage>()
-                    .unwrap(),
-            ))],
-            has_ext: false,
-            extensions: Vec::new(),
-        }
+        vec![NetworkMessage::Push(Box::new(
+            push.try_into_owned_in::<wz_session_core::wire::WireStorage>()
+                .unwrap(),
+        ))]
     }
 
     /// The node composed end to end over a network of in-memory ends: a

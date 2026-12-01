@@ -8261,3 +8261,154 @@ fn a_refused_entitys_last_hold_is_kept_for_the_table_to_let_go() {
     );
     assert!(tables.keyexprs().get(declared.handle).is_none());
 }
+
+/// A face's link (`link-sets`): the slot `n` names.
+#[cfg(feature = "link-sets")]
+fn face_of(n: u8) -> crate::link_restriction::FaceLink {
+    crate::link_restriction::FaceLink::of(crate::link_restriction::LinkSlot::new(n))
+}
+
+/// The links of an entity limited to slot `n` alone.
+#[cfg(feature = "link-sets")]
+fn only(n: u8) -> RowLinks {
+    RowLinks::of(crate::link_restriction::LinkRestriction::only([n]).expect("one slot"))
+}
+
+/// A subscriber declared on a set of links is reached by a peer's message through a face of its
+/// set and not through another one, nor through a face no slot names; one declared on every link
+/// is reached through each. The CONTROL is the unrestricted row, reached through every face.
+/// Turned red by a pinned walk that reads no face (`PinnedFanOut::through`), or by a row that
+/// keeps no links (`declare_entity_on`, `fan_reaches`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
+    let mut tables = latched_tables();
+    let limited = tables
+        .declare_entity_on(
+            "a/b",
+            KeyForm::default(),
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: latched(1),
+            },
+            only(2),
+        )
+        .unwrap();
+    tables
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), latched(2))
+        .unwrap();
+    assert_eq!(
+        tables.links_of(limited.row),
+        only(2),
+        "the row keeps its set"
+    );
+    let through = |tables: &mut LatchedTables, face| {
+        pinned_in_turn(tables, &mut PinnedFanOut::new("a/b", None).through(face))
+    };
+    assert_eq!(through(&mut tables, face_of(2)), std::vec![1, 2]);
+    assert_eq!(
+        through(&mut tables, face_of(1)),
+        std::vec![2],
+        "a face of another slot reaches the unrestricted row alone"
+    );
+    assert_eq!(
+        through(&mut tables, crate::link_restriction::FaceLink::UNNAMED),
+        std::vec![2],
+        "a face no slot names reaches the unrestricted row alone"
+    );
+    assert_eq!(
+        pinned_in_turn(&mut tables, &mut PinnedFanOut::local("a/b")),
+        std::vec![1, 2],
+        "the session's own message is heard by no face, and reaches both"
+    );
+}
+
+/// A liveliness subscriber declared on a set hears a token that came over a face of its set
+/// alone. The CONTROL is the same token through the face of its set. Turned red by a token's
+/// fan that reads no face (`fan_reaches`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
+    let mut tables = latched_tables();
+    tables
+        .declare_entity_on(
+            "demo/t",
+            KeyForm::default(),
+            EntityAsk::LivelinessSubscriber {
+                history: false,
+                callback: latched(1),
+            },
+            only(0),
+        )
+        .unwrap();
+    let pinned = |tables: &mut LatchedTables, face| {
+        let mut fan = PinnedFanOut::token("demo/t", false).through(face);
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        assert!(tables.pin_subscribers(&mut fan, &mut calls));
+        let rows = numbers(&calls);
+        assert!(!end_all(&mut calls));
+        rows
+    };
+    assert_eq!(
+        pinned(&mut tables, face_of(0)),
+        std::vec![1],
+        "CONTROL: a token over a face of the set"
+    );
+    assert!(pinned(&mut tables, face_of(3)).is_empty());
+}
+
+/// A peer's Interest is answered with the subscribers and tokens whose links admit the face it
+/// came over, and a row declared on a set names its set where it is asked for one; a row of no
+/// entity names every link. The CONTROL is the unrestricted subscriber, told to every face.
+/// Turned red by an answer that reads no face (`for_each_subscription`, `each_token`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_row_is_told_to_the_faces_its_links_admit() {
+    use crate::pubsub::LocalSubscribers;
+    let mut tables = Tables::new();
+    let limited = tables
+        .declare_entity_on(
+            "a/b",
+            KeyForm::default(),
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 1,
+            },
+            only(1),
+        )
+        .unwrap();
+    let open = subscribe(&mut tables, "a/c", Locality::Any, 2);
+    let told = |tables: &Tables, face| {
+        let mut ids = Vec::new();
+        tables.for_each_subscription(face, &mut |id, _, _| ids.push(id));
+        ids
+    };
+    let open_id = u64::from(open.id);
+    let limited_id = u64::from(limited.id);
+    assert_eq!(told(&tables, face_of(1)), std::vec![limited_id, open_id]);
+    assert_eq!(
+        told(&tables, face_of(2)),
+        std::vec![open_id],
+        "CONTROL: the unrestricted row is told to every face"
+    );
+    let keyexpr = tables.declare_keyexpr("k").unwrap();
+    assert_eq!(
+        tables.links_of(DeclaredRow::of(keyexpr.handle)),
+        RowLinks::ANY,
+        "a key expression is told to every face"
+    );
+    #[cfg(feature = "liveliness-token")]
+    {
+        use crate::declare::local_token::HeldTokens;
+        let token = tables
+            .declare_entity_on("t", KeyForm::default(), EntityAsk::Token, only(1))
+            .unwrap();
+        let tokens = |tables: &Tables, face| {
+            let mut ids = Vec::new();
+            tables.each_token(face, &mut |id, _| ids.push(id));
+            ids
+        };
+        assert_eq!(tokens(&tables, face_of(1)), std::vec![u64::from(token.id)]);
+        assert!(tokens(&tables, face_of(0)).is_empty());
+    }
+}

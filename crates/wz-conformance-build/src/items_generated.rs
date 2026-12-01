@@ -672,4 +672,10 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["held-faces", "every-face"],
         "held-faces",
     ),
+    (
+        "write-filter-scope",
+        "WZ_POLICY_WRITE_FILTER_SCOPE",
+        &["session", "link", "off"],
+        "session",
+    ),
 ];

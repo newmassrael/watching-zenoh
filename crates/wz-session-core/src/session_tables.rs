@@ -1136,6 +1136,9 @@ pub struct SubscriberRow<Key, Cb> {
     history_complete: Cell<bool>,
     /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
     loan: KeyLoan,
+    /// The links its entity hears, answers and is told through ([`RowLinks::admits`]): every link
+    /// unless the entity was declared on a set (`link-sets`).
+    links: RowLinks,
     callback: Cb,
 }
 
@@ -1143,6 +1146,11 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
     /// Its entity id.
     pub fn id(&self) -> EntityId {
         self.id
+    }
+
+    /// The links its entity hears, answers and is told through.
+    pub fn links(&self) -> RowLinks {
+        self.links
     }
 
     /// Its key.
@@ -1180,6 +1188,7 @@ impl<Key, S, L, T, Q> SubscriberRow<Key, Listener<S, L, T, Q>> {
             key: &self.key,
             history: self.history,
             history_complete: &self.history_complete,
+            links: self.links,
             callback,
         })
     }
@@ -1193,6 +1202,7 @@ pub struct LivelinessSubscriberRow<'a, Key, Cb> {
     key: &'a EntityKey<Key>,
     history: bool,
     history_complete: &'a Cell<bool>,
+    links: RowLinks,
     callback: &'a Cb,
 }
 
@@ -1210,6 +1220,11 @@ impl<'a, Key, Cb> LivelinessSubscriberRow<'a, Key, Cb> {
     /// Whether it asked for the tokens alive when it was declared.
     pub fn history(&self) -> bool {
         self.history
+    }
+
+    /// The links its Interest is asked on and its tokens are heard through.
+    pub fn links(&self) -> RowLinks {
+        self.links
     }
 
     /// Whether it asked for the tokens alive when it was declared and the responder has ended
@@ -2631,10 +2646,12 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
 /// peer's liveliness Interest is answered from, with no second table of them.
 #[cfg(feature = "liveliness-token")]
 impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for SessionTables<F, P> {
-    // The table set's token rows state no links: every face may be told of each.
-    fn each_token(&self, _to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
+    // A token is told to a face its links admit.
+    fn each_token(&self, to: FaceLink, each: &mut dyn FnMut(u64, &str)) {
         for (_, row) in self.tokens().iter() {
-            each(u64::from(row.id), text(&row.key.key));
+            if row.links.admits(to) {
+                each(u64::from(row.id), text(&row.key.key));
+            }
         }
     }
 
@@ -3220,16 +3237,19 @@ struct RowFacts {
     origin: Locality,
     complete: bool,
     history: bool,
+    /// The links the entity is limited to, every one for an entity that states no set.
+    links: RowLinks,
 }
 
 impl RowFacts {
-    /// A row of `kind` that reads none of them but its origin.
+    /// A row of `kind` that reads none of them but its origin, on every link.
     const fn of_origin(kind: ListenerKind, origin: Locality) -> Self {
         Self {
             kind,
             origin,
             complete: false,
             history: false,
+            links: RowLinks::ANY,
         }
     }
 }
@@ -3268,6 +3288,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             origin,
             complete,
             history,
+            links,
         } = self.facts;
         let declared = self.place.put(carried, |id, key, carried| {
             let callback = into(carried);
@@ -3281,6 +3302,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
                 history,
                 history_complete: Cell::new(false),
                 loan: KeyLoan::zero(),
+                links,
                 callback,
             }
         })?;
@@ -3861,6 +3883,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         ask: EntityAsk<'_, F>,
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
+        self.declare_entity_on(key, form, ask, RowLinks::ANY)
+    }
+
+    /// [`Self::declare_entity`] of an entity limited to `links`: its row hears, answers and is
+    /// told only through the faces whose link `links` admits. A write filter counts every face
+    /// whatever `links` says.
+    pub fn declare_entity_on(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: EntityAsk<'_, F>,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
         let (facts, callback) = match ask {
             EntityAsk::Subscriber { origin, callback } => (
                 RowFacts::of_origin(ListenerKind::Samples, origin),
@@ -3876,6 +3911,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     origin,
                     complete,
                     history: false,
+                    links: RowLinks::ANY,
                 },
                 Listener::Queries(callback),
             ),
@@ -3893,6 +3929,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     origin: Locality::Any,
                     complete: false,
                     history,
+                    links: RowLinks::ANY,
                 },
                 Listener::Tokens(callback),
             ),
@@ -3924,6 +3961,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
+        let facts = RowFacts { links, ..facts };
         match self.admit_listener(key, form, facts) {
             Ok(place) => place
                 .put_entity(callback)
@@ -3972,6 +4010,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             origin,
             complete,
             history: false,
+            links: RowLinks::ANY,
         };
         match self.admit_listener(key, form, facts) {
             Ok(place) => place
@@ -4047,6 +4086,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             origin: Locality::Any,
             complete: false,
             history,
+            links: RowLinks::ANY,
         };
         match self.admit_listener(key, form, facts) {
             Ok(place) => place
@@ -4084,6 +4124,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
         let found = self.entity_row(row)?;
         Some((found.id, found.key.holds()))
+    }
+
+    /// The links the entity `row` names is limited to, which it is told through and retracted
+    /// from: every link for a row that names no entity (a key expression, a write filter), which
+    /// is told to every face, and for one that stands no more.
+    pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
+        self.entity_row(row)
+            .map_or(RowLinks::ANY, |found| found.links)
     }
 
     /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
@@ -5478,7 +5526,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
-                links: RowLinks::ANY,
+                links: row.links,
                 complete: row.complete,
             };
             if !query.reaches(found) {
@@ -5971,7 +6019,7 @@ impl<
                         pattern: text(&row.key.key),
                         facts: row.facts,
                         origin: row.origin,
-                        links: RowLinks::ANY,
+                        links: row.links,
                     };
                     f(place, found, handle, RowAccess::InPlace(callback));
                 }
@@ -5983,7 +6031,7 @@ impl<
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
-                    links: RowLinks::ANY,
+                    links: row.links,
                 };
                 if let Some(callback) = row.callback.samples_mut() {
                     f(place, found, handle, RowAccess::Held(callback));
@@ -5999,7 +6047,7 @@ impl<
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
-                    links: RowLinks::ANY,
+                    links: row.links,
                 })
         })
     }
@@ -6039,10 +6087,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             .map_or(u64::from(u32::MAX).saturating_add(1), u64::from)
     }
 
-    /// The table set's rows state no links, so every row may be told to any face.
-    fn for_each_subscription(&self, _to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
+    /// A row is told to a face its links admit.
+    fn for_each_subscription(&self, to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
         for (_, row) in self.subscribers.iter() {
-            if row.callback.samples().is_some() {
+            if row.callback.samples().is_some() && row.links.admits(to) {
                 f(u64::from(row.id), text(&row.key.key), row.origin);
             }
         }
@@ -6050,11 +6098,13 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
 
     fn any_subscription(
         &self,
-        _to: FaceLink,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, Locality) -> bool,
     ) -> bool {
         self.subscribers.iter().any(|(_, row)| {
-            row.callback.samples().is_some() && f(u64::from(row.id), text(&row.key.key), row.origin)
+            row.callback.samples().is_some()
+                && row.links.admits(to)
+                && f(u64::from(row.id), text(&row.key.key), row.origin)
         })
     }
 
@@ -6188,6 +6238,10 @@ pub struct PinnedFanOut<'k> {
     ungated: bool,
     /// Deeper than the matcher's bound, or refused by the key gate: the message reaches no row.
     reaches_none: bool,
+    /// The link of the face a peer's message or token came over, which a row hears it through
+    /// only when its links admit it ([`RowLinks::admits`]); unnamed until it is said
+    /// ([`Self::through`]).
+    face: FaceLink,
     /// The place the next row is looked for from: the one after the row pinned last.
     next: usize,
 }
@@ -6252,15 +6306,17 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q>(
                         pattern: text(&row.key.key),
                         facts: row.facts,
                         origin: row.origin,
-                        links: RowLinks::ANY,
+                        links: row.links,
                     },
                     fan.key,
                     facts,
-                    HeardFrom::remote_through(remote, FaceLink::UNNAMED),
+                    HeardFrom::remote_through(remote, fan.face),
                 )
         }
         FanReach::Tokens { historical } => {
-            row.callback.tokens().is_some() && token_reaches(row, fan.key, historical)
+            row.callback.tokens().is_some()
+                && row.links.admits(fan.face)
+                && token_reaches(row, fan.key, historical)
         }
     }
 }
@@ -6289,8 +6345,16 @@ impl<'k> PinnedFanOut<'k> {
             class: None,
             ungated: false,
             reaches_none: false,
+            face: FaceLink::UNNAMED,
             next: 0,
         }
+    }
+
+    /// This walk, of a message or a token that came over the face of `face`: a row whose links
+    /// do not admit that face is not reached. A message of the session's own is heard by no
+    /// face, and is reached whatever this says.
+    pub fn through(self, face: FaceLink) -> Self {
+        Self { face, ..self }
     }
 
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
@@ -6301,6 +6365,7 @@ impl<'k> PinnedFanOut<'k> {
             class,
             ungated: remote,
             reaches_none: past_matcher_depth(key, facts),
+            face: FaceLink::UNNAMED,
             next: 0,
         }
     }
@@ -6330,7 +6395,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
-                    links: RowLinks::ANY,
+                    links: row.links,
                     complete: row.complete,
                 };
                 f(found, handle.tag(), RowAccess::InPlace(callback));
@@ -6344,7 +6409,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
-                    links: RowLinks::ANY,
+                    links: row.links,
                     complete: row.complete,
                 };
                 if let Some(callback) = row.callback.queries_mut() {
@@ -6363,7 +6428,7 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
-                links: RowLinks::ANY,
+                links: row.links,
                 complete: row.complete,
             })
         })
@@ -6464,21 +6529,20 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         A: FnMut(RowLinks) -> bool,
         D: FnMut(LivelinessSubscriberHandle, RowAccess<'_, F::LivelinessSubscriber>),
     {
-        // The table set's rows state no links: each is judged as one that admits every face.
         let mut fired: usize = 0;
         if <SubscriberCallback<F> as RowCallback>::READS_ROW_IN_PLACE {
             for (_, handle, row) in self.0.live_handles() {
                 let Some(callback) = row.callback.tokens() else {
                     continue;
                 };
-                if token_reaches(row, keyexpr, historical) && admits(RowLinks::ANY) {
+                if token_reaches(row, keyexpr, historical) && admits(row.links) {
                     deliver(handle.tag(), RowAccess::InPlace(callback));
                     fired = fired.saturating_add(1);
                 }
             }
         } else {
             for (_, handle, row) in self.0.live_handles_mut() {
-                if !(token_reaches(&*row, keyexpr, historical) && admits(RowLinks::ANY)) {
+                if !(token_reaches(&*row, keyexpr, historical) && admits(row.links)) {
                     continue;
                 }
                 if let Some(callback) = row.callback.tokens_mut() {
@@ -6494,6 +6558,12 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         self.iter()
             .find(|(_, row)| u64::from(row.id) == interest_id)
             .map(|(_, row)| text(&row.key.key))
+    }
+
+    fn links_of(&self, interest_id: u64) -> RowLinks {
+        self.iter()
+            .find(|(_, row)| u64::from(row.id) == interest_id)
+            .map_or(RowLinks::ANY, |(_, row)| row.links)
     }
 
     fn row_of(

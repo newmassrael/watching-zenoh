@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a call states that this engine does not carry out: a set of links (policy
-//! `entity-link-restriction`), a retry of a publish (`publisher-admission-retry`), the
-//! all-or-none form (`multi-route-atomic-tx`) and a query's one node (`targeted-query`). The
-//! engine numbers none of its links, offers no frame without waiting, reserves none and addresses
-//! no query, so every operation that states one of these is refused by name and makes nothing,
-//! and the same operation stating none is made as before.
+//! An entity, a publish or a get limited to a set of links (policy `entity-link-restriction`):
+//! carried out where the build keeps sets (`link-sets`) and the session's policy admits one, each
+//! face numbered by how it came to be (the dial role's face slot 0, a port's faces slot 1 and the
+//! port's row), so a put, a declaration, its replay to a face that comes up again and a get reach
+//! the faces of the set alone; refused by name on a session whose policy is off, and in a build
+//! without the feature, with nothing made. A retry of a publish, the all-or-none form and a
+//! query's one node are refused by name in every build, the engine carrying none of them out.
 
 use wz_capi_port::{
     FanoutError, Refusal, SessionEngine, StatementNotHonoured, SubscriberSink, WireKey,
@@ -18,14 +19,488 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
 use super::{open, until, CatchAll, Router};
+#[cfg(feature = "link-sets")]
+use wz_capi_port::PeerLists;
 
 fn one_link() -> LinkRestriction {
     LinkRestriction::only([1]).expect("one slot")
 }
 
-/// A publish that states a set of links, a retry or the all-or-none form is refused by name and
-/// sends nothing; the same publish stating none of them reaches the router, and is the only one
-/// that does.
+/// The set of the slots `slots` names.
+#[cfg(feature = "link-sets")]
+fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
+    LinkRestriction::only(slots).expect("slots in range")
+}
+
+/// The policies of a build's defaults, with `entity-link-restriction` on: what a session that
+/// honours a set is opened under.
+#[cfg(feature = "link-sets")]
+fn sets_policy() -> wz_session_core::policy::SessionPolicy {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
+        .expect("the test build's domain holds every value");
+    policy
+}
+
+/// The session's entity id of the subscriber declared on `key` limited to `links`: the id the
+/// router records its declaration and its retraction under.
+#[cfg(feature = "link-sets")]
+fn subscriber_on(
+    engine: &dyn SessionEngine,
+    key: &str,
+    links: LinkRestriction,
+) -> (wz_capi_port::EntityRow, u64) {
+    let declared = engine
+        .declare_entity_on_link_set(
+            key,
+            WireKey::literal(),
+            links,
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber on its set");
+    let id = engine
+        .entity_id_of(declared.id)
+        .expect("a declared subscriber has an id");
+    (declared.id, u64::from(id))
+}
+
+/// A session on the host's links, dialling `router`, under [`sets_policy`]: its one face is the
+/// dial role's, slot 0. A lost link is dialled again soon, and an attempt made while no router is
+/// there gives way soon.
+#[cfg(feature = "link-sets")]
+fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
+    super::Engine::open_with_policy(
+        super::host_links(super::LOOPBACK, wz_runtime_posix::stream::PosixTcpDial)
+            .waited_by_owner(),
+        wz_runtime_posix::PosixClock,
+        wz_runtime_posix::PosixEntropy,
+        crate::CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..super::config(router)
+        },
+        sets_policy(),
+    )
+    .expect("the session opens")
+}
+
+/// A subscriber on a set is declared to the dial role's face only when the set names slot 0, and
+/// so is it in the replay the face is told when its link comes up again; its retraction is told
+/// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
+/// and retracted on the face. Turned red by a declaration or a replay that reads no set
+/// (`announce_on`, `Core::emit`), or a retraction told to a face its set does not admit
+/// (`Core::retract_at`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {
+    let router = Router::start(CatchAll::None);
+    let port = router.port;
+    let engine = open_on_sets(&router);
+    let (away, _) = subscriber_on(&*engine, "demo/sets/away", slots([1]));
+    let (_, dialled) = subscriber_on(&*engine, "demo/sets/dialled", slots([0]));
+    let (every_row, every) = subscriber_on(&*engine, "demo/sets/every", LinkRestriction::Any);
+    until(
+        &engine,
+        "the router to see the subscriber on every link",
+        || router.seen(|s| s.subscribers.contains(&every)),
+    );
+    assert_eq!(
+        router.seen(|s| s.subscribers.clone()),
+        vec![dialled, every],
+        "the subscriber on slot 1 is not declared to the dial role's face"
+    );
+
+    router.send(super::Command::Close);
+    drop(router);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let router = Router::start_on(port, CatchAll::None);
+    until(
+        &engine,
+        "the replay to tell the subscriber on every link",
+        || router.seen(|s| s.subscribers.contains(&every)),
+    );
+    assert_eq!(
+        router.seen(|s| s.subscribers.clone()),
+        vec![dialled, every],
+        "the replay to the face that came up again tells the rows of its slot alone"
+    );
+
+    #[cfg(not(wz_round))]
+    {
+        engine.undeclare_entity(away);
+        engine.undeclare_entity(every_row);
+        until(
+            &engine,
+            "the router to see the retraction of every link's",
+            || router.seen(|s| s.undeclared_subscribers.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.undeclared_subscribers.clone()),
+            vec![every],
+            "the subscriber the face was never told of is not retracted on it"
+        );
+    }
+    #[cfg(wz_round)]
+    let _ = (away, every_row);
+}
+
+/// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
+/// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
+/// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
+/// (`Core::up_wires_on`, `CoopEngine::mark_faces_up`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let remote = || PublishOptions::put().with_locality(Locality::Remote);
+    for (links, payload) in [
+        (slots([1]), &b"away"[..]),
+        (slots([0, 1]), &b"dialled"[..]),
+        (LinkRestriction::Any, &b"every"[..]),
+    ] {
+        engine
+            .publish_on_wire_all(
+                "demo/sets/p",
+                &WireKey::literal(),
+                payload,
+                &remote().with_links(links),
+            )
+            .expect("a session whose policy admits a set publishes on it");
+    }
+    until(
+        &engine,
+        "the router to receive the publish on every link",
+        || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"every")),
+    );
+    assert_eq!(
+        router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
+        vec![b"dialled".to_vec(), b"every".to_vec()]
+    );
+}
+
+/// A get on a set asks the dial role's face only when the set names slot 0: on a set of no face
+/// the session holds it asks nobody. The CONTROL is the get on slot 0, asked of the router. Turned
+/// red by a walk of the faces that reads no set (`Core::next_face_on`).
+#[cfg(all(feature = "link-sets", feature = "query"))]
+#[test]
+fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::ReplyView;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let ask = |links: LinkRestriction| {
+        engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/sets/q",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links)),
+            },
+            None,
+            ReplyCallback::shared(|_: &dyn ReplyView| {}),
+        )
+    };
+    assert_eq!(ask(slots([1])), Ok(0), "no face of slot 1 is asked");
+    assert_eq!(
+        ask(slots([0])),
+        Ok(1),
+        "CONTROL: the dial role's face is asked"
+    );
+    until(&engine, "the router to see the one query", || {
+        router.seen(|s| s.queries) == 1
+    });
+}
+
+/// A session opened with `entity-link-restriction` on carries a set where one with it off refuses
+/// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry
+/// and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
+/// session's policy (`CoopEngine::refuses_links`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let remote = || PublishOptions::put().with_locality(Locality::Remote);
+    assert!(
+        engine
+            .declare_entity_on_link_set(
+                "demo/sets/**",
+                WireKey::literal(),
+                one_link(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                },
+            )
+            .is_ok(),
+        "a set is carried"
+    );
+    let retry = AdmissionRetry {
+        attempts: 2,
+        delay_ms: 5,
+    };
+    for (stated, named) in [
+        (
+            remote().with_links(one_link()).with_admission_retry(retry),
+            StatementNotHonoured::AdmissionRetry,
+        ),
+        (remote().with_atomic_tx(), StatementNotHonoured::AtomicTx),
+    ] {
+        assert_eq!(
+            engine.publish_on_wire_all("demo/sets/a", &WireKey::literal(), b"stated", &stated),
+            Err(FanoutError::NotHonoured(named))
+        );
+    }
+}
+
+/// The sessions of the simulated world that state sets: a node listening on two ports and the
+/// peers behind them, a node that dials and listens, the gets they ask.
+#[cfg(all(
+    feature = "link-sets",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod world {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{
+        QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, WireKey,
+    };
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::sink::SampleView;
+    use wz_session_core::WhatAmI;
+
+    use super::super::get::remote_get;
+    use super::super::listen::{host, world_client, world_listening};
+    use super::super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
+    use super::super::{client_config, config_zid};
+    use super::{sets_policy, slots};
+    use crate::CoopConfig;
+
+    /// What each sample heard holds, in the order heard.
+    type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+    /// A subscriber on `key` of `session`, limited to `links`, and what it has heard.
+    fn hearing_on(session: &dyn SessionEngine, key: &str, links: LinkRestriction) -> Heard {
+        let heard = Heard::default();
+        let into = heard.clone();
+        session
+            .declare_entity_on_link_set(
+                key,
+                WireKey::literal(),
+                links,
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock().unwrap().push(sample.payload().to_vec());
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber on its set");
+        heard
+    }
+
+    /// What `heard` holds now.
+    fn heard(heard: &Heard) -> Vec<Vec<u8>> {
+        heard.lock().unwrap().clone()
+    }
+
+    /// A node of the world on `at` under [`sets_policy`], dialling `endpoints` and listening on
+    /// `ports` ports of `tcp/` the world's stack picks, handed to the world, with the endpoints it
+    /// is bound to in the order of its list: the faces the port in row `n` takes are slot `n + 1`.
+    fn node(
+        sim: &Sim,
+        at: std::net::IpAddr,
+        zid: u8,
+        endpoints: Vec<String>,
+        ports: usize,
+    ) -> (HandedSession, Vec<String>) {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(zid),
+            endpoints,
+            listen: (0..ports).map(|_| format!("tcp/{at}:0")).collect(),
+            ..client_config()
+        };
+        let engine = sim
+            .open_ip_keyed(at, config, sets_policy(), crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let bound = engine.listening();
+        assert_eq!(bound.len(), ports, "each port of the list is bound");
+        (sim.hand(engine), bound)
+    }
+
+    /// `peer` puts `payload` on `key` limited to `links`, remote only.
+    fn put_on(peer: &dyn SessionEngine, key: &str, payload: &[u8], links: LinkRestriction) {
+        peer.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_links(links),
+        )
+        .expect("a put the links carry");
+    }
+
+    /// A publish limited to the slot of a node's second port reaches the peer that port took and
+    /// not the one its first port took. The CONTROL is the publish on every link, sent after it,
+    /// which both peers hear: the first peer would have heard the limited one before it. Run
+    /// under each seed of `SEEDS`. Turned red by a fan-out that reads no set, or a face numbered by
+    /// its place among the faces rather than by its port's row (`link_sets::taken`).
+    #[test]
+    fn a_publish_on_one_ports_slot_reaches_the_peer_behind_that_port_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, ports) = node(&sim, SESSION_HOST, 0xa1, Vec::new(), 2);
+            let first = world_client(&sim, &ports[0], 3, 0xc1);
+            let second = world_client(&sim, &ports[1], 4, 0xc2);
+            sim.turns_until("the node to hold both faces", || listener.faces_up() == 2);
+            let heard_first = hearing_on(&*first, "demo/w/**", LinkRestriction::Any);
+            let heard_second = hearing_on(&*second, "demo/w/**", LinkRestriction::Any);
+            sim.turns_to_rest();
+            put_on(&*listener, "demo/w/p", b"second", slots([2]));
+            put_on(&*listener, "demo/w/p", b"every", LinkRestriction::Any);
+            sim.turns_until("both peers to hear the publish on every link", || {
+                heard(&heard_first).len() == 1 && heard(&heard_second).len() == 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(heard(&heard_first), [b"every".to_vec()]);
+            assert_eq!(
+                heard(&heard_second),
+                [b"second".to_vec(), b"every".to_vec()]
+            );
+        });
+    }
+
+    /// A subscriber limited to the dial role's slot hears what the node it dialled publishes and
+    /// not what the peer its port took publishes. The CONTROL is the subscriber on every link,
+    /// which hears both. Run under each seed of `SEEDS`. Turned red by a receive that hands a
+    /// row a sample from a face its set does not admit (`PinnedFanOut::through`).
+    #[test]
+    fn a_subscriber_on_the_dialled_slot_hears_that_link_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (dialled, dialled_at) = world_listening(&sim, |_| {});
+            let (node, ports) = node(&sim, host(5), 0xa5, vec![dialled_at], 1);
+            let taker = world_client(&sim, &ports[0], 6, 0xc6);
+            sim.turns_until(
+                "the node to hold its dialled face and the one it took",
+                || node.faces_up() == 2,
+            );
+            let limited = hearing_on(&*node, "demo/d/**", slots([0]));
+            let every = hearing_on(&*node, "demo/d/**", LinkRestriction::Any);
+            sim.turns_to_rest();
+            put_on(&*dialled, "demo/d/x", b"dialled", LinkRestriction::Any);
+            put_on(&*taker, "demo/d/x", b"taken", LinkRestriction::Any);
+            sim.turns_until("the subscriber on every link to hear both", || {
+                heard(&every).len() == 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(heard(&limited), [b"dialled".to_vec()]);
+        });
+    }
+
+    /// A get limited to the slot of a node's first port asks the peer that port took alone: one
+    /// leg, and that peer's answer alone. The CONTROL is the same get on every link, two legs
+    /// and both answers. Run under each seed of `SEEDS`. Turned red by a walk of the faces that
+    /// reads no set (`Core::next_face_on`).
+    #[test]
+    fn a_get_on_one_ports_slot_asks_the_peer_behind_that_port_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, ports) = node(&sim, SESSION_HOST, 0xa1, Vec::new(), 2);
+            let first = world_client(&sim, &ports[0], 3, 0xc1);
+            let second = world_client(&sim, &ports[1], 4, 0xc2);
+            sim.turns_until("the node to hold both faces", || listener.faces_up() == 2);
+            for (peer, key, text) in [
+                (&first, "demo/q/first", &b"a-first"[..]),
+                (&second, "demo/q/second", &b"a-second"[..]),
+            ] {
+                peer.declare_entity_on_wire(
+                    "demo/q/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        allowed_origin: Locality::Any,
+                        sink: QueryableSink::shared(
+                            move |_query: &dyn QueryView,
+                                  out: &mut dyn ReplyOut,
+                                  _holder: &dyn QueryHolder| {
+                                out.reply_keyed(key, text)
+                                    .expect("a reply on a key under the query's");
+                            },
+                        ),
+                    },
+                )
+                .expect("the engine has queryables in this build");
+            }
+            sim.turns_to_rest();
+            let ask = |links: LinkRestriction| {
+                let replies = Arc::new(Mutex::new(Vec::<String>::new()));
+                let ended = Arc::new(Mutex::new(false));
+                struct End(Arc<Mutex<bool>>);
+                impl Drop for End {
+                    fn drop(&mut self) {
+                        *self.0.lock().unwrap() = true;
+                    }
+                }
+                let end = End(ended.clone());
+                let into = replies.clone();
+                let issued = listener.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "demo/q/*",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links)),
+                    },
+                    None,
+                    ReplyCallback::shared(move |view: &dyn ReplyView| {
+                        let _held = &end;
+                        into.lock().unwrap().push(view.keyexpr().to_owned());
+                    }),
+                );
+                sim.turns_until("the get to end", || *ended.lock().unwrap());
+                let mut answers = replies.lock().unwrap().clone();
+                answers.sort();
+                (issued, answers)
+            };
+            assert_eq!(
+                ask(slots([1])),
+                (Ok(1), vec!["demo/q/first".to_owned()]),
+                "one leg, to the peer the first port took"
+            );
+            assert_eq!(
+                ask(LinkRestriction::Any),
+                (
+                    Ok(2),
+                    vec!["demo/q/first".to_owned(), "demo/q/second".to_owned()]
+                ),
+                "CONTROL: a leg for each face"
+            );
+        });
+    }
+}
+
+/// A publish that states a set of links on a session whose policy is off, a retry or the
+/// all-or-none form is refused by name and sends nothing; the same publish stating none of them
+/// reaches the router, and is the only one that does.
 #[test]
 fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
     let router = Router::start(CatchAll::Held);
@@ -67,8 +542,8 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
     );
 }
 
-/// A subscriber limited to a link is refused by name and nothing is declared; the same one
-/// stating no set is declared to the router.
+/// A subscriber limited to a link on a session whose policy is off is refused by name and nothing
+/// is declared; the same one stating no set is declared to the router.
 #[test]
 fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     let router = Router::start(CatchAll::Held);
@@ -105,8 +580,8 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     });
 }
 
-/// A get limited to a link or addressed to one node is refused by that statement, and its
-/// callback is never called.
+/// A get limited to a link on a session whose policy is off, or addressed to one node, is refused
+/// by that statement, and its callback is never called.
 #[cfg(feature = "query")]
 #[test]
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
@@ -153,8 +628,8 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
     );
 }
 
-/// A liveliness token and a liveliness get limited to a link are refused by name; the token
-/// stating no set is declared.
+/// A liveliness token limited to a link on a session whose policy is off is refused by name; the
+/// token stating no set is declared.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_limited_liveliness_token_is_refused_by_name() {
@@ -185,7 +660,8 @@ fn a_limited_liveliness_token_is_refused_by_name() {
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");
 }
 
-/// A liveliness get limited to a link is refused by name, and its callback is never called.
+/// A liveliness get limited to a link on a session whose policy is off is refused by name, and its
+/// callback is never called.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_limited_liveliness_get_is_refused_by_name() {

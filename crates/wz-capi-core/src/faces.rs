@@ -123,9 +123,6 @@ use wz_runtime_tokio::session::{
 use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, QueryableRow};
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
-// Read by gossip alone: the owned topology lists of a frame's batch.
-#[cfg(feature = "gossip")]
-use wz_runtime_tokio::session_glue::DriverLoopOutcome;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
     SessionZid,
@@ -139,7 +136,7 @@ use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
@@ -446,6 +443,8 @@ fn interest_on_link<'f>(
 struct FilterPut {
     /// The entity's key.
     keyexpr: Arc<str>,
+    /// What the filter counts, which a write is sent by under `write-filter-scope = link`.
+    plane: FilterPlane,
     /// The declaration the entity's writes name its whole key by, `0` for the literal.
     mapping_id: ExprId,
     /// The plain form the row keeps, with the declaration it names the key by.
@@ -1034,14 +1033,18 @@ struct FanTargets {
 }
 
 /// Which of the session's links a get is asked on, beyond its locality: the links its set names
-/// (policy `entity-link-restriction`) and the one node it is addressed to (policy
-/// `targeted-query`). The default asks every link, which is upstream's get.
+/// (policy `entity-link-restriction`), the one node it is addressed to (policy
+/// `targeted-query`) and the links a querier's write filter sends it to (policy
+/// `write-filter-scope`). The default asks every link, which is upstream's get.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QueryReach<'a> {
     /// The links the get may go out on.
     pub links: LinkRestriction,
     /// The identity of the one node the get is addressed to, when it is.
     pub target_peer: Option<&'a [u8]>,
+    /// What the write filter of the querier asking counts, under `write-filter-scope = link`:
+    /// the get is asked only of the faces and groups it is sent to ([`FilterMatch`]).
+    pub matching: Option<FilterMatch<'a>>,
 }
 
 impl<'a> QueryReach<'a> {
@@ -1050,6 +1053,7 @@ impl<'a> QueryReach<'a> {
         Self {
             links: opts.links,
             target_peer: opts.target_peer.as_deref(),
+            matching: None,
         }
     }
 }
@@ -1097,6 +1101,83 @@ impl FanTargets {
     #[cfg(not(feature = "multicast-transport"))]
     fn has_unasked_groups(&self) -> bool {
         false
+    }
+}
+
+/// What a write filter counts on its key, asked of each face and group a write of its entity may
+/// go to under `write-filter-scope = link` ([`SharedSession`]'s `filter_match`). A face is sent
+/// the write when its peer declared a match, a group a write filter asks
+/// ([`crate::drive::GroupDeclarations::asks_for_filters`]) when one of its members did, and a
+/// group whose members declare nothing to the session always, as under `session`, without its
+/// sending the write to the faces as well.
+#[derive(Debug, Clone, Copy)]
+pub struct FilterMatch<'a> {
+    plane: FilterPlane,
+    keyexpr: &'a str,
+}
+
+impl<'a> FilterMatch<'a> {
+    /// What a filter on `plane` counts on `keyexpr`.
+    pub(crate) fn of(plane: FilterPlane, keyexpr: &'a str) -> Self {
+        Self { plane, keyexpr }
+    }
+
+    /// Whether the peer behind `session` declared what the filter counts on its key: only what a
+    /// peer declared counts, as for the filter's own answer.
+    fn face(self, session: &TokioSession) -> bool {
+        match self.plane {
+            FilterPlane::Subscribers => {
+                session.remote_subscribers_match(self.keyexpr, Locality::Remote)
+            }
+            FilterPlane::Queryables { complete_required } => {
+                session.remote_queryables_match(self.keyexpr, Locality::Remote, complete_required)
+            }
+        }
+    }
+
+    /// Whether a member of the group `session` reaches declared what the filter counts on its key.
+    #[cfg(feature = "multicast-transport")]
+    fn group_declared(self, session: &wz_runtime_tokio::session::TokioMulticastSession) -> bool {
+        match self.plane {
+            FilterPlane::Subscribers => {
+                session.remote_subscribers_match(self.keyexpr, Locality::Remote)
+            }
+            FilterPlane::Queryables { complete_required } => {
+                session.remote_queryables_match(self.keyexpr, Locality::Remote, complete_required)
+            }
+        }
+    }
+
+    /// Whether a write goes to `group`: always to one a write filter does not ask, to one it asks
+    /// when a member declared a match.
+    #[cfg(feature = "multicast-transport")]
+    fn group(self, group: &multicast::McastLeg) -> bool {
+        !group.declarations.asks_for_filters() || self.group_declared(&group.session)
+    }
+
+    /// `targets` without the faces and the groups a write does not go to, each face kept with its
+    /// slot. Read outside the registry's lock, as the filter's answer is.
+    fn narrow(self, targets: &FanTargets) -> FanTargets {
+        let (faces, slots): (Vec<_>, Vec<_>) = targets
+            .faces
+            .iter()
+            .zip(targets.slots.iter())
+            .filter(|(session, _)| self.face(session))
+            .map(|(session, slot)| (session.clone(), *slot))
+            .unzip();
+        FanTargets {
+            faces: Arc::new(faces),
+            slots: Arc::new(slots),
+            #[cfg(feature = "multicast-transport")]
+            groups: Arc::new(
+                targets
+                    .groups
+                    .iter()
+                    .filter(|group| self.group(group))
+                    .cloned()
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -4708,18 +4789,11 @@ impl SharedSession {
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
         // A topology list lent where its frame lies is made its owned message for the plane,
-        // which reads owned lists; an owned batch is read as it came.
+        // which reads owned lists.
         #[cfg(feature = "gossip")]
-        if let Some(gossip) = &self.gossip {
-            let lent;
-            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages,
-                IterationEvent::InPlace(record) if record.oam().is_some() => {
-                    lent = record.to_message();
-                    lent.as_slice()
-                }
-                _ => &[],
-            };
+        if let (Some(gossip), IterationEvent::InPlace(record)) = (&self.gossip, &event) {
+            let lent = record.oam().and_then(|_| record.to_message());
+            let messages = lent.as_slice();
             if !messages.is_empty() {
                 let outbound = gossip.inbound(id, messages);
                 if !outbound.is_empty() {
@@ -4857,7 +4931,20 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.publish_literal(None, keyexpr, payload, opts)
+    }
+
+    /// [`Self::publish_all`] to the faces and groups `matching` leaves, or to every one for
+    /// `None` ([`Self::fan_out`]).
+    fn publish_literal(
+        &self,
+        matching: Option<FilterMatch<'_>>,
+        keyexpr: &str,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
         self.fan_out(
+            matching,
             opts,
             PutKey::Literal(keyexpr),
             payload,
@@ -4899,6 +4986,7 @@ impl SharedSession {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         self.fan_out_with(
+            None,
             opts,
             PutKey::Literal(keyexpr),
             payload,
@@ -4922,6 +5010,7 @@ impl SharedSession {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         self.fan_out_with(
+            None,
             opts,
             PutKey::Alias { mapping_id, suffix },
             payload,
@@ -4961,8 +5050,15 @@ impl SharedSession {
     /// `opts.admission_retry` is set. `wire.reserve` and `wire.reserved` are the two phases of a
     /// publish that reaches all of its faces or none, read only when `opts.atomic_tx` is set.
     /// They are for the wire legs only: the local leg is `send`'s whatever the options say.
+    ///
+    /// ## `matching` leaves out the faces and groups no peer wants it on
+    ///
+    /// `Some` for a write of an entity whose write filter decides per link
+    /// (`write-filter-scope = link`, [`FilterMatch`]); `None` sends to every face and group the
+    /// options allow.
     fn fan_out<F, P, Rv, Rd>(
         &self,
+        matching: Option<FilterMatch<'_>>,
         opts: &PublishOptions,
         key: PutKey<'_>,
         payload: &[u8],
@@ -4986,6 +5082,7 @@ impl SharedSession {
             None
         };
         self.fan_out_with(
+            matching,
             opts,
             key,
             payload,
@@ -5013,8 +5110,14 @@ impl SharedSession {
     /// when every face and every group promised room. When one had none the publish ends here with
     /// nothing delivered anywhere (`Ok(0)`, which is also how a publish that no subscriber matched
     /// ends).
+    ///
+    /// `matching` leaves out the faces and groups [`FilterMatch`] does not send the write to,
+    /// before any leg is read: the retry, the two phases and the group legs see only the rest.
+    // The legs and the faces they go to are one call's, so they travel together.
+    #[allow(clippy::too_many_arguments)]
     fn fan_out_with<P, R, L>(
         &self,
+        matching: Option<FilterMatch<'_>>,
         opts: &PublishOptions,
         key: PutKey<'_>,
         payload: P,
@@ -5048,7 +5151,10 @@ impl SharedSession {
             },
             Some(_) => opts,
         };
-        let targets = self.fan_targets();
+        let targets = match matching {
+            Some(matching) => matching.narrow(&self.fan_targets()),
+            None => self.fan_targets(),
+        };
         let mut delivered = 0usize;
         if opts.allowed_destination.allows_remote() {
             let remote = opts.clone().with_locality(Locality::Remote);
@@ -5367,6 +5473,7 @@ impl SharedSession {
         let (mapping_id, suffix) = wire.names_in(keyexpr);
         if mapping_id == 0 {
             self.fan_out_with(
+                None,
                 opts,
                 PutKey::Literal(keyexpr),
                 payload,
@@ -5378,6 +5485,7 @@ impl SharedSession {
             )
         } else {
             self.fan_out_with(
+                None,
                 opts,
                 PutKey::Declared {
                     literal: keyexpr,
@@ -5410,17 +5518,35 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.publish_on_wire_to(None, keyexpr, wire, payload, opts)
+    }
+
+    /// [`Self::publish_on_wire_all`] to the faces and groups `matching` leaves, or to every one
+    /// for `None` ([`Self::fan_out`]).
+    fn publish_on_wire_to(
+        &self,
+        matching: Option<FilterMatch<'_>>,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
         // A face that names its keys its own way (`shared-key-ids`) is sent the key as its link's
         // form says; a node with no such face takes the fan-outs below unchanged.
         #[cfg(feature = "shared-key-ids")]
         if self.key_ids.names_keys_by_link() {
-            return self.publish_by_link(keyexpr, wire, payload, opts);
+            return self.publish_by_link(matching, keyexpr, wire, payload, opts);
         }
         match wire.names_in(keyexpr) {
-            (0, _) => self.publish_all(keyexpr, payload, opts),
-            (mapping_id, suffix) => {
-                self.publish_aliased_all_for(Some(keyexpr), mapping_id, suffix, payload, opts)
-            }
+            (0, _) => self.publish_literal(matching, keyexpr, payload, opts),
+            (mapping_id, suffix) => self.publish_aliased_all_for(
+                matching,
+                Some(keyexpr),
+                mapping_id,
+                suffix,
+                payload,
+                opts,
+            ),
         }
     }
 
@@ -5431,6 +5557,7 @@ impl SharedSession {
     #[cfg(feature = "shared-key-ids")]
     fn publish_by_link(
         &self,
+        matching: Option<FilterMatch<'_>>,
         keyexpr: &str,
         wire: &WireKey,
         payload: &[u8],
@@ -5445,6 +5572,7 @@ impl SharedSession {
             },
         };
         self.fan_out(
+            matching,
             opts,
             key,
             payload,
@@ -5539,14 +5667,15 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        self.publish_aliased_all_for(None, mapping_id, suffix, payload, opts)
+        self.publish_aliased_all_for(None, None, mapping_id, suffix, payload, opts)
     }
 
     /// [`Self::publish_aliased_all`] for a caller that also holds the literal key the alias
     /// stands for, which is what lets a peer that wants nothing the key reaches be left
-    /// unwritten; without it every face is written to.
+    /// unwritten; without it every face is written to. `matching` is [`Self::fan_out`]'s.
     fn publish_aliased_all_for(
         &self,
+        matching: Option<FilterMatch<'_>>,
         key: Option<&str>,
         mapping_id: ExprId,
         suffix: Option<&str>,
@@ -5573,6 +5702,7 @@ impl SharedSession {
             None => PutKey::Alias { mapping_id, suffix },
         };
         self.fan_out(
+            matching,
             opts,
             key,
             payload,
@@ -5641,6 +5771,7 @@ impl SharedSession {
             suffix: None,
         };
         self.fan_out(
+            None,
             opts,
             key,
             payload,
@@ -6586,26 +6717,74 @@ impl SharedSession {
         let entry = guard.filters.iter().find(|e| e.id == filter)?;
         Some(FilterPut {
             keyexpr: Arc::clone(&entry.keyexpr),
+            plane: entry.plane,
             mapping_id: entry.mapping_id,
             plain: entry.plain,
         })
     }
 
-    /// The key a write of the entity holding write filter `filter` is published on and how the
-    /// wire names it, as the filter's row keeps them; `None` for a filter the registry holds no
-    /// more.
-    pub fn filter_wire(&self, filter: FilterId) -> Option<(Arc<str>, WireKey)> {
-        let FilterPut {
+    /// A write of the entity holding write filter `filter`, sent the general way with `opts`:
+    /// nothing when the filter holds it back ([`Self::write_filter_holds_back`]) or is one the
+    /// registry holds no more, whose entity is gone; else published on the key the filter's row
+    /// keeps, named on the wire as the row names it, to the faces and groups the session's
+    /// `write-filter-scope` sends it to ([`Self::filter_match`]).
+    pub fn publish_through_filter(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> FilteredPut {
+        if self.write_filter_holds_back(filter) {
+            return FilteredPut::Suppressed;
+        }
+        let Some(FilterPut {
             keyexpr,
+            plane,
             mapping_id,
             ..
-        } = self.filter_put(filter)?;
+        }) = self.filter_put(filter)
+        else {
+            return FilteredPut::Suppressed;
+        };
         let wire = if mapping_id == 0 {
             WireKey::literal()
         } else {
             WireKey::aliased_tail(mapping_id, 0)
         };
-        Some((keyexpr, wire))
+        FilteredPut::Sent(self.publish_on_wire_to(
+            self.filter_match(plane, &keyexpr),
+            &keyexpr,
+            &wire,
+            payload,
+            opts,
+        ))
+    }
+
+    /// What a write of the entity whose write filter counts `plane` on `keyexpr` is sent by under
+    /// the session's `write-filter-scope`: `Some` under `link`, which sends it only to the faces
+    /// and groups [`FilterMatch`] keeps; `None` under `session` and `off`, which send it to every
+    /// face and group its options allow.
+    pub(crate) fn filter_match<'k>(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &'k str,
+    ) -> Option<FilterMatch<'k>> {
+        (self.session_policy.write_filter_scope() == WriteFilterScope::Link)
+            .then_some(FilterMatch { plane, keyexpr })
+    }
+
+    /// What write filter `filter` counts and on which key, when the session's
+    /// `write-filter-scope` is `link` and the registry holds the filter: what a get of the querier
+    /// holding it is asked by ([`QueryReach::matching`]). `None` under `session` and `off`,
+    /// and for a filter gone, whose get then goes to every link, as a write of a filter gone does.
+    #[cfg(feature = "query")]
+    pub(crate) fn filter_reach(&self, filter: FilterId) -> Option<(FilterPlane, Arc<str>)> {
+        if self.session_policy.write_filter_scope() != WriteFilterScope::Link {
+            return None;
+        }
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == filter)?;
+        Some((entry.plane, Arc::clone(&entry.keyexpr)))
     }
 
     /// The body of [`Self::put_plain_filtered`] and [`Self::put_kept_plain`]: the plain form
@@ -6617,8 +6796,10 @@ impl SharedSession {
         payload: &[u8],
         given: Option<wz_runtime_tokio::session::PlainPutParams>,
     ) -> FilteredPut {
+        let scope = self.session_policy.write_filter_scope();
+        // The kept answer is the filter's for the whole session, which is all `session` asks.
         #[cfg(all(target_has_atomic = "64", not(debug_assertions)))]
-        {
+        if scope == WriteFilterScope::Session {
             let kept = {
                 let guard = self.lock();
                 let targets = guard.fan_targets();
@@ -6663,20 +6844,28 @@ impl SharedSession {
         // A filter the registry holds no more has no entity to write for.
         let Some(FilterPut {
             keyexpr,
+            plane,
             mapping_id: declared,
             plain: kept,
         }) = self.filter_put(filter)
         else {
             return FilteredPut::Suppressed;
         };
-        let targets = self.fan_targets();
+        // Under `link` the faces and groups the write does not go to are left out first; a group
+        // whose members declare nothing stays, and takes the write to the general publish.
+        let targets = match self.filter_match(plane, &keyexpr) {
+            Some(matching) => matching.narrow(&self.fan_targets()),
+            None => self.fan_targets(),
+        };
+        // Under `off` the filter holds nothing back.
+        let holds = scope != WriteFilterScope::Off;
         if targets.has_groups() {
-            if !targets.has_unasked_groups() && self.write_filter_active(filter) {
+            if holds && !targets.has_unasked_groups() && self.write_filter_active(filter) {
                 return FilteredPut::Suppressed;
             }
             return FilteredPut::NotPlain;
         }
-        if self.write_filter_active(filter) {
+        if holds && self.write_filter_active(filter) {
             return FilteredPut::Suppressed;
         }
         let Some((params, mapping_id)) = given.map(|params| (params, declared)).or(kept) else {
@@ -6803,6 +6992,7 @@ impl SharedSession {
     ) {
         let links = reach.links;
         let target = reach.target_peer;
+        let matching = reach.matching;
         // `false` when the token cancelled while the fan was running.
         let mut issue_recorded = |leg: QueryLeg<'_>| -> bool {
             match (issue(leg), fan) {
@@ -6828,6 +7018,11 @@ impl SharedSession {
                 if target.is_some_and(|zid| peer.as_deref() != Some(zid)) {
                     continue;
                 }
+                // A querier's get under `write-filter-scope = link` is asked only of a face whose
+                // peer declared a queryable its filter counts.
+                if matching.is_some_and(|matching| !matching.face(&session)) {
+                    continue;
+                }
                 if !issue_recorded(QueryLeg::Face(&session)) {
                     return;
                 }
@@ -6838,7 +7033,10 @@ impl SharedSession {
             // upstream asks none on.
             #[cfg(feature = "multicast-transport")]
             for group in targets.groups.iter().filter(|group| {
-                !links.is_restricted() && target.is_none() && group.declarations.asks_queries()
+                !links.is_restricted()
+                    && target.is_none()
+                    && group.declarations.asks_queries()
+                    && matching.is_none_or(|matching| matching.group(group))
             }) {
                 if !issue_recorded(QueryLeg::Group(&group.session)) {
                     return;
@@ -7416,18 +7614,25 @@ impl SharedSession {
                 break id;
             }
         };
+        // Under `write-filter-scope = off` no face and no group is asked: the deployment's peers
+        // declare nothing, and its writes are not held back for an answer.
+        let asks = self.session_policy.write_filter_scope() != WriteFilterScope::Off;
         #[cfg(feature = "multicast-transport")]
-        Self::ask_filter_on_groups(
-            &mut guard,
-            id,
-            u64::from(interest_id),
-            plane,
-            &keyexpr,
-            wire,
-        );
+        if asks {
+            Self::ask_filter_on_groups(
+                &mut guard,
+                id,
+                u64::from(interest_id),
+                plane,
+                &keyexpr,
+                wire,
+            );
+        }
         #[cfg(not(feature = "multicast-transport"))]
         let _ = interest_id;
-        let ask = ask.map(|form| self.filter_ask(plane, &keyexpr, form));
+        let ask = ask
+            .filter(|_| asks)
+            .map(|form| self.filter_ask(plane, &keyexpr, form));
         if let Some(ask) = &ask {
             for face in guard.faces.values_mut() {
                 let hold = ask.hold(plane, &face.session);
@@ -7565,8 +7770,13 @@ impl SharedSession {
     /// and with it the group's answer is counted as a peer's
     /// ([`crate::drive::GroupDeclarations::asks_for_filters`]). The filter's own answer,
     /// which a matching status reports, is unchanged.
+    ///
+    /// Under `write-filter-scope = off` nothing is held back: the deployment's peers declare
+    /// nothing, so the filter's answer would hold every write back for good.
     pub fn write_filter_holds_back(&self, id: FilterId) -> bool {
-        !self.fan_targets().has_unasked_groups() && self.write_filter_active(id)
+        self.session_policy.write_filter_scope() != WriteFilterScope::Off
+            && !self.fan_targets().has_unasked_groups()
+            && self.write_filter_active(id)
     }
 
     /// Whether the filter says NOTHING matches — zenoh-pico's
@@ -7626,14 +7836,8 @@ impl SharedSession {
             (entry.plane, entry.keyexpr.clone(), guard.fan_targets())
         };
         // `Remote`: only what a peer declared counts. See `declare_write_filter`.
-        let matching = sessions.faces.iter().any(|session| match plane {
-            FilterPlane::Subscribers => {
-                session.remote_subscribers_match(&keyexpr, Locality::Remote)
-            }
-            FilterPlane::Queryables { complete_required } => {
-                session.remote_queryables_match(&keyexpr, Locality::Remote, complete_required)
-            }
-        });
+        let asked = FilterMatch::of(plane, &keyexpr);
+        let matching = sessions.faces.iter().any(|session| asked.face(session));
         // Open-debt item 913 — and what the members of each group the filter asks declared.
         #[cfg(feature = "multicast-transport")]
         let matching = matching
@@ -7641,14 +7845,7 @@ impl SharedSession {
                 .groups
                 .iter()
                 .filter(|group| group.declarations.asks_for_filters())
-                .any(|group| match plane {
-                    FilterPlane::Subscribers => group
-                        .session
-                        .remote_subscribers_match(&keyexpr, Locality::Remote),
-                    FilterPlane::Queryables { complete_required } => group
-                        .session
-                        .remote_queryables_match(&keyexpr, Locality::Remote, complete_required),
-                });
+                .any(|group| asked.group_declared(&group.session));
         #[cfg(target_has_atomic = "64")]
         if let Some((generation, epoch_sum)) = seen {
             let mut guard = self.lock();
@@ -11566,6 +11763,7 @@ mod face_up_order_tests {
         let sent = std::cell::Cell::new(0usize);
         let publish = |opts: PublishOptions| {
             shared.fan_out_with(
+                None,
                 &opts,
                 PutKey::Literal("wz/stated"),
                 &b"v"[..],
@@ -12104,6 +12302,7 @@ mod face_up_order_tests {
             let reach = QueryReach {
                 links,
                 target_peer: None,
+                matching: None,
             };
             shared.fan_query(Locality::Remote, reach, None, |leg| {
                 if matches!(leg, QueryLeg::Face(_)) {
@@ -12304,6 +12503,7 @@ mod face_up_order_tests {
             let reach = QueryReach {
                 links: LinkRestriction::Any,
                 target_peer: target,
+                matching: None,
             };
             shared.fan_query(Locality::Any, reach, None, |leg| {
                 match leg {
@@ -12334,6 +12534,7 @@ mod face_up_order_tests {
         let reach = QueryReach {
             links: LinkRestriction::only([2]).expect("one slot"),
             target_peer: Some(&near_zid),
+            matching: None,
         };
         shared.fan_query(Locality::Remote, reach, None, |leg| {
             if matches!(leg, QueryLeg::Face(_)) {
@@ -13307,7 +13508,9 @@ mod send_deferral_tests {
     /// whose puts wait a millisecond for room at most: a put that asked a lane held full is a
     /// congestion drop at once, and does not wait the test out.
     #[cfg(feature = "multicast-transport")]
-    fn prompt_group(batch_size: u16) -> wz_session_core::multicast_params::MulticastParams {
+    pub(super) fn prompt_group(
+        batch_size: u16,
+    ) -> wz_session_core::multicast_params::MulticastParams {
         let patient = patient_group();
         wz_session_core::multicast_params::MulticastParams {
             batch_size,
@@ -13323,7 +13526,7 @@ mod send_deferral_tests {
 
     /// How many Puts the face was sent since `before`.
     #[cfg(feature = "multicast-transport")]
-    fn pushes_since(pair: &EstablishedPair, before: usize) -> usize {
+    pub(super) fn pushes_since(pair: &EstablishedPair, before: usize) -> usize {
         let mut pushes = 0;
         for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
             let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
@@ -13342,7 +13545,9 @@ mod send_deferral_tests {
     /// The Puts the group's tap holds, a fragment chain joined and counted once it is whole,
     /// and how many datagrams carried them.
     #[cfg(feature = "multicast-transport")]
-    fn pushes_on(tap: &mut wz_runtime_tokio::multicast_glue::MulticastTxTap) -> (usize, usize) {
+    pub(super) fn pushes_on(
+        tap: &mut wz_runtime_tokio::multicast_glue::MulticastTxTap,
+    ) -> (usize, usize) {
         let (mut pushes, mut datagrams) = (0, 0);
         let mut chain = Vec::new();
         let count = |messages: &[NetworkMessage]| {
@@ -13381,10 +13586,10 @@ mod send_deferral_tests {
     /// A session with one face and one group over a tap of `params`, the group told nothing, and
     /// what keeps the group up.
     #[cfg(feature = "multicast-transport")]
-    struct FaceAndGroup {
-        shared: SharedSession,
-        face: EstablishedPair,
-        tap: wz_runtime_tokio::multicast_glue::MulticastTxTap,
+    pub(super) struct FaceAndGroup {
+        pub(super) shared: SharedSession,
+        pub(super) face: EstablishedPair,
+        pub(super) tap: wz_runtime_tokio::multicast_glue::MulticastTxTap,
         _group: wz_runtime_tokio::session::TokioMulticastSession,
         _membership: wz_runtime_tokio::multicast_glue::McastGroupMembership,
         _revised: Arc<Notify>,
@@ -13396,14 +13601,26 @@ mod send_deferral_tests {
     async fn face_and_group(
         params: &wz_session_core::multicast_params::MulticastParams,
     ) -> FaceAndGroup {
+        face_and_group_under(
+            params,
+            SessionPolicy::defaults(),
+            crate::drive::GroupDeclarations::None,
+        )
+        .await
+    }
+
+    /// [`face_and_group`] of a node under `policy`, whose group is told and asked as
+    /// `declarations` says.
+    #[cfg(feature = "multicast-transport")]
+    pub(super) async fn face_and_group_under(
+        params: &wz_session_core::multicast_params::MulticastParams,
+        policy: SessionPolicy,
+        declarations: crate::drive::GroupDeclarations,
+    ) -> FaceAndGroup {
         use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxTap};
         let face = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x11; 16].into(),
-            SessionPolicy::defaults(),
-        )
-        .expect("test host entropy");
+        let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
+            .expect("test host entropy");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &face.resp_actions, false));
         let (producer, tap) = MulticastTxTap::attach(params);
         let membership = McastGroupMembership::new();
@@ -13420,7 +13637,7 @@ mod send_deferral_tests {
                 producer: &producer,
                 endpoint: "udp/224.0.0.224:7447",
                 is_shm: false,
-                declarations: crate::drive::GroupDeclarations::None,
+                declarations,
                 #[cfg(feature = "resource-snapshot")]
                 messages: &messages,
             },
@@ -14019,6 +14236,313 @@ mod face_match_tests {
             [true, false],
             "the last subscribing peer's face went down with its vote"
         );
+    }
+}
+
+#[cfg(test)]
+mod write_filter_scope_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{
+        establish_pair_with_responder_engine, peer_declares_subscriber, EstablishedPair,
+    };
+    use wz_session_core::inbound::InboundFrame;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    /// The key every write of these tests is on.
+    const KEY: &str = "wz/scope/put";
+    /// The face of listener 0 (slot 1), whose peer declares nothing.
+    const NEAR: u64 = 1;
+    /// The face of listener 1 (slot 2), whose peer subscribes to [`KEY`] where a test says so.
+    const FAR: u64 = LISTENER_FACE_STRIDE + 1;
+
+    /// A node under `scope`, or `None` in a build whose domain of the policy leaves it out,
+    /// where a test of the value has nothing to run.
+    fn node_under(scope: WriteFilterScope) -> Option<SharedSession> {
+        let mut policy = SessionPolicy::defaults();
+        policy.select_write_filter_scope(scope).ok()?;
+        Some(
+            SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
+                .expect("test host entropy"),
+        )
+    }
+
+    /// How many sends the face has made: what a count since a moment starts from.
+    fn sends(pair: &EstablishedPair) -> usize {
+        pair.resp_driver.snapshot().sends.len()
+    }
+
+    /// The Puts and the Interests the face was sent since its `before`-th send.
+    fn puts_and_interests_since(pair: &EstablishedPair, before: usize) -> (usize, usize) {
+        let (mut puts, mut interests) = (0, 0);
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                match message {
+                    NetworkMessage::Push(_) => puts += 1,
+                    NetworkMessage::Interest(_) => interests += 1,
+                    _ => {}
+                }
+            }
+        }
+        (puts, interests)
+    }
+
+    /// A node under `scope` with two faces, the far one's peer subscribed to [`KEY`] and the near
+    /// one's declaring nothing, and a publisher's write filter on the key; `None` where the build
+    /// leaves the value out.
+    async fn far_peer_subscribes(
+        scope: WriteFilterScope,
+    ) -> Option<(SharedSession, EstablishedPair, EstablishedPair, FilterId)> {
+        let shared = node_under(scope)?;
+        let (near, _) = establish_pair_with_responder_engine(0x31, 0x32).await;
+        let (far, mut far_engine) = establish_pair_with_responder_engine(0x33, 0x34).await;
+        assert!(shared.face_up(NEAR, &near.resp_actions, false));
+        assert!(shared.face_up(FAR, &far.resp_actions, false));
+        peer_declares_subscriber(&far, &mut far_engine, 1, KEY, &mut |event| {
+            shared.dispatch(FAR, event)
+        })
+        .await;
+        let filter = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY.to_owned(),
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        assert!(
+            !shared.write_filter_active(filter),
+            "{scope:?}: the far peer's subscriber opens the filter"
+        );
+        Some((shared, near, far, filter))
+    }
+
+    /// Under `link` a put is written to the one of two faces whose peer subscribed to its key and
+    /// not to the other, whose peer declared nothing; under `session`, the CONTROL, the filter's
+    /// one answer for the session writes it to both. Turned red by a write through the filter
+    /// that leaves out no face (`publish_through_filter` handing the fan-out no match).
+    #[tokio::test]
+    async fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (0, 1)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let Some((shared, near, far, filter)) = far_peer_subscribes(scope).await else {
+                continue;
+            };
+            let before = (sends(&near), sends(&far));
+            let put = shared.publish_through_filter(filter, b"x", &PublishOptions::put());
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: the filter lets the put through"
+            );
+            assert_eq!(
+                (
+                    puts_and_interests_since(&near, before.0).0,
+                    puts_and_interests_since(&far, before.1).0
+                ),
+                expected,
+                "{scope:?}: (near, far) puts"
+            );
+        }
+    }
+
+    /// The plain lane of a write through the filter leaves out the same face under `link` as the
+    /// general publish does, and under `session`, the CONTROL, writes to both. Turned red by a
+    /// plain lane that writes the faces it read before the match (`put_filtered_plain`).
+    #[tokio::test]
+    async fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
+        if !wz_session_core::publish_options::SENDS_PLAIN_PUTS {
+            // No plain lane in this build: what the test holds here is that the build says so.
+            assert!(PublishOptions::put().plain_put_params().is_none());
+            return;
+        }
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a build with the lane sends plain puts");
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (0, 1)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let Some((shared, near, far, filter)) = far_peer_subscribes(scope).await else {
+                continue;
+            };
+            let before = (sends(&near), sends(&far));
+            let put = shared.put_plain_filtered(filter, b"x", &params);
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: the plain lane sends the put"
+            );
+            assert_eq!(
+                (
+                    puts_and_interests_since(&near, before.0).0,
+                    puts_and_interests_since(&far, before.1).0
+                ),
+                expected,
+                "{scope:?}: (near, far) puts"
+            );
+        }
+    }
+
+    /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
+    /// declares nothing is sent the put. Under `session`, the CONTROL, the face is asked an
+    /// Interest and the put is held back while nothing matches. Turned red by an `off` that still
+    /// asks (`declare_write_filter`) or still holds back (`write_filter_holds_back`).
+    #[tokio::test]
+    async fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
+        for (scope, puts, interests) in [
+            (WriteFilterScope::Off, 1, 0),
+            (WriteFilterScope::Session, 0, 1),
+        ] {
+            let Some(shared) = node_under(scope) else {
+                continue;
+            };
+            let (pair, _) = establish_pair_with_responder_engine(0x41, 0x42).await;
+            assert!(shared.face_up(FAR, &pair.resp_actions, false));
+            let before = sends(&pair);
+            let filter = shared
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY.to_owned(),
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(KEY),
+                        aggregate: false,
+                    }),
+                    false,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            assert!(
+                shared.write_filter_active(filter),
+                "{scope:?}: no peer declared anything, whatever the scope"
+            );
+            let put = shared.publish_through_filter(filter, b"x", &PublishOptions::put());
+            assert_eq!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                puts == 1,
+                "{scope:?}: the put is sent only where nothing holds it back"
+            );
+            assert_eq!(
+                puts_and_interests_since(&pair, before),
+                (puts, interests),
+                "{scope:?}: (puts, interests) on the face"
+            );
+        }
+    }
+
+    /// Under `link` a group whose members declare nothing to the session is sent every put and no
+    /// longer opens the face, whose peer declared nothing; under `session`, the CONTROL, the
+    /// group sends the put to the face as well. Turned red by a match that leaves out a group no
+    /// write filter asks (`FilterMatch::group`), or one that keeps the face.
+    #[cfg(feature = "multicast-transport")]
+    #[tokio::test]
+    async fn under_link_a_group_that_declares_nothing_gets_the_put_and_opens_no_face() {
+        use super::send_deferral_tests::{
+            face_and_group_under, prompt_group, pushes_on, pushes_since,
+        };
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (0, 1)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_write_filter_scope(scope).is_err() {
+                // The build leaves the value out: there is nothing of it to run.
+                continue;
+            }
+            let mut up = face_and_group_under(
+                &prompt_group(2_048),
+                policy,
+                crate::drive::GroupDeclarations::None,
+            )
+            .await;
+            let filter = up
+                .shared
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY.to_owned(),
+                    &WireKey::literal(),
+                    None,
+                    false,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            assert!(
+                up.shared.write_filter_active(filter),
+                "no peer declared anything"
+            );
+            let _ = pushes_on(&mut up.tap);
+            let before = up.face.resp_driver.snapshot().sends.len();
+            let put = up
+                .shared
+                .publish_through_filter(filter, b"x", &PublishOptions::put());
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: a group that declares nothing is sent the put"
+            );
+            assert_eq!(
+                (pushes_since(&up.face, before), pushes_on(&mut up.tap).0),
+                expected,
+                "{scope:?}: (face, group) puts"
+            );
+        }
+    }
+
+    /// A querier's get under `link` is asked of the one of two faces whose peer declared a
+    /// queryable on its key; with no match, the CONTROL, of both. Turned red by a fan of the get
+    /// that does not read the match (`QueryReach::matching` in `fan_query`).
+    #[cfg(feature = "queryable")]
+    #[tokio::test]
+    async fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
+        use wz_runtime_tokio_test_support::hand_responder;
+        let Some(shared) = node_under(WriteFilterScope::Link) else {
+            return;
+        };
+        let (near, _) = establish_pair_with_responder_engine(0x51, 0x52).await;
+        let (far, mut far_engine) = establish_pair_with_responder_engine(0x53, 0x54).await;
+        assert!(shared.face_up(NEAR, &near.resp_actions, false));
+        assert!(shared.face_up(FAR, &far.resp_actions, false));
+        hand_responder(
+            &far,
+            &mut far_engine,
+            |peer| {
+                peer.with_outbound_key(0, Some(KEY), |key| {
+                    peer.send_declare_queryable(1, key, true)
+                })
+                .expect("the peer declares its queryable");
+            },
+            &mut |event| shared.dispatch(FAR, event),
+        )
+        .await;
+        let face_legs = |matching: Option<FilterMatch<'_>>| {
+            let mut faces = 0;
+            let reach = QueryReach {
+                matching,
+                ..QueryReach::default()
+            };
+            shared.fan_query(Locality::Remote, reach, None, |leg| {
+                if matches!(leg, QueryLeg::Face(_)) {
+                    faces += 1;
+                }
+                None
+            });
+            faces
+        };
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        assert_eq!(
+            face_legs(shared.filter_match(plane, KEY)),
+            1,
+            "the get is asked only of the face whose peer answers on the key"
+        );
+        assert_eq!(face_legs(None), 2, "CONTROL: with no match, of both faces");
     }
 }
 

@@ -294,6 +294,9 @@ pub struct TokenNews {
     /// Of the static policy whatever the build's profile: the news is written for each token a
     /// peer declares or retracts after the open, which takes no heap.
     key: KeyexprRow,
+    /// The link of the face the token came over, which a row of a half several faces share hears
+    /// it through only when its links admit it ([`RowLinks::admits`]).
+    link: FaceLink,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -304,6 +307,7 @@ impl Default for TokenNews {
             token_id: 0,
             historical: false,
             key: KeyexprRow::new_static(),
+            link: FaceLink::UNNAMED,
         }
     }
 }
@@ -325,14 +329,22 @@ impl TokenNews {
         self.historical
     }
 
-    /// Hold the news of the token `token_id` on `keyexpr`: whether the key fits, which a key the
-    /// peer's table held or a resolver composed in a buffer of the same bound always does.
+    /// The link of the face the token came over: the rows it reaches are those whose links admit
+    /// it.
+    pub fn face_link(&self) -> FaceLink {
+        self.link
+    }
+
+    /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
+    /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
+    /// of the same bound always does.
     fn write(
         &mut self,
         kind: LivelinessSampleKind,
         keyexpr: &str,
         token_id: u64,
         historical: bool,
+        link: FaceLink,
     ) -> bool {
         KeyexprOut::clear(&mut self.key);
         if KeyexprOut::push_str(&mut self.key, keyexpr).is_err() {
@@ -341,6 +353,7 @@ impl TokenNews {
         self.kind = kind;
         self.token_id = token_id;
         self.historical = historical;
+        self.link = link;
         true
     }
 }
@@ -610,7 +623,7 @@ impl PeerTokens<Profile> {
 impl<P: Storage> PeerTokens<P> {
     /// Say which link this peer's face came in on: its tokens are told to the liveliness
     /// subscribers of a half several faces share through it ([`RowLinks::admits`]).
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
     }
@@ -1909,8 +1922,9 @@ impl<P: Storage> PeerTokens<P> {
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
+        let link = self.face;
         self.bind_declared(id, resolved)
-            .is_some_and(|id| news.write(LivelinessSampleKind::Put, resolved, id, historical))
+            .is_some_and(|id| news.write(LivelinessSampleKind::Put, resolved, id, historical, link))
     }
 
     /// Unbind the token a retraction of `id` names and write its `Delete` into `news`: whether
@@ -1924,10 +1938,11 @@ impl<P: Storage> PeerTokens<P> {
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
+        let link = self.face;
         let (id, removed) = self.unbind_undeclared(id, exts, peer_keyexpr_table);
         let mut composed = KeyexprBuf::new();
         Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed)
-            .is_some_and(|key| news.write(LivelinessSampleKind::Delete, key, id, historical))
+            .is_some_and(|key| news.write(LivelinessSampleKind::Delete, key, id, historical, link))
     }
 
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
@@ -1936,6 +1951,7 @@ impl<P: Storage> PeerTokens<P> {
     /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
     pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
+        let link = self.face;
         let mut tokens = self.tokens_mut();
         while let Some(id) = tokens.entries().map(|(id, _)| id).min() {
             let Some(row) = tokens.unbind(id) else {
@@ -1946,6 +1962,7 @@ impl<P: Storage> PeerTokens<P> {
                 row.keyexpr.as_ref(),
                 id,
                 false,
+                link,
             ) {
                 return true;
             }
@@ -3260,7 +3277,13 @@ mod tests {
     fn a_token_news_holds_its_key_to_the_bound_on_every_profile() {
         let mut news = TokenNews::default();
         let at_bound = "k".repeat(caps::MAX_KEYEXPR_BYTES);
-        assert!(news.write(LivelinessSampleKind::Put, &at_bound, 3, false));
+        assert!(news.write(
+            LivelinessSampleKind::Put,
+            &at_bound,
+            3,
+            false,
+            FaceLink::UNNAMED
+        ));
         let sample = news.sample();
         assert_eq!(
             (sample.kind, sample.keyexpr, sample.token_id),
@@ -3268,7 +3291,13 @@ mod tests {
         );
         let past = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         assert!(
-            !news.write(LivelinessSampleKind::Delete, &past, 4, false),
+            !news.write(
+                LivelinessSampleKind::Delete,
+                &past,
+                4,
+                false,
+                FaceLink::UNNAMED
+            ),
             "a key past the bound was held"
         );
     }

@@ -530,7 +530,6 @@ mod tests {
     use alloc::boxed::Box;
     use alloc::rc::Rc;
     use alloc::vec;
-    use alloc::vec::Vec;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use core::net::SocketAddr;
@@ -543,7 +542,6 @@ mod tests {
     use wz_runtime_coop::owned_session::{owned_actions, OwnedSession};
     use wz_runtime_coop::session_drive::SessionDatagramLink;
     use wz_runtime_coop::sync::Shared;
-    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::signing_key::SigningKey;
@@ -605,17 +603,6 @@ mod tests {
                 suffix_len: Some(suffix.len() as u64),
                 suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
             }),
-        }
-    }
-
-    fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
-        DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages,
-            has_ext: false,
-            extensions: Vec::new(),
         }
     }
 
@@ -685,7 +672,7 @@ mod tests {
         };
 
         // CONTROL: nothing registered, so nothing fires and no reply leaves.
-        crate::lend_frame(&frame(vec![push(), query()]), |event| {
+        crate::lend_frame(&[push(), query()], |event| {
             on_event(event);
         });
         std::assert!(!peer_saw_pong(), "no queryable, no reply payload");
@@ -717,7 +704,7 @@ mod tests {
                 .expect("a fresh observer takes the queryable")
         });
 
-        crate::lend_frame(&frame(vec![push(), query()]), |event| {
+        crate::lend_frame(&[push(), query()], |event| {
             on_event(event);
         });
         std::assert_eq!(
@@ -767,7 +754,7 @@ mod tests {
             };
             observer.borrow_mut().set_unanswerable_final(other);
             let mut on_event = dispatch_to(observer.clone(), actions);
-            crate::lend_frame(&frame(Vec::new()), |event| {
+            crate::lend_frame(&[], |event| {
                 on_event(event);
             });
             std::assert_eq!(

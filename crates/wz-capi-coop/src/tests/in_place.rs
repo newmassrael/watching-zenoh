@@ -188,41 +188,22 @@ fn a_reply_read_in_place_answers_its_get() {
     );
 }
 
-/// The engine's tables are handed an owned record only where its receive projects one: the build
-/// whose session core lends only (`RX_LENT_ONLY`), with no counter that reads owned messages, hands
-/// them none, so their readers of owned messages are left out of its text; any other build hands
-/// them the batch it was given.
+/// The records a frame's outcome carries are a list of no size in every build that is not the
+/// session core's own test, since every receive lends a frame's records, so an outcome dropped
+/// links no drop of an owned message, and a frame with no record reads as an empty batch.
 #[test]
-fn the_tables_take_owned_records_only_where_the_engine_projects_them() {
-    use wz_session_core::driver_loop::{owned_records, OWNED_RECORDS, RX_LENT_ONLY};
-    let lends_only = RX_LENT_ONLY && !cfg!(feature = "transport-stats");
-    assert_eq!(OWNED_RECORDS, !lends_only);
-    assert_eq!(
-        owned_records(&[]).is_some(),
-        !lends_only,
-        "an empty batch is read only where owned records are"
-    );
-}
-
-/// The records an outcome carries are a list of no size in the build whose tables take no owned
-/// record, so an outcome dropped there links no drop of an owned message; in either form a frame
-/// with no record reads as an empty batch, and the tables are handed it only where they read owned
-/// records. Run with `--features wz-session-core/rx-lent-only` to build the form of no size.
-#[test]
-fn an_outcome_holds_a_batch_of_no_size_where_the_tables_take_no_owned_record() {
-    use wz_session_core::driver_loop::{
-        frame_records, owned_records, DriverLoopOutcome, FrameRecords, OWNED_RECORDS,
-    };
+fn an_outcome_holds_a_batch_of_no_size() {
+    use wz_session_core::driver_loop::{DriverLoopOutcome, FrameRecords};
     const {
         assert!(
-            OWNED_RECORDS == (core::mem::size_of::<FrameRecords>() != 0),
-            "the batch is owned exactly where the tables read owned records"
+            core::mem::size_of::<FrameRecords>() == 0,
+            "an outcome holds no owned record"
         );
     }
     let outcome = DriverLoopOutcome::FramePayload {
         reliable: true,
         sn: 0,
-        messages: frame_records(Vec::new()),
+        messages: FrameRecords::new(),
         has_ext: false,
         extensions: Vec::new(),
         priority: wz_session_core::qos::Priority::DEFAULT,
@@ -231,6 +212,4 @@ fn an_outcome_holds_a_batch_of_no_size_where_the_tables_take_no_owned_record() {
         panic!("built as a frame's payload, got {outcome:?}");
     };
     assert!(messages.is_empty());
-    assert_eq!(owned_records(messages).is_some(), OWNED_RECORDS);
-    assert!(FrameRecords::new().is_empty());
 }
