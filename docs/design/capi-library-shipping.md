@@ -243,10 +243,14 @@ the channel. Every build of a shipped C library takes it:
 
 - `pico_windows_package.py` `build`, release and debug;
 - `wz_package.py` for the pico row;
-- `capability_cost_gate.py` for the C library cases, so the gate builds what a deployer receives.
-  The release builds hold no location (P3), so their figures are expected not to move; a figure
-  that moves says a location ships and is read before any rebase;
 - the pinning entry of 5.5.
+
+The measurement gates (the size gate, the size ledger, the inline-copies gate) do NOT build by it:
+they place each byte by the source path its line table names, which the rule takes away (applied to
+them on the first C1cs run, every byte read as `_/_<digest>`, owned by no area). The fact that the
+measured library is the shipped one is held instead: `capability_cost_gate.py` builds the case of
+`SHIP_EQUIVALENCE_CASES` a second time by the rule, and its code sections must be the measured
+build's bytes; another loaded section that differs is printed with its sizes.
 
 No C compiler is in the graph (M3), so no `-ffile-prefix-map` list is passed; the generator gives
 one from the same entries when a later graph has one.

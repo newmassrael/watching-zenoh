@@ -2627,14 +2627,22 @@ def run_held(cmd: list[str], env: Mapping[str, str], held: list[tuple[str, str]]
     held.append((proc.stdout, proc.stderr))
 
 
+# THE SHIP RULE AND THE MEASUREMENT. A shipped C library is built by the ship rule
+# (`build_normalization.ship_remap`: every source file mapped to a neutral name), and every reading of
+# this gate, the size ledger and the inline-copies gate is of the build WITHOUT it: they place each
+# byte by the source path its line table names, which the rule takes away. One fact keeps the two the
+# same library: a case of `SHIP_EQUIVALENCE_CASES` is built a second time by the rule, in a target
+# directory of its own, and its executable sections must be the bytes of the measured build's
+# (`ship_section_findings`); the other loaded sections that differ are named, with their sizes.
+SHIP_EQUIVALENCE_CASES = ("pico-client-coop-nostd",)
+
 # The ship rule's argument file of each C library, made once a run (`ship_args`).
 _SHIP_ARGS: dict[str, pathlib.Path] = {}
 
 
 def ship_args(package: str) -> pathlib.Path:
     """The argument file of the ship rule (`build_normalization.ship_remap`) for the C library
-    built by `package`, made once a run: a case of a C library is the file a deployer receives,
-    which is built by that rule."""
+    built by `package`, made once a run, for the build of a case of `SHIP_EQUIVALENCE_CASES` by it."""
     if package not in _SHIP_ARGS:
         _, maps, metadata = build_normalization.ship_remap(CRATES / "Cargo.toml", package, host_triple())
         _SHIP_ARGS[package] = build_normalization.write_ship_args(
@@ -2651,11 +2659,7 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
     `SHIPPED_TARGET`/<case>/; cargo's own file keeps its line tables. What cargo prints is kept in
     `held` when one is given (`run_held`)."""
     plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target_dir)
-    run_env = dict(plan.env)
-    if case.package in ARTIFACT_OF_PACKAGE:
-        # After the gate's own maps, so each source file's entry is the one that applies.
-        run_env = with_rustflags(run_env, [f"@{ship_args(artifact_package(case.package))}"])
-    run_held(list(plan.cmd), run_env, held)
+    run_held(list(plan.cmd), plan.env, held)
     lib = SHIPPED_TARGET / case.id / plan.lib.name
     lib.parent.mkdir(parents=True, exist_ok=True)
     moved = wz_package.strip_debug(plan.lib, lib, None, strip_tool())
@@ -3070,6 +3074,9 @@ class SizeRun:
     ref: Reference | None
     seconds: int
     held: tuple[tuple[str, str], ...]
+    # The findings and notes of the case built by the ship rule (`ship_equivalence`), when it is.
+    ship_findings: tuple[str, ...] = ()
+    ship_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3082,15 +3089,69 @@ class StatementRun:
     held: tuple[tuple[str, str], ...]
 
 
+def loaded_sections(data: bytes) -> dict[str, tuple[bool, int, str]]:
+    """Each section of an ELF file a loader maps (SHF_ALLOC), by name: whether it is code
+    (SHF_EXECINSTR), its size and the SHA-256 of its bytes."""
+    return {s.name: (bool(s.flags & elf_facts.SHF_EXECINSTR), s.size,
+                     hashlib.sha256(elf_facts.section_bytes(data, s)).hexdigest())
+            for s in elf_facts.sections(data) if s.flags & elf_facts.SHF_ALLOC}
+
+
+def ship_section_findings(case_id: str, measured: Mapping[str, tuple[bool, int, str]],
+                          shipped: Mapping[str, tuple[bool, int, str]]) -> tuple[list[str], list[str]]:
+    """The findings and notes of a case built without the ship rule (`measured`, what the gates
+    read) and with it (`shipped`), each `loaded_sections`: a code section that is not the same
+    bytes in both, or is in one alone, is a finding, since the measured library would not be the one
+    that ships; another loaded section that differs is a note, naming its sizes."""
+    findings: list[str] = []
+    notes: list[str] = []
+    for name in sorted(set(measured) | set(shipped)):
+        was, now = measured.get(name), shipped.get(name)
+        if was == now:
+            continue
+        code = (was or now)[0]
+        if code:
+            findings.append(f"{case_id}: the code section {name} built by the ship rule is not the measured "
+                            f"build's ({was[1] if was else 'absent'} -> {now[1] if now else 'absent'} bytes): "
+                            "the library the gates read is not the one that ships")
+        else:
+            notes.append(f"{case_id}: by the ship rule {name} is {now[1] if now else 'absent'} bytes, "
+                         f"{was[1] if was else 'absent'} measured"
+                         + (" (same size, other bytes)" if was and now and was[1] == now[1] else ""))
+    return findings, notes
+
+
+def ship_equivalence(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
+                     limits: Mapping[str, str], held: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """Build `case` a second time by the ship rule, in a target directory of its own, take its debug
+    information off as the measured build's is, and compare the two (`ship_section_findings`)."""
+    target = CASE_TARGETS / f"{case.id}-ship"
+    plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
+    # After the gate's own maps, so each source file's entry is the one that applies.
+    run_env = with_rustflags(dict(plan.env), [f"@{ship_args(artifact_package(case.package))}"])
+    run_held(list(plan.cmd), run_env, held)
+    shipped = SHIPPED_TARGET / f"{case.id}-ship" / plan.lib.name
+    shipped.parent.mkdir(parents=True, exist_ok=True)
+    wz_package.strip_debug(plan.lib, shipped, None, strip_tool())
+    measured = SHIPPED_TARGET / case.id / case.lib
+    return ship_section_findings(case.id, loaded_sections(measured.read_bytes()),
+                                 loaded_sections(shipped.read_bytes()))
+
+
 def run_case(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
              limits: Mapping[str, str], jobs: int) -> SizeRun:
     """Build a size case and its zenoh-pico reference with `jobs` compilers at once each, their
-    output held. Its seconds are read while the run's other builds run beside it."""
+    output held, and, for a case of `SHIP_EQUIVALENCE_CASES`, the case by the ship rule. Its seconds
+    are read while the run's other builds run beside it."""
     started = time.monotonic()
     held: list[tuple[str, str]] = []
-    got = build(case, {**env, "CARGO_BUILD_JOBS": str(jobs)}, prefixes, limits, held)
+    jobs_env = {**env, "CARGO_BUILD_JOBS": str(jobs)}
+    got = build(case, jobs_env, prefixes, limits, held)
     ref = case_reference(case, got, env, prefixes, jobs)
-    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held))
+    ship = (ship_equivalence(case, jobs_env, prefixes, limits, held)
+            if case.id in SHIP_EQUIVALENCE_CASES else ([], []))
+    return SizeRun(got, ref, round(time.monotonic() - started), tuple(held),
+                   tuple(ship[0]), tuple(ship[1]))
 
 
 def run_statement(case: StatementCase, env: Mapping[str, str], jobs: int) -> StatementRun:
@@ -3240,7 +3301,9 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             print(f"  capability-cost: {case.id}: {run.seconds}s")
             # In either mode: a figure read from a library that holds a path is no figure, so it is
             # neither graded against a ceiling row nor printed as one.
-            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got)
+            own = purity_findings(case.id, got.leaked) + link_findings(case.id, got) + list(run.ship_findings)
+            for note in run.ship_notes:
+                print(f"  capability-cost: {note}")
             for finding in own + ref_findings:
                 print(f"  capability-cost FAIL: {finding}", file=sys.stderr)
                 rc = 1
@@ -3409,6 +3472,20 @@ def cmd_selftest() -> int:
         unknown_key = str(e)
     expect("a key this gate does not pass on is refused by its name and its table's",
            "`runner`" in unknown_key and win in unknown_key)
+    same = {".text": (True, 100, "a"), ".rodata": (False, 40, "b"), ".data": (False, 8, "c")}
+    expect("a case built by the ship rule with the measured build's sections is no finding and no note",
+           ship_section_findings("t", same, dict(same)) == ([], []))
+    moved_data = {**same, ".rodata": (False, 36, "d"), ".data": (False, 8, "e")}
+    found, noted = ship_section_findings("t", same, moved_data)
+    expect("other bytes in a loaded section that is no code are notes naming the sizes, no finding",
+           found == [] and len(noted) == 2 and ".rodata is 36 bytes, 40 measured" in noted[1]
+           and "same size, other bytes" in noted[0])
+    found, _ = ship_section_findings("t", same, {**same, ".text": (True, 100, "z"), ".init": (True, 4, "i")})
+    expect("a code section of other bytes, or in one build alone, is a finding each",
+           len(found) == 2 and any(".init" in f and "absent -> 4" in f for f in found)
+           and any(".text" in f for f in found))
+    expect("the case built a second time by the ship rule is a case of the table, of a C library",
+           set(SHIP_EQUIVALENCE_CASES) <= {case.id for case in CASES if case.package in ARTIFACT_OF_PACKAGE})
     expect("a profile a configuration defines is read past, as cargo reads it from the file named",
            read_config_tables('[profile.p]\ninherits = "release"\n[profile.p.package.x]\nopt-level = "s"\n'
                               f'[target.{win}]\nlinker = "rust-lld"\n')
