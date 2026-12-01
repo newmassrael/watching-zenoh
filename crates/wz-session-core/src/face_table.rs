@@ -633,9 +633,6 @@ impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
 
 impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     /// The row `id` names while it is held, the peer standing or kept for its departure untold.
-    /// Out of line, as the chain's step and the free below: every lookup of a peer by its key
-    /// calls one body.
-    #[inline(never)]
     fn held(&self, id: PeerId) -> Option<&PeerRow> {
         self.rows
             .get(id.row as usize)?
@@ -677,7 +674,6 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     }
 
     /// Take row `id` of face `face` out of the face's chain and free it: whether it was held.
-    #[inline(never)]
     fn free(&mut self, face: usize, id: PeerId) -> bool {
         if self.held(id).is_none_or(|row| row.face != face) {
             return false;
