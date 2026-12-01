@@ -3580,18 +3580,16 @@ mod member_keyexprs {
     }
 }
 
-/// A session that joins two groups and dials a router stand-in, each entity limited to a set of
-/// slots: the dial role's face is slot 0 and the group in row `k` of the session's list is slot
-/// `32 + k`, so a set that names slot 32 reaches the first group and neither the second nor the
-/// dialled face. The program's stack keeps what the session sends on each group, by the group's
-/// locator, and carries the dialled link over a socket of the host's to the stand-in.
+/// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
+/// of the session's list of groups is slot `32 + k`, so a set that names slot 32 reaches the first
+/// group and not the second. The program's stack keeps what the session sends on each group, by the
+/// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
+/// subject of `tests::link_sets`.
 #[cfg(feature = "link-sets")]
 mod link_slots {
-    use std::net::UdpSocket;
-    use std::sync::{Arc, Mutex, Weak};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
     use wz_runtime_posix::{PosixClock, PosixEntropy};
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -3603,7 +3601,6 @@ mod link_slots {
     use wz_session_core::sink::SampleView;
 
     use super::super::link_sets::{sets_policy, slots};
-    use super::super::{CatchAll, Router};
     use super::{eventually, member_config, Engine, Table, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
@@ -3611,15 +3608,13 @@ mod link_slots {
     /// The second group the session joins, row 1 of its list: slot 33.
     const SECOND: &str = "udp/239.7.7.8:7447#iface=lan7";
 
-    /// What the session sent on its groups, and the sockets its dialled links are carried over.
+    /// What the session sent on its groups.
     #[derive(Default)]
     struct Sent {
         /// Each group link the session opened, with its locator.
         groups: Mutex<Vec<(LinkHandle, String)>>,
         /// Each datagram sent on a group, with the group's locator, in the order sent.
         on_groups: Mutex<Vec<(String, Vec<u8>)>>,
-        /// Each dialled link, with the socket it is carried over.
-        dialled: Mutex<Vec<(LinkHandle, Arc<UdpSocket>)>>,
     }
 
     impl Sent {
@@ -3634,143 +3629,72 @@ mod link_slots {
         }
     }
 
-    /// The program's stack: a group is kept, a unicast datagram link is carried to its peer.
-    struct SlotsPort {
-        sent: Arc<Sent>,
-        transport: Arc<Mutex<Weak<AppTransport>>>,
-    }
+    /// The program's stack: it joins every group it is asked to and keeps what is sent on each,
+    /// and opens nothing else.
+    struct GroupsPort(Arc<Sent>);
 
-    impl AppPort for SlotsPort {
+    impl AppPort for GroupsPort {
         fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            match kind {
-                AppLinkKind::Group => {
-                    let locator = locator.to_owned();
-                    self.sent.groups.lock().unwrap().push((link, locator));
-                    ProgramOpen::Up
-                }
-                AppLinkKind::Datagram => self.carry(link, locator),
-                _ => ProgramOpen::Refused,
+            if kind != AppLinkKind::Group {
+                return ProgramOpen::Refused;
             }
+            let joined = (link, locator.to_owned());
+            self.0.groups.lock().unwrap().push(joined);
+            ProgramOpen::Up
         }
 
         fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
             let group = self
-                .sent
+                .0
                 .groups
                 .lock()
                 .unwrap()
                 .iter()
                 .find(|(held, _)| *held == link)
                 .map(|(_, locator)| locator.clone());
-            if let Some(locator) = group {
-                let sent = (locator, bytes.to_vec());
-                self.sent.on_groups.lock().unwrap().push(sent);
-                return ProgramSend::Wrote(bytes.len());
-            }
-            let socket = self
-                .sent
-                .dialled
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(held, _)| *held == link)
-                .map(|(_, socket)| Arc::clone(socket));
-            match socket.map(|socket| socket.send(bytes)) {
-                Some(Ok(_)) => ProgramSend::Wrote(bytes.len()),
-                _ => ProgramSend::Failed,
-            }
-        }
-
-        fn close(&self, link: LinkHandle) {
-            self.sent
-                .dialled
-                .lock()
-                .unwrap()
-                .retain(|(held, _)| *held != link);
-        }
-    }
-
-    impl SlotsPort {
-        /// Carry the dialled link `link` to `locator` over a socket of the host's, each datagram
-        /// the peer sends handed to the session until the transport goes.
-        fn carry(&self, link: LinkHandle, locator: &str) -> ProgramOpen {
-            let Some(address) = locator
-                .strip_prefix("udp/")
-                .and_then(|rest| rest.split('#').next())
-            else {
-                return ProgramOpen::Refused;
-            };
-            let Ok(socket) = UdpSocket::bind("127.0.0.1:0") else {
-                return ProgramOpen::Refused;
-            };
-            if socket.connect(address).is_err()
-                || socket
-                    .set_read_timeout(Some(Duration::from_millis(50)))
-                    .is_err()
-            {
-                return ProgramOpen::Refused;
-            }
-            let socket = Arc::new(socket);
-            let reader = Arc::clone(&socket);
-            let transport = self.transport.lock().unwrap().clone();
-            std::thread::spawn(move || {
-                let mut buf = vec![0u8; 65_536];
-                loop {
-                    let read = reader.recv(&mut buf);
-                    let Some(transport) = transport.upgrade() else {
-                        return;
-                    };
-                    if let Ok(n) = read {
-                        // A datagram the session cannot take now is dropped, as a socket drops it.
-                        let _ = transport.received(link, &buf[..n], None);
-                    }
+            match group {
+                Some(locator) => {
+                    let sent = (locator, bytes.to_vec());
+                    self.0.on_groups.lock().unwrap().push(sent);
+                    ProgramSend::Wrote(bytes.len())
                 }
-            });
-            self.sent.dialled.lock().unwrap().push((link, socket));
-            ProgramOpen::Up
+                None => ProgramSend::Failed,
+            }
         }
+
+        fn close(&self, _link: LinkHandle) {}
     }
 
-    /// A member that dials `router` and joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1,
-    /// slot 33), under a policy that admits a set, its read task started, and what it sends on
-    /// each group.
-    fn open_on_two_groups(router: &Router) -> (EngineHold<Engine>, Arc<Sent>) {
+    /// A member that joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1, slot 33) and dials
+    /// nothing, under a policy that admits a set, its read task started, and what it sends on each
+    /// group.
+    fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
         let mut config = member_config(1, GROUP);
         let mut second = config.groups[0].clone();
         second.endpoint = SECOND.to_owned();
         config.groups.push(second);
-        config.endpoints = vec![router.endpoint()];
         let sent = Arc::new(Sent::default());
-        let own = Arc::new(Mutex::new(Weak::new()));
         let transport = Arc::new(AppTransport::new(
             Box::new(Table(Mutex::new(AppLinkTable::new()))),
-            Box::new(SlotsPort {
-                sent: Arc::clone(&sent),
-                transport: Arc::clone(&own),
-            }),
+            Box::new(GroupsPort(Arc::clone(&sent))),
         ));
-        *own.lock().unwrap() = Arc::downgrade(&transport);
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
             Engine::open_with_policy(links, PosixClock, PosixEntropy, config, sets_policy())
-                .expect("the session dials the stand-in and joins both groups");
+                .expect("the session joins both groups");
+        assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        eventually("the dialled face to be up", || {
-            engine.peer_identities().len() == 1
-        });
         (engine, sent)
     }
 
-    /// A publish limited to slot 32 is sent on the first group alone: not on the second, slot 33,
-    /// nor on the dialled face, slot 0. The CONTROL is the publish on every link, sent after it,
-    /// which reaches the stand-in and both groups: the limited one would have reached each before
-    /// it. Turned red by a send to the groups that reads no set (`DirectFaces::put_on_group_rows`,
-    /// `put_on_group_rows_held`, `CoopEngine::publish_to_groups`), or a group numbered by
-    /// another slot than 32 and its row (`link_sets::group`).
+    /// A publish limited to slot 32 is sent on the first group alone, not on the second, slot 33.
+    /// The CONTROL is the publish on every link, sent after it, which both groups are sent: the
+    /// limited one would have been sent on each before it. Turned red by a fan-out that tests a
+    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than 32
+    /// and its row (`link_sets::group`).
     #[test]
     fn a_publish_on_slot_32_is_sent_on_the_first_group_alone() {
-        let router = Router::start(CatchAll::Held);
-        let (engine, sent) = open_on_two_groups(&router);
+        let (engine, sent) = open_on_two_groups();
         let remote = || PublishOptions::put().with_locality(Locality::Remote);
         for (links, payload) in [
             (slots([32]), &b"first-group-only"[..]),
@@ -3785,12 +3709,10 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually("the publish on every link to reach both groups", || {
-            sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link")
-        });
-        eventually("the publish on every link to reach the stand-in", || {
-            router.seen(|s| s.samples.iter().any(|(_, v)| v == b"every-link"))
-        });
+        eventually(
+            "the publish on every link to be sent on both groups",
+            || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
+        );
         assert!(
             sent.on(GROUP, b"first-group-only"),
             "slot 32 is the first group"
@@ -3799,24 +3721,18 @@ mod link_slots {
             !sent.on(SECOND, b"first-group-only"),
             "the second group is slot 33"
         );
-        assert_eq!(
-            router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
-            vec![b"every-link".to_vec()],
-            "the dialled face is slot 0"
-        );
         SessionDrive::close(&*engine);
     }
 
-    /// A subscriber limited to slot 32 is announced on the first group alone: not on the second,
-    /// nor to the dialled face. The CONTROL is the subscriber on every link, declared after it,
-    /// announced on both groups and to the stand-in. Turned red by a declaration told to every
-    /// group whatever its set (`Core::announce_row`), or to none of them.
+    /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
+    /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
+    /// Turned red by a declaration told to every group whatever its set (`Core::announce_row`), or
+    /// to none of them.
     #[test]
     fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
-        let router = Router::start(CatchAll::None);
-        let (engine, sent) = open_on_two_groups(&router);
+        let (engine, sent) = open_on_two_groups();
         let subscriber_on = |key: &str, links: LinkRestriction| {
-            let declared = engine
+            engine
                 .declare_entity_on_link_set(
                     key,
                     WireKey::literal(),
@@ -3828,21 +3744,13 @@ mod link_slots {
                     },
                 )
                 .expect("the session declares the subscriber on its set");
-            u64::from(
-                engine
-                    .entity_id_of(declared.id)
-                    .expect("a declared subscriber has an id"),
-            )
         };
-        let _ = subscriber_on("demo/slots/limited", slots([32]));
-        let every = subscriber_on("demo/slots/every", LinkRestriction::Any);
+        subscriber_on("demo/slots/limited", slots([32]));
+        subscriber_on("demo/slots/every", LinkRestriction::Any);
         eventually(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
-        eventually("the stand-in to see the subscriber on every link", || {
-            router.seen(|s| s.subscribers.contains(&every))
-        });
         assert!(
             sent.on(GROUP, b"demo/slots/limited"),
             "slot 32 is the first group"
@@ -3850,11 +3758,6 @@ mod link_slots {
         assert!(
             !sent.on(SECOND, b"demo/slots/limited"),
             "the second group is slot 33"
-        );
-        assert_eq!(
-            router.seen(|s| s.subscribers.clone()),
-            vec![every],
-            "the dialled face is slot 0"
         );
         SessionDrive::close(&*engine);
     }

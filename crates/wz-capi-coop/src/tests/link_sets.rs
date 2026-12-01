@@ -210,15 +210,18 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
     );
 }
 
-/// A publisher's set is kept by its write filter's record and every write of it goes by it: the
-/// publisher limited to slot 1 sends the dial role's face nothing and the one limited to slot 0,
-/// which writes after it, reaches the router; on a session whose policy is off the request is
-/// refused by name and nothing is left declared. Turned red by a request whose set is dropped on
+/// A publisher's set is kept by its write filter's record and every write of it goes by it: once the
+/// router declares a subscriber, which opens both filters, the publisher limited to slot 1 sends
+/// the dial role's face nothing and the one limited to slot 0, which writes after it, reaches the
+/// router; on a session whose policy is off the request is refused by name and nothing is left
+/// declared. Each write states options, which a publisher whose filter keeps no plain way needs to
+/// be sent at all. Turned red by a request whose set is dropped on
 /// the way (`declare_request::declare_filtered`), a record that keeps none
 /// (`limit_write_filter_links`) or a write that does not read it (`link_sets::of_put`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
+    use super::Command;
     use wz_capi_port::{DeclareRefusal, FilterPlane, FilteredRequest, InterestRule};
 
     let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
@@ -240,14 +243,19 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         .declare_filtered(request("demo/pub/here", slots([0])))
         .expect("declared on its set")
         .filter;
+    router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
+    until(
+        &engine,
+        "the router's subscriber to open both filters",
+        || !engine.write_filter_active(away) && !engine.write_filter_active(here),
+    );
+    let options = PublishOptions::put();
+    let _ = engine.publish_filtered(away, b"away", Some(&options));
+    let _ = engine.publish_filtered(here, b"here", Some(&options));
     until(
         &engine,
         "the publisher on slot 0 to reach the router",
-        || {
-            let _ = engine.publish_filtered(away, b"away", None);
-            let _ = engine.publish_filtered(here, b"here", None);
-            router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here"))
-        },
+        || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here")),
     );
     assert!(
         router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
