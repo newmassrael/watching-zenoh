@@ -53,11 +53,19 @@ impl EntityHandle {
     }
 
     /// The session's engine.
+    #[cfg(any(
+        feature = "unstable-api",
+        all(test, not(feature = "engine-tokio"), feature = "peer")
+    ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
     }
 
     /// The entity's row.
+    #[cfg(any(
+        feature = "unstable-api",
+        all(test, not(feature = "engine-tokio"), feature = "peer")
+    ))]
     pub(crate) fn row(&self) -> EntityRow {
         self.row
     }
