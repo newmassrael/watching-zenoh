@@ -416,7 +416,8 @@ mod tests {
     /// with it; a pin from the table's end takes nothing. The CONTROL is the row on another key,
     /// which no pin takes. Turned red by a pin that stops at the first row reached (the walk of
     /// one call at a time), by one that leaves the walk past the row it had no room for, or by one
-    /// that takes a row the query does not reach.
+    /// that takes a row the query does not reach. The last pin is made into rows written only as
+    /// calls are put (`bounded::PinnedCalls`), the engine's room: it takes the same rows.
     #[test]
     fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
         use crate::bounded::{BoundedVec, Static};
@@ -464,6 +465,25 @@ mod tests {
         let mut none = BoundedVec::<u32, 4, Static>::new_static();
         assert!(tables.pin_queryables(&mut query, &mut none, |row| Some(row.0)));
         assert!(none.is_empty(), "a walk that ended stays ended");
+        let mut again = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals,
+            )
+            .expect("the same Request pins again");
+        let mut unwritten = crate::bounded::PinnedCalls::<u32, 2>::new();
+        assert!(
+            !tables.pin_queryables(&mut again, &mut unwritten, |row| Some(row.0)),
+            "room for two calls of four"
+        );
+        unwritten.reverse();
+        assert_eq!(
+            (unwritten.pop(), unwritten.pop(), unwritten.pop()),
+            (Some(1), Some(3), None),
+            "the first two rows on the key, in the table's order"
+        );
     }
 
     /// ANTI-VACUITY twin: with the peer's space alone the same Request pins no query, so the

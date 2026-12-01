@@ -5482,7 +5482,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
     /// callback handed to `begin`, which begins a call on it and answers the call, or none for a
-    /// row it passes: the calls pushed to `calls` in the table's order, matched by the rule every
+    /// row it passes: the calls put in `calls` (any room a pin takes, `bounded::PinRoom`) in the
+    /// table's order, matched by the rule every
     /// fan-out of a peer's query keeps. The one pinned walk a sample's and a token's take
     /// ([`Self::pin_subscribers`]), as zenoh-pico takes the queryables a query reaches under its
     /// lock and calls each after it (`vendor/zenoh-pico/src/session/queryable.c` @
@@ -5492,10 +5493,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// only when `calls` had no room for a row reached, where `query` is left so that the next
     /// pin begins with that row.
     #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    pub fn pin_queryables<C, const N: usize>(
+    pub fn pin_queryables<C>(
         &self,
         query: &mut crate::query::pinned::PinnedQuery<'_>,
-        calls: &mut crate::bounded::BoundedVec<C, N, crate::bounded::Static>,
+        calls: &mut impl crate::bounded::PinRoom<C>,
         mut begin: impl FnMut(&F::Queryable) -> Option<C>,
     ) -> bool {
         const {
@@ -5526,12 +5527,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if !query.reaches(found) {
                 continue;
             }
-            if calls.free_slots() == 0 {
+            if calls.room_left() == 0 {
                 query.resume_at(place);
                 return false;
             }
             if let Some(call) = begin(callback) {
-                let kept = calls.push(call).is_ok();
+                let kept = calls.put(call).is_ok();
                 debug_assert!(kept, "room for the call was found before it began");
             }
         }
