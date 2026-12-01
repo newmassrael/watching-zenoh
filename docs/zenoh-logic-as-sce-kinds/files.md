@@ -182,7 +182,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/ledger.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/once_rows.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
@@ -317,6 +316,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/decl_watch.rs` | S7 | |
 | `crates/wz-capi-pico/src/device_requires.rs` | S7 | |
 | `crates/wz-capi-pico/src/door.rs` | S7 | |
+| `crates/wz-capi-pico/src/door_links.rs` | S7 | |
 | `crates/wz-capi-pico/src/drive_mode.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
@@ -341,6 +341,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/last_timestamp.rs` | S7 | |
 | `crates/wz-capi-pico/src/lib.rs` | S7, S12 | |
 | `crates/wz-capi-pico/src/link_properties.rs` | S7 | |
+| `crates/wz-capi-pico/src/link_sets.rs` | S7 | |
 | `crates/wz-capi-pico/src/liveliness.rs` | S7 | |
 | `crates/wz-capi-pico/src/locality.rs` | S7 | |
 | `crates/wz-capi-pico/src/matching.rs` | S7 | |
@@ -546,7 +547,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
+| `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
+| `crates/wz-runtime-coop/src/pump_rows.rs` | S5 | |
 | `crates/wz-runtime-coop/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-coop/src/reassembly_rx.rs` | S5 | |
 | `crates/wz-runtime-coop/src/runtime_impl.rs` | S5 | |
