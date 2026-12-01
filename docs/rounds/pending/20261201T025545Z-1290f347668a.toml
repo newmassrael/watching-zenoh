@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/current-status"]
+decision = '''
+Integration int-1201b lands the four entangled structural lanes of 12-01 together (U1 face records, U3 advanced subscriber as a column, U5 group members as face peers, U2/U6 entity handles), on the one-owner-per-fact basis: each face's record lies in its core face-table place and the link supervisor owns no faces (the registry generic over the one record type, Dispatch kept concrete); a group's members are its face's peer rows and the member table's own watch is deleted; a filter entity's key loan, entity id and schema lie in its row while a publisher's QoS lives only in its handle, so a put takes the session once; the advanced subscriber's column is its part's one owner, the engine holds the column for each reach it makes (ColumnLife, released by drop guard, finisher once), and miss listeners are rows of the subscription; an undefined whatami is refused at JOIN.
+'''
+changes = '''
+- crates/wz-session-core: face-table place record column and held_mut; peer face places read as announced; filter rows keep loan, facts and schema; key arena keeps bytes; member-watch machinery deleted; undefined-role JOIN refused.
+- crates/wz-runtime-coop: LinkSupervisor reads the session's face table; FaceRows/PlaceStore/OneRow/LentRows/OwnRows deleted.
+- crates/wz-capi-coop: registry generic over the face record; records in face-table places; group members as peer rows; entity places counted from the kinds the plan lays; session let go before an event hand-out; columns refused without atomic RMW.
+- crates/wz-capi-port, wz-capi-core, wz-ext-pubsub: ColumnLife and tie_to_column; owned gets and jobs by owner; lodge counted forms deleted; filter entity loans; FilterId u32.
+- crates/wz-capi-pico: publisher = engine + filter row with QoS bits in the handle; advanced subscriber parts declared by facts; tokio-list tests build.
+- scripts/lib/feature_public_surface_census.py: face-departures removed; docs/zenoh-logic-as-sce-kinds/S7.md row 150 cites the living code.
+'''
+verification = '''
+- Integration batch on 421d669657 through bx: 26 of 29 legs green (session-core lib 2060 and all-features 4725; tokio all-features 2742 and it 303; pico default 620 and tokio list 461; object_pool_doors; capi-core advanced+qos 321; capi-port 119; capi-c 240; zenoh 203; ext-pubsub engine-host; runtime-coop 404; clippy of runtime-coop, session-core all-features, tokio all-features, coop; mcu; lwip; replay live 4; feature_gate_diagnostic).
+- The three reds (coop place test asking a publisher place, census face-departures rows, two basename citations of a deleted file) fixed on 5930dca9e2, bba32f18ca, 165ba3ee5b; on 165ba3ee5b both gates and feature_gate_diagnostic green, coop lib group+connectivity and listen forms green; coop default 380 and round 493 by the integrator.
+- Each lane self-checked per crate and form through bx before its report.
+'''
+carry = '''
+- U1 continues: S1h-2a on orw-s3-1130 (6e2ddda96b, site debt returned by the look), then the rest of S1g (DirectSlot/DirectFaces last), then the Core split and SessionState::look in session-core.
+- U5's 26d97d298b (group member role as WhatAmI) and bb2de62226 (member tests wait on events) are on u5-1201 past this landing.
+- U2/U6 U6-4 ruled: a departing face keeps its peer set until its departure is told; OwedTokens and its copies go.
+- U3's S5b-3 (ColumnLife, owner pair removed, listener rows) is in; pico clippy on the advanced list to be re-read on the next batch.
+'''
