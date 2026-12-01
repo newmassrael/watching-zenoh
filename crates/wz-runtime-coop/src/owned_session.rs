@@ -337,26 +337,17 @@ where
         self.pump.rx_path_counts()
     }
 
+    /// The session's reassembly Router ([`SessionPump::reassembly`]), and through it the arena
+    /// and its table: what a caller reads to account the slots a delivered payload was staged in.
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
+    pub fn reassembly(&self) -> &crate::reassembly_rx::InPlaceReassembly {
+        self.pump.reassembly()
+    }
+
     /// The link, as its hold owns it: what the caller reads off the link while the session stands
     /// (its locators, a fault it kept), before the pump lets it go.
     pub fn link(&self) -> &D {
         self.held.link()
-    }
-}
-
-#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-impl<C, D, K, L> OwnedPump<C, D, K, L>
-where
-    C: ClockSource,
-    D: ?Sized + DynSink + BoxedLinkDriver + 'static,
-    K: LockKind,
-    L: SessionDatagramLink,
-{
-    /// The session's reassembly Router, and through it the arena and its table
-    /// ([`SessionPump::reassembly`]): what a caller that owns the link reads of the slots as a
-    /// caller of the pump alone does.
-    pub fn reassembly(&self) -> &crate::reassembly_rx::InPlaceReassembly {
-        self.pump.reassembly()
     }
 }
 

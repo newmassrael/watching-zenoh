@@ -255,6 +255,13 @@ IMAGES = (
     # host at the runtime-config 4b integration tree: `start` is 5,584, and the rest of the chain
     # is the frames above. The commits between `581714684` and `c72460b30` were not bisected (no
     # hosted run reached Qzb between them). The kit's reading was not taken again.
+    #
+    # 11,352 bytes over 9 frames on 2026-12-01 (a local kit-lane build): `start` 5,640, the
+    # connect manager's 360, 240 and 40, the dialer's `dial_expecting` 216, `spawn_session` 4,720
+    # and the copy under it (16 and 80). Its parent tree read 16,032 over 10 frames: `spawn_session`
+    # built the session's layer on its own frame and then again in `spawn_pump`'s, which moved it
+    # into the task's future (3960d12ae0). The layer is now made inside the future (`spawn_pump_with`,
+    # in wz-runtime-coop), so `spawn_pump` left the chain. The kit's reading was not taken again.
     Image(
         key="zephyr-fixed",
         elf=None,
@@ -262,7 +269,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12616,
+        peak=11352,
     ),
     # The same node over `tcp/` (`overlays/t2g_tcp.conf` after `overlays/t2g_fixed.conf`, the node of
     # `fixed_tcp.rs`): the stack is the fixed-memory overlay's, which the TCP overlay does not state
@@ -290,6 +297,13 @@ IMAGES = (
     # (6,416), the observer's install and the canonizer as before. The commits since `65ec9acd16`
     # were not bisected. The chain is under the kit's reading of 2026-11-05 (13,240) again, so the
     # resource budget's row carries `chain_misses` again.
+    #
+    # 12,520 bytes over 7 frames on 2026-12-01 (a local kit-lane build, at main f0c4f4d77f and with
+    # the layer made inside the pump's future): `wz_app_main` 3,632, `fixed_tcp::start` 5,160,
+    # `install_observer` 3,224 (1,896), the canonizer 368 (1,112) and its walk (112, 16 and 8). The
+    # observer's install grew with the observer's tables lent at open and kept as rows of one table
+    # (the commits since `c72460b30`, not bisected), and the canonizer fell with its walk in one
+    # pass. The chain is still under the kit's reading of 2026-11-05, so `chain_misses` stays.
     Image(
         key="zephyr-fixed-tcp",
         elf=None,
@@ -297,7 +311,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12032,
+        peak=12520,
     ),
     # The Zephyr CLIENT on the fixed-memory profile: the same rule, over the overlay of its own.
     # Its `run` is inlined into the board's `wz_app_main`, which is the thread's entry symbol.

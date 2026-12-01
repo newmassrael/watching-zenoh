@@ -2167,6 +2167,18 @@ pub(crate) struct Takes {
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_steps_own_clock: core::sync::atomic::AtomicUsize,
+    /// The events of a group's step handed with the lock the step is made under let go of: those
+    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
+    /// The records of a group's step handed with the lock the step is made under let go of and
+    /// taken again for the record's own hand: every kind but a Push (`direct`).
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
+    /// The ends of a group's frames made with the lock the step is made under let go of: those
+    /// that owe a drain (`direct`).
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_frame_ends_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     #[cfg(not(wz_round))]
@@ -2179,6 +2191,9 @@ pub(crate) struct Takes {
     /// group it stepped (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) delivers: core::sync::atomic::AtomicUsize,
+    /// Of those, the deliveries that found something owed and entered (`CoopEngine::deliver`).
+    #[cfg(not(wz_round))]
+    pub(crate) deliveries_entered: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
     #[cfg(not(wz_round))]
@@ -2299,6 +2314,17 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(wz_face_places)]
+    pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
+    /// The waits a pass of the pump gathered under the session's lock (`direct`,
+    /// `CoopEngine::pump_wait`).
+    #[cfg(not(wz_round))]
+    pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
+    /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
+    /// `CoopEngine::pass_wait_due`).
+    #[cfg(not(wz_round))]
+    pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
     /// The looks that found a face not quiet, by the first term of the judgment it failed
     /// (`direct::NotQuiet`, its place in `NotQuiet::ALL`).
     #[cfg(all(
@@ -4545,7 +4571,17 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     lane: &'a Round,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static> LiveCore<'_, L, C> {
+impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> LiveCore<'a, L, C> {
+    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
+    /// hold: a group's step hands the hold it is made under to a member's Push. A build that
+    /// keeps the round seals it at each hold's end and makes its holds by `CoopEngine::live`.
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    fn of(core: CoreGuard<'a, L, C>) -> Self {
+        Self {
+            core: core::mem::ManuallyDrop::new(core),
+        }
+    }
+
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
@@ -8998,28 +9034,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
     /// takes a get to, when `remote`: how a get limited to a set, or a querier's under
-    /// `write-filter-scope = link`, walks the faces it asks (`TransportState::next_up_face`).
+    /// `write-filter-scope = link`, walks the faces it asks, in the order
+    /// `TransportState::next_up_face` walks them.
+    ///
+    /// One walk of the places, each read once for its link, its reach and its id, where a walk for
+    /// the least face up past `after` and another for that face's reach were made again for each
+    /// face the reach turned away.
     #[cfg(feature = "query")]
     fn next_face_on(
         &self,
         remote: bool,
-        mut after: Option<FaceId>,
+        after: Option<FaceId>,
         reach: Reach<'_>,
     ) -> Option<FaceId> {
-        loop {
-            let face = self
-                .transport
-                .next_up_face(&self.session.faces, remote, after)?;
-            let admitted = self
-                .session
-                .faces
-                .placed()
-                .any(|(_, place)| place.row.id == face && reach.face(place.row));
-            if admitted {
-                return Some(face);
-            }
-            after = Some(face);
+        if !remote {
+            return None;
         }
+        self.session
+            .faces
+            .placed()
+            .filter(|(_, place)| place.face.up(place.row).is_some() && reach.face(place.row))
+            .filter_map(|(_, place)| place.face.id(place.row))
+            .filter(|id| after.is_none_or(|after| *id > after))
+            .min()
     }
 
     /// The link of face `id` while it is up, which a send to that face's peer goes over.
@@ -9811,6 +9848,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
     /// as `clock_now` read it if it did.
+    /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
+    /// whose one link input is a group's to leave out and wait in that group's receive instead
+    /// (`group::awaited_alone`): none where the session has no wake, and none where the clock is
+    /// one the program moves, whose word that it moved only the wake carries.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+        #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+        {
+            #[cfg(feature = "time-base")]
+            if self.config.clock_moves.is_some() {
+                return None;
+            }
+            self.wake
+                .as_ref()
+                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on))
+        }
+        #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
+        {
+            None
+        }
+    }
+
     fn idle_wait_after(
         &mut self,
         most: u32,
@@ -12437,8 +12496,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn deliver(&self) -> bool {
         #[cfg(all(test, not(wz_round)))]
         self.takes.delivers.fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(wz_round))]
+        if !self.owes_delivery() {
+            return false;
+        }
+        #[cfg(all(test, not(wz_round)))]
+        self.takes
+            .deliveries_entered
+            .fetch_add(1, Ordering::Relaxed);
         self.deliveries
             .within(|entered| entered && self.hand_out_entered())
+    }
+
+    /// Whether a delivery has anything to hand out, read off the word each plane that queues for
+    /// it sets under the session's lock before the queuer's own delivery: a listener's verdict, a
+    /// change of the faces, a declaration watch's event, a get that ended. A read whose records
+    /// were handed in its walk (a Push to its subscribers) sets none, and enters no delivery: the
+    /// entry reads the thread's word and takes the owner's place, which a read paid for nothing
+    /// at each message. A word set by another thread after this read is handed out by that
+    /// thread's own delivery, or by the next.
+    #[cfg(not(wz_round))]
+    #[inline(always)]
+    fn owes_delivery(&self) -> bool {
+        #[allow(unused_mut)]
+        let mut owes = self.matching_owed.load(Ordering::Acquire);
+        #[cfg(feature = "connectivity")]
+        {
+            owes |= self.faces.owed();
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        {
+            owes |= self.decl_watches.owes();
+        }
+        #[cfg(feature = "query")]
+        {
+            owes |= self.gets_ended.load(Ordering::Acquire);
+        }
+        owes
     }
 
     /// Everything [`Self::deliver`] hands out, inside the delivery it entered: whether its passes

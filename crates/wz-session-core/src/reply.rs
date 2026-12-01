@@ -139,7 +139,17 @@ use crate::wireexpr_resolve::resolve_wireexpr_in;
 use crate::transport_profile::owned::ResponseFinalOwned;
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 use crate::wire::{ResponseOwned, ResponseOwnedVariant};
-#[cfg(feature = "storage-profile")]
+// Named by the heap profile's dispatches and by the record dispatch of a build that reads a reply.
+#[cfg(any(
+    feature = "alloc",
+    all(
+        feature = "storage-profile",
+        any(
+            feature = "codec-response",
+            all(feature = "codec-frame", feature = "codec-response-final")
+        )
+    )
+))]
 use crate::wireexpr_resolve::MappingSpaces;
 #[cfg(all(
     feature = "codec-response",

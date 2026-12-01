@@ -129,6 +129,10 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
     core: SessionCore<R, T>,
+    /// The actions reach `link` and `core`, fields of this same value, by references that count
+    /// nothing: the value is written in its place and never moved, and a borrow of it as a whole,
+    /// its drop's, must not take those fields from the references.
+    _pinned: core::marker::PhantomPinned,
 }
 
 /// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
@@ -450,8 +454,9 @@ unsafe fn write_actions<T: TransportFaces>(
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
     // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing (the
-    // caller's), so its three fields are places of their types, apart and holding nothing.
+    // caller's), so its fields are places of their types, apart and holding nothing.
     unsafe {
+        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         let link = core::ptr::addr_of_mut!((*at).link);
         let kernel = core::ptr::addr_of_mut!((*at).core);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(

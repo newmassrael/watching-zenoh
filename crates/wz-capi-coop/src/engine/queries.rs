@@ -27,7 +27,6 @@
 
 use super::*;
 
-use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 
@@ -142,14 +141,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         query: &mut PinnedQuery<'_>,
     ) {
         let generation = records.generation();
-        let mut calls = PinnedQueryables::new_static();
+        let mut calls = PinnedQueryables::new();
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
         drop(held);
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
         // what else is sent, on this thread or another, goes at once.
         let replies = records.hold_answers();
-        self.call_queryables(calls, whole, query, generation);
+        self.call_queryables(&mut calls, whole, query, generation);
         // A session closed by a callback sends nothing more.
         if let Some(_held) = self.live() {
             records.owe_query_final(query.rid(), query.qos());
@@ -170,7 +169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// rather than one compiled for each kind of face `hand_query` is instantiated for.
     fn call_queryables(
         &self,
-        mut calls: PinnedQueryables,
+        calls: &mut PinnedQueryables,
         mut whole: bool,
         query: &mut PinnedQuery<'_>,
         generation: u64,
@@ -197,7 +196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(held) = self.live() else {
                 break;
             };
-            whole = self.pin_queryables(&held, query, generation, &mut calls);
+            whole = self.pin_queryables(&held, query, generation, calls);
         });
     }
 
@@ -223,8 +222,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 /// The calls of the queryables one query reaches, pinned in one hold of the tables
 /// (`SessionTables::pin_queryables`): room for a call on every row the table can hold, a row's
 /// address each, so one pin takes them all. Held in the walk's frame while the calls are made with
-/// the session let go of, so it takes no heap.
-type PinnedQueryables = BoundedVec<QueryableCall, { caps::MAX_QUERYABLES }, Static>;
+/// the session let go of, so it takes no heap, its rows written only as calls are put
+/// (`bounded::PinnedCalls`) and lent to the calls' walk: a table of the static policy was written
+/// whole by its empty value and copied whole into the walk, about 180 instructions a query.
+type PinnedQueryables =
+    wz_session_core::bounded::PinnedCalls<QueryableCall, { caps::MAX_QUERYABLES }>;
 
 /// `query`, read under the session's lock, held past it for as long as `_record`, the record it
 /// was read off, is lent.

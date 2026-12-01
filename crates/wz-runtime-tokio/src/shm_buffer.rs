@@ -31,10 +31,11 @@
 //! process. The same reactor polls the handoff counters of the transport.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::io;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wz_session_core::extshm::{ShmDescriptor, ShmReservation, ShmSendBuffer, ShmSendHandle};
@@ -584,9 +585,18 @@ impl Orphan {
     }
 }
 
-fn orphans() -> &'static Mutex<Vec<Orphan>> {
-    static ORPHANS: OnceLock<Mutex<Vec<Orphan>>> = OnceLock::new();
-    ORPHANS.get_or_init(|| Mutex::new(Vec::new()))
+/// The providers the process keeps, and the hold on the reactor they take while there are any.
+struct Kept {
+    orphans: Vec<Orphan>,
+    reactor: Option<ReactorHold>,
+}
+
+fn orphans() -> &'static Mutex<Kept> {
+    static ORPHANS: Mutex<Kept> = Mutex::new(Kept {
+        orphans: Vec::new(),
+        reactor: None,
+    });
+    &ORPHANS
 }
 
 /// How many providers are kept, written under the lock of [`orphans`] and read without it: a
@@ -596,10 +606,11 @@ static KEPT: AtomicUsize = AtomicUsize::new(0);
 /// Keep `orphan`'s provider until no receiver needs it.
 fn keep(orphan: Orphan) {
     let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
-    kept.push(orphan);
-    KEPT.store(kept.len(), Ordering::Release);
-    drop(kept);
-    start_reactor();
+    kept.orphans.push(orphan);
+    KEPT.store(kept.orphans.len(), Ordering::Release);
+    if kept.reactor.is_none() {
+        kept.reactor = Some(hold_reactor());
+    }
 }
 
 /// Let go of every kept provider no receiver needs any more. Run when a buffer of this process is
@@ -613,20 +624,30 @@ pub(crate) fn sweep_orphans() {
     // go of every provider that was finished when it began, whoever else swept beside it, and
     // `KEPT` counts a provider until it is dropped, so a sweep that reads 0 has nothing pending.
     static SWEEP: Mutex<()> = Mutex::new(());
-    let _sweep = SWEEP.lock().unwrap_or_else(|e| e.into_inner());
-    // A provider that drops reclaims its slots, which takes the storage's locks, so the finished
-    // ones are taken out under the list's lock and dropped after it.
-    let finished: Vec<Orphan> = {
+    let released = {
+        let _sweep = SWEEP.lock().unwrap_or_else(|e| e.into_inner());
+        // A provider that drops reclaims its slots, which takes the storage's locks, so the
+        // finished ones are taken out under the list's lock and dropped after it.
+        let finished: Vec<Orphan> = {
+            let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+            let (finished, live) = std::mem::take(&mut kept.orphans)
+                .into_iter()
+                .partition(Orphan::is_finished);
+            kept.orphans = live;
+            finished
+        };
+        drop(finished);
         let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
-        let (finished, live) = std::mem::take(&mut *kept)
-            .into_iter()
-            .partition(Orphan::is_finished);
-        *kept = live;
-        finished
+        KEPT.store(kept.orphans.len(), Ordering::Release);
+        if kept.orphans.is_empty() {
+            kept.reactor.take()
+        } else {
+            None
+        }
     };
-    drop(finished);
-    let kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
-    KEPT.store(kept.len(), Ordering::Release);
+    // Let go of the reactor with neither lock of the sweep held: the last hold waits for the
+    // reactor's thread to end, and that thread's tick sweeps.
+    drop(released);
 }
 
 /// How many providers the process keeps for buffers a receiver still holds. A diagnostic: the
@@ -640,23 +661,136 @@ pub fn orphans_held() -> usize {
 /// `WatchdogValidator::new(Duration::from_millis(100));`).
 pub const REACTOR_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Start the reactor of the transport's shared-memory bookkeeping, once per process, on the first
-/// thing that needs a clock: a kept provider, or a transmit handoff. The watchdog of the segments
-/// is `zenoh-shm`'s confirmator and validator (`docs/shm-transport.md`, section 6); what runs here
-/// is the transport's own, which upstream runs on its handoff reactor.
-pub(crate) fn start_reactor() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        // A thread that cannot be spawned leaves the bookkeeping to the buffers' own events: a
-        // provider is then let go of when a buffer of this process next comes or goes, and a
-        // handoff keeps what it sent until its link lets go of it.
-        let _ = std::thread::Builder::new()
-            .name("wz-shm-reactor".to_owned())
-            .spawn(|| loop {
-                std::thread::sleep(REACTOR_INTERVAL);
-                reactor_tick();
-            });
-    });
+/// The reactor of the transport's shared-memory bookkeeping. The watchdog of the segments is
+/// `zenoh-shm`'s confirmator and validator (`docs/shm-transport.md`, section 6); what runs here is
+/// the transport's own, which upstream runs on its handoff reactor.
+pub(crate) static REACTOR: Reactor = Reactor::new(reactor_tick);
+
+/// Hold the reactor of the process: what needs its clock, a transmit handoff or the kept
+/// providers, holds it for as long as it does.
+pub(crate) fn hold_reactor() -> ReactorHold {
+    REACTOR.hold()
+}
+
+/// A thread that runs `tick` every [`REACTOR_INTERVAL`] while something holds it, ended and joined
+/// when the last hold goes. Upstream's reactor is a task of its runtime, which returns once its
+/// static is dropped at the process's exit
+/// (`io/zenoh-transport/src/unicast/establishment/ext/shm/handoff.rs` @
+/// `static mut GLOBAL_HANDOFF_REACTOR: HandoffReactor = HandoffReactor::new();`); a thread of
+/// this one left running when its sessions have closed is one a C program's leak check counts.
+pub(crate) struct Reactor {
+    tick: fn(),
+    state: Mutex<ReactorState>,
+}
+
+struct ReactorState {
+    holds: usize,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// Counts the threads told to end. A thread ticks only while this is the value it was started
+    /// with, so one told to end never ticks beside the one a later hold starts.
+    generation: u64,
+}
+
+std::thread_local! {
+    /// The reactor whose thread this is, if any. Read rather than `std::thread::current`, which
+    /// on a thread the library did not start (a C program's main thread) makes a handle that
+    /// lives until the process exits, and that a leak check counts.
+    static ON_REACTOR: Cell<*const Reactor> = const { Cell::new(core::ptr::null()) };
+}
+
+/// One hold of a [`Reactor`]: its thread runs while any hold is alive.
+#[must_use = "the reactor ends when its last hold drops"]
+pub(crate) struct ReactorHold {
+    reactor: &'static Reactor,
+}
+
+impl Reactor {
+    const fn new(tick: fn()) -> Self {
+        Self {
+            tick,
+            state: Mutex::new(ReactorState {
+                holds: 0,
+                thread: None,
+                generation: 0,
+            }),
+        }
+    }
+
+    /// Hold the reactor, starting its thread when none runs. A thread that cannot be spawned
+    /// leaves the bookkeeping to the buffers' own events, and the next hold tries again: a
+    /// provider is then let go of when a buffer of this process next comes or goes, and a handoff
+    /// keeps what it sent until its link lets go of it.
+    fn hold(&'static self) -> ReactorHold {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.holds += 1;
+        if state.thread.is_none() {
+            let generation = state.generation;
+            state.thread = std::thread::Builder::new()
+                .name("wz-shm-reactor".to_owned())
+                .spawn(move || self.run(generation))
+                .ok();
+        }
+        ReactorHold { reactor: self }
+    }
+
+    fn run(&self, generation: u64) {
+        ON_REACTOR.with(|on| on.set(core::ptr::from_ref(self)));
+        loop {
+            std::thread::park_timeout(REACTOR_INTERVAL);
+            if self.generation() != generation {
+                return;
+            }
+            (self.tick)();
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    /// Let go of one hold; the last one tells the thread to end, wakes it and waits for it, with
+    /// no lock of the reactor held, so the wait is at most the tick it is in.
+    fn release(&self) {
+        let ended = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.holds = state.holds.saturating_sub(1);
+            if state.holds > 0 {
+                return;
+            }
+            state.generation = state.generation.wrapping_add(1);
+            state.thread.take()
+        };
+        let Some(thread) = ended else {
+            return;
+        };
+        // The reactor's own tick can let go of the last hold, when a poll or a sweep drops what
+        // held it: the thread then ends as that tick returns, and cannot wait for itself.
+        if ON_REACTOR.with(Cell::get) == core::ptr::from_ref(self) {
+            return;
+        }
+        thread.thread().unpark();
+        // A thread that panicked has said so on stderr; its end is all that is waited for.
+        let _ = thread.join();
+    }
+
+    /// Whether the reactor's thread runs.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .thread
+            .is_some()
+    }
+}
+
+impl Drop for ReactorHold {
+    fn drop(&mut self) {
+        self.reactor.release();
+    }
 }
 
 /// One pass of the reactor: the kept providers, and with the handshake the poll of the handoff
@@ -856,6 +990,14 @@ mod tests {
             "the descriptor in flight is not made stale"
         );
         assert!(orphans_held() >= 1, "the provider is kept for the receiver");
+        assert!(
+            orphans()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reactor
+                .is_some(),
+            "a kept provider holds the reactor whose clock lets go of it"
+        );
         // Read as another process reads it, and let go of as another process lets go: nothing
         // of this process's comes or goes, so the reactor's clock is what notices.
         let read = ShmReaderResolver::of_default_set()
@@ -867,6 +1009,14 @@ mod tests {
         assert_eq!(
             reference_state(&descriptor),
             Some(ReferenceState::Reclaimed)
+        );
+        // Other tests of the process keep providers of their own, so what is read is that the
+        // reactor is held exactly while some provider is kept.
+        let kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            kept.reactor.is_some(),
+            !kept.orphans.is_empty(),
+            "the kept providers hold the reactor while there are any, and only then"
         );
     }
 
@@ -970,5 +1120,88 @@ mod tests {
             PtrInSegment::new(foreign.as_mut_ptr(), Arc::new(())),
         );
         assert!(provider.map(chunk, 64).is_err());
+    }
+}
+
+#[cfg(test)]
+mod reactor_tests {
+    use super::{Reactor, ReactorHold, REACTOR_INTERVAL};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// Wait for `done`, which a reactor's thread makes true once a loaded host schedules it.
+    fn eventually(done: impl Fn() -> bool, what: &str) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The thread runs while a hold is alive, is joined when the last one goes, and a later hold
+    /// starts it again. Turned red by a release that leaves the thread running, or a hold that
+    /// starts none.
+    #[test]
+    fn the_reactor_runs_while_held_and_ends_with_its_last_hold() {
+        static TICKS: AtomicUsize = AtomicUsize::new(0);
+        fn tick() {
+            TICKS.fetch_add(1, Ordering::SeqCst);
+        }
+        static REACTOR: Reactor = Reactor::new(tick);
+
+        assert!(!REACTOR.running(), "no hold, no thread");
+        let first = REACTOR.hold();
+        let second = REACTOR.hold();
+        assert!(REACTOR.running());
+        eventually(
+            || TICKS.load(Ordering::SeqCst) > 0,
+            "a held reactor never ticked",
+        );
+        drop(first);
+        assert!(REACTOR.running(), "one hold is left");
+        drop(second);
+        assert!(!REACTOR.running(), "the last hold ends the thread");
+        let ended_at = TICKS.load(Ordering::SeqCst);
+        std::thread::sleep(3 * REACTOR_INTERVAL);
+        assert_eq!(
+            TICKS.load(Ordering::SeqCst),
+            ended_at,
+            "a reactor whose last hold went ticks no more"
+        );
+
+        let again = REACTOR.hold();
+        assert!(REACTOR.running(), "a later hold starts it again");
+        eventually(
+            || TICKS.load(Ordering::SeqCst) > ended_at,
+            "the reactor held again never ticked",
+        );
+        drop(again);
+        assert!(!REACTOR.running());
+    }
+
+    /// The reactor's own tick can let go of the last hold: its thread then ends as the tick
+    /// returns, rather than waiting for itself. Turned red by a release that joins the thread it
+    /// runs on, which fails the tick that let go.
+    #[test]
+    fn a_tick_that_lets_go_of_the_last_hold_ends_its_own_thread() {
+        static HELD: Mutex<Option<ReactorHold>> = Mutex::new(None);
+        static LET_GO: AtomicUsize = AtomicUsize::new(0);
+        fn tick() {
+            let hold = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(hold) = hold {
+                drop(hold);
+                LET_GO.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        static REACTOR: Reactor = Reactor::new(tick);
+
+        let hold = REACTOR.hold();
+        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold);
+        eventually(
+            || LET_GO.load(Ordering::SeqCst) == 1,
+            "the tick that let go of the last hold never returned",
+        );
+        assert!(!REACTOR.running(), "the last hold ended the reactor");
     }
 }

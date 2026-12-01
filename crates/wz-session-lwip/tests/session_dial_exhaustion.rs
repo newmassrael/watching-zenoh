@@ -294,13 +294,9 @@ fn dial_then_refuse<
         refusal, expected,
         "{why:?}: the typed refusal names the table"
     );
-    // A layer is made once the session's slot and pump are built, so only the task table's
-    // refusal comes after one was made, and drops it.
-    let made = match why {
-        Why::Socket | Why::SessionSlot | Why::PumpCell => fill,
-        Why::Task => fill + 1,
-    };
-    assert_eq!(rig.layers.get(), made, "{why:?}: the layers made");
+    // A layer is made once the session's slot, pump and task cell are taken, so no table's
+    // refusal, the task table's included, leaves one made.
+    assert_eq!(rig.layers.get(), fill, "{why:?}: the layers made");
 
     // Counted by the table that said no, and by no other.
     let (socket, slot, pump, task) = match why {

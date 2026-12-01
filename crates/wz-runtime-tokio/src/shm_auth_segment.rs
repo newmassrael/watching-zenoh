@@ -333,6 +333,9 @@ struct TxInner {
     /// by its entry. An entry is `None` for a slice whose chunk this node could not keep
     /// confirmed: the slice was counted, because the peer will lower the counter for it.
     queues: [Mutex<VecDeque<Option<ShmBufHardRef>>>; SHM_PRIORITY_BANDS],
+    /// The reactor that polls this handoff runs while it lives. Last, so that it is let go of
+    /// after the chunks the queues kept.
+    _reactor: crate::shm_buffer::ReactorHold,
 }
 
 impl TxInner {
@@ -423,12 +426,12 @@ impl PosixTxHandoff {
             segment,
             ids,
             queues: std::array::from_fn(|_| Mutex::new(VecDeque::new())),
+            _reactor: crate::shm_buffer::hold_reactor(),
         });
         tx_registry()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(&inner));
-        crate::shm_buffer::start_reactor();
         Some(Self { inner })
     }
 }
@@ -867,6 +870,18 @@ mod tests {
         wire.commit();
         let bytes = wz_session_core::extshm::encode_shm_descriptor(&descriptor);
         (descriptor, bytes)
+    }
+
+    /// A handoff holds the reactor that polls it for as long as it lives, as upstream's handoff
+    /// registers with its reactor when it is made. Turned red by a handoff made without its hold.
+    #[test]
+    fn a_handoff_holds_the_reactor_while_it_lives() {
+        let (_segment, tx) = a_handoff();
+        assert!(
+            crate::shm_buffer::REACTOR.running(),
+            "the handoff's poll has a thread"
+        );
+        drop(tx);
     }
 
     /// A handoff leases one counter per band, each distinct and zero however it was left, and its

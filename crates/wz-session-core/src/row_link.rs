@@ -391,7 +391,9 @@ impl<W: WordCell> RowGate<W> {
     /// The gate stays where it lies while any copy of the answer is held, and `link` is valid for
     /// shared reads until the gate is retired ([`Self::retire`], or the next placement). Its
     /// bytes are let go of only after that retire, by a holder that excludes every use of a borrow
-    /// a resolve handed out before it (the face's read slot and its send place).
+    /// a resolve handed out before it (the face's read slot and its send place). A value that
+    /// holds both the gate and a copy of the answer is `!Unpin` (`PhantomPinned`): a `&mut` of
+    /// it, its drop's among them, would otherwise take the gate's word from every copy.
     pub unsafe fn place<D: ?Sized>(&self, link: NonNull<D>) -> RowPlace<D, W> {
         let live = next_generation(self.word.load(Ordering::Acquire), LIVE);
         self.word.store(live, Ordering::Release);
