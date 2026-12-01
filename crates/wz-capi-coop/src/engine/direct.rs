@@ -91,10 +91,7 @@ use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{FaceIo, LinkInput, Refused, SessionEnded};
 use wz_session_core::row_link::{RowGate, RowPlace};
 
-#[cfg(any(
-    all(feature = "threads", any(feature = "listen", feature = "group")),
-    all(any(feature = "listen", feature = "group"), not(wz_on_use))
-))]
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::BoundedVec;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::Static;
@@ -3775,16 +3772,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many faces past the dial role's hold a read slot now: each is made at its place's first
-    /// face where the tables take their memory on use.
+    /// face.
     #[cfg(all(test, feature = "std", feature = "listen", wz_on_use))]
     pub(crate) fn faces_made(&self) -> usize {
         self.direct.iter().skip(1).count()
     }
 
     /// Make the read slot of every row of the face table past the dial role's, as each row's
-    /// first face would where the tables take their memory on use: for a test that reads every
-    /// row's slot with no face taken.
-    #[cfg(all(test, feature = "std", feature = "listen", wz_on_use))]
+    /// first face would: for a test that reads every row's slot with no face taken.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        any(wz_on_use, wz_face_spans)
+    ))]
     pub(crate) fn make_every_face(&self) {
         let core = self.core.lock();
         for at in 1..self.direct.len() {
