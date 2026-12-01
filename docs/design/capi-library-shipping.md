@@ -1,7 +1,7 @@
 # The shipped C library: no source paths, its own name, a build a pinning repository reuses
 
-Status: design, 2026-12-01. Nothing below is built. Section 3.1 is a measurement the main session
-runs before any code of section 3 is written; its readings are added to this note.
+Status: design, 2026-12-01; the measurement of 3.1 is read (3.1.1) and the owner ruled the questions
+of section 7 the same day. Nothing below is built yet.
 
 ## 1. What is asked
 
@@ -164,49 +164,104 @@ What each reading decides:
 | H1, H2 | repository paths or names in the headers' comments | the header edits of 3.5 |
 | M3 | a patched package or a C compiler in the library's graph | whether 5.5 carries the patch table and the C flags |
 
+### 3.1.1 Readings, 2026-12-01
+
+M1 on Platform run 46359901659 (main fc2d85d5c4), package
+`wz-capi-pico-0.1.0-host-peer-ext-windows-x64-nostd-fc2d85d5c4`, release DLL 1,461,760 bytes. The
+debug DLL's lines were read from the same strings files; M3 ran in this lane's worktree on
+3cf2c5de2c, with the package's own features, for both targets.
+
+| Reading | Result |
+|---|---|
+| P1, P2, P3 | 0 in the release DLL (ASCII and UTF-16) and in its import library |
+| P4 | no package name of the graph. The `wz-*` strings are the session ids of 13 SCE machines, `sce_rust_runtime::session_id!("wz-session-unicast")` (`crates/wz-session-core/src/drive.rs` 3595) and twelve more in the engine crates (`wz-app-link`, `wz-clock-quality`, `wz-reassembly-slot`, ...); and the file names `wz_capi_pico.pdb` and `.dll` (CodeView, export directory) |
+| P5, P6 | the name tables the configuration reader matches (limits such as `MAX_QUERIERS`, policies such as `tx-expiry-keeps-session`): the configuration document's vocabulary (`deploy/wz-config.toml`). No symbol, no panic text |
+| P7 | sections `.text .rdata .data .pdata .reloc`, no debug section; CodeView names `wz_capi_pico.pdb` alone |
+| debug DLL | 110 lines of host paths (`D:\a\watching-zenoh\watching-zenoh\crates\...`, `C:\Users\runneradmin\.cargo\registry\src\index.crates.io-...\heapless-0.8.0\...`), 465 of `/rustc/<commit>/library\...`, 892 source file names, 74 panic texts. Generated sources are named through `..`: `crates\wz-codecs/../../out/wz-codecs/decl_subscriber.rs` |
+| PDB (43.6 MB) | 387 lines of host, runner, crate and toolchain paths, among them the linker's command line (`/DEF:`, `/LIBPATH:`, `/OUT:`, `/IMPLIB:` under `D:\a\...\crates\target\pico-nostd\...`) |
+| H1 | 4 lines: `zenoh-pico/config.h` 329 (`scripts/lib/wz_config.py`, `deploy/wz-config.toml`, written by the renderer), `zext.h` 11 (`scripts/lib/drop_in_header_gate.py`), 1606 (`wz_config.py`), 1669 (`crates/wz-capi-pico/examples/c/periodic.c`) |
+| H2 | 0 |
+| M3 | `ring` and `quinn-udp` are not in the graph, `socket2` and `cc` print nothing (normal and build edges): no package wz patches and no C compiler. The graph is 48 packages on x64 Windows and 46 on x64 Linux (`windows-link`, `windows-sys` and `wz-msvc-runtime` on Windows only, `libc` on Linux only): the wz crates, the `sce-*` path packages of `vendor/sce` and crates.io packages |
+| M2 | not read: the one-crate build ran on a bx host and its file stayed there. The Linux `.symtab` (Q4) is still unmeasured |
+
+What the readings change:
+
+- The release DLL carries no path: fat LTO with an aborting panic handler drops every location.
+  There the remap is a guard and the check of 3.4 is what holds it.
+- The package is not clean: its debug DLL and both PDBs ship in the same zip and carry every
+  path. The remap is needed for the debug build, and it cannot reach the linker's command line in
+  the PDB, which names the target directory. That makes Q1 the first decision of this debt.
+- A remap matches a path by its leading components as the compiler sees them, so
+  `crates\wz-codecs/../../out/...` maps under the including package's root and keeps the generated
+  directory, which is named after the crate. 21 files include SCE-generated sources as
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/<crate>", ...)` (3.2, the generated sources).
+- The leaks a program can see in the release DLL are the header comments (H1, 3.5) and the SCE
+  machines' session ids (P4, 3.6). The configuration vocabulary (P5, P6) is the contract the
+  configuration document states, not an internal name.
+- 5.5 needs no patch table and no C flags for this graph; it still refuses a patched package, so a
+  later graph that gains one is told.
+
 ### 3.2 The generated list and where it is applied
 
 One generator, in `scripts/lib/build_normalization.py`, already the one rule of paths in measured
-bytes: a ship rule beside the gate rule. Its inputs are `cargo metadata` of the build (manifest
-path, package, features, target), `rustc --print sysroot` and `rustc -vV`; its output is one
-`--remap-path-prefix=FROM=TO` for:
+bytes: a ship rule beside the gate rule. The owner ruled the per-file form (Q2): every source file
+the library is compiled from is mapped to one neutral name, so no host, no crate and no file name
+survives. Its inputs are `cargo metadata` of the build (manifest path, package, features, target)
+and `rustc -vV`; its output is one `--remap-path-prefix=FROM=TO` for each spelling under which the
+compiler reads a source file:
 
-1. the directory of every package of the library's graph (the parent of its `manifest_path`): the
-   workspace members, the path packages under `vendor/` and `third-party/`, the registry sources
-   (`<cargo home>/registry/src/<index>/<name>-<version>`) and, for a pinning repository, wz's git
-   checkout (`<cargo home>/git/checkouts/<repo>-<hash>/<rev>/crates/<name>`);
-2. then the build's broad prefixes, for a path under no package (a build script's `OUT_DIR`, a
-   generated file): the checkout, the artifact root, the target directory, the cargo home, the
-   toolchain's sysroot and, when P2 is non-empty, `/rustc/<commit>`;
+1. every `.rs` file under the directory of each package of the library's graph, by its absolute
+   path: the workspace members, the path packages under `vendor/` and `third-party/`, the registry
+   sources and, for a pinning repository, wz's git checkout under the cargo home;
+2. the same files of each workspace member also by their path relative to the workspace root,
+   the spelling cargo hands the compiler for a member (the debug DLL's relative names, 3.1.1);
+3. every file of the SCE-generated directory a package includes, by the spelling of its includes,
+   `<package directory>/../../out/<package>/<file>`: a remap compares leading path components as
+   the compiler sees them, `..` included, so only that spelling matches (3.1.1);
+4. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
+   script's `OUT_DIR`, a file added after the list was made): the checkout, the artifact root, the
+   target directory, the cargo home and the toolchain's virtual root `/rustc/<commit>`.
 
-each to one fixed neutral root, the same for every entry and every host. The order is the one
-`mappings` already proves (the last match wins, so a prefix another one starts with comes first),
-so a package's own directory matches before any broad prefix and no crate's name survives. The C
-flags are the same list as `-ffile-prefix-map` when M3 shows a C compiler in the graph.
+Every `TO` is the same neutral name. The toolchain's own library sources stay named under it
+(`library/core/src/...`, the toolchain's public names), since the pinned toolchain has no
+`rust-src` to list them file by file; the check of 3.4 reads them as public.
 
-The flags reach every crate of the library through a configuration file the generator writes into
-the build's target directory (`target.'cfg(all())'.rustflags`, which cargo joins with the tables of
-`capi-nostd.toml`; with `--target` they do not reach the build scripts, which do not ship). An
-environment `RUSTFLAGS` would replace the configuration's flags, so it is not the channel. Every
-build of a shipped C library takes the list:
+The list is a few thousand flags (734 source files in the wz crates of the graph, 126 generated,
+the SCE runtime and the registry packages), past what one environment variable carries on Linux
+(128 KiB a string). The generator writes them into an argument file and passes the compiler one
+flag, `@<target dir>/wz-ship-remap-<sha256 of the list>.args`; the content in the name makes cargo
+rebuild when the list changes, which it would not notice in the file. The flag reaches every crate
+of the library through a configuration file the generator writes beside it
+(`target.'cfg(all())'.rustflags`, joined by cargo with the tables of `capi-nostd.toml`; with
+`--target` it does not reach the build scripts, which do not ship), or, in the size gate, after the
+flags it merges. An environment `RUSTFLAGS` would replace the configuration's flags, so it is not
+the channel. Every build of a shipped C library takes it:
 
 - `pico_windows_package.py` `build`, release and debug;
 - `wz_package.py` for the pico row;
-- `capability_cost_gate.py` for the C library cases, after the flags it already merges, so the gate
-  measures the file a deployer receives. That moves the committed figures of those cases and of
-  the Windows rows of `deploy/pico_host_ceiling.json` once (the paths get shorter); the commit that
-  applies the rule rebases them, as the gate rule's own text requires of a changed replacement;
+- `capability_cost_gate.py` for the C library cases, so the gate builds what a deployer receives.
+  The release builds hold no location (P3), so their figures are expected not to move; a figure
+  that moves says a location ships and is read before any rebase;
 - the pinning entry of 5.5.
 
-### 3.3 If P3 shows panic locations
+No C compiler is in the graph (M3), so no `-ffile-prefix-map` list is passed; the generator gives
+one from the same entries when a later graph has one.
 
-A map of each package's directory leaves the path inside the package (`<root>/src/session/tx.rs`):
-no host, no crate name, still a file name. The debt's paid condition asks for the prefix map, and
-the check of 3.4 reads a path under the neutral root as mapped, not as a source path. The stronger
-form, every source file of the graph mapped to the neutral root alone, works on the pinned stable
-toolchain (a `FROM` may be a whole file path) at one flag per source file; the flag that drops the
-locations at the source (`-Z location-detail=none`) is nightly only. Which form the release takes is
-Q2; the generator writes the stronger form as a second list of the same shape.
+### 3.3 What ships, and what is kept apart
+
+The owner ruled (Q1, Q4) that no debug information ships:
+
+- **Windows.** The package carries, for each build, the DLL and its import library; the PDBs leave
+  the package. `--build` writes them beside the zip as a symbols archive of the same run
+  (`<name>.symbols.zip`, with its own `.sha256` line and the package's name and commit in a manifest
+  of its own), which the workflows upload as an artifact of their own and a crash dump is read
+  against. The DLL still names its PDB by file name (`/PDBALTPATH:%_PDB%`), which is how a debugger
+  finds the kept file. The package's manifest drops the `.pdb` rows; its format version moves.
+- **Linux.** The shipped pico library loses `.symtab` as well as its debug sections
+  (`llvm-objcopy --strip-all`; its `.dynsym`, the exports, stays), and the debug file the package
+  entry already writes beside it (`DEBUG_SUFFIX`) leaves the package for the same kept archive.
+
+The debug DLL still ships, so it is built with the list of 3.2 as the release one is.
 
 ### 3.4 The check of a shipped file
 
@@ -215,26 +270,39 @@ UTF-16LE and refuses:
 
 - any `FROM` of the generated list (the test `build_normalization.leaked` already makes, over the
   longer list);
-- any source-tree path under no neutral root: a drive or home prefix, `registry/src`,
-  `git/checkouts`, `crates/<name>/`, a file name ending `.rs`, `.py` or `.ld`;
+- any source path left: a drive or home prefix, `registry/src`, `git/checkouts`, `crates/`,
+  `scripts/`, `out/`, a file name ending `.rs`, `.py` or `.ld`, except the toolchain's library
+  sources under the neutral name (3.2);
 - any configured internal name: by default the package names of the library's graph in both
   spellings (`cargo metadata`), except the library's own name, plus the names of a file the caller
   passes (a product lists its own);
-- in an ELF's `.symtab`, a defined symbol that is not exported, if Q4 rules that the Linux file
-  ships without it.
+- in an ELF, a `.symtab` section or a debug section.
 
-It runs on the DLL, the import library and the `include/` tree of every package build (a refusal,
-as `library_findings` is one now in `packaged`, line 1429), in `--test` on a zip, and on the
-Linux pico file in `wz_package.py`. The PDB and the Linux debug file are outside it (Q1).
+It runs on every file the package ships under `bin/` and `lib/` of each build and on the
+`include/` tree (a refusal, as `library_findings` is one now in `packaged`, line 1429), in `--test`
+on a zip, and on the Linux pico file in `wz_package.py`.
 
 ### 3.5 The headers
 
-H1 is expected non-empty: comments of `zext.h` name repository files and the library (line 1606
-`wz_config.py`, 1669 `crates/wz-capi-pico/examples/c/periodic.c`, 2904 `(wz_capi_pico)`). They are
-rewritten to name what the package holds (`examples/periodic.c`, the core library), so the check
-passes on wz's package and on one of another name. The word "wz" in the header's prose is the
-framework's public name, not an internal name of wz's own build; whether a product may list it is
-Q5.
+H1 found four lines: `zenoh-pico/config.h` 329, which `wz_config.py`'s renderer writes, and
+`zext.h` 11, 1606 and 1669. They are rewritten to name what the package holds (the build
+statement, `examples/periodic.c`); `zext.h` 2904 names the library `(wz_capi_pico)` and is rewritten
+as "the core library", so a package of another name carries no foreign one. `zext_*` stays the
+contract name of wz's own doors (owner, Q5), and the header's prose keeps naming wz.
+
+### 3.6 The `wz-*` strings of the release DLL, one by one
+
+| String | What it is | Class |
+|---|---|---|
+| `wz_capi_pico.dll`, `wz_capi_pico.pdb` | the library's file name in the export directory and the CodeView record | the library's own name; follows `--library` (section 4) |
+| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package) |
+| `wz-session-unicast`, `wz-session-multicast`, `wz-unicast-link`, `wz-multicast-peer`, `wz-peer-connection`, `wz-app-link`, `wz-reassembly-slot`, `wz-replay-round`, `wz-replay-serving`, `wz-stream-activation`, `wz-clock-quality`, `wz-scouting`, `wz-supervision` | the `_sessionid` the engine crates give each SCE machine (`sce_rust_runtime::session_id!`, e.g. `crates/wz-session-core/src/drive.rs` 3595), an SCXML Nmtoken the machine keeps and no door of the C ABI returns | internal: the names of the engine's machines |
+
+The internal ones are renamed in the engine crates to ids that say the machine's role without the
+framework's prefix (`session-unicast`, ...): a machine reads its `_sessionid` only as an Nmtoken, so
+nothing but the string changes. The check then holds the prefix: `wz-` followed by a word is an
+internal name in wz's default list, except the strings of the public tables above, which the check
+takes from the configuration declaration rather than from a list of its own.
 
 ## 4. debt-capi-package-library-name-fixed
 
@@ -360,9 +428,10 @@ leg of section 4):
 3. lints the fixture: the files above are all it has, its build script is the one call, its root
    the three items.
 
-Whether the lane also builds it once through a git source (cargo fetching the checkout under test
-by a `file://` URL, which exercises the remap of a cargo git checkout) is Q3; the generator's
-selftest covers that layout either way.
+The lane also builds it once through a git source (owner, Q3): cargo fetches the checkout under
+test by a `file://` URL (a `[patch]` of the fixture's git dependency in a configuration the lane
+writes), so the remap of a cargo git checkout is exercised, not only the generator's selftest of
+that layout.
 
 ## 6. Order of the work
 
@@ -371,22 +440,17 @@ Each commit names the debt it works toward; the repaying round closes the three 
 1. The measurement of 3.1, run by the main session; its readings added here.
 2. debt-capi-library-build-not-reusable-by-pinning-repo, the foundations: 5.1 to 5.4. wz's library
    must not change by a byte; the size gate's figures are the witness.
-3. debt-capi-shipped-library-carries-source-paths: 3.2 with its rebase of the C library figures,
-   3.4, 3.5.
+3. debt-capi-shipped-library-carries-source-paths: 3.2 to 3.6.
 4. debt-capi-package-library-name-fixed: section 4.
 5. debt-capi-library-build-not-reusable-by-pinning-repo, the rest: 5.5, 5.6 and its lanes.
 6. A hosted run's release DLL shown to pass 3.4, then the ledger round.
 
-## 7. Questions for the owner
+## 7. The owner's rulings, 2026-12-01
 
-- **Q1.** The package carries the PDB (the Linux package a debug file beside the library), which
-  holds every function's name, crate paths included. Keep it in the package, ship it apart (a
-  symbols artifact of the same run), or reduce it to public symbols?
-- **Q2.** If panic locations ship (P3), is the map of each package's directory (crate-relative file
-  names under a neutral root) the paid state, or the map of each file (no file names at all)?
-- **Q3.** Does the fixture's lane also build once through a git source, or are the path pin and the
-  generator's selftest enough?
-- **Q4.** Does the shipped Linux library keep its `.symtab` (`--strip-debug` now) or ship with its
-  exports only (`--strip-all`, the symbols in the debug file)?
-- **Q5.** May a product list "wz" itself among its internal names? Then the prose of `zext.h` has to
-  stop saying it, a larger rewrite than 3.5.
+- **Q1.** The PDBs and the Linux debug files are not in the shipped package; they are kept apart
+  and a crash dump is read against them (3.3).
+- **Q2.** Panic locations: the per-file map, so file names go too (3.2).
+- **Q3.** The fixture is also built once from a git source (5.6).
+- **Q4.** The shipped Linux library has no `.symtab` (3.3).
+- **Q5.** `zext_*` stays the contract name (3.5).
+- The `wz-*` strings are classified one by one (3.6).
