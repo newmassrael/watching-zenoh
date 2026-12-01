@@ -724,8 +724,9 @@ impl<'a> QueryView<'a> {
         let extensions: Option<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] });
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| ::sce_forge_runtime::codec::Lawful::new((), _l).ok_or(CodecError::PresentIfMismatch)).map(Some));
+            let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
+            let _count = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, &mut _law);
+            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
         } else {
             extensions = None;
         }

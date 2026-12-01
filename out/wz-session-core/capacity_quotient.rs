@@ -11,6 +11,11 @@
 // function, no instance state. `#![no_std]`-clean when no `bytes`
 // parameter (this fixture: no_std_clean = true).
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x905c5b3ff70a702e;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn capacity_quotient(numerator: u64, denominator: u64) -> u64 {

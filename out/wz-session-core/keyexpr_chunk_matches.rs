@@ -15,6 +15,11 @@ use super::keyexpr_range_equal;
 use super::keyexpr_has_dsl;
 use super::keyexpr_dsl_matches;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x1a62aae15412174d;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_chunk_matches(p: &[u8], p_start: u32, p_end: u32, t: &[u8], t_start: u32, t_end: u32, wild_dsl: bool) -> bool {
