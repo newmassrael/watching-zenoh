@@ -856,7 +856,9 @@ files::decl_watch_doors::"
     # reads, only with `connectivity` (`tests::faces::`), and its periodic jobs only with `ticker`
     # (`tests::ticker::`, 7). MEASURED: 32 passed with the seven before `ticker`, 6 s. The
     # advanced subscriber's host runs on this engine against a stand-in that plays the advanced
-    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`), and
+    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`; the
+    # subscriber's machine is a column of its row, which only `advanced` keeps, so four of them
+    # are compiled with it, and a build without it runs the one that names its refusal), and
     # the session on two faces, a second router dialled beside the first (`tests::face_table::`,
     # 4, compiled with `query`, `queryable` and `local-queryable`), and the session that listens,
     # taking two clients of its own engine over loopback (`tests::listen::`, 5, compiled with
@@ -868,7 +870,7 @@ files::decl_watch_doors::"
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

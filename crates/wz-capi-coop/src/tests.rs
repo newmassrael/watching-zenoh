@@ -263,7 +263,12 @@ enum Command {
     HoldToken(u64, &'static str),
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     PushSequenced(&'static str, &'static [u8], u32),
     /// Ask the session, as Interest `.0`, for its subscribers on the key, those it holds now and
     /// those it declares later. Sent by the tests of a link's answer, with and without this
@@ -1167,7 +1172,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.silent.set(true);
                 self.seen.lock().unwrap().settled = true;
             }
-            #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
             Command::PushSequenced(key, value, sn) => {
                 let meta = wz_session_core::metadata::PushMetadata {
                     source_info: Some(wz_session_core::sample::SourceInfo::new(
