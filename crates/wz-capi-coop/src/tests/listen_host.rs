@@ -1370,6 +1370,71 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     );
 }
 
+/// A get's leg the plan's write finds refused while its face keeps its link is taken back by the
+/// write's report alone, by the face's place: no loss of the face clears that place, so only the
+/// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
+/// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
+/// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
+/// red by a refused write left unreported (the get then stands until its deadline, past the wait)
+/// or by a leg counted issued that its link refused.
+#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[test]
+fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    let asked: [Arc<AtomicUsize>; 2] = Default::default();
+    for (peer, asked) in peers.iter().zip(&asked) {
+        let asked = Arc::clone(asked);
+        peer.declare_entity_on_wire(
+            "demo/kept/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        out.reply_keyed(query.keyexpr(), b"k")
+                            .expect("a reply on the query's key");
+                    },
+                ),
+            },
+        )
+        .expect("the engine has queryables in this build");
+    }
+    until("both faces", || listener.faces_up() == 2);
+    // The link of the face at place 1 refuses the get's message at its write.
+    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
+    let mut opts = remote_get();
+    opts.timeout_ms = 60_000;
+    let (issued, leg) = ask(&*listener, "demo/kept/x", &opts, None, None);
+    listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
+    assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
+    until("the get to end at the other face's Final", || {
+        leg.lock().unwrap().ended
+    });
+    let leg = leg.lock().unwrap();
+    assert_eq!(leg.replies.len(), 1, "the other face's reply");
+    assert_eq!(leg.minted, 1, "one callback, ended once");
+    assert_eq!(
+        asked
+            .iter()
+            .map(|asked| asked.load(Ordering::SeqCst))
+            .sum::<usize>(),
+        1,
+        "the refused face's peer was asked nothing"
+    );
+    assert_eq!(
+        listener.faces_up(),
+        2,
+        "CONTROL: both faces kept their links"
+    );
+}
+
 /// A peer's write filter on `key` ([`told_of`]), by its id.
 #[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
 fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
