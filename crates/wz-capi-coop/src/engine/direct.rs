@@ -1666,14 +1666,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         }
     }
 
-    /// The written pump, `pump`'s place, with the Router lent where its receive looks for it for
-    /// the length of `step`.
-    fn lent<T>(
-        pump: &mut MaybeUninit<DirectPump<L, C>>,
-        router: &mut SessionReassembly,
-        lend: &LendCell<SessionReassembly>,
-        step: impl FnOnce(&mut DirectPump<L, C>) -> T,
-    ) -> T {
+    /// The written pump, with the Router lent where its receive looks for it for the length of
+    /// `step`.
+    fn lent<T>(&mut self, step: impl FnOnce(&mut DirectPump<L, C>) -> T) -> T {
+        // The cell is borrowed shared, never `&mut`: the pump's handle on it (`Self::placing`)
+        // writes it during the step, which ends any unique borrow of the cell made after that
+        // handle, and with it the lend's own handle to the cell.
+        let Self {
+            ref mut pump,
+            ref mut router,
+            ref lend,
+            ..
+        } = *self;
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
         let pump = unsafe { pump.assume_init_mut() };
@@ -1710,19 +1714,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
         now_ms: u64,
         sink: &mut F,
     ) {
-        let Self {
-            pump, router, lend, ..
-        } = self;
-        Self::lent(pump, router, lend, |pump| {
-            pump.walk_datagram(datagram, now_ms, sink)
-        });
+        self.lent(|pump| pump.walk_datagram(datagram, now_ms, sink));
     }
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        let Self {
-            pump, router, lend, ..
-        } = self;
-        Self::lent(pump, router, lend, |pump| pump.take_input_now(now_ms, sink))
+        self.lent(|pump| pump.take_input_now(now_ms, sink))
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -7113,8 +7109,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn faces_lent_beside(&self, row: usize) -> Option<usize> {
         let face = self.direct.get(row)?;
         let mut held = face.hold_slot();
-        let LinkRx { router, lend, .. } = held.0.rx_mut();
-        Some(RouterLend::over(&*lend).lend_for(router, || {
+        // The cell borrowed shared, as `LinkRx::lent` borrows it.
+        let LinkRx {
+            ref mut router,
+            ref lend,
+            ..
+        } = *held.0.rx_mut();
+        Some(RouterLend::over(lend).lend_for(router, || {
             self.direct
                 .iter()
                 .filter(|&other| {
