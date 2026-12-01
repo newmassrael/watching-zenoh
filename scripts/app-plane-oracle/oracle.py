@@ -196,6 +196,8 @@ def read_lane(text: str) -> dict:
         raise Refused(f"session.connect_mode {mode!r} is neither client nor peer")
     if "owned_address" in session:
         read_owned_address(session["owned_address"], features)
+    if "profile" in session:
+        read_profile(session["profile"], features)
     if "key_ids" in lane:
         read_key_ids(lane["key_ids"], features)
     return lane
@@ -250,6 +252,26 @@ def read_owned_address(text: object, features: str) -> str:
     if address.is_unspecified or address.is_multicast or text == "255.255.255.255":
         raise Refused(f"session.owned_address {text!r} names no node")
     return text
+
+
+def read_profile(name: object, features: str) -> dict[str, str]:
+    """The values of the profile wz's party names in every role (`zext/profile`), checked; refused
+    by name.
+
+    wz's party states it in the document it hands its config, so the build needs the document
+    door; the name is one the build declaration states. The session's own door judges it again at
+    open, against what the build's domains allow.
+    """
+    if "config-document" not in features.split(","):
+        raise Refused("session.profile is given but wz.features does not name config-document, "
+                      "so wz's build would have no door to state it through")
+    if not isinstance(name, str):
+        raise Refused("session.profile is not a string")
+    profiles = profiles_declared()
+    if name not in profiles:
+        raise Refused(f"session.profile {name!r} is not a profile the build declares "
+                      f"({', '.join(sorted(profiles))})")
+    return profiles[name]
 
 
 KEY_FORMS = ("declared", "shared", "literal")
@@ -328,6 +350,7 @@ def prepare(lane_path: Path, scratch: Path) -> list[str]:
         dictionary, forms = read_key_ids(lane["key_ids"], lane.get("wz", {}).get("features", ""))
     party_form = party_key_wire(lane, dictionary, forms)
     owned = lane.get("session", {}).get("owned_address")
+    profile = lane.get("session", {}).get("profile")
     for check in lane["checks"]:
         name = check["name"]
         out = checks_dir / name
@@ -340,6 +363,8 @@ def prepare(lane_path: Path, scratch: Path) -> list[str]:
             params[f"key_form_{side}"] = form
         if owned is not None:
             params["owned_address"] = owned
+        if profile is not None:
+            params["profile"] = profile
         if dictionary:
             (out / "key-ids").write_text("".join(f"{i} {k}\n" for i, k in dictionary), encoding="utf-8")
         (out / "profile.json").write_text(_text(check, "profile", base) or "", encoding="utf-8")
@@ -415,17 +440,32 @@ def key_wire_declared() -> tuple[tuple[str, ...], str]:
     raise Refused(f"the build declaration states no policy {KEY_WIRE_POLICY}")
 
 
+@functools.cache
+def profiles_declared() -> dict[str, dict[str, str]]:
+    """Each profile the build declaration states, by its id, with the values it states."""
+    if str(LIB) not in sys.path:
+        sys.path.insert(0, str(LIB))
+    import wz_config  # scripts/lib: the one reader of the build declaration
+
+    return {profile["id"]: dict(profile["policies"]) for profile in wz_config.load_decl()["profiles"]}
+
+
 def party_key_wire(lane: dict, dictionary: list[tuple[int, str]], forms: dict[str, str]) -> str:
     """The key-wire form the deployment's party is built with.
 
     The party is one build, and it listens in one direction of a check and dials in the
     other, so it takes the form wz's party names keys in on both sides: a side's form from
-    key_ids.forms, else the session's from wz.build_env, else the declaration's default.
+    key_ids.forms, else the session's, which is the named profile's (session.profile), else
+    wz.build_env's, else the declaration's default, as wz's open composes a profile over the
+    build's defaults.
     """
     values, default = key_wire_declared()
     session = lane.get("wz", {}).get("build_env", {}).get(KEY_WIRE_POLICY, default)
     if session not in values:
         raise Refused(f"wz.build_env {KEY_WIRE_POLICY} = {session!r} is not one of {', '.join(values)}")
+    named = lane.get("session", {}).get("profile")
+    if named is not None:
+        session = profiles_declared().get(named, {}).get("key-wire-form", session)
     listen = forms.get("listen", session)
     connect = forms.get("connect", session)
     if listen != connect:
@@ -862,6 +902,30 @@ def selftest() -> int:
             _params(root / "owned" / "checks" / n).get("owned_address") == "127.0.0.1"
             for n in ("small", "answers", "pieced")))
 
+        # A profile wz's party names: refused without the document door and when the build
+        # declares no such profile; its key-wire form is the session's, over the build's.
+        refused(_lane(session={"profile": "standard"}), "a profile for a build without config-document")
+        refused(_lane(wz=documented, session={"profile": "no-such-profile"}), "a profile the build lacks")
+        refused(_lane(wz=documented, session={"profile": 1}), "a profile that is not a string")
+        expect("the declaration states the standard and fixed-keys profiles",
+               {"standard", "fixed-keys"} <= set(profiles_declared()))
+        fixed = {"features": "config-document,shared-key-ids"}
+        refused(_lane(wz=fixed, session={"profile": "fixed-keys"}),
+                "fixed-keys, whose key wire is shared, with no dictionary")
+        lane_file.write_text(json.dumps(_lane(
+            wz=fixed, session={"profile": "fixed-keys", "owned_address": "127.0.0.1"},
+            key_ids={"dictionary": KEY_IDS["dictionary"]})))
+        prepare(lane_file, root / "fixed")
+        expect("the profile reaches every check's params", all(
+            _params(root / "fixed" / "checks" / n).get("profile") == "fixed-keys"
+            for n in ("small", "answers", "pieced")))
+        expect("the profile's key wire binds the party",
+               (root / "fixed" / "party-key-wire").read_text() == "shared\n")
+        expect("the profile's key wire is the session's over the build's",
+               party_key_wire(_lane(wz={"build_env": {KEY_WIRE_POLICY: "literal"}},
+                                    session={"profile": "fixed-keys"}),
+                              [(7, "lane/small")], {}) == "shared")
+
         lane_file.write_text(json.dumps(_lane(wz={"features": "message-catalog,shared-key-ids",
                                                     "build_env": {"WZ_POLICY_X": "on",
                                                                   KEY_WIRE_POLICY: "shared"}},
@@ -891,6 +955,7 @@ def selftest() -> int:
         prepare(lane_file, root / "plain")
         expect("no dictionary, no key-ids file", not (root / "plain" / "checks" / "small" / "key-ids").exists())
         expect("no own address, no param", "owned_address" not in _params(root / "plain" / "checks" / "small"))
+        expect("no profile, no param", "profile" not in _params(root / "plain" / "checks" / "small"))
 
         # The deployment's party: its key wire and dictionary bound to the lane file's.
         values, default = key_wire_declared()
