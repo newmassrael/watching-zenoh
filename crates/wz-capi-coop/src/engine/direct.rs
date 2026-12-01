@@ -2458,6 +2458,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
         SiteDebt::empty(&self.site)
     }
 
+    /// [`Self::drop_link`] where the session's record of the face is at hand: the record let go of
+    /// its wire first, so what the link's session counted was retired through the actions before
+    /// the parts drop them. A debug build holds every such drop to that order.
+    fn drop_recorded_link(&self, core: &Core<L, C>, read: &mut RowRead<L, C>) -> SiteDebt<L, C> {
+        debug_assert!(
+            core.session
+                .faces
+                .face(self.at())
+                .is_none_or(|record| record.link.wire().is_none()),
+            "a face's link is dropped only once its record holds no wire"
+        );
+        self.drop_link(read)
+    }
+
     /// Whether a link placed in the row now would find the last link's actions still placed
     /// (`Self::actions_placed`), its pump and its place let go of first as a placement lets go of
     /// them: the place held by a send, so the parts that hold those actions stay in it until the
@@ -3426,7 +3440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         core.transport
             .links
             .put_link(&mut core.session.faces, at, Link::Idle);
-        self.debt.owe(self.face.drop_link(self.slot));
+        self.debt.owe(self.face.drop_recorded_link(core, self.slot));
     }
 
     fn lose(&mut self, core: &mut Core<L, C>, at: usize) {
@@ -3441,7 +3455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
             #[cfg(feature = "query")]
             self.engine.note_ended_gets(core);
         }
-        self.debt.owe(self.face.drop_link(self.slot));
+        self.debt.owe(self.face.drop_recorded_link(core, self.slot));
     }
 
     /// What the link says of its peer is read off the read's own handle on its actions, with
@@ -5719,7 +5733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let endpoint = DialEndpoint::of(row, named);
         // The last link goes first, its place emptied or owed its emptying; the placing's own
         // change of the place stands for that one once it is made.
-        debt.owe(face.drop_link(slot));
+        debt.owe(face.drop_recorded_link(core, slot));
         match self.place_link_session(
             face,
             core,
@@ -5996,7 +6010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut live.0;
             // The row's last link goes first, its place emptied or owed its emptying; the placing's
             // own change of the place stands for that one once it is made.
-            debt.owe(face.drop_link(slot));
+            debt.owe(face.drop_recorded_link(core, slot));
             let placed = self.place_link_session(
                 face,
                 core,
