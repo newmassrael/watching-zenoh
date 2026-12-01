@@ -2971,11 +2971,11 @@ mod preset_region_tests {
 
     /// The limits every session of the build opens under hold no count past the build's value of
     /// its limit: each table the arena lends at the open has the build's value as its capacity, on
-    /// every system the cooperative engine runs on (`limits-lent-at-open`), and the preset's bound
-    /// is laid out inside it, so an image whose limits are fewer than the preset's (an MCU's) lays
-    /// its regions out at its own. Turned red by an entity count sized only where the build's tables
-    /// are fixed, which leaves the preset's two tokens or queriers over an image's one and refuses
-    /// the image's region when it is compiled.
+    /// every system the cooperative engine runs on (`limits-lent-at-open`), and the opening is laid
+    /// out inside it, so an image whose Kconfig states fewer (an MCU's) lays its regions out at its
+    /// own. Turned red by an entity count sized only where the build's tables are fixed, which
+    /// leaves an opening's count past the rows an image's arena lends and refuses the image's
+    /// region when it is compiled.
     #[test]
     fn the_opening_limits_hold_no_count_past_the_builds_values() {
         use wz_session_core::caps;
