@@ -213,7 +213,10 @@ Both engines refuse it too, before any group is joined, by one rule in the port
 (`wz_capi_port::group::first_shared_port`): the cooperative engine with
 `Refusal::GroupPortShared` on the later group's row, the tokio engine with
 `OpenError::GroupPortShared`, so a session the zenoh-c ABI opens from a listen list with two groups
-on one port is refused as well (`Z_EINVAL` there).
+on one port is refused as well (`Z_EINVAL` there). That last refusal is a deviation from the
+upstream zenoh preset, whose transport manager opens a transport for each group it is given
+whatever their ports; it is kept until the owner of that preset decides whether the preset may
+refuse, and is named here so it is not read as upstream's behaviour.
 
 Measured (test 8, `two_group_links_on_one_port_report_whether_they_read_each_others_datagrams`):
 
