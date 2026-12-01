@@ -583,9 +583,8 @@ where
     O: OwnLegs,
 {
     /// Forget every leg of `get`, which its row retired, each taken out of its face's chain, the
-    /// face found in `faces`: no Final it is still owed is waited on. Out of line, as the leg
-    /// operations below that match the kind: every caller of each reaches one body of it, not a
-    /// copy of both relations' walks.
+    /// face found in `faces`: no Final it is still owed is waited on. Out of line: a get's end and
+    /// its cancel each reach one body of it, not a copy of both relations' walks.
     #[inline(never)]
     pub fn forget<Fs: LegFaces<F> + ?Sized>(&mut self, get: H, faces: &mut Fs) {
         self.queries.forget(
@@ -641,7 +640,6 @@ where
     /// Interest id), owing `finals` Finals: whether it was held, `false` for a face the table
     /// does not hold and where no row is free. One body for both kinds, the relation and the head
     /// of the face's chain picked by the kind.
-    #[inline(never)]
     pub fn hold<Fs: LegFaces<F> + ?Sized>(
         &mut self,
         kind: GetKind,
@@ -674,7 +672,6 @@ where
 
     /// Let go of the leg of the get `get` of `kind` on `face` alone, found as [`Self::hold`]
     /// finds it, whose request or Interest did not go out: how many there were, at most one.
-    #[inline(never)]
     pub fn forget_on<Fs: LegFaces<F> + ?Sized>(
         &mut self,
         kind: GetKind,
