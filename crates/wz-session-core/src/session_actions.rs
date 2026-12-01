@@ -1779,7 +1779,16 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
+#[cfg(not(feature = "session-slot"))]
 use crate::due_word::{DueLend, DueWord};
+
+/// The word a link's due lies in, as the bundle's form makes the link: a slot's bundle is made in
+/// place by its slot (`SessionLinkActions::build_in`) and lent no row's word, so it keeps the plain
+/// word; halves made for a holder (`HalvesMaking`) take the row's word where it lends one.
+#[cfg(feature = "session-slot")]
+type LinkDue<W> = crate::due_word::OwnDue<W>;
+#[cfg(not(feature = "session-slot"))]
+type LinkDue<W> = DueWord<W>;
 
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
@@ -1815,7 +1824,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// is the row's of the driver's table of links where the driver lends one
     /// (`HalvesMaking::lend_due`, `crate::due_word`), so the table's wait reads it with nothing
     /// of the link held; the link's own elsewhere.
-    due_ms: DueWord<R::Word>,
+    due_ms: LinkDue<R::Word>,
     /// The send limits this link was established with.
     #[cfg(any(
         feature = "codec-push",
@@ -3601,7 +3610,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, place, &seed, due);
+            SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3767,7 +3776,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let seed = LinkSeed::open::<R>(&place);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(core::ptr::addr_of_mut!((*at).link), place, &seed, None);
+            Self::init_link(
+                core::ptr::addr_of_mut!((*at).link),
+                place,
+                &seed,
+                crate::due_word::OwnDue::default(),
+            );
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3802,11 +3816,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         at: *mut LinkState<R>,
         place: R::LinkPlace,
         seed: &LinkSeed,
-        due: Option<DueLend<R::Word>>,
+        due: LinkDue<R::Word>,
     ) {
         #[cfg(not(feature = "transport-stats"))]
         let _ = seed;
-        let due = DueWord::of(due);
         write_fields!(
             at,
             LinkState {
