@@ -991,9 +991,11 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # its member's tag, so the module's other tests, a get and its answer among them, run there too.
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::group::"
     # The engine's own tests of a group, each in a build a row above makes: a member's departure
-    # held in its group's member table across the place's sessions until it is told
-    # (`engine::group::place_tests::`, `connectivity`); a member's key, its group above its place
-    # (`engine::member_key_tests::`); the receive buffer each group is lent (`group`); and the
+    # told once, the member that stood as its group's session ended among them, and every reader
+    # of the members reading them in the order they came, each a peer row of the group's face
+    # (`tests::group::watched::`, `connectivity`; the members are read off those rows, so the
+    # member table and the member key these rows named before are gone); the receive buffer each
+    # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
     # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
@@ -1002,8 +1004,9 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
-engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_sessions"
-    "wz-capi-coop|hook|app-transport,group|engine::member_key_tests::"
+tests::group::watched::each_members_departure_is_told_once"
+    "wz-capi-coop|hook|app-transport,group,connectivity|\
+tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
     # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
