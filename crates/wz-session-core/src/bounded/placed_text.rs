@@ -152,7 +152,9 @@ impl<const N: usize> PlacedText<N> {
 /// Append `add` to the `*len` bytes at `bytes`, a storage of `room` bytes, with one copy, all
 /// or nothing: refused, `Err` with nothing written. One body for every capacity, the room a value.
 /// `bytes` is the storage of a `PlacedBytes` of `room` bytes, of which the first `*len` are held.
-#[inline]
+// Out of line: every append of every text and byte buffer of every capacity calls this one body,
+// and a caller keeps only the call (the inline copies gate, R4800).
+#[inline(never)]
 fn push_bytes(len: &mut usize, bytes: *mut u8, room: usize, add: &[u8]) -> Result<(), ()> {
     let at = *len;
     match at.checked_add(add.len()) {
