@@ -10504,6 +10504,16 @@
       "source": "open-debt register",
       "reason": "CLOSED R4618 (owner decision 2026-11-23: repay the debt and keep transport-fragmentation COMPLETE; the atom is not re-graded PARTIAL and deploy/completeness_ratchet.json c.partial-atoms stays at 2). WAS: the AP (tokio) host could neither send nor rejoin a message above 1 MiB, because the AP Router type was built with the reassembly pool's slot (out/wz-runtime-tokio/reassembly_pool_ap.rs SLOT_SIZE 1048576) as its per-chain cap and the sender refused by the same value, against upstream's default transport/link/rx/max_message_size of 1 GiB. NOW: crates/wz-runtime-tokio/src/reassembly.rs builds the Router with REASSEMBLY_CHAIN_CAP, which is no bound of the build's, so the session's configured max_message_size (upstream's 1 GiB by default) is the only bound, as upstream's defragmentation buffer has; session_glue.rs hands the same constant to the sender, which therefore refuses nothing for size. The default arena (HeapStaging) stages each chain on the heap as before (idle cost 0); the reserved arena (runtime-zero-copy, crate::zero_copy::PooledStaging, 32 x 1 MiB reserved once) stages a chain in its slot while it fits and moves it to a heap buffer as it outgrows the slot, sending the slot home. The shared reassembly_dispatch.rs dispatcher is unchanged. The C ABI door wz_capi_c_session_max_message_bytes reports SIZE_MAX. MEASURED: scripts/pico-compare.sh fanin on pc2 (1 publisher x 4,000,000 B at 20 Hz for 3 s, block): delivered 1.0 on PP, WW, PW and WP; wz-capi-c fragmentation_roundtrip delivers 1 MiB + 1024 and 4,000,000 B."
     },
+    "debt-app-driven-session-mode-unlanded": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the application-driven session mode (design docs/design/app-driven-session.md, commits 458f464b57..09d06ffcdb on branch app-step-1130: zext_config_drive, one drive thread, no call waits on a program event, step report) is not on main; its base is 819 commits behind and conflicts in wz-capi-coop engine.rs and engine/direct.rs, wz-capi-pico pubsub.rs, wz-runtime-coop app_link.rs. Without it a host that delivers transport events on its own thread and forbids calls from others cannot run the release DLL. Paid when it lands with its property tests (transport calls only on the drive thread, a sim transport that delivers events only between steps)."
+    },
+    "debt-app-transport-error-cause-not-carried": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a program transport can report only CONNECTED, CLOSED and WRITABLE and answer OK, WOULD_BLOCK, CLOSED or FAILED, so why a link failed (refused, reset, timed out, unreachable) and the stack own error number cannot reach the session, the link event listeners or a log. Paid when a door carries a cause code and the native number, and the session hands them to link_events_listeners and the log."
+    },
     "debt-atomic-tx-multicast-group-unreserved": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -10933,6 +10943,16 @@
       "source": "open-debt register",
       "reason": "OPEN: in the D12 form `Core::_admission` (wz-capi-coop engine.rs) is a field held only for its drop under an underscore name, the shape the on-use rooms had until 7f05e7df93 gave them one owner (`OwnPlaced` in engine/state_places.rs) that drops the value in place and frees its allocation. A value held for its drop states its owner by type, not by a name the compiler is told to ignore. Closes when the admission has one owner whose type frees it and no field of Core is held for its drop alone."
     },
+    "debt-coop-arena-take-on-dead-in-tsan-build": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the same Vtsan job failed to build wz-capi-coop: method take_on in src/arena.rs is never used under -D warnings in the feature set that job builds (its cfg admits builds without std that have no caller). Paid when the cfg matches its callers and that build compiles."
+    },
+    "debt-coop-entity-link-restriction-tokio-only": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) is read by the tokio engine alone (\"Only the tokio engine reads this policy\", deploy/wz-config.toml); the release DLL runs the cooperative engine, so a deployment that assigns each stream to chosen links or groups cannot be served. Paid when the cooperative engine honours link sets on every fan-out and the pico doors and zext/entity-links land (design docs/design/entity-link-sets.md, c23e694d3f)."
+    },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11055,10 +11075,25 @@
       "source": "open-debt register",
       "reason": "OPEN (M): no e2e format. The AUTOSAR profile CRC polynomial is not in this machine's sources (grep for 0x1021 / crc16 finds nothing). Inventing one is forbidden; open as a seam only."
     },
+    "debt-pico-config-from-file": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a pico C ABI program cannot configure a session from one file: zext_config_document takes JSON5 text and reads the zext member only, so mode and endpoints still need zp_config_insert. Paid when zext_config_from_file(config, path) and the general members (mode, connect/listen endpoints and timeouts, scouting, timestamping) land with the four rules of docs/design/pico-config-file.md (call order, unknown names refused, UTF-8 path through the wide API on Windows, all or nothing), a leading UTF-8 BOM accepted, a size bound, and samples."
+    },
+    "debt-pico-declarationless-profile-unnamed": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): deploy/wz-config.toml declares one profile, standard. A deployment whose nodes share fixed key ids and send no declarations needs several policies stated together (key-wire-form, handshake-cookie, link-tie-order, declaration-sync-pacing, query-unanswerable-final, zid-derivation with zext/owned-address) and a program must spell each. Paid when a named profile states that set, each value verified against such a deployment, and the config document and file can name it."
+    },
     "debt-pico-host-size-ceiling": {
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (owner: wz smaller than zenoh-pico, ratchet + debt loop, docs/upstream-parity.md D9). The pico C ABI host libraries read 2.49 (cooperative client) to 7.7 (peer, default) times the text of zenoh-pico built as the same build in the same run (Layer C1cs, deploy/pico_host_ceiling.json). Each case is a ratchet row that may only move toward pico; paid largest ratio first, one case or one cause per round, the row tightened by the round's reading. Closed when every row of deploy/pico_host_ceiling.json is locked at WIN."
+    },
+    "debt-pico-session-groups-unexposed": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): both engines hold several multicast groups a session (crates/wz-capi-coop/src/engine/group.rs) but the pico C ABI and its config state one group, the listen key, as zenoh-pico 1.10.2 holds one transport a session. Paid when zext_config_group, zext/groups and several group locators in listen/endpoints land (design ed8496dd9a, branch mgroup-1201) with named links, per-group options, the same-port refusal measured on Linux and on Windows, and the app transport rule that each group link carries only its group."
     },
     "debt-prepush-round-fed-gates-red-on-main": {
       "status": "deprecated",
@@ -11089,6 +11124,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, CONDITIONAL: publisher timestamp defaults OFF, so the one-way case is conditional; the round-trip half is closed."
+    },
+    "debt-rowplace-outlives-gate-use-after-free": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): Layer Vtsan FAIL on hosted run 46476344114 (head 59ffdd1271): heap-use-after-free in wz_runtime_coop owned_session test a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes (and a_row_placed_link_resolves_until_its_hold_lets_it_go): row_placed and place_held are safe fns that hand out a Copy RowPlace while the RowGate cell is freed when the hold goes, so RowPlace::resolve reads freed memory. The tests pass in a plain build by reading freed memory. Paid when a stale place cannot reach freed memory by construction (or the contract is unsafe and confined to one owning type), and the tests count the gate cell handles in a plain build, red on the old code first."
     },
     "debt-rp-5": {
       "status": "active",
@@ -11144,6 +11184,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (fixed): decision taken: a wz router forwards what the preset's router forwards. One rule, network_message::routing_drops_at behind as_routed: on a network envelope and a declaration an extension the message does not declare is dropped, a repeated declared one is held once as its last entry, and a zenoh body keeps its undeclared entries as upstream's ext_unknown does. wz's own Push hop limit counts as declared (wz_declared). Every router path takes it: forward_frame and both multicast ingress routes of router_forward.rs, which the wz-capi-core router node runs too. Tests in network_message repeated_extension_tests (4 new) and router_forward a_forwarded_push_carries_only_the_extensions_a_push_declares."
     },
+    "debt-vtsan-soft-step-hides-reds": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the hosted step of Layer Vtsan is soft (deploy/soft_jobs.json) until two consecutive green main runs after the repair recorded in docs/verification.md, so a FAIL shows as a successful run (run 46476344114 reported success while the layer failed). The C ABI promises a thread-safe API. Paid when the step reads green on two consecutive main runs and is promoted to a gate."
+    },
     "debt-windows-capic-largest-chain-never-arrives": {
       "status": "active",
       "source": "open-debt register",
@@ -11158,6 +11203,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed, 2026-11-27): every pico-api-windows-x86 row reads under its ratchet, on a hosted run and on the owner's Windows host. Hosted: Platform run 45972593479 at 3b5a35577b, job \"pico library package x86 single\" (140436036930), every row PASS: pico-api-windows-x86 wz text 977788 against zenoh-pico 317011, ratio 3.0844, where this debt read 1018647 bytes and ratio 3.2059 at cf6ca0963; several rows read under their ratchets by more than the tolerance. pc3-win, measured directly at 3b2aa88bd (Visual Studio 2022, MSVC 19.44, CMake 4.2.1, LLD 22.1.6), the Platform job's own steps (`pico_windows_package.py --build`, `--size-plan`, `scripts/host-bench/windows/size_ceiling.ps1`, `--size-judge`, `--size-features`): every row PASS, pico-api-windows-x86 wz text 930204 against 319172, ratio 2.9144, pico-release-windows-x86 1475400 against 319172, 4.6226. The rows are the hosted toolchain's, so the pc3-win reading moves none. Measuring there found three faults of a Korean-locale Windows host, repaired in the same round: cargo's JSON decoded as CP949 (`scripts/lib/wz_config.py`), zenoh-pico's UTF-8 sources read as CP949 by MSVC (C4819 under /WX), and cl's banner read in Korean by the size step. The bytes this debt counted were not traced by a symbol diff: the rows read under their ratchets before one was needed."
+    },
+    "debt-write-filter-per-link-scope": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decides per session whether a matching subscriber exists (as zenoh-pico does), not per link or group, so a put is sent on every link once any peer anywhere declared a match, and a deployment with no declarations needs the filter off explicitly. Paid when the write-filter-scope policy (session, link, off) lands in both engines with tests that a put reaches only the links whose peers declared a match and that off sends without asking interest."
     },
     "debt-writer-queue-permit-in-link-driver-trait": {
       "status": "active",
@@ -11178,6 +11228,21 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: the pinned upstream zenoh 1.10.2 (and the zenoh-c built from it, the oracle wz is measured against) can panic in its TLS link when the receive and transmit halves run at once, because the stream is shared rather than split. Upstream fixed it in eclipse-zenoh/zenoh pull request 2910, merged to main as 169d9182cb on 2026-11-09, and no release carries it yet (newest release 1.10.2, checked 2026-11-24). wz's own TLS link (wz-runtime-tokio tls_pipeline.rs) splits the stream and does not have the defect. The pin is not moved to a patched build on purpose: the oracle is the bytes upstream released, pinned by sha256, and a patched build would break that contract and leave a revert. Closes when the pin (UPSTREAM_VERSION in scripts/lib/upstream_feature_census.py, with the zenoh-c and zenoh-pico pins) moves to the first upstream release that carries the fix, and the consumer that reported the panic is told the landing commit."
+    },
+    "debt-zext-callback-tables-not-extensible": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): zext_transport_t (crates/wz-capi-core/include/zext.h, the program transport) and the other callback tables of the same shape carry no size or version, and the library copies them whole, so a callback added later makes a program built against the older header hand a shorter struct that the library reads past. Paid when every such table carries a size the caller fills, the library reads only what that size covers, refuses a size below the first version, and tests open both an old-size and a new-size table. Must be in the header before it is first handed out."
+    },
+    "debt-zext-header-states-old-engine-facts": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): crates/wz-capi-core/include/zext.h says a group over a program transport needs the multicast transport \"which the cooperative engine has not\", and docs/periodic-run-api.md says that on Windows a session runs on the tokio engine; the release DLL runs the cooperative engine with groups. Paid when both texts state what the release build does, checked against the build."
+    },
+    "debt-zext-no-log-delivery": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the library has no door that hands its log to the program: as in zenoh-pico the level is a build choice and the text goes to standard output, which a host application often cannot see. Paid when a program can register a log callback (level, module, message) and change the level at run time, with the callback thread rule of the application-driven mode, a fixed buffer in no-heap builds, and zero cost in a build without it."
     },
     "declare-final": {
       "status": "active",
