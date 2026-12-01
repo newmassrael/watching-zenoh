@@ -8877,20 +8877,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn tell_decl_watches_owed(&self) {
         let watches = &self.session.decl_watches;
-        let links = &self.transport.links;
+        // The faces as the session's face table holds them, each beside its row: the supervisor
+        // holds no face of its own.
         let rows = &self.session.faces;
         let faces = move || {
-            links.placed().filter_map(move |(at, face)| {
+            rows.placed().filter_map(move |(_, place)| {
+                let face = place.face;
                 face.link.wire()?;
                 // A link in its handshake names no peer yet: its facts come with it up.
-                let up = face.up(rows, at).is_some();
+                let up = face.up(place.row).is_some();
                 let peer = decl_watch::named(|| {
                     face.facts
                         .as_ref()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&*rows.get(at)?.row, peer))
+                Some((&**place.row, peer))
             })
         };
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
@@ -8910,20 +8912,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn next_decl_watch_call(&self, told: &mut decl_watch::Told) -> Option<decl_watch::WatchCall> {
         let watches = &self.session.decl_watches;
-        let links = &self.transport.links;
+        // The faces as the session's face table holds them, each beside its row: the supervisor
+        // holds no face of its own.
         let rows = &self.session.faces;
         let faces = move || {
-            links.placed().filter_map(move |(at, face)| {
+            rows.placed().filter_map(move |(_, place)| {
+                let face = place.face;
                 face.link.wire()?;
                 // A link in its handshake names no peer yet: its facts come with it up.
-                let up = face.up(rows, at).is_some();
+                let up = face.up(place.row).is_some();
                 let peer = decl_watch::named(|| {
                     face.facts
                         .as_ref()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&*rows.get(at)?.row, peer))
+                Some((&**place.row, peer))
             })
         };
         watches.next_call(faces, told)
