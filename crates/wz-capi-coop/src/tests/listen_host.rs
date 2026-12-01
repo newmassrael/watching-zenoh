@@ -86,7 +86,7 @@ fn read_state(side: &Engine) -> String {
         "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
          kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
          quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}, \
-         not quiet at looks: {}",
+         not quiet at looks: {}, keep-alives sent {}",
         load(&takes.quiet_waits_begun),
         load(&takes.quiet_waits_ended),
         load(&takes.quiet_wait_bound_ms),
@@ -105,6 +105,7 @@ fn read_state(side: &Engine) -> String {
         side.owes_write(),
         side.quiet_due_word(),
         takes.not_quiet_named(),
+        load(&takes.keep_alives),
     )
 }
 
