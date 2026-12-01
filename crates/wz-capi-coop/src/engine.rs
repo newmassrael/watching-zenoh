@@ -337,11 +337,6 @@ use ledger::{Due, Ledger, Seen};
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 #[cfg(not(wz_round))]
 mod direct;
-// Rows counted at the open whose values are each made at the row's first use and kept for the
-// session, where the tables take their memory on use: the places of the faces' rooms and, where
-// the session listens, the read slots of the faces past the dial role's.
-#[cfg(wz_on_use)]
-mod once_rows;
 // The delivery of a lent Push such a read makes, one subscriber at a time (`pinned`).
 #[cfg(not(wz_round))]
 mod pinned;
@@ -1875,7 +1870,29 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// (`direct`). Before `core`: dropped first, as a link's session holds handles of the
     /// state's cells.
     #[cfg(not(wz_round))]
-    direct: direct::DirectFaces<L, C>,
+    direct: direct::DirectRows<L, C>,
+    /// The reading of the session's clock, in microseconds, its millisecond clock counts from: what
+    /// a row's due word, in the links' milliseconds, is read on (`direct`'s
+    /// `DirectFace::wait_due_us`).
+    #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+    epoch_us: u64,
+    /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
+    #[cfg(wz_face_places)]
+    hold_marks: core::sync::atomic::AtomicUsize,
+    /// The number of the last take of a publish that read which faces are up (`direct`'s
+    /// `next_put`).
+    #[cfg(wz_face_places)]
+    put_takes: AtomicU64,
+    /// How many times a send reached a group's send part through its row's send place
+    /// (`direct`'s `FaceTx::tell_group`), which the tests count.
+    #[cfg(all(
+        not(wz_round),
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
+    groups_told: core::sync::atomic::AtomicUsize,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Core::join_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
@@ -2229,7 +2246,7 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_step`).
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_turn`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -2852,7 +2869,8 @@ pub(crate) type RoomPlaces = wz_session_core::bounded::BoundedVec<
 /// and the next face of its place, as the place's set of tables is. A session holds as many
 /// places as faces it ever held at once, not the build's bound of them.
 #[cfg(wz_on_use)]
-pub(crate) type RoomPlaces = once_rows::OnceRows<Option<RoomPlace>>;
+pub(crate) type RoomPlaces =
+    wz_runtime_coop::once_rows::OnceRows<Option<RoomPlace>, { crate::arena::MAX_FACE_SETS }>;
 
 /// The bytes of one place of the table of rooms, as the plan lays the places out where the arena
 /// lends them.
@@ -4441,7 +4459,7 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     _admission: OwnPlaced<Admission<C>>,
     /// What the Routers of the faces past the dial role's stage their chains as: where the tables
     /// take their memory on use, a face's read slot is made at its place's first face or its
-    /// group's join (`direct::DirectFaces::made_at`), its Router over this, as the open made every
+    /// group's join (`direct`'s `make_face_row`), its Router over this, as the open made every
     /// face's Router over the chains in a build that lends the slots.
     #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
     face_chains: ChainSource,
@@ -8579,9 +8597,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
         let joining = self.group_joining(face, row)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
-        // which the session's close leaves (`DirectFaces::leave_groups`), a read that holds the
+        // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
         // row leaves once it finds the session closed, and the engine's drop leaves first
-        // (`DirectFaces::let_go_owned`), before the session's state, which owns the plane, is
+        // (`DirectFace::let_go_owned`), before the session's state, which owns the plane, is
         // dropped.
         #[cfg(feature = "queryable")]
         let plane = unsafe { self.session.plane.share() };
@@ -9504,7 +9522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "group")]
         if self.transport.stop_groups() {
             // Where the read steps each group's session itself, the session in each group's row
-            // left the group before (`DirectFaces::leave_groups`).
+            // left the group before (`CoopEngine::leave_group_rows`).
             #[cfg(wz_round)]
             self.run_tasks();
             #[cfg(feature = "resource-snapshot")]
@@ -9996,7 +10014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             any(feature = "listen", feature = "group"),
             not(wz_on_use)
         ))]
-        let taken = direct::DirectFaces::<L, C>::lent_in(
+        let taken = direct::lend_face_rows::<L, C>(
             lent.arena.arena_mut(),
             lent.face_rows,
             &policy,
@@ -10007,11 +10025,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // role's alone made: each other face is made at its place's first face or its group's
         // join, its Router over the same chain buffers.
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group"), wz_on_use))]
-        let taken = direct::DirectFaces::<L, C>::counted(
-            lent.face_rows,
-            &policy,
-            &lent.transport.reassembly,
-        )?;
+        let taken =
+            direct::count_face_rows::<L, C>(lent.face_rows, &policy, &lent.transport.reassembly)?;
         // The rows of the groups the config states, up to the build's task cells, each made where
         // it lies and kept there for the session's life: the arena's, or, where the tables take
         // their memory on use, the allocator's, taken now; with them the replies each group's
@@ -10692,15 +10707,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // wrote, is written once, below, and the locks are made where they stay.
         unsafe {
             #[cfg(not(wz_round))]
-            direct::DirectFaces::init_at(
+            direct::init_face_rows(
                 NonNull::new_unchecked(addr_of_mut!((*at).direct)),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 router,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 taken,
-                #[cfg(any(feature = "listen", feature = "group"))]
-                due_epoch_us,
             );
+            #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).epoch_us).write(due_epoch_us);
+            #[cfg(wz_face_places)]
+            {
+                addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
+                addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
+            }
+            #[cfg(all(
+                not(wz_round),
+                test,
+                feature = "group",
+                feature = "app-transport",
+                feature = "threads"
+            ))]
+            addr_of_mut!((*at).groups_told).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             addr_of_mut!((*at).rooms).write(rooms);
@@ -10777,6 +10805,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Self {
                 #[cfg(not(wz_round))]
                     direct: _,
+                #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+                    epoch_us: _,
+                #[cfg(wz_face_places)]
+                    hold_marks: _,
+                #[cfg(wz_face_places)]
+                    put_takes: _,
+                #[cfg(all(
+                    not(wz_round),
+                    test,
+                    feature = "group",
+                    feature = "app-transport",
+                    feature = "threads"
+                ))]
+                    groups_told: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
                     joins_groups: _,
                 core: _,
@@ -16335,13 +16377,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // wait and the session let go of; one asked from a callback's call reads nothing, as every
         // read inside a delivery does, and leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
-        if !self.deliveries.delivers_here() {
-            let _ = self.read_faces(
-                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                false,
-                0,
-            );
-        }
+        let _ = self.read_direct(0);
         // What the step took from a group is handed out outside the lock, as a read's is.
         self.deliver();
         Ok(asked)
@@ -17792,7 +17828,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopEngi
         self.reach.clear();
         // The one link's session holds handles of the state's cells: it goes first (`direct`).
         #[cfg(not(wz_round))]
-        self.direct.let_go_owned();
+        for face in self.direct.made_mut() {
+            face.let_go_owned();
+        }
         // The round names this engine to answer its queries: no longer, before anything of the
         // engine goes (`Round::answer_queries_with`).
         #[cfg(all(feature = "queryable", wz_round))]
