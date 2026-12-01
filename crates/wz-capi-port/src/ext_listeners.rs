@@ -406,7 +406,9 @@ impl ExtListenerRows {
 
     /// Mark the row at `at`, held, leaving, its callback let go of now when no call reads it, else
     /// waited for when `wait` is set, until the row is free or another declaration's.
+    // Out of line: a row's retraction and its owner's walk both leave through this one body.
     #[cfg(feature = "ext-listeners-reentrant")]
+    #[inline(never)]
     fn leave(&self, mut book: MutexGuard<'_, Book>, at: *const Row, wait: bool) {
         // SAFETY: the row stays while the table does; its state is written under the lock held.
         let state = unsafe { &mut *(*at).state.get() };
@@ -439,7 +441,9 @@ impl ExtListenerRows {
     }
 
     /// Free the row at `at`, held, and let go of its callback once the lock `book` is released.
+    // Out of line: a row's retraction and its owner's walk both leave through this one body.
     #[cfg(not(feature = "ext-listeners-reentrant"))]
+    #[inline(never)]
     fn leave(&self, book: MutexGuard<'_, Book>, at: *const Row) {
         // SAFETY: the row stays while the table does; a walk reads its callback only with the lock
         // held, which this holds, and both parts are written under it.
