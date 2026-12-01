@@ -76,9 +76,12 @@ two agree, and a byte search needs no tool that can be absent.
 ## The ship rule
 
 A library a deployer receives carries no path of the build at all, not even one mapped to `/wz`:
-every source file the library is compiled from becomes one neutral name (`SHIP_TO`), so a
-location that survives in the file names neither the host, nor the package, nor the file (owner,
-2026-12-01; docs/design/capi-library-shipping.md section 3.2). The list is made from `cargo
+every source file the library is compiled from becomes a neutral name of its own (`SHIP_TO` and a
+digest of its package and its path there, `ship_name`), so a location that survives in the file
+names neither the host, nor the package, nor the file (owner, 2026-12-01;
+docs/design/capi-library-shipping.md section 3.2). The names differ file by file because the
+compiler's source map knows a file by the name it maps to: one name for every file had it read a
+crate's modules as one file. The list is made from `cargo
 metadata` of the build: every `.rs` file of every package the library reaches, under each
 spelling the compiler reads it by (its absolute path; for a member under the workspace root, its
 path relative to that root, which cargo hands the compiler; for the SCE-generated sources a
@@ -408,24 +411,42 @@ def _within(path: pathlib.Path, root: pathlib.Path) -> bool:
     return True
 
 
-def ship_sources(metadata: Mapping, root: str) -> list[str]:
+def ship_sources(metadata: Mapping, root: str) -> list[tuple[str, str]]:
     """Every spelling under which the compiler reads a source file of the library `root`'s graph
-    (module doc, the ship rule), each once, in the order found."""
+    (module doc, the ship rule), each once, in the order found, with the file's identity: its
+    package's name and version and its path in the package (`ship_identity`), the same for every
+    spelling of the file and on every host, and naming no host's directory."""
     workspace = pathlib.Path(metadata["workspace_root"])
-    out: list[str] = []
+    out: dict[str, str] = {}
     for pkg in graph_packages(metadata, root):
         directory = pathlib.Path(pkg["manifest_path"]).parent
-        files = source_files(directory)
-        out += [str(f) for f in files]
-        if pkg.get("source") is None and _within(directory, workspace):
-            out += [str(f.relative_to(workspace)) for f in files]
+        for f in source_files(directory):
+            identity = ship_identity(f"{pkg['name']} {pkg.get('version', '')}", f.relative_to(directory))
+            out.setdefault(str(f), identity)
+            if pkg.get("source") is None and _within(directory, workspace):
+                out.setdefault(str(f.relative_to(workspace)), identity)
         generated = directory.joinpath(*GENERATED_FROM_PACKAGE, directory.name)
         if generated.is_dir():
             for f in source_files(generated):
-                rel = f.relative_to(generated).parts
-                out.append("/".join((str(directory), *GENERATED_FROM_PACKAGE, directory.name, *rel)))
-                out.append(os.path.normpath(str(f)))
-    return list(dict.fromkeys(out))
+                rel = f.relative_to(generated)
+                identity = ship_identity(f"generated {directory.name}", rel)
+                out.setdefault("/".join((str(directory), *GENERATED_FROM_PACKAGE, directory.name, *rel.parts)),
+                               identity)
+                out.setdefault(os.path.normpath(str(f)), identity)
+    return list(out.items())
+
+
+def ship_identity(owner: str, rel: pathlib.PurePath) -> str:
+    """The identity of a source file: what owns it and its path there, as a POSIX path."""
+    return f"{owner}:{rel.as_posix()}"
+
+
+def ship_name(identity: str) -> str:
+    """The neutral name a source file becomes: `SHIP_TO` and twelve hex digits of the digest of its
+    identity. Every file its own name, since the compiler's source map knows a file by the name it
+    maps to and two files of one name would be read as one; no name says the file, its package or
+    the host."""
+    return SHIP_TO + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
 
 
 def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None,
@@ -441,12 +462,13 @@ def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None
     return list(dict.fromkeys(p.rstrip("/\\") for p in found if p and p.rstrip("/\\")))
 
 
-def ship_mappings(sources: list[str], prefixes: list[str]) -> list[tuple[str, str]]:
+def ship_mappings(sources: list[tuple[str, str]], prefixes: list[str]) -> list[tuple[str, str]]:
     """(FROM, TO) in command-line order: the broad prefixes first, one that another starts with
-    before it, then every file, which no other entry starts with, so the file's own entry is the
-    last that matches. Every TO is `SHIP_TO`. A path the argument file cannot hold on one line
-    is refused."""
-    for path in [*sources, *prefixes]:
+    before it, each to `SHIP_TO`, then every file (`ship_sources`: each spelling with the file's
+    identity), which no other entry starts with, so the file's own entry is the last that matches,
+    to the name of its identity (`ship_name`). A path the argument file cannot hold on one line,
+    and two identities of one name, are refused."""
+    for path in [*(spelling for spelling, _ in sources), *prefixes]:
         if "\n" in path or "\r" in path:
             raise NormalizationError(f"the path {path!r} holds a line break, which an argument file "
                                      f"cannot carry as one argument")
@@ -454,8 +476,14 @@ def ship_mappings(sources: list[str], prefixes: list[str]) -> list[tuple[str, st
     # sorted, not list.sort: a key that reads the list it sorts sees it empty while the sort runs.
     broad = sorted(unique, key=lambda src: sum(1 for other in unique
                                                if other != src and src.startswith(other)))
-    files = [src for src in dict.fromkeys(sources) if src not in unique]
-    return [(src, SHIP_TO) for src in broad] + [(src, SHIP_TO) for src in files]
+    named: dict[str, str] = {}
+    for _, identity in sources:
+        name = ship_name(identity)
+        if named.setdefault(name, identity) != identity:
+            raise NormalizationError(f"{named[name]} and {identity} both map to {name}; a source map "
+                                     f"would read them as one file")
+    files = [(src, ship_name(identity)) for src, identity in dict(sources).items() if src not in unique]
+    return [(src, SHIP_TO) for src in broad] + files
 
 
 def ship_args_text(maps: list[tuple[str, str]]) -> str:
@@ -782,28 +810,54 @@ def selftest() -> int:
         expect("a package's sources are its .rs files, not a target, hidden or nested package's",
                listed == [a / "build.rs", a / "src" / "lib.rs", a / "src" / "m" / "n.rs"])
         sources = ship_sources(metadata, "a")
+        spellings = [spelling for spelling, _ in sources]
+        identity = dict(sources)
         expect("a member's files are named absolute and relative to the workspace root",
-               str(a / "src" / "lib.rs") in sources and str(pathlib.Path("a", "src", "lib.rs")) in sources
-               and str(pathlib.Path("a", "inner", "src", "lib.rs")) in sources)
+               str(a / "src" / "lib.rs") in spellings and str(pathlib.Path("a", "src", "lib.rs")) in spellings
+               and str(pathlib.Path("a", "inner", "src", "lib.rs")) in spellings)
         expect("the generated sources are named as the includes spell them and as they are",
-               f"{a}/../../out/a/gen.rs" in sources and f"{a}/../../out/a/deep/more.rs" in sources
-               and os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs")) in sources)
+               f"{a}/../../out/a/gen.rs" in spellings and f"{a}/../../out/a/deep/more.rs" in spellings
+               and os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs")) in spellings)
         expect("a path package outside the workspace root and a registry package are named absolute",
-               str(top / "ws" / "vendor" / "v" / "src" / "lib.rs") in sources
-               and str(registry / "src" / "lib.rs") in sources
-               and not any(s.startswith(("v/", "r-1.0.0")) for s in sources))
-        expect("nothing is named twice", len(sources) == len(set(sources)))
+               str(top / "ws" / "vendor" / "v" / "src" / "lib.rs") in spellings
+               and str(registry / "src" / "lib.rs") in spellings
+               and not any(s.startswith(("v/", "r-1.0.0")) for s in spellings))
+        expect("nothing is named twice", len(spellings) == len(set(spellings)))
+        expect("a file's spellings share one identity, its package's and its path there's",
+               identity[str(a / "src" / "lib.rs")] == identity[str(pathlib.Path("a", "src", "lib.rs"))]
+               == "a :src/lib.rs"
+               and identity[f"{a}/../../out/a/gen.rs"]
+               == identity[os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs"))] == "generated a:gen.rs")
         maps = ship_mappings(sources, ["/x/ws", "/x", "/x/ws/crates/target"])
         expect("the broad prefixes come first, the one another starts with before it, then the files",
                [src for src, _ in maps[:3]] == ["/x", "/x/ws", "/x/ws/crates/target"]
-               and [src for src, _ in maps[3:]] == sources and all(dst == SHIP_TO for _, dst in maps))
+               and all(dst == SHIP_TO for _, dst in maps[:3]) and [src for src, _ in maps[3:]] == spellings)
+        names = {dst for _, dst in maps[3:]}
+        mapped = dict(maps)
+        expect("every file has a name of its own, its spellings one, and no name says the file",
+               len(names) == len(set(identity.values()))
+               and mapped[str(a / "src" / "lib.rs")] == mapped[str(pathlib.Path("a", "src", "lib.rs"))]
+               and mapped[str(a / "src" / "lib.rs")] != mapped[str(a / "src" / "m" / "n.rs")]
+               and all(re.fullmatch(re.escape(SHIP_TO) + r"[0-9a-f]{12}", name) for name in names))
         expect("a file mapped by its own entry keeps no part of its path",
-               _remapped(str(a / "src" / "lib.rs"), [(str(top), SHIP_TO), *maps]) == SHIP_TO)
+               _remapped(str(a / "src" / "lib.rs"), [(str(top), SHIP_TO), *maps]) == ship_name("a :src/lib.rs"))
+        expect("a file's name is its identity's, so the same on every host",
+               ship_name(ship_identity("r 1.0.0", pathlib.PureWindowsPath("src\\lib.rs")))
+               == ship_name(ship_identity("r 1.0.0", pathlib.PurePosixPath("src/lib.rs"))))
         try:
-            ship_mappings(["/x/a\nb.rs"], [])
+            ship_mappings([("/x/a\nb.rs", "k")], [])
             expect("a path with a line break is refused", False)
         except NormalizationError as e:
             expect("a path with a line break is refused, saying why", "line break" in str(e))
+        named = globals()["ship_name"]
+        globals()["ship_name"] = lambda _identity: SHIP_TO + "0" * 12
+        try:
+            ship_mappings([("/x/a.rs", "p:a.rs"), ("/x/b.rs", "p:b.rs")], [])
+            expect("two files of one name are refused", False)
+        except NormalizationError as e:
+            expect("two files of one name are refused, naming both", "p:a.rs" in str(e) and "p:b.rs" in str(e))
+        finally:
+            globals()["ship_name"] = named
         out = top / "args"
         config = write_ship_config(maps, out, "x86_64-unknown-linux-gnu")
         args_files = sorted(out.glob(f"{SHIP_ARGS_STEM}*.args"))
