@@ -313,15 +313,17 @@ def _private(reads: str) -> str:
 
 
 _PRIVATE_SOURCE_INFO = _private(
-    "its callback takes each sample as `_z_sample_t *` and reads `sample->kind`, `sample->payload` and "
-    "`sample->source_info` as members, the payload with `_z_bytes_len` and `_z_bytes_to_buf`")
+    "its callback takes each sample as a `_z_sample_t` and reads its kind, payload and source info as struct "
+    "members, the payload with `_z_bytes_len` and `_z_bytes_to_buf`")
 _PRIVATE_ADMIN_SPACE = _private(
-    "it reads `_Z_RC_IN_VAL(zs)->_tp`, `->_mode`, `->_local_zid` and `->_admin_space_queryable_id` off the "
-    "session struct, builds its keys with `_z_keyexpr_append_substr` and keeps its replies with `_z_list_*`, "
-    "`_z_slist_*` and `_z_strstr`")
+    "it reads the session's transport, mode, id and admin-space queryable id as members of the struct "
+    "`_Z_RC_IN_VAL` yields, builds its keys with `_z_keyexpr_append_substr`, keeps its replies in a list "
+    "(`_z_list_push`, `_z_list_find`, `_z_list_len`, `_z_list_free`), walks a transport's peers "
+    "(`_z_slist_len`, `_z_slist_next`, `_z_slist_value`) and matches text with `_z_strstr`")
 _PRIVATE_TIMESTAMP = _private(
-    "it builds a `_z_session_t` with `_z_session_init`, `_z_session_generate_zid` and `_z_session_clear`, "
-    "and compares stamps with `_z_timestamp_cmp` and `_z_timestamp_ntp64_from_time`")
+    "it builds pico's session struct itself with `_z_session_init`, `_z_session_generate_zid` and "
+    "`_z_session_clear`, sets pico's clock through `_z_timestamp_set_time_since_epoch_override` and compares "
+    "stamps with `_z_timestamp_cmp` and `_z_timestamp_ntp64_from_time`")
 _LOCAL = ("session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) is off in the "
           "release profile, as in zenoh-pico's default build; the integration lane runs it on its local arm")
 # A ping that puts the moment it declares its publisher, then waits for the echo with no bound. zenoh-pico's

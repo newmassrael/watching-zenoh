@@ -2312,7 +2312,6 @@ fn walk_records<'f>(
     pull::hand_records(payload, each)
 }
 
-/// The pull of a payload's records, every kind lent.
 #[cfg(all(
     feature = "codec-frame",
     any(
@@ -2362,8 +2361,6 @@ fn admit_lent(
     }
 }
 
-/// The reader of a Push: on the walks that lend one (`lend_push`), and on the owned parse
-/// (`decode_one_record`), which a build with an allocator has.
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-push",
@@ -2377,7 +2374,6 @@ fn admit_lent(
 ))]
 pub(crate) mod push_read;
 
-/// The reader of a Request read where its frame lies (`read_request`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-request",
@@ -2389,7 +2385,6 @@ pub(crate) mod push_read;
 ))]
 mod request_read;
 
-/// The reader of a Response read where its frame lies (`read_response`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",

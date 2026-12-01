@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The reader of a Request read where its frame lies: the record as the codec's view
-//! (`wz_codecs::request::RequestView`), read by the generated read with the crate's one chain
-//! hook (`ChainAdmission`), which judges each chain against its own space as the read shows it:
-//! the Request's own, then its Query's, Put's or Del's.
+//! The reader of a Request read where its frame lies (the parent's `read_request`): the record
+//! as the codec's view (`wz_codecs::request::RequestView`), read by the generated read with the
+//! crate's one chain hook (`ChainAdmission`), which judges each chain against its own space as the
+//! read shows it: the Request's own, then its Query's, Put's or Del's.
 //!
 //! What it reads, and how it refuses what it does not, is the generated read's; its verdict is
 //! the one the rule gives the view it reads (`request_view_admission`). The tests hold it to both

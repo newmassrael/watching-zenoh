@@ -130,7 +130,6 @@ COMMENT = re.compile(r"^\s*(//!|///|//|\*/|\*|/\*)")
 
 # Sites that predate the rule: `path::phrase` -> count. See the docstring.
 BASELINE: dict[str, int] = {
-    "crates/wz-capi-c/src/ffi.rs::not implemented": 1,
     "crates/wz-integration-tests/tests/pubkey_zenohd_interop.rs::TODO": 1,
     "crates/wz-runtime-tokio/src/accept_loop.rs::not wired": 3,
     "crates/wz-runtime-tokio/src/lib.rs::not built": 1,

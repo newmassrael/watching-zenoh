@@ -161,6 +161,9 @@ struct Wake {
 }
 
 impl Wake {
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the waker's own loopback pair, bound to 127.0.0.1 and
+    // connected to each other, which carries one byte a wake between two threads of this
+    // process and no peer's traffic; no locator names it, so it has no option to apply.
     fn new() -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;

@@ -2859,6 +2859,11 @@ layer_c0_test_discipline() {
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
     _runci_leg runci_plan --after runci_plan.selftest -- python3 scripts/lib/runci_plan.py --check
+    # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
+    # on the integrator, when an item's store meets the tip's, so a fault in it would first show
+    # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
+    # makes and writes this tree's store back byte for byte.
+    _runci_leg atomic_store_merge.selftest -- python3 scripts/lib/atomic_store_merge.py --selftest
     # RFC 0001 stage M1 (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md):
     # a commit's tree read from git's objects, and the cargo package graph a lane's key is computed
     # from, held both ways on this tree as Layer C0d holds the doc-link expansion: a change to
@@ -4069,6 +4074,11 @@ layer_c0_test_discipline() {
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
     # table held to its own rules.
     _runci_leg inline_copies_gate.selftest -- python3 scripts/lib/inline_copies_gate.py --selftest
+    # The capacity text gate (R4800, debt-pico-preset-table-in-code), which builds the same cases
+    # with every bound at the build's defaults and at an MCU image's values and holds their code to
+    # be the same bytes function by function: its symbol keys, its difference and its ratchet on
+    # synthetic input, and the committed table held to its own rules.
+    _runci_leg capacity_text_gate.selftest -- python3 scripts/lib/capacity_text_gate.py --selftest
     # Z8 -- the harness that runs upstream's tests against the family (Layer Z8) and the gate that
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
@@ -13337,6 +13347,15 @@ layer_c1cf_reduced_features() {
 # which this leg reads and refuses when it is of another build. So it runs after the ledger's leg,
 # and on the shards the ledger reads; it does not lean on the ledger's verdict (an area over its
 # row still leaves the record), only on its record.
+#
+# The fourth leg holds the code to be the same at every capacity (R4800,
+# debt-pico-preset-table-in-code): `capacity_text_gate.py` builds each case of
+# `deploy/capacity_text.json` twice, with every bound limit at the build's defaults and at the
+# values an MCU image's Kconfig gives (the table's `small`), each in a directory of its own, and
+# compares their text function by function, an integer argument of a generic list read as one
+# function. A function whose bytes differ between the two and that the table does not carry fails,
+# and a carried row that no longer differs as much fails too, so the carry only shrinks. It builds its own two directories and reads nothing
+# of the other legs.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -13356,6 +13375,7 @@ layer_c1cs_capability_cost() {
     _runci_leg capability_cost_gate --after kconfig -- python3 scripts/lib/capability_cost_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_leg capacity_text_gate --after kconfig -- python3 scripts/lib/capacity_text_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_legs_close
 }
 

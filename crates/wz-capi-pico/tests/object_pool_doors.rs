@@ -146,10 +146,10 @@ unsafe fn declared_querier(
     (querier, code)
 }
 
-/// How many of an entity a session opened under the pico preset holds: the preset's bound, which
-/// the build's own value of the limit holds.
+/// How many of an entity a session that states no limit holds: the build's own value of the limit,
+/// the bound it opens at.
 fn limited(value: wz_session_core::limit_binding::Quota) -> usize {
-    value.most().expect("the pico preset bounds the entity")
+    value.most().expect("the build bounds the entity")
 }
 
 #[test]

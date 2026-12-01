@@ -594,7 +594,7 @@ config WZ_CAP_CONFIG_LIMITS
 	bool "config-limits"
 	default y
 	help
-	  ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the preset's bound, what a statement could have raised it to.
+	  ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered.
 	  Exported by: pico.
 
 config WZ_CAP_INTEREST_FUTURE

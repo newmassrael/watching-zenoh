@@ -561,6 +561,7 @@ static void drop_nothing(void *context) { (void)context; }
 #ifdef PERF_PROGRAM_TRANSPORT
 
 #define PT_MAX_LINKS 8
+#define PT_READ_BYTES 65536
 
 struct pt_link {
     int used;
@@ -574,6 +575,7 @@ struct pt_link {
     pthread_mutex_t lock;
     pthread_cond_t drained_cond;
     int drained;
+    size_t chunk;  // the longest call handed in: the reading buffer's length until one is too long
 };
 
 static struct {
@@ -620,12 +622,30 @@ static void pt_wake(struct pt_link *l) {
 }
 
 // Hand `len` bytes of `l` in; past the receive bound, wait for the transport's drained (or a 10 ms tick,
-// as a program that gives no drained would retry) and hand the same bytes in again. 0 while the link lives.
+// as a program that gives no drained would retry) and hand the same bytes in again. A call longer than the
+// link can ever hold is refused with Z_EINVAL and takes nothing (zext.h, THE RECEIVE BOUND): the bound is
+// the build's APP_LINK_QUEUE_BYTES, 2050 bytes in zenoh-pico's preset, which no call tells the program, so
+// the bytes go again in calls of half the length, and the link keeps the length that was taken. 0 while the
+// link lives; -1 when it is closing, or when the transport refused the bytes otherwise, which is said.
 static int pt_hand_in(struct pt_link *l, const uint8_t *data, size_t len) {
-    for (;;) {
-        z_result_t rc = zext_transport_received(pt_loan(), l->link, data, len, NULL);
-        if (rc == Z_OK) return 0;
-        if (rc != ZEXT_ERR_LINK_FULL) return -1;
+    while (len > 0) {
+        const size_t part = len < l->chunk ? len : l->chunk;
+        z_result_t rc = zext_transport_received(pt_loan(), l->link, data, part, NULL);
+        if (rc == Z_OK) {
+            data += part;
+            len -= part;
+            continue;
+        }
+        if (rc == Z_EINVAL && part > 1) {
+            l->chunk = part / 2;
+            continue;
+        }
+        if (rc != ZEXT_ERR_LINK_FULL) {
+            if (!atomic_load(&l->closing)) {
+                fprintf(stderr, "perf_probe: the transport refused %zu byte(s) of a link with %d\n", part, (int)rc);
+            }
+            return -1;
+        }
         pthread_mutex_lock(&l->lock);
         if (!l->drained && !atomic_load(&l->closing)) {
             struct timespec until;
@@ -641,11 +661,13 @@ static int pt_hand_in(struct pt_link *l, const uint8_t *data, size_t len) {
         pthread_mutex_unlock(&l->lock);
         if (atomic_load(&l->closing)) return -1;
     }
+    return 0;
 }
+
 
 static void *pt_read(void *arg) {
     struct pt_link *l = arg;
-    static _Thread_local uint8_t buf[65536];
+    static _Thread_local uint8_t buf[PT_READ_BYTES];
     for (;;) {
         struct pollfd fds[2] = {
             {l->fd, (short)(POLLIN | (atomic_load(&l->want_write) ? POLLOUT : 0)), 0},
@@ -667,7 +689,11 @@ static void *pt_read(void *arg) {
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = recv(l->fd, buf, sizeof buf, MSG_DONTWAIT);
             if (n > 0) {
-                if (pt_hand_in(l, buf, (size_t)n) != 0) break;
+                if (pt_hand_in(l, buf, (size_t)n) != 0) {
+                    // Bytes the session did not take leave the stream cut: it hears the link go.
+                    if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
+                    break;
+                }
             } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 // The other end went: the session hears it as a socket the peer closed.
                 if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
@@ -696,6 +722,7 @@ static int pt_add(zext_link_t link, int fd) {
     l->link = link;
     l->fd = fd;
     l->drained = 0;
+    l->chunk = PT_READ_BYTES;
     l->reader_started = 0;
     atomic_store(&l->want_write, 0);
     atomic_store(&l->closing, 0);

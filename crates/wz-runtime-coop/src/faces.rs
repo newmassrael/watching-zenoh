@@ -2193,7 +2193,8 @@ pub struct TablePlace<F, D> {
 }
 
 impl<F, D> TablePlace<F, D> {
-    /// A place no face holds: what the column of a place taken for a face not built yet holds.
+    /// A place no face holds: what the column of a place taken for a face still being built
+    /// holds.
     pub fn free() -> Self {
         Self {
             held: false,
@@ -2322,8 +2323,8 @@ type CorePlace<F, D, N> =
 
 /// The faces the session core's table holds beside one of its places, each read off its record
 /// column.
-pub type BesideFaces<'a, F, D, N, S, const P: usize> = core::iter::FilterMap<
-    face_table::Beside<'a, CorePlace<F, D, N>, S, P>,
+pub type BesideFaces<'a, F, D, N, S> = core::iter::FilterMap<
+    face_table::Beside<'a, CorePlace<F, D, N>, S>,
     fn(&'a CorePlace<F, D, N>) -> Option<&'a F>,
 >;
 
@@ -2433,7 +2434,7 @@ where
     }
 
     type Beside<'a>
-        = BesideFaces<'a, F, D, N, S, P>
+        = BesideFaces<'a, F, D, N, S>
     where
         Self: 'a,
         F: 'a;
