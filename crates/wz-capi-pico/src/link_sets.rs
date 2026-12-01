@@ -475,7 +475,7 @@ mod tests {
         }
 
         unsafe extern "C" fn count_sample(
-            _sample: *mut crate::z_loaned_sample_t,
+            _sample: *const crate::z_loaned_sample_t,
             context: *mut c_void,
         ) {
             (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);

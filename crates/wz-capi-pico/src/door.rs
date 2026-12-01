@@ -278,7 +278,7 @@ pub(crate) unsafe fn declare_on(
 /// The declaration of a door of a kind whose handle is its row: the set of links the door stated
 /// read first, then the session and the key read and judged, the moved closure consumed on every
 /// path as pico's is (adopted by the kind's order, or dropped with its block nulled when the set or
-/// the session refuses first), the entity declared from its facts on that set ([`declare_by_on`]),
+/// the session refuses first), the entity declared from its facts on that set ([`declare_by`]),
 /// and its handle answered, none for a background door, whose closure holds its session's count
 /// open until its row lets it go.
 ///
@@ -319,7 +319,7 @@ unsafe fn declare_entity(
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
         unsafe { crate::keyexpr::wire_key_of(keyexpr, EngineHold::as_ref(engine)) }
     });
-    let declared = declare_by_on(
+    let declared = declare_by(
         facts,
         engine,
         Some(crate::write_filter::session_mode(handle)),
@@ -343,36 +343,14 @@ unsafe fn declare_entity(
 /// Declare an entity of `facts`' kind on `engine` whose role is `role`, on `keyexpr`
 /// (`existing` when the caller's key is already a declaration, which is shared rather than declared
 /// again), announced on `announced_on` when the facts announce it on the caller's key, the
-/// engine's callback in `order`: one request, which declares the entity's own key and then
-/// records and announces the entity. A refusal answers pico's code for its cause at the facts'
-/// door, the order's callback let go of with it, and so does a declaration that knows no role of a
-/// kind whose retraction reads one.
-pub(crate) fn declare_by(
-    facts: &EntityFacts,
-    engine: &EngineHold,
-    role: Option<WhatAmI>,
-    keyexpr: &str,
-    existing: Option<&DeclaredKeyexpr>,
-    announced_on: Option<WireKey>,
-    order: EntityOrder,
-) -> Result<Declared<EntityRow>, ZResult> {
-    declare_by_on(
-        facts,
-        engine,
-        role,
-        keyexpr,
-        existing,
-        announced_on,
-        order,
-        LinkRestriction::Any,
-    )
-}
-
-/// [`declare_by`], the entity limited to the links of `links`, which its door admitted by the
-/// session's policy: declared to the nodes behind those links only. A set the engine cannot
-/// honour refuses the declaration with `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+/// engine's callback in `order`, limited to the links of `links`, which its door admitted by the
+/// session's policy (`Any` for a door that states none): one request, which declares the entity's
+/// own key and then records and announces the entity to the nodes behind those links. A refusal
+/// answers pico's code for its cause at the facts' door, the order's callback let go of with it,
+/// and so does a declaration that knows no role of a kind whose retraction reads one; a set the
+/// engine cannot honour answers `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn declare_by_on(
+pub(crate) fn declare_by(
     facts: &EntityFacts,
     engine: &EngineHold,
     role: Option<WhatAmI>,

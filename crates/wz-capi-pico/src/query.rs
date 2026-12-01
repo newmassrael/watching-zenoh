@@ -1541,6 +1541,7 @@ impl PlainQueryable {
                 allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
             },
+            wz_session_core::link_restriction::LinkRestriction::Any,
         )?
         .id;
         Ok(Self { row })
