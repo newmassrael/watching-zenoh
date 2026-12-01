@@ -11143,6 +11143,25 @@
       "carry_forward_bullets": [
         "Lane open-zero-1201: open writes only the storage it uses, with a test that fails if the zeroing returns."
       ]
+    },
+    "Round 4822": {
+      "decision_summary": "Pay the open regression filed in the round before: z_open of the release-shaped pico ABI cost 1.10 of zenoh-pico's after the pico preset kept only zenoh-pico's own bounds, where it cost 0.76. The bisect had put the difference in one memset; a callgrind caller tree puts that memset in z_config_default, which zeroed the config's whole row table and text area, sized by CONFIG_ENTRIES and CONFIG_TEXT_BYTES that grew with the preset's change from 8 to 32 and from 256 to 16,384. A config holds a mode and an endpoint or two. Its rows and text are now written only as it takes them, a copy copies what its source holds, and every read goes through the two accessors that know where the written part ends; the preset's bounds stay as the owner decided. Open costs 37,983 Ir again against zenoh-pico's 50,037 (0.76), and a config no longer makes its whole text area resident.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/config.rs: ConfigEntries rows and text as MaybeUninit, write_empty writes the two counts, write_copy and Clone copy what is held, held_rows and written_text; tests that fill the storage with a pattern and fail if an empty table, an insert or a copy writes past what is held.",
+        "docs/design/config-written-as-taken.md: a config writes what it holds, not its bounds.",
+        "Inventory: debt-pico-open-zeroes-unused-storage closed."
+      ],
+      "verification_bullets": [
+        "opprofile open with PICO_CMP_TRANSPORT=tcp: W 37,982.8 Ir against P 50,037.4 (0.76), no memset among the top functions; before the fix 55,219.7 against 50,021.1.",
+        "wz-capi-pico 627 passed and clippy -D warnings; Miri is not installed on the measuring host, so the hosted Miri layer judges the new unsafe reads."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "Re-read rss_kib on Linux with PERF_SMAPS=1 after this landing (a config's text area no longer resident)."
+      ]
     }
   },
   "inventory_entries": {
