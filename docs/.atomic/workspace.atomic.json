@@ -10664,6 +10664,32 @@
       "carry_forward_bullets": [
         "The sessions area is still above its row (225,104 B); the other size lanes (U2, U3, U5) carry their cuts next."
       ]
+    },
+    "Round 4800": {
+      "decision_summary": "A pico session opens at its build's values (owner decision 2026-12-01): [limit.pico_open] and PICO_PRESET_BOUND are gone, ZEXT_CONFIG_LIMITS_KEY only lowers, and the process pools read the build's value of each limit, so an unmodified zenoh-pico program's second subscriber is no longer refused (-78). On the cooperative engine a declared publisher's bare Drop put is judged droppable by the setting its take read, so beside a Block put on a full link it is dropped at once and told, as zenoh-pico's try-lock does, instead of waiting up to 5 s. The link policy measurement harness lands (shared probe and relays, the measurement test, scripts/measure-link-policies.sh and its table), with the control's S0 as a Layer S leg; its table lands in the next item.",
+      "changes_bullets": [
+        "deploy/wz-config.toml, scripts/lib/wz_config.py, crates/wz-session-core/src/limits_generated.rs and limits.rs: [limit.pico_open] and PICO_PRESET_BOUND removed.",
+        "crates/wz-capi-pico/src/session.rs: opening_limits() is SessionLimits::BUILD; config_limits.rs holds a statement to the build's value; process_pool.rs Bounds::of reads each limit within the build's value; object_slot.rs and tests/object_pool_doors.rs read the build's values.",
+        "crates/wz-capi-coop/src/engine.rs put_on_faces: a plain put's face legs are judged by the reliability and congestion its take read; tests/congestion.rs: a declared publisher's Drop put beside a Block one on a full link.",
+        "crates/wz-integration-tests/tests/it/files/pico_link_harness.rs (probe, relays, shared), pico_link_policy_effects.rs (measurement), pico_link_qos_on_wz_capi.rs uses the shared module; scripts/measure-link-policies.sh, scripts/lib/link_policy_table.py; run-ci.sh: Layer S leg, Layer E skip, C0 table selftest; released_port_gate.py row of the moved listener dropped.",
+        "Register: debt-pico-preset-table-in-code, debt-pico-connect-keeps-one-endpoint, debt-coop-bare-drop-put-waits-other-builds (all OPEN, RELEASE-BLOCKING)."
+      ],
+      "verification_bullets": [
+        "Layer C1pc (both engines, it, clippy) pass on pico-open-1201; wz_config.py --write, --check and --selftest rc 0.",
+        "A C program declaring four subscribers in peer mode on the cooperative library: four Z_OK (was -78 at the second).",
+        "wz-capi-coop: the new congestion test passes with the fix and hangs without it; crate tests 382 passed, clippy clean (listen leg: 660 passed, 5 failures that also fail on origin/main).",
+        "Layer S link_qos on the integration branch: 4 passed, the two congestion tests red before (Drop put took 3000 ms); the policy measurement test 1 passed with its control; clippy -p wz-integration-tests --tests clean.",
+        "Layer A pass; Layer C0's one leg this item moved (released-port) fixed; its other failing legs name files of other landings."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The measurement table (all rows, 3 repeats) is running; its item closes debt-congestion-reliability-policies-unmeasured.",
+        "Step B of the owner's limits decision: debt-pico-preset-table-in-code.",
+        "S4 cannot run on wz until debt-pico-connect-keeps-one-endpoint is paid."
+      ]
     }
   },
   "inventory_entries": {
