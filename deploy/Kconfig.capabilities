@@ -304,6 +304,45 @@ config WZ_CAP_MULTI_THREAD
 	  zenoh-pico's switch for it: Z_FEATURE_MULTI_THREAD.
 	  Exported by: pico.
 
+config WZ_CAP_SESSION_STEP
+	bool "session-step"
+	default y
+	select WZ_CAP_MULTI_THREAD
+	help
+	  One step of a session the program runs on its own cycle, and what it left (zext_session_step, zext_session_step_report, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_CONFIG_DRIVE
+	bool "config-drive"
+	default y
+	select WZ_CAP_MULTI_THREAD
+	help
+	  A session driven by the application on the thread that opened it, chosen per config (zext_config_drive, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_REDECLARE
+	bool "redeclare"
+	default y
+	select WZ_CAP_UNSTABLE_API
+	help
+	  A session's declarations told to its peers again (zext_redeclare, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_GET_TO_PEER
+	bool "get-to-peer"
+	default y
+	select WZ_CAP_QUERY
+	help
+	  A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_CALLBACKS_REFUSED
+	bool "callbacks-refused"
+	default y
+	help
+	  How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_refused, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
 	default y
@@ -430,6 +469,7 @@ config WZ_CAP_REPLAY_CACHE
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_QUERY
 	select WZ_CAP_QUERYABLE
+	select WZ_CAP_GET_TO_PEER
 	select WZ_CAP_REMOTE_DECLARATION_WATCH
 	select WZ_CAP_E2E_RECEIVER
 	help
