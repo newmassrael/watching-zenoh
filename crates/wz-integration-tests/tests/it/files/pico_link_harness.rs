@@ -1,0 +1,1345 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the link legs of the pico C ABI share: the probe program, compiled from one source against
+//! the real zenoh-pico and against wz's drop-in, the process that runs one build of it, and the
+//! relays in the test process that put a fault on the link between two of its processes.
+//!
+//! The stream relay ([`StreamProxy`]) carries every connection a dialler makes to one listener;
+//! it stops reading what the dialler sends, or cuts every connection it carries and keeps
+//! accepting, so a session that dials again is carried again. One relay stands before one listener,
+//! so a fault on it leaves a link that does not go through it untouched. The group relay
+//! ([`GroupRelay`]) joins two multicast groups of the loopback interface and loses, delays and so
+//! reorders the publisher's frames while it impairs.
+//!
+//! The relays inject the fault from the same code for every library, which is what makes a
+//! difference between two libraries' runs a statement about the libraries: a transport the program
+//! supplies (`zext_transport_*`) is a wz door zenoh-pico does not have, and a fault injected there
+//! could not be given to the control at all.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use wz_integration_tests::common::{
+    compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, ChildGuard, PicoHeaderArm,
+};
+
+/// The probe, one source for both libraries. `argv`: `pub|sub <mode> listen|connect <endpoint>`.
+///
+/// It answers one line per command on stdin, after printing `ready` once its entities are
+/// declared. Four streams, each with its own key and its own sequence numbers (the first eight
+/// payload bytes, little endian): `drop` and `block` (half a unicast batch, reliable, the two
+/// congestion controls), `rel` (64 B, reliable, an advanced publisher with sample-miss detection,
+/// read by an advanced subscriber with a miss listener) and `be` (64 B, best effort).
+///
+/// No sample is fragmented. A zenoh-pico receiver drops a fragmented message longer than its
+/// reassembly buffer (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), which the reference arm
+/// sets to 4096 bytes over 2048-byte batches (`vendor/zenoh-pico/include/zenoh-pico/config.h.in`
+/// @ `#define Z_FRAG_MAX_SIZE @FRAG_MAX_SIZE@`): an 8 KiB sample never reached the control's
+/// subscriber at all, a limit of the receiver that a congestion run must not measure.
+///
+/// Publisher commands: `match <stream> <ms>`, `peer <ms>`, `put <stream> <count> <interval_us>`,
+/// `fill <ms>` (a thread puts `block` samples until one stays in the call for 300 ms),
+/// `drop <ms> <interval_us>` (`drop` samples for that long), `unfill <ms>` (stop the filler).
+/// Subscriber commands: `peer <ms>`, `report`. Both: `quit`.
+const PROBE_SRC: &str = r##"
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "zenoh-pico.h"
+
+#if !defined(Z_FEATURE_UNSTABLE_API) || Z_FEATURE_ADVANCED_PUBLICATION != 1 || \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION != 1 || Z_FEATURE_MATCHING != 1 || Z_FEATURE_MULTI_THREAD != 1
+#error "the link probe needs the unstable API, the advanced plane, matching and the multi-threaded arm"
+#endif
+
+#define STREAMS 4
+#define DROP_S 0
+#define BLOCK_S 1
+#define REL_S 2
+#define BE_S 3
+/* Half a unicast batch: a congestion sample is never fragmented, so what it measures is the link
+   and not the receiver's reassembly limit. */
+#define BIG_PAYLOAD (Z_BATCH_UNICAST_SIZE / 2)
+#define SMALL_PAYLOAD 64
+#if BIG_PAYLOAD < SMALL_PAYLOAD
+#error "the unicast batch of this header arm is too small for the link probe"
+#endif
+/* A blocking put that has been in the call this long is waiting for the link. */
+#define FULL_US 300000ULL
+#define SLOW_US 100000ULL
+/* What a put answers for a send that failed, as its held transmit lock fails a dropping one:
+   `_Z_ERR_TRANSPORT_TX_FAILED` of zenoh-pico's `utils/result.h`, spelled by value so that both
+   header arms read it alike. */
+#define TX_FAILED (-100)
+
+static const char *const STREAM_KEY[STREAMS] = {"qos/cc/drop", "qos/cc/block", "qos/rel", "qos/be"};
+static const char *const STREAM_NAME[STREAMS] = {"drop", "block", "rel", "be"};
+static const size_t STREAM_PAYLOAD[STREAMS] = {BIG_PAYLOAD, BIG_PAYLOAD, SMALL_PAYLOAD, SMALL_PAYLOAD};
+
+static z_owned_session_t session;
+static const z_loaned_session_t *zs = NULL;
+
+static unsigned long long now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL;
+}
+
+static void sleep_us(unsigned long long us) {
+    struct timespec nap = {(time_t)(us / 1000000ULL), (long)(us % 1000000ULL) * 1000L};
+    while (nanosleep(&nap, &nap) != 0 && errno == EINTR) {
+    }
+}
+
+static int stream_of(const char *name) {
+    for (int i = 0; i < STREAMS; i++) {
+        if (strcmp(name, STREAM_NAME[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* ---- the receiving side ---- */
+
+typedef struct {
+    unsigned long long received;
+    long long first;
+    long long last;
+    unsigned long long disorder;
+    unsigned long long gaps;
+    long long last_gap_at;
+} rx_t;
+
+static pthread_mutex_t rx_lock = PTHREAD_MUTEX_INITIALIZER;
+static rx_t rx[STREAMS];
+static unsigned long long missed_total = 0;
+static unsigned long long miss_events = 0;
+
+static void record(int stream, long long seq) {
+    pthread_mutex_lock(&rx_lock);
+    rx_t *r = &rx[stream];
+    r->received++;
+    if (r->first < 0) {
+        r->first = seq;
+    }
+    if (r->last >= 0 && seq <= r->last) {
+        r->disorder++;
+    } else {
+        if (r->last >= 0 && seq > r->last + 1) {
+            r->gaps++;
+            r->last_gap_at = seq;
+        }
+        r->last = seq;
+    }
+    pthread_mutex_unlock(&rx_lock);
+}
+
+static void on_sample(z_loaned_sample_t *sample, void *context) {
+    int stream = (int)(intptr_t)context;
+    z_owned_slice_t slice;
+    if (z_bytes_to_slice(z_sample_payload(sample), &slice) != Z_OK) {
+        return;
+    }
+    const z_loaned_slice_t *view = z_slice_loan(&slice);
+    const uint8_t *data = z_slice_data(view);
+    if (data != NULL && z_slice_len(view) >= 8) {
+        unsigned long long seq = 0;
+        for (int i = 0; i < 8; i++) {
+            seq |= (unsigned long long)data[i] << (8 * i);
+        }
+        record(stream, (long long)seq);
+    }
+    z_slice_drop(z_slice_move(&slice));
+}
+
+static void on_miss(const ze_miss_t *miss, void *context) {
+    (void)context;
+    pthread_mutex_lock(&rx_lock);
+    missed_total += miss->nb;
+    miss_events++;
+    pthread_mutex_unlock(&rx_lock);
+}
+
+static z_owned_subscriber_t subs[STREAMS];
+static int sub_declared[STREAMS];
+static ze_owned_advanced_subscriber_t rel_sub;
+static int rel_sub_declared = 0;
+
+static int declare_subscribers(void) {
+    for (int i = 0; i < STREAMS; i++) {
+        z_view_keyexpr_t ke;
+        if (z_view_keyexpr_from_str(&ke, STREAM_KEY[i]) != Z_OK) {
+            return -1;
+        }
+        z_owned_closure_sample_t closure;
+        z_closure_sample(&closure, on_sample, NULL, (void *)(intptr_t)i);
+        if (i == REL_S) {
+            ze_advanced_subscriber_options_t opts;
+            ze_advanced_subscriber_options_default(&opts);
+            if (ze_declare_advanced_subscriber(zs, &rel_sub, z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure),
+                                               &opts) != Z_OK) {
+                return -1;
+            }
+            rel_sub_declared = 1;
+            ze_owned_closure_miss_t miss;
+            ze_closure_miss(&miss, on_miss, NULL, NULL);
+            if (ze_advanced_subscriber_declare_background_sample_miss_listener(ze_advanced_subscriber_loan(&rel_sub),
+                                                                               ze_closure_miss_move(&miss)) != Z_OK) {
+                return -1;
+            }
+        } else {
+            if (z_declare_subscriber(zs, &subs[i], z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure), NULL) !=
+                Z_OK) {
+                return -1;
+            }
+            sub_declared[i] = 1;
+        }
+    }
+    return 0;
+}
+
+static void report(void) {
+    rx_t copy[STREAMS];
+    pthread_mutex_lock(&rx_lock);
+    memcpy(copy, rx, sizeof copy);
+    unsigned long long missed = missed_total;
+    unsigned long long events = miss_events;
+    pthread_mutex_unlock(&rx_lock);
+    for (int i = 0; i < STREAMS; i++) {
+        printf("stream %s received=%llu first=%lld last=%lld disorder=%llu gaps=%llu last_gap_at=%lld\n", STREAM_NAME[i],
+               copy[i].received, copy[i].first, copy[i].last, copy[i].disorder, copy[i].gaps, copy[i].last_gap_at);
+    }
+    printf("missed total=%llu events=%llu\n", missed, events);
+    printf("end\n");
+}
+
+/* ---- the sending side ---- */
+
+static z_owned_publisher_t pubs[STREAMS];
+static int pub_declared[STREAMS];
+static ze_owned_advanced_publisher_t rel_pub;
+static int rel_pub_declared = 0;
+static unsigned long long next_seq[STREAMS];
+
+static int declare_publishers(void) {
+    for (int i = 0; i < STREAMS; i++) {
+        z_view_keyexpr_t ke;
+        if (z_view_keyexpr_from_str(&ke, STREAM_KEY[i]) != Z_OK) {
+            return -1;
+        }
+        if (i == REL_S) {
+            ze_advanced_publisher_options_t opts;
+            ze_advanced_publisher_options_default(&opts);
+            opts.publisher_options.congestion_control = Z_CONGESTION_CONTROL_DROP;
+            opts.publisher_options.reliability = Z_RELIABILITY_RELIABLE;
+            ze_advanced_publisher_sample_miss_detection_options_default(&opts.sample_miss_detection);
+            opts.sample_miss_detection.is_enabled = true;
+            if (ze_declare_advanced_publisher(zs, &rel_pub, z_view_keyexpr_loan(&ke), &opts) != Z_OK) {
+                return -1;
+            }
+            rel_pub_declared = 1;
+        } else {
+            z_publisher_options_t opts;
+            z_publisher_options_default(&opts);
+            opts.congestion_control = i == BLOCK_S ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
+            opts.reliability = i == BE_S ? Z_RELIABILITY_BEST_EFFORT : Z_RELIABILITY_RELIABLE;
+            if (z_declare_publisher(zs, &pubs[i], z_view_keyexpr_loan(&ke), &opts) != Z_OK) {
+                return -1;
+            }
+            pub_declared[i] = 1;
+        }
+    }
+    return 0;
+}
+
+static z_result_t put_one(int stream, unsigned long long seq) {
+    uint8_t buf[BIG_PAYLOAD];
+    size_t len = STREAM_PAYLOAD[stream];
+    memset(buf, 0x5a, len);
+    for (int i = 0; i < 8; i++) {
+        buf[i] = (uint8_t)(seq >> (8 * i));
+    }
+    z_owned_bytes_t payload;
+    z_result_t rc = z_bytes_copy_from_buf(&payload, buf, len);
+    if (rc != Z_OK) {
+        return rc;
+    }
+    if (stream == REL_S) {
+        return ze_advanced_publisher_put(ze_advanced_publisher_loan(&rel_pub), z_bytes_move(&payload), NULL);
+    }
+    return z_publisher_put(z_publisher_loan(&pubs[stream]), z_bytes_move(&payload), NULL);
+}
+
+static void count_peer(const z_id_t *id, void *context) {
+    (void)id;
+    (*(int *)context)++;
+}
+
+static int wait_peer(unsigned long long timeout_ms) {
+    unsigned long long deadline = now_us() + timeout_ms * 1000ULL;
+    do {
+        int peers = 0;
+        z_owned_closure_zid_t closure;
+        z_closure_zid(&closure, count_peer, NULL, &peers);
+        z_info_peers_zid(zs, z_closure_zid_move(&closure));
+        if (peers > 0) {
+            return 1;
+        }
+        sleep_us(10000);
+    } while (now_us() < deadline);
+    return 0;
+}
+
+static int matched_now(int stream) {
+    z_matching_status_t status;
+    if (stream == REL_S) {
+        return rel_pub_declared &&
+               ze_advanced_publisher_get_matching_status(ze_advanced_publisher_loan(&rel_pub), &status) == Z_OK &&
+               status.matching;
+    }
+    return pub_declared[stream] && z_publisher_get_matching_status(z_publisher_loan(&pubs[stream]), &status) == Z_OK &&
+           status.matching;
+}
+
+static int wait_match(int stream, unsigned long long timeout_ms) {
+    if (stream < 0) {
+        return 0;
+    }
+    unsigned long long deadline = now_us() + timeout_ms * 1000ULL;
+    do {
+        if (matched_now(stream)) {
+            return 1;
+        }
+        sleep_us(10000);
+    } while (now_us() < deadline);
+    return 0;
+}
+
+static void put_many(int stream, unsigned long long count, unsigned long long interval_us) {
+    unsigned long long ok = 0, err = 0, max = 0;
+    for (unsigned long long i = 0; i < count; i++) {
+        unsigned long long start = now_us();
+        z_result_t rc = put_one(stream, next_seq[stream]++);
+        unsigned long long took = now_us() - start;
+        if (rc == Z_OK) {
+            ok++;
+        } else {
+            err++;
+        }
+        if (took > max) {
+            max = took;
+        }
+        if (interval_us > 0 && i + 1 < count) {
+            sleep_us(interval_us);
+        }
+    }
+    printf("put %s sent=%llu ok=%llu err=%llu max_us=%llu next=%llu\n", STREAM_NAME[stream], count, ok, err, max,
+           next_seq[stream]);
+}
+
+/* The filler: blocking puts on `block`, one after another, until told to stop. */
+static atomic_int filler_stop;
+static atomic_int filler_running;
+static atomic_int filler_done;
+static atomic_ullong filler_since;
+static atomic_ullong filler_started;
+static atomic_ullong filler_ok;
+static atomic_ullong filler_err;
+static atomic_ullong filler_max;
+static pthread_t filler;
+
+static void *filler_main(void *arg) {
+    (void)arg;
+    while (!atomic_load(&filler_stop)) {
+        unsigned long long seq = next_seq[BLOCK_S]++;
+        unsigned long long start = now_us();
+        atomic_store(&filler_since, start);
+        atomic_fetch_add(&filler_started, 1ULL);
+        z_result_t rc = put_one(BLOCK_S, seq);
+        unsigned long long took = now_us() - start;
+        atomic_store(&filler_since, 0ULL);
+        if (rc == Z_OK) {
+            atomic_fetch_add(&filler_ok, 1ULL);
+        } else {
+            atomic_fetch_add(&filler_err, 1ULL);
+            sleep_us(200);
+        }
+        if (took > atomic_load(&filler_max)) {
+            atomic_store(&filler_max, took);
+        }
+    }
+    atomic_store(&filler_done, 1);
+    return NULL;
+}
+
+static void fill(unsigned long long timeout_ms) {
+    if (atomic_load(&filler_running) || !pub_declared[BLOCK_S]) {
+        printf("error fill cannot start\n");
+        return;
+    }
+    atomic_store(&filler_stop, 0);
+    atomic_store(&filler_done, 0);
+    atomic_store(&filler_since, 0ULL);
+    atomic_store(&filler_started, 0ULL);
+    atomic_store(&filler_ok, 0ULL);
+    atomic_store(&filler_err, 0ULL);
+    atomic_store(&filler_max, 0ULL);
+    if (pthread_create(&filler, NULL, filler_main, NULL) != 0) {
+        printf("error fill thread\n");
+        return;
+    }
+    atomic_store(&filler_running, 1);
+    unsigned long long start = now_us();
+    unsigned long long deadline = start + timeout_ms * 1000ULL;
+    int full = 0;
+    for (;;) {
+        unsigned long long since = atomic_load(&filler_since);
+        unsigned long long now = now_us();
+        if (since != 0 && now > since && now - since >= FULL_US) {
+            full = 1;
+            break;
+        }
+        if (now >= deadline) {
+            break;
+        }
+        sleep_us(1000);
+    }
+    printf("fill full=%d after_ms=%llu started=%llu ok=%llu err=%llu\n", full, (now_us() - start) / 1000ULL,
+           (unsigned long long)atomic_load(&filler_started), (unsigned long long)atomic_load(&filler_ok),
+           (unsigned long long)atomic_load(&filler_err));
+}
+
+static void drop_for(unsigned long long duration_ms, unsigned long long interval_us) {
+    unsigned long long sent = 0, ok = 0, err = 0, tx_failed = 0, max = 0, slow = 0;
+    /* The first and the last answer that is neither Z_OK nor TX_FAILED, 0 for none. */
+    int other_first = 0, other_last = 0;
+    unsigned long long deadline = now_us() + duration_ms * 1000ULL;
+    while (now_us() < deadline) {
+        unsigned long long start = now_us();
+        z_result_t rc = put_one(DROP_S, next_seq[DROP_S]++);
+        unsigned long long took = now_us() - start;
+        sent++;
+        if (rc == Z_OK) {
+            ok++;
+        } else {
+            err++;
+            if (rc == TX_FAILED) {
+                tx_failed++;
+            } else {
+                if (other_first == 0) {
+                    other_first = (int)rc;
+                }
+                other_last = (int)rc;
+            }
+        }
+        if (took > max) {
+            max = took;
+        }
+        if (took > SLOW_US) {
+            slow++;
+        }
+        if (interval_us > 0) {
+            sleep_us(interval_us);
+        }
+    }
+    printf("drop sent=%llu ok=%llu err=%llu tx_failed=%llu other_first=%d other_last=%d max_us=%llu slow=%llu "
+           "next=%llu\n",
+           sent, ok, err, tx_failed, other_first, other_last, max, slow, next_seq[DROP_S]);
+}
+
+static void unfill(unsigned long long timeout_ms) {
+    if (!atomic_load(&filler_running)) {
+        printf("error unfill idle\n");
+        return;
+    }
+    atomic_store(&filler_stop, 1);
+    unsigned long long deadline = now_us() + timeout_ms * 1000ULL;
+    while (!atomic_load(&filler_done) && now_us() < deadline) {
+        sleep_us(1000);
+    }
+    int done = atomic_load(&filler_done);
+    if (done) {
+        pthread_join(filler, NULL);
+        atomic_store(&filler_running, 0);
+    }
+    printf("unfill done=%d started=%llu ok=%llu err=%llu max_us=%llu next=%llu\n", done,
+           (unsigned long long)atomic_load(&filler_started), (unsigned long long)atomic_load(&filler_ok),
+           (unsigned long long)atomic_load(&filler_err), (unsigned long long)atomic_load(&filler_max),
+           done ? next_seq[BLOCK_S] : 0ULL);
+}
+
+/* ---- the command loop ---- */
+
+static void serve(int is_pub) {
+    char line[256];
+    printf("ready\n");
+    while (fgets(line, sizeof line, stdin) != NULL) {
+        char cmd[32] = {0};
+        char word[32] = {0};
+        unsigned long long a = 0, b = 0;
+        int n = sscanf(line, "%31s %31s %llu %llu", cmd, word, &a, &b);
+        if (n < 1) {
+            continue;
+        }
+        unsigned long long first = n >= 2 ? strtoull(word, NULL, 10) : 0ULL;
+        if (strcmp(cmd, "quit") == 0) {
+            return;
+        } else if (strcmp(cmd, "peer") == 0 && n >= 2) {
+            printf("peer %d\n", wait_peer(first));
+        } else if (!is_pub && strcmp(cmd, "report") == 0) {
+            report();
+        } else if (is_pub && strcmp(cmd, "match") == 0 && n >= 3) {
+            printf("match %s %d\n", word, wait_match(stream_of(word), a));
+        } else if (is_pub && strcmp(cmd, "put") == 0 && n >= 4 && stream_of(word) >= 0) {
+            int stream = stream_of(word);
+            if (stream == BLOCK_S && atomic_load(&filler_running)) {
+                printf("error put block while the filler runs\n");
+            } else {
+                put_many(stream, a, b);
+            }
+        } else if (is_pub && strcmp(cmd, "fill") == 0 && n >= 2) {
+            fill(first);
+        } else if (is_pub && strcmp(cmd, "drop") == 0 && n >= 3) {
+            drop_for(first, a);
+        } else if (is_pub && strcmp(cmd, "unfill") == 0 && n >= 2) {
+            unfill(first);
+        } else {
+            printf("error unknown %s\n", cmd);
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc != 5 || (strcmp(argv[1], "pub") != 0 && strcmp(argv[1], "sub") != 0)) {
+        fprintf(stderr, "usage: %s pub|sub <mode> listen|connect <endpoint>\n", argv[0]);
+        return 2;
+    }
+    int is_pub = strcmp(argv[1], "pub") == 0;
+    for (int i = 0; i < STREAMS; i++) {
+        rx[i].first = -1;
+        rx[i].last = -1;
+        rx[i].last_gap_at = -1;
+    }
+    z_owned_config_t config;
+    z_config_default(&config);
+    zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, argv[2]);
+    zp_config_insert(z_config_loan_mut(&config),
+                     strcmp(argv[3], "listen") == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[4]);
+    z_result_t opened = z_open(&session, z_config_move(&config), NULL);
+    if (opened != Z_OK) {
+        printf("error open %d\n", (int)opened);
+        return 1;
+    }
+    zs = z_session_loan(&session);
+    if ((is_pub ? declare_publishers() : declare_subscribers()) != 0) {
+        printf("error declare\n");
+        fflush(stdout);
+        _exit(1);
+    }
+    serve(is_pub);
+    if (atomic_load(&filler_running) && !atomic_load(&filler_done)) {
+        /* A put still inside the library: nothing it uses may be dropped under it. */
+        printf("bye unclean\n");
+        fflush(stdout);
+        _exit(3);
+    }
+    if (atomic_load(&filler_running)) {
+        pthread_join(filler, NULL);
+    }
+    for (int i = 0; i < STREAMS; i++) {
+        if (pub_declared[i]) {
+            z_publisher_drop(z_publisher_move(&pubs[i]));
+        }
+        if (sub_declared[i]) {
+            z_subscriber_drop(z_subscriber_move(&subs[i]));
+        }
+    }
+    if (rel_pub_declared) {
+        ze_advanced_publisher_drop(ze_advanced_publisher_move(&rel_pub));
+    }
+    if (rel_sub_declared) {
+        ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&rel_sub));
+    }
+    z_close(z_session_loan_mut(&session), NULL);
+    z_session_drop(z_session_move(&session));
+    printf("bye\n");
+    return 0;
+}
+"##;
+
+/// How many lines of a probe's stderr a failure quotes.
+const STDERR_TAIL: usize = 60;
+/// The two builds of the probe, and the directory that holds them.
+pub(super) struct Probes {
+    _dir: tempfile::TempDir,
+    pub(super) pico: PathBuf,
+    pub(super) wz: PathBuf,
+}
+
+impl Probes {
+    /// Compile the probe against the real zenoh-pico and against wz's drop-in, through the same
+    /// header arm. A probe that does not build is a hard failure, never a skip.
+    pub(super) fn build() -> Self {
+        let dir = tempfile::tempdir().expect("a directory for the probe");
+        let src = dir.path().join("link_qos_probe.c");
+        std::fs::write(&src, PROBE_SRC).expect("write the probe");
+        let pico = compile_pico_source(
+            &src,
+            dir.path(),
+            &zenoh_pico_include_dirs(),
+            &zenoh_pico_library_dir(),
+            "zenohpico",
+        )
+        .unwrap_or_else(|diag| {
+            panic!("the probe does not build against the real zenoh-pico\n{diag}")
+        });
+        let arm = PicoHeaderArm::MultiThreaded;
+        let cdylib = arm.wz_cdylib();
+        let wz = compile_pico_source(
+            &src,
+            dir.path(),
+            &arm.include_dirs(),
+            cdylib.parent().expect("the cdylib has a directory"),
+            "wz_capi_pico",
+        )
+        .unwrap_or_else(|diag| panic!("the probe does not build against wz's drop-in\n{diag}"));
+        Self {
+            _dir: dir,
+            pico,
+            wz,
+        }
+    }
+}
+
+/// One running probe: its stdin, the lines of its stdout as they come, and the tail of its stderr.
+pub(super) struct Probe {
+    pub(super) label: String,
+    guard: ChildGuard,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    transcript: Arc<Mutex<Vec<String>>>,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl Probe {
+    /// Start `exe` with `args` and return once it has printed `ready`.
+    pub(super) fn spawn(exe: &Path, args: &[&str], label: String) -> Result<Self, String> {
+        let mut child = Command::new(exe)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{label}: cannot start {}: {e}", exe.display()))?;
+        let stdin = child.stdin.take().expect("a piped stdin");
+        let stdout = child.stdout.take().expect("a piped stdout");
+        let stderr = child.stderr.take().expect("a piped stderr");
+        let (tx, lines) = channel();
+        let transcript = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&transcript);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                kept.lock().expect("the transcript lock").push(line.clone());
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let kept = Arc::clone(&tail);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut tail = kept.lock().expect("the stderr lock");
+                if tail.len() == STDERR_TAIL {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+        });
+        let mut probe = Self {
+            label: label.clone(),
+            guard: ChildGuard::wrap(label, child),
+            stdin,
+            lines,
+            transcript,
+            stderr: tail,
+        };
+        probe.wait_for("ready", Duration::from_secs(30))?;
+        Ok(probe)
+    }
+
+    /// Why this probe failed, with what it printed.
+    fn failure(&self, why: &str) -> String {
+        let transcript = self.transcript.lock().expect("the transcript lock");
+        let from = transcript.len().saturating_sub(40);
+        let stderr = self.stderr.lock().expect("the stderr lock");
+        format!(
+            "{}: {why}\n--- its last stdout lines ---\n{}\n--- its last stderr lines ---\n{}",
+            self.label,
+            transcript[from..].join("\n"),
+            stderr.iter().cloned().collect::<Vec<_>>().join("\n")
+        )
+    }
+
+    pub(super) fn send(&mut self, command: &str) -> Result<(), String> {
+        writeln!(self.stdin, "{command}")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|e| self.failure(&format!("cannot be told `{command}`: {e}")))
+    }
+
+    /// The next line that starts with `prefix`, within `within`. A line that starts with `error`
+    /// ends the wait.
+    pub(super) fn wait_for(&mut self, prefix: &str, within: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if line.starts_with(prefix) => return Ok(line),
+                Ok(line) if line.starts_with("error") => {
+                    return Err(
+                        self.failure(&format!("answered `{line}` where `{prefix}` was awaited"))
+                    )
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(
+                        self.failure(&format!("printed no `{prefix}` line within {within:?}"))
+                    )
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(self.failure(&format!("ended before printing `{prefix}`")))
+                }
+            }
+        }
+    }
+
+    pub(super) fn ask(
+        &mut self,
+        command: &str,
+        prefix: &str,
+        within: Duration,
+    ) -> Result<String, String> {
+        self.send(command)?;
+        self.wait_for(prefix, within)
+    }
+
+    /// What the subscriber has received so far.
+    pub(super) fn report(&mut self) -> Result<Report, String> {
+        self.send("report")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut lines = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if line == "end" => break,
+                Ok(line) => lines.push(line),
+                Err(_) => return Err(self.failure("did not finish its report")),
+            }
+        }
+        Report::parse(&lines).map_err(|why| self.failure(&why))
+    }
+
+    /// Ask the probe to end, and end it if it does not within five seconds.
+    pub(super) fn quit(mut self) {
+        let _ = writeln!(self.stdin, "quit").and_then(|()| self.stdin.flush());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if matches!(self.guard.child_mut().try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// `key=value` out of a line of the probe's.
+pub(super) fn field<T: std::str::FromStr>(line: &str, key: &str) -> Option<T> {
+    line.split_whitespace()
+        .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+}
+
+pub(super) fn need<T: std::str::FromStr>(line: &str, key: &str) -> Result<T, String> {
+    field(line, key).ok_or_else(|| format!("`{line}` carries no `{key}=`"))
+}
+
+/// The number of the last sample of a stream the publisher put `sent` samples on, -1 for none.
+pub(super) fn last_number(sent: u64) -> i64 {
+    i64::try_from(sent).unwrap_or(i64::MAX) - 1
+}
+
+/// The publisher's `stream` matches the subscriber within 15 seconds; an error naming `run`
+/// when it does not.
+pub(super) fn expect_match(publisher: &mut Probe, stream: &str, run: &str) -> Result<(), String> {
+    let line = publisher.ask(
+        &format!("match {stream} 15000"),
+        "match",
+        Duration::from_secs(20),
+    )?;
+    if line.ends_with(" 1") {
+        Ok(())
+    } else {
+        Err(format!(
+            "{run}: the {stream} publisher's matching status never turned true within 15 s \
+             (`{line}`): the subscriber's declaration did not reach it through the relay, and a \
+             zenoh-pico publisher drops every put until it does"
+        ))
+    }
+}
+
+/// What a subscriber received on one stream.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Rx {
+    pub(super) received: u64,
+    pub(super) first: i64,
+    pub(super) last: i64,
+    /// Samples whose number was not above the last one received: a duplicate or a reorder.
+    pub(super) disorder: u64,
+    pub(super) gaps: u64,
+    /// The number of the first sample after the latest gap, -1 for none.
+    pub(super) last_gap_at: i64,
+}
+
+impl Rx {
+    /// How many samples the subscriber should account for, from the first it received to the
+    /// last: each one received or reported missed.
+    pub(super) fn span(&self) -> i64 {
+        if self.received == 0 {
+            0
+        } else {
+            self.last - self.first + 1
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Report {
+    pub(super) drop: Rx,
+    pub(super) block: Rx,
+    pub(super) rel: Rx,
+    pub(super) be: Rx,
+    /// What the `rel` subscriber's sample-miss listener was told, in samples and in calls.
+    pub(super) missed: u64,
+    pub(super) miss_events: u64,
+}
+
+impl Report {
+    fn parse(lines: &[String]) -> Result<Self, String> {
+        let mut report = Self::default();
+        for line in lines {
+            if line.starts_with("missed ") {
+                report.missed = need(line, "total")?;
+                report.miss_events = need(line, "events")?;
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("stream ") else {
+                continue;
+            };
+            let rx = Rx {
+                received: need(line, "received")?,
+                first: need(line, "first")?,
+                last: need(line, "last")?,
+                disorder: need(line, "disorder")?,
+                gaps: need(line, "gaps")?,
+                last_gap_at: need(line, "last_gap_at")?,
+            };
+            match rest.split_whitespace().next() {
+                Some("drop") => report.drop = rx,
+                Some("block") => report.block = rx,
+                Some("rel") => report.rel = rx,
+                Some("be") => report.be = rx,
+                _ => return Err(format!("a report line of no stream: `{line}`")),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Everything counted, so a report that moved is told from one that did not.
+    fn total(&self) -> u64 {
+        self.drop.received
+            + self.block.received
+            + self.rel.received
+            + self.be.received
+            + self.missed
+    }
+}
+
+/// Read the subscriber until `done` holds, or until nothing it counts has moved for three seconds,
+/// or `within` has passed; the last report either way.
+pub(super) fn settle(
+    sub: &mut Probe,
+    done: impl Fn(&Report) -> bool,
+    within: Duration,
+) -> Result<Report, String> {
+    let start = Instant::now();
+    let mut last = sub.report()?;
+    let mut moved = Instant::now();
+    loop {
+        if done(&last) || start.elapsed() >= within || moved.elapsed() >= Duration::from_secs(3) {
+            return Ok(last);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let now = sub.report()?;
+        if now.total() != last.total() {
+            moved = Instant::now();
+        }
+        last = now;
+    }
+}
+
+/// Read the subscriber until `done` holds; an error when it does not within `within`.
+fn wait_until(
+    sub: &mut Probe,
+    done: impl Fn(&Report) -> bool,
+    within: Duration,
+) -> Result<Report, String> {
+    let deadline = Instant::now() + within;
+    loop {
+        let report = sub.report()?;
+        if done(&report) {
+            return Ok(report);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the subscriber's report stayed at {report:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A relay between a dialler and a listener on the loopback: every connection it accepts is
+/// carried to `upstream`. It can stop reading what the dialler sends (the link fills, as one to a
+/// receiver that does not read does) and cut every connection it carries (both ends see it close).
+pub(super) struct StreamProxy {
+    pub(super) port: u16,
+    shared: Arc<ProxyShared>,
+    acceptor: Option<JoinHandle<()>>,
+}
+
+struct ProxyShared {
+    upstream: u16,
+    /// Whether the relay reads nothing from the dialler; a pump that holds waits on `resumed`.
+    stalled: Mutex<bool>,
+    resumed: Condvar,
+    stop: AtomicBool,
+    accepted: AtomicUsize,
+    /// A handle on each socket of each connection carried, for the cut.
+    live: Mutex<Vec<TcpStream>>,
+}
+
+impl ProxyShared {
+    /// Wait while the relay is stalled: `false` once it stops.
+    fn wait_while_stalled(&self) -> bool {
+        let mut stalled = self.stalled.lock().expect("the relay lock");
+        while *stalled && !self.stop.load(Ordering::SeqCst) {
+            stalled = self.resumed.wait(stalled).expect("the relay lock");
+        }
+        !self.stop.load(Ordering::SeqCst)
+    }
+}
+
+impl StreamProxy {
+    pub(super) fn start(upstream: u16) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the relay");
+        let port = listener.local_addr().expect("the relay's address").port();
+        let shared = Arc::new(ProxyShared {
+            upstream,
+            stalled: Mutex::new(false),
+            resumed: Condvar::new(),
+            stop: AtomicBool::new(false),
+            accepted: AtomicUsize::new(0),
+            live: Mutex::new(Vec::new()),
+        });
+        let acceptor = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || accept_loop(&listener, &shared))
+        };
+        Self {
+            port,
+            shared,
+            acceptor: Some(acceptor),
+        }
+    }
+
+    /// Stop (or resume) reading what the dialler sends.
+    pub(super) fn stall(&self, stalled: bool) {
+        *self.shared.stalled.lock().expect("the relay lock") = stalled;
+        self.shared.resumed.notify_all();
+    }
+
+    /// Close both sockets of every connection carried so far, as a link that breaks does; the
+    /// relay keeps accepting, so a dialler that dials again is carried again.
+    pub(super) fn cut(&self) {
+        for socket in self.shared.live.lock().expect("the relay lock").drain(..) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// How many connections the relay has carried.
+    pub(super) fn accepted(&self) -> usize {
+        self.shared.accepted.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for StreamProxy {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        // Taken under the lock a stalled pump waits with, so it cannot miss the stop.
+        drop(self.shared.stalled.lock().expect("the relay lock"));
+        self.shared.resumed.notify_all();
+        self.cut();
+        // The acceptor waits in `accept`: a dial of its own ends the wait, and it reads the stop.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        if let Some(acceptor) = self.acceptor.take() {
+            let _ = acceptor.join();
+        }
+    }
+}
+
+fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
+    for client in listener.incoming() {
+        // The relay's drop dials it once to end this wait, after it has said it stops.
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(client) = client else {
+            continue;
+        };
+        // A dial while the listener is not there is closed, as the listener's host would.
+        let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, shared.upstream)) else {
+            continue;
+        };
+        let _ = client.set_nodelay(true);
+        let _ = server.set_nodelay(true);
+        let clones = (
+            client.try_clone(),
+            server.try_clone(),
+            client.try_clone(),
+            server.try_clone(),
+        );
+        let (Ok(client_keep), Ok(server_keep), Ok(client_tx), Ok(server_tx)) = clones else {
+            continue;
+        };
+        shared
+            .live
+            .lock()
+            .expect("the relay lock")
+            .extend([client_keep, server_keep]);
+        shared.accepted.fetch_add(1, Ordering::SeqCst);
+        let up = Arc::clone(shared);
+        std::thread::spawn(move || pump(client, server_tx, &up, true));
+        let down = Arc::clone(shared);
+        std::thread::spawn(move || pump(server, client_tx, &down, false));
+    }
+}
+
+/// Carry bytes from `from` to `to` until either closes. The dialler's direction is the one the
+/// stall stops: while it holds, nothing is read from the dialler. A cut or the relay's drop shuts
+/// the sockets down, which ends the read.
+fn pump(mut from: TcpStream, mut to: TcpStream, shared: &ProxyShared, stallable: bool) {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if stallable && !shared.wait_while_stalled() {
+            break;
+        }
+        match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    let _ = to.shutdown(Shutdown::Write);
+}
+
+/// The group the publisher of a relayed run joins, and the subscriber's. Two groups, so nothing
+/// reaches one member from the other but through the relay.
+pub(super) const GROUP_OF_PUBLISHER: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 243);
+pub(super) const GROUP_OF_SUBSCRIBER: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 244);
+
+/// The relay's impairment of the publisher's frames: per million datagrams lost, and how long
+/// each other one is held, a fixed part and a uniform jitter wider than the gap between two puts,
+/// so datagrams are reordered as well.
+const LOSS_PER_MILLION: u64 = 50_000;
+pub(super) const DELAY_MIN_US: u64 = 1_000;
+pub(super) const DELAY_JITTER_US: u64 = 6_000;
+
+/// A number from the environment, `default` when the variable is unset. A value that is not a
+/// number stops the run: a mistyped bound would otherwise run some other bound.
+pub(super) fn env_number(name: &str, default: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{name}={text:?} is not a number")),
+        Err(_) => default,
+    }
+}
+
+/// SplitMix64: one 64-bit state and the same sequence for the same seed on every platform.
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `0..n`, 0 for an empty range.
+    fn below(&mut self, n: u64) -> u64 {
+        if n == 0 {
+            0
+        } else {
+            self.next_u64() % n
+        }
+    }
+}
+
+/// Whether a datagram opens with a frame or a fragment, the transport messages that carry
+/// samples (`commons/zenoh-protocol/src/transport/mod.rs` @ `pub const FRAME: u8 = 0x05;`). The
+/// relay passes every other one untouched, so the joins through which members learn each other
+/// keep the members joined and only the samples meet the faults.
+fn is_data_frame(datagram: &[u8]) -> bool {
+    const FRAME: u8 = 0x05;
+    const FRAGMENT: u8 = 0x06;
+    datagram
+        .first()
+        .is_some_and(|header| matches!(header & 0x1f, FRAME | FRAGMENT))
+}
+
+/// A socket that hears `group` on the loopback interface, beside the member bound to the same
+/// port (`SO_REUSEADDR`, as the member sets it).
+fn group_receiver(group: SocketAddrV4) -> UdpSocket {
+    let raw = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .expect("a UDP socket");
+    raw.set_reuse_address(true).expect("SO_REUSEADDR");
+    raw.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, group.port()).into())
+        .expect("bind the group's port");
+    let socket: UdpSocket = raw.into();
+    socket
+        .join_multicast_v4(group.ip(), &Ipv4Addr::LOCALHOST)
+        .expect("join the group on the loopback interface");
+    socket
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .expect("a read timeout, so the relay hands on what is due");
+    socket
+}
+
+/// A socket that sends to a group out of the loopback interface, from an address of its own.
+fn group_sender() -> UdpSocket {
+    let raw = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .expect("a UDP socket");
+    raw.bind(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into())
+        .expect("bind a loopback address");
+    raw.set_multicast_if_v4(&Ipv4Addr::LOCALHOST)
+        .expect("send groups out of the loopback interface");
+    raw.set_multicast_loop_v4(true)
+        .expect("loop group datagrams back to this host");
+    raw.set_multicast_ttl_v4(1).expect("a group TTL of one");
+    raw.into()
+}
+
+/// What the relay did to the publisher's frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RelayStats {
+    /// Datagrams the impairment was applied to.
+    pub(super) impaired: u64,
+    pub(super) lost: u64,
+    /// Datagrams handed on after one that arrived after them.
+    pub(super) reordered: u64,
+    pub(super) forwarded: u64,
+}
+
+struct RelayShared {
+    impair: AtomicBool,
+    stop: AtomicBool,
+    stats: Mutex<RelayStats>,
+}
+
+/// One direction of the relay.
+struct Leg {
+    from: UdpSocket,
+    /// The relay's own socket that sends into `from`'s group: what comes from it is the relay's.
+    own: SocketAddr,
+    out: UdpSocket,
+    to: SocketAddrV4,
+    impairable: bool,
+    seed: u64,
+}
+
+/// A relay between two multicast groups on the loopback interface: what the publisher's member
+/// sends to its group is handed to the subscriber's group, impaired while `impair` is on, and
+/// what the subscriber's member sends is handed back untouched.
+pub(super) struct GroupRelay {
+    shared: Arc<RelayShared>,
+    legs: Vec<JoinHandle<()>>,
+}
+
+impl GroupRelay {
+    pub(super) fn start(publisher: SocketAddrV4, subscriber: SocketAddrV4, seed: u64) -> Self {
+        let into_publisher = group_sender();
+        let into_subscriber = group_sender();
+        let into_publisher_from = into_publisher.local_addr().expect("the sender's address");
+        let into_subscriber_from = into_subscriber.local_addr().expect("the sender's address");
+        let shared = Arc::new(RelayShared {
+            impair: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            stats: Mutex::new(RelayStats::default()),
+        });
+        let legs = [
+            Leg {
+                from: group_receiver(publisher),
+                own: into_publisher_from,
+                out: into_subscriber,
+                to: subscriber,
+                impairable: true,
+                seed,
+            },
+            Leg {
+                from: group_receiver(subscriber),
+                own: into_subscriber_from,
+                out: into_publisher,
+                to: publisher,
+                impairable: false,
+                seed: !seed,
+            },
+        ];
+        let legs = legs
+            .into_iter()
+            .map(|leg| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || relay_leg(&leg, &shared))
+            })
+            .collect();
+        Self { shared, legs }
+    }
+
+    pub(super) fn impair(&self, on: bool) {
+        self.shared.impair.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn stats(&self) -> RelayStats {
+        *self.shared.stats.lock().expect("the relay's counts")
+    }
+}
+
+impl Drop for GroupRelay {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        for leg in self.legs.drain(..) {
+            let _ = leg.join();
+        }
+    }
+}
+
+/// Hand each datagram of `leg.from` on to `leg.to` when it is due: at once, or, for a frame of
+/// the publisher's while the impairment is on, after a delay or never.
+fn relay_leg(leg: &Leg, shared: &RelayShared) {
+    let mut rng = SplitMix(leg.seed);
+    let mut queue: BinaryHeap<Reverse<(Instant, u64, Vec<u8>)>> = BinaryHeap::new();
+    let mut buf = [0u8; 65_536];
+    let mut arrivals = 0u64;
+    let mut latest_sent: Option<u64> = None;
+    while !shared.stop.load(Ordering::SeqCst) {
+        match leg.from.recv_from(&mut buf) {
+            Ok((n, source)) if source != leg.own => {
+                let index = arrivals;
+                arrivals += 1;
+                let datagram = buf[..n].to_vec();
+                let mut due = Instant::now();
+                if leg.impairable
+                    && shared.impair.load(Ordering::SeqCst)
+                    && is_data_frame(&datagram)
+                {
+                    let mut stats = shared.stats.lock().expect("the relay's counts");
+                    stats.impaired += 1;
+                    if rng.below(1_000_000) < LOSS_PER_MILLION {
+                        stats.lost += 1;
+                        continue;
+                    }
+                    due += Duration::from_micros(DELAY_MIN_US + rng.below(DELAY_JITTER_US));
+                }
+                queue.push(Reverse((due, index, datagram)));
+            }
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => break,
+        }
+        let now = Instant::now();
+        while queue.peek().is_some_and(|Reverse((due, _, _))| *due <= now) {
+            let Some(Reverse((_, index, datagram))) = queue.pop() else {
+                break;
+            };
+            let mut stats = shared.stats.lock().expect("the relay's counts");
+            if latest_sent.is_some_and(|latest| index < latest) {
+                stats.reordered += 1;
+            } else {
+                latest_sent = Some(index);
+            }
+            stats.forwarded += 1;
+            let _ = leg.out.send_to(&datagram, leg.to);
+        }
+    }
+}
+
+/// Put one sample of `stream` at a time, until the subscriber has one: the first sample of the
+/// stream it accounts from.
+pub(super) fn warm_up(
+    publisher: &mut Probe,
+    sub: &mut Probe,
+    stream: &str,
+    arrived: impl Fn(&Report) -> bool,
+) -> Result<(), String> {
+    for _ in 0..20 {
+        publisher.ask(
+            &format!("put {stream} 1 0"),
+            &format!("put {stream}"),
+            Duration::from_secs(10),
+        )?;
+        if wait_until(sub, &arrived, Duration::from_millis(500)).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{}: no {stream} sample crossed the unimpaired link in 20 puts",
+        publisher.label
+    ))
+}
