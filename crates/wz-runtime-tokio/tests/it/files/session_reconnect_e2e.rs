@@ -39,7 +39,7 @@ use wz_runtime_tokio::session_open::{
     accept_and_open_session, DialConfig, DialedLink, OpenedSession, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::locator::{parse_any_locator, parse_locator};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -120,15 +120,10 @@ async fn a_peer_that_finishes_first_waits_for_the_supervisors_outcome() {
     assert_eq!(seen, 7);
 }
 
-/// The Debug rendering of each `Declare` an event of the drive loop hands: of an owned batch, or
-/// of a record lent where its frame lies, made its owned message so that both read alike.
+/// The Debug rendering of the `Declare` an event of the drive loop hands, a record lent where its
+/// frame lies made its owned message so that every connection's read alike.
 fn declares_in(event: IterationEvent<'_, '_>) -> Vec<String> {
     match event {
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages
-            .iter()
-            .filter(|message| matches!(message, NetworkMessage::Declare(_)))
-            .map(|message| format!("{message:?}"))
-            .collect(),
         IterationEvent::InPlace(record) => match record.to_message() {
             Some(message @ NetworkMessage::Declare(_)) => vec![format!("{message:?}")],
             _ => Vec::new(),

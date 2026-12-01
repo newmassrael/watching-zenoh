@@ -31,8 +31,7 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, BoxedLinkDriver,
-    DriverLoopOutcome, DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionActionsBinding,
-    SessionLinkActions,
+    DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
@@ -367,8 +366,7 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
     engine.process_event(E::OutboundStart);
 
     // Frame with a single Declare record (0x1E = N_MID_DECLARE) whose declaration
-    // is of an id no arm names, so FramePayload.messages.len() == 1
-    // deterministically. The declaration's `Z` (0x80) is clear: a set one promises
+    // is of an id no arm names, so the frame lends exactly one record. The declaration's `Z` (0x80) is clear: a set one promises
     // an extension chain, and a frame that ends before its first entry is refused.
     let mut driver = QueueDriver::with(vec![
         LinkEvent::Rx(RxFrame::new(vec![0x05, 0x00, 0x1E, 0x2A])),
@@ -377,8 +375,8 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
         },
     ]);
 
-    // Each record handed: `Some(kind)` lent, `None` for an owned message of a FramePayload.
-    let handed: Arc<Mutex<Vec<Option<RecordKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    // The kind of each record handed.
+    let handed: Arc<Mutex<Vec<RecordKind>>> = Arc::new(Mutex::new(Vec::new()));
     let handed_for_observer = handed.clone();
     let clock = TokioTime::new();
     let _ = drive_session_until_terminal(
@@ -388,34 +386,18 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
         Some(5),
         &clock,
         &SessionTimeouts::spec_defaults(),
-        |ev| match ev {
-            IterationEvent::InPlace(record) => {
-                handed_for_observer
-                    .lock()
-                    .unwrap()
-                    .push(Some(record.kind()));
+        |ev| {
+            if let IterationEvent::InPlace(record) = ev {
+                handed_for_observer.lock().unwrap().push(record.kind());
             }
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                let mut handed = handed_for_observer.lock().unwrap();
-                for _ in 0..messages.len() {
-                    handed.push(None);
-                }
-            }
-            _ => {}
         },
     )
     .await;
 
-    // A build with the namespace strip decodes its records owned (`routing-namespace`).
-    let expected = if cfg!(feature = "routing-namespace") {
-        None
-    } else {
-        Some(RecordKind::Declare)
-    };
     let handed = handed.lock().unwrap();
     assert_eq!(
         handed.as_slice(),
-        &[expected],
+        &[RecordKind::Declare],
         "observer must read the frame's one Declare once; got {handed:?}"
     );
 }
