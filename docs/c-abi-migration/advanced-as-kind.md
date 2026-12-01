@@ -491,9 +491,18 @@ holder stands to be removed; AS7's +2,523 B came from adding one.
 - **(c)** a background subscriber held by the session as a kind of its rows, freed by the close once
   every row is down.
 
-(a) and (b) are the session's own mechanisms and serve every kind, so they are built ahead of S5b.
-(c) and the count's removal are S5b, written on the entity table's row kind after u1 K1 and K3. Until
-then the lodge's 1,136 B are the count zenoh-pico pays too.
+**S5b landed** (`c8000d1242` to `b6779250c5`): the machine is the subscription row's column, and
+the column is the part's one owner, so the count is gone. The engine holds the part's place for each
+reach it makes, the row, each side row tied to it, each get and each job the column owns, and the
+last hold's release runs the engine's finisher once (`crates/wz-capi-port/src/column.rs` @
+`pub struct ColumnLife {`). (a) is met by a hold instead of a wait: a job the engine runs holds the
+place (`HeldJob` on the tokio engine, `JobHold` on the cooperative one), so a run after the stop
+reaches a standing place. (b) is the cooperative engine's finisher, which defers the let-go until no
+delivery of the engine can reach the place (`crates/wz-capi-coop/src/engine/column.rs` @
+`pub(super) fn finisher(deliveries: &Deliveries) -> Finisher {`); the tokio engine's runs it at
+once (`Finisher::at_once`). (c): a background subscriber's part goes with the column's let-go when
+the engine lets its row go. The lodge's counted forms and pico's part counts are deleted; the pico
+place keeps one hold for the part (`core_hold`), given back by that let-go (`give_back_core`).
 
 ## 10. Rows D and U4: one kept-sample form, one owner of the subscriber's part, the rest by part
 
@@ -586,39 +595,28 @@ samples (red if the two placements answer differently).
 **What the plan asks**: the per-source column under the session's lock, the subscriber's own lock
 gone (9.1).
 
-**What the code and the principles say.** The machine calls the application's callback inside the
-walk, in order, and holds its lock across the call, so a sample of the same subscriber from a
-second face waits behind it: that lock is what keeps one subscriber's samples in order across
-faces. zenoh-pico keeps the same lock for the same reason
-(`vendor/zenoh-pico/include/zenoh-pico/api/advanced_subscriber.h` @ `z_owned_mutex_t _mutex;`,
-the callbacks made under `_ze_advanced_subscriber_state_lock_mutex_if_not_cancelled`). The
-session's lock cannot be it: P11 and section 3's L3 call a callback with no session lock held, so
-that a callback that calls the session (a put, a get, an undeclare) does not deadlock.
+**What main is** (S5b, 9.8). The machine keeps no lock of its own: it is the subscription row's
+column, every entry walked by the engine under the lock its deliveries to the row are serialized
+by, the session's lock on the cooperative engine and the row's own on the tokio engine
+(`crates/wz-capi-port/src/column.rs` @ `so the machine keeps no lock of its own`). What a walk
+hands on, the holes it reports and the gets it asks are staged and made after that lock, in the
+order staged, so P11 holds: a callback that calls its own session runs with no lock of it held, and
+the samples keep their order across every entry. The delivery turn this section designed, on U1's
+`RecordHand`, is not written: the staged hand-out does its work.
 
-So the column can lie under the session's lock only if its decisions are made under it and its
-deliveries after it goes, still in order. That is a delivery turn per subscriber row: the walk
-runs under the session's lock; a walk that finds no delivery under way takes the turn and, with the
-lock let go, hands on what the walk decided and then what later walks left in the row's span; a
-walk that finds the turn taken leaves its samples in the span for the holder. It needs the engine's
-hand-off of a record (U1's `RecordHand`) to know an advanced row kind, and it is a new engine
-protocol to buy the lock's sites (est. 400 to 800 B). **Not taken here**: it waits on U1's S1 and
-is main's call against that cost.
+**One owner of the part.** The column owns the part (9.8, S5b landed), so S5a as designed here
+(the lodge's lent form taking the place's count) is withdrawn: the lodge's counted forms are
+deleted instead, and a reach borrows the place under one of the engine's holds of it.
 
-**What S5 does now (S5a): one owner and one count of the subscriber's part.** The part every
-callback, get and job of a subscriber shares (`Shared`: the machine under its one lock, the token,
-the gets' rows) is lodged in the subscriber's place and counted twice: by the lodge
-(`wz_capi_port::lodge::Strong`, `WeakRef`) and by the place, whose `core_hold` keeps it open
-until the lodge gives the part back (`let_go_core`). S5a makes the place's count the one count of
-the part where the host lends it a place: the lodge's lent form takes the count of the place it is
-lent (hold and let go, the place's `hold_entity` and its drop), so a `Strong` of a lent part is a
-hold of its place and a `WeakRef` a keep. Deletes: `core_hold` and `let_go_core`, the lodge's own
-counters for a lent part and their drop glue. The boxed form (the zenoh-c ABI) keeps the lodge's
-counters. Est. -600 to -1,200 on the twin.
+**Owed.** The twin reading 10.8 made S5's condition has not been taken for S5b (10.8).
 
-Tests: a subscriber's part stands while a get's callback or a job holds it after the handle went,
-and the place goes back once the last of them lets go (red if the place goes with the handle, or
-stays after the last hold); a part declared and refused part way gives its place back (red if the
-refusal leaves a hold).
+Tests, each red without the hold it names: `the_finisher_runs_once_with_the_last_hold`
+(`wz-capi-port`); `the_place_is_let_go_of_once_by_the_last_of_concurrent_releases`,
+`a_gets_end_after_its_columns_row_went_reaches_a_standing_place` and
+`a_jobs_run_after_its_columns_row_went_reaches_a_standing_place` (`wz-capi-core`);
+`a_gets_end_after_its_row_went_reaches_a_standing_place` and
+`a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place` (`wz-capi-coop`);
+`a_background_subscriber_is_freed_once_with_its_engine` (`wz-ext-pubsub`).
 
 ### 10.4 U4: the rest by part
 
@@ -630,19 +628,19 @@ read by line.
 | U4a | `Block::publish` 2,353 | `publish_sample` inlined with the room check, the stamps, the options' fold and the cache's keep | after B8a the keep is one out-of-line call into the ring's writer, and the stamps are the put's own (the plain put's `with_timestamp`/`with_source_info`) | -400 to -800 |
 | U4b | `answer_cache` 3,404, `param_value` 603, `selector_u32` 429 | three walks of the selector for `_sn`, `_max` and `_time`, two walks of the records | the three parameters read in one walk of the selector, as zenoh-pico's `_z_query_params_next` loop; the count and the replies over B8b's one walk | -300 to -700 |
 | U4c | `ze_declare_advanced_publisher` 3,889 | the door's validation and place, `Block::begin` and `declare_rest` inlined (the `@adv` key checked at the widest id and written again with the publisher's, the cache's rows, the token, the beacon's publisher, its `Arc<Sequenced>` and its job) | one out-of-line declaration over the options; the beacon's job holds a keep of the publisher's place (the `answer_cache` pattern) in place of an `Arc` and its `Weak` | -800 to -1,500 |
-| U4d | `declare_subscriber_state` 4,140, `drop_advanced_subscriber` 1,077 | the place, the closure's count, the lent core and its hold, the miss registry, the host's `declare_in` | after S5a, re-read: what is left over zenoh-pico's 3,195 is the declaration's own sequence | -500 to -1,200 |
+| U4d | `declare_subscriber_state` 4,140, `drop_advanced_subscriber` 1,077 | the place, the closure's count, the lent core and its hold, the miss registry, the host's `declare_in` | re-read on S5b's body (the place, the core's one hold, the column's attach, the miss registry, the host's `declare_in`; the part's counts in the lodge and in pico are gone): what is left over zenoh-pico's 3,195 is the declaration's own sequence | -500 to -1,200 |
 | U4e | `State::admit` 2,269 and the walks of 10.1 (about 4,800) | the held records found by walks of the ring (`find`, `first`) inlined at each arm | one out-of-line search of an owner's next held record, which the sequenced and timestamped arms share | -400 to -900 |
 | U4g | the declarer's four entries (`PlainEntities` as `Declarer`, 642 + 501, and `prefixed_subscription` 805) | one method per entity, each building its own request | one entry with the entity's role and order as data (`Declarer::entity`, `EntityRole`), as the engine declares every kind by one entry since the entity machine's E5 | -300 to -700 |
 | U4f | `on_late_publisher` 1,477, `on_heartbeat` 959 | the `@adv` key parsed and the get issued inline in each | one body that turns a publisher's key into a get, shared by both callbacks | -300 to -700 |
 
 ### 10.5 What this section reaches, and the gap
 
-Sum of the ranges: B8 -300 to -900, S5a -600 to -1,200, U4 -2,700 to -5,800: about -3,600 to
--7,900 on the twin, against the plan's -20,450 for D and U4. The plan priced D as removing the
+Sum of the ranges: B8 -300 to -900, U4 -2,700 to -5,800: about -3,000 to -6,700 on the twin,
+against the plan's -20,450 for D and U4, with S5 landed as S5b and its reading owed (10.8). The plan priced D as removing the
 held-back samples' and the cache's record form (about 6,000 and 6,700 over zenoh-pico's sorted maps
 and heap ring, `twin-doors.md` 7.5); the owner's ruling keeps the ring as the form both share, and
-10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5's
-delivery turn (10.3) is the one step left that this lane can name past these, and it waits on U1.
+10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5
+landed as S5b without the delivery turn 10.3 designed.
 The rest of the step's excess stands as 5.2 and 9.4 wrote it.
 
 The client links no advanced body; every step here is expected to leave
@@ -651,11 +649,11 @@ The client links no advanced body; every step here is expected to leave
 ### 10.6 Order and the files each step touches
 
 B8a, B8b (`wz-ext-pubsub`: `advanced_cache.rs`, `advanced_cache/ring.rs`,
-`advanced_subscriber/state.rs`, `advanced_publisher.rs`; `wz-capi-pico/src/advanced_block.rs`), then
-U4a, U4b (the same files), S5a (`wz-capi-port/src/lodge.rs`, `wz-ext-pubsub/src/advanced_subscriber/host.rs`,
-`wz-capi-pico/src/advanced.rs`), U4c, U4d, U4e, U4f, and B8c last (`wz-runtime-tokio`,
-`wz-zenoh`, `wz-capi-c` as well). Every code step is written on the integration branch's tip, which
-moved `host.rs` and `advanced.rs` (the declaring request).
+`advanced_subscriber/state.rs`, `advanced_publisher.rs`; `wz-capi-pico/src/advanced_block.rs`) and
+U4b (the same files) are on main, and S5 landed as S5b (9.8: `wz-capi-port/src/column.rs`, each
+engine's column, `wz-ext-pubsub/src/advanced_subscriber/host.rs`, `wz-capi-pico/src/advanced.rs`).
+Left, in order: U4d read again on S5b's body, U4a (the files of B8a), U4c, U4e, U4f, and B8c last
+(`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c` as well). Every code step is written on main.
 
 ### 10.7 Landed in this batch
 
@@ -667,12 +665,8 @@ moved `host.rs` and `advanced.rs` (the declaring request).
 | `5e52ce7bc7` | the integration branch's tip `8db9b04200` merged under the lane | (merge) |
 | `25cbae9808` | U4g: the subscriber's four entities declared by one entry (`Declarer::entity`, `EntityRole`) | yes: expected -300 to -700 B, client 0 |
 
-Steps not written in this batch, and why: S5a (one count of the subscriber's part) read again against
-the lodge (`wz_capi_port::lodge`): a lent part's counts are the lodge's inlined atomics and the
-place's one hold, so making the place's count the lodge's moves a few hundred bytes at most and
-changes the lodge every ABI shares; it waits for main's per-body explain at this batch's tip
-before it is written. U4a, U4c, U4e and U4f are read on that explain too, and B8c (the heap
-placement, which moves neither nostd image) comes after them.
+Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main. U4d (read again
+on S5b's body), U4a, U4c, U4e and U4f, then B8c, are written on main in that order (10.6).
 
 ### 10.8 Rulings on this section (main, 2026-11-30)
 
@@ -683,3 +677,11 @@ placement, which moves neither nostd image) comes after them.
 - **B8**: two spans over one record form, as 10.2 reads it, is accepted.
 - The integration head this lane merged (`8db9b04200`) is an interim one; the lane merges the
   final tip when it is given.
+- **Status on main** (`a4655f3c3d`): S5 landed as S5b (9.8, 10.3) without U1's `RecordHand`; the
+  machine's lock is gone and P11 holds. The first ruling's condition is owed: the twin at
+  `b6779250c5` against `506a251f1d` (`c8000d1242`'s parent; the line between is the lane's first
+  parent with no merge, carrying the ring's span `5674c7e2cd` and the other lanes' compile fixes
+  picked into it), read by `python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd`,
+  net at or below zero; `pico-client-coop-nostd` unchanged; and the receive Ir of
+  `scripts/pico-compare.sh subprofile`, arm W, read by `scripts/host-bench/op_stages.py received`,
+  not above its last reading. The lane's work is on main, so the integration head is closed.
