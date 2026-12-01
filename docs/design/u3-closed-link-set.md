@@ -563,6 +563,26 @@ the actions' table in the direct form (`TransportState::actions_cells`, the aren
 table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
 tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
 
+**TL1d, as ruled (main session, 2026-12-01) and as landed.** The three forms above were ruled on
+the long-term basis; the step itself had landed on 2026-11-30:
+
+- *1, approved as proposed* (`a32d79d8a1`): the row's word `actions_placed` says whether the last
+  link's actions are present, set at the placement and cleared by the parts' drop of them; a dial
+  placed over present actions waits `Made` with its handshake owed (`handshake_owed`) and the look
+  after the pay begins it; `take_link` pays the place before the session's lock; `let_go` owes its
+  emptying. `link_life` is unchanged.
+- *2, the handle* (`72b2d36060`, `61edeaedc2`): a place the pump resolves per step is rejected,
+  as it moves the session core's seam for every runtime. `CoopActions` keeps its `Cell` arm only
+  while a real user holds it, and two do: the task form's links (`TransportState::make_wire`,
+  `wz_round`) and every session whose actions lie on the heap or in a cell of their own
+  (`owned_session::held_actions` for the drive loop's sessions, wz-session-lwip and a group's
+  driver; `SessionRuntime::wrap_actions`). Those two are the debt that retires `Cell`, paid in the
+  closed-set step (below); a direct face's actions are `Row` alone.
+- *3, approved*: `take_out` puts the record `Idle` before `slot.clear` (`61edeaedc2`), and in a
+  debug build `drop_link` asserts that the face's record holds no wire, written on lane U1's row
+  layout (`orw-s3-1130`: `DirectFace`, `LinkRx`, the pump's `PumpRows`) in the commit after this
+  note.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:
