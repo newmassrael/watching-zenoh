@@ -2117,17 +2117,7 @@ fn shared_on_key(
             handle,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| {
-                State::write_in(
-                    cell,
-                    span,
-                    OnSample::none(),
-                    MissHandlers::default(),
-                    true,
-                    1,
-                    usize::MAX,
-                )
-            },
+            |cell, span| State::write_in(cell, span, true, 1, usize::MAX),
             on_sample,
             MissHandlers::default(),
             base_keyexpr,

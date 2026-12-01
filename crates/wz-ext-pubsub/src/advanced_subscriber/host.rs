@@ -1176,8 +1176,6 @@ unsafe fn write_shared_part<E: EngineHolder>(
                 State::write_in(
                     cell,
                     span,
-                    OnSample::none(),
-                    MissHandlers::default(),
                     options.recovery.is_some(),
                     usize::from(history.is_some()),
                     history

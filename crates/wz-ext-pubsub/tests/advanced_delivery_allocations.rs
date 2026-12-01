@@ -9,7 +9,10 @@
 //! keeps past the call is copied into bytes the machine took before any sample came, so holding it
 //! allocates nothing either: its control reads where the sample handed on later lies, and a second
 //! control shows the window counts what its thread allocates.
-#![cfg(feature = "advanced-recovery")]
+#![cfg(all(
+    feature = "advanced-recovery",
+    any(feature = "callback-outlet", not(feature = "engine-host"))
+))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
