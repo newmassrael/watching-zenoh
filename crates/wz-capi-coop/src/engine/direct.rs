@@ -647,6 +647,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
+    /// Whether the run of Pushes this sink handed owes its face a settle (`Self::drain_pushes`),
+    /// read with no lock as the drain reads it.
+    #[cfg(all(feature = "group", feature = "threads"))]
+    fn owes_settle(&self) -> bool {
+        #[cfg(wz_interest_future)]
+        {
+            *self.records.after_pushes
+                && self
+                    .engine
+                    .settle_owed_since(*self.records.settled)
+                    .is_some()
+        }
+        #[cfg(not(wz_interest_future))]
+        {
+            false
+        }
+    }
+
     /// Hand `event`, which lends no record of a frame ([`Self::hand_record`] hands each by its
     /// kind), out as the face's records are: dispatched under the session's lock, which no caller
     /// holds.
@@ -1040,6 +1058,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
     // A group's frame ends its run of Pushes as a link's does: its drains are made at its end,
     // and the replies its session queued while another holder had the row's send place are sent.
     fn end_records(&mut self) {
+        // A group's frame whose end owes neither drain (no settle the program owed the face since
+        // it last settled, no reply queued while another holder had the row's send place) needs
+        // nothing the step's lock keeps out, and ends with it held: each drain takes the session
+        // itself where it is owed.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some() && !group.notes.owes_replies())
+            && !self.owes_settle()
+        {
+            *self.records.after_pushes = false;
+            return;
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_frame_ends_let_go
+                .fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
         self.drain_pushes(false);

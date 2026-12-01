@@ -2157,6 +2157,10 @@ pub(crate) struct Takes {
     /// taken again for the record's own hand: every kind but a Push (`direct`).
     #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
+    /// The ends of a group's frames made with the lock the step is made under let go of: those
+    /// that owe a drain (`direct`).
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_frame_ends_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     #[cfg(not(wz_round))]

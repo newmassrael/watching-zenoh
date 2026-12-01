@@ -3134,6 +3134,22 @@ mod in_place {
         );
     }
 
+    /// The end of a member's frame of samples owes no drain, and is made with the lock the group's
+    /// step is made under held. Turned red by a frame's end that lets the lock go and takes it again
+    /// whatever it owes (`DirectSink::end_records` without its early end), one release and one take
+    /// a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_frame_of_samples_ends_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_frame_ends_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no frame's end let the step's lock go"
+        );
+    }
+
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
     /// rows made at once with no wait: its walk looks at the dial role's face for the session's
     /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
