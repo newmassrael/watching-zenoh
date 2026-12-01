@@ -163,7 +163,9 @@ enum Command {
     ))]
     UndeclareQueryable(u64),
     Push(&'static str, &'static [u8]),
-    /// [`Command::Push`] on the best-effort channel.
+    /// [`Command::Push`] on the best-effort channel. Sent only by the tests of the faces' Routers
+    /// (`tests::face_routers`), and compiled where they are.
+    #[cfg(all(not(wz_round), feature = "listen"))]
     PushBestEffort(&'static str, &'static [u8]),
     /// Push `.1` samples on the key in one batch window, so that one frame carries them all; the
     /// payload of each is its index.
@@ -957,6 +959,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Push(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, true);
             }
+            #[cfg(all(not(wz_round), feature = "listen"))]
             Command::PushBestEffort(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, false);
             }

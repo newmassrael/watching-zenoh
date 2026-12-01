@@ -385,6 +385,60 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
     });
 }
 
+/// Over links that keep no datagram, a reliable fragment that finds the pool's one buffer held
+/// cannot be left unread: the session of its face is closed before its SN is judged, and the
+/// other face's message reaches the subscriber whole. Nothing is refused a buffer and nothing is
+/// handed torn, so no reliable message is lost while its link goes on. Turned red by a reliable
+/// start on such a link that is ingested and refused (`dispatch_datagram_reassembling_unit`
+/// without its close), which counts a refusal and keeps both faces up.
+#[test]
+fn a_reliable_start_on_a_link_that_keeps_nothing_closes_its_session_rather_than_lose_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine, rejoined) = two_faces(
+            &sim,
+            super::entity_tables::lowered(|l| {
+                l.select_reassembly_chains(wz_session_core::limit_binding::Quota::at_most(1))
+            }),
+        );
+        sim.links_keep_nothing();
+        first.send(Command::Push("demo/in", &FIRST_ONE));
+        second.send(Command::Push("demo/in", &SECOND_ONE));
+        let closed = || {
+            [0, 1]
+                .map(|row| {
+                    engine
+                        .face_rx_paths(row)
+                        .map_or(0, |paths| paths.fragment_closed)
+                })
+                .iter()
+                .sum::<u32>()
+        };
+        sim.reads_until(&engine, "a face to close, or both messages", || {
+            closed() > 0 || rejoined.lock().unwrap().whole.len() >= 2
+        });
+        assert_eq!(
+            closed(),
+            1,
+            "one face's session closed at the start it could not hold"
+        );
+        sim.reads_until(&engine, "the other face's message", || {
+            !rejoined.lock().unwrap().whole.is_empty()
+        });
+        sim.steps_with_time(&engine, 10, "the closed face's link to end", || {
+            engine.faces_up() < 2
+        });
+        let rejoined = rejoined.lock().unwrap();
+        assert_eq!(rejoined.torn, 0, "a message reached the subscriber torn");
+        assert_eq!(rejoined.whole.len(), 1, "the other face's message, whole");
+        assert_eq!(
+            refused(&engine),
+            (Some(0), Some(0)),
+            "no reliable start was refused a buffer"
+        );
+    });
+}
+
 /// Two faces each send a best-effort fragmented message at once over a session whose pool holds
 /// one chain buffer: the face whose first fragment finds the buffer held drops its message and its
 /// staging counts the refusal, while the other's message reaches the subscriber whole. A

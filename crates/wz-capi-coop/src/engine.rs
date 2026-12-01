@@ -6274,6 +6274,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
 {
     #[cfg(feature = "queryable")]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, kept in its round,
+        // which outlives the link that dropped it.
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.lane.count_chain_refused();
+        }
         // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
         #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
         if lent_interest(&event) {
@@ -6356,6 +6366,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
 
     #[cfg(not(feature = "queryable"))]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, kept in its round,
+        // which outlives the link that dropped it.
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.lane.count_chain_refused();
+        }
         // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
         #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
         if lent_interest(&event) {
@@ -11902,6 +11922,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .n_dropped
             .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
         let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        // Where the links are tasks their dispatch counts the drops in the session's round.
+        #[cfg(wz_round)]
+        let rejoined = rejoined.saturating_add(self.samples.chains_refused());
         report.rx.n_dropped = report
             .rx
             .n_dropped

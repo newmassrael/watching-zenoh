@@ -255,6 +255,9 @@ pub struct RxPathCounts {
     /// Reliable `Fragment`s left unread until the session's pool has a chain buffer for them
     /// (`DatagramPath::FragmentHeld`), each counted every time it is found waiting.
     pub fragment_held: u32,
+    /// Reliable `Fragment`s the pool had no buffer for on a link that keeps no datagram, whose
+    /// session was closed rather than the message lost (`DatagramPath::FragmentClosed`).
+    pub fragment_closed: u32,
 }
 
 #[cfg(feature = "rx-in-place")]
@@ -278,6 +281,7 @@ impl RxPathCounts {
             }
             DatagramPath::RouterHeld => &mut self.router_held,
             DatagramPath::FragmentHeld => &mut self.fragment_held,
+            DatagramPath::FragmentClosed => &mut self.fragment_closed,
         };
         *slot = slot.saturating_add(1);
     }

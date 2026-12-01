@@ -1261,13 +1261,13 @@ where
     }
 
     /// Whether a fragment of `peer_key` on (`reliable`, `priority`), marked as a chain's first
-    /// (`first`), would open a chain now that its staging has no buffer for: no chain of its
-    /// channel is open, it begins one (where the session uses fragment markers, it carries the
-    /// start marker), the peer is under its quota and a slot of this Router is free, and the
-    /// staging has no buffer to give. Ingested, such a start is refused as pool exhaustion and its
-    /// message lost; a reader that can leave the fragment where its link holds it asks first and
-    /// reads it once a buffer is given back. Every other fragment answers `false`: what the
-    /// ingest makes of it needs no buffer, or is the Router's own refusal.
+    /// (`first`), would open a chain now that finds no room: no chain of its channel is open, it
+    /// begins one (where the session uses fragment markers, it carries the start marker), the peer
+    /// is under its quota, and either the staging has no buffer to give or every slot holds
+    /// another peer's chain and the overflow policy evicts none. Ingested, such a start is refused
+    /// as pool exhaustion and its message lost; a reader that can leave the fragment where its
+    /// link holds it asks first and reads it once a chain ends. Every other fragment answers
+    /// `false`: what the ingest makes of it needs no room, or is the peer's own quota.
     pub fn start_waits_for_buffer(
         &self,
         peer_key: &[u8],
@@ -1279,9 +1279,17 @@ where
         if census.active.is_some() || (self.config.fragmentation_markers && !first) {
             return false;
         }
-        census.of_peer < self.config.per_peer_quota
-            && census.free.is_some()
-            && self.staging.available() == 0
+        let slots_full = census.free.is_none() && !self.evicts_for_room();
+        census.of_peer < self.config.per_peer_quota && (slots_full || self.staging.available() == 0)
+    }
+
+    /// Whether a start that finds every slot held is given the slot of an open chain
+    /// ([`Self::make_room`]): under [`PoolOverflow::OldestWins`], in a Router that tells peers
+    /// apart, with a chain open.
+    fn evicts_for_room(&self) -> bool {
+        P::KEYED
+            && self.config.pool_overflow == PoolOverflow::OldestWins
+            && self.slots.iter().any(|slot| slot.open.is_some())
     }
 
     /// Number of slots currently holding an in-progress chain (test /
@@ -2856,6 +2864,31 @@ mod tests {
             IngestOutcome::Reassembled
         );
         assert!(!waits(&waiting, PEER_B, false), "the buffer given back");
+
+        // A Router the links of several peers share, with buffers to spare: every slot holds
+        // another peer's chain, so a third peer's start waits for a slot as it would for a buffer.
+        const PEER_C: &[u8] = &[0xcc; 16];
+        let spare = lent_cells(8, 4);
+        let mut shared: ReassemblyDispatcher<2, 64, LentStaging<2, 64>, FacePeers> =
+            ReassemblyDispatcher::with_staging(
+                ReassemblyConfig::new(2, 5_000),
+                LentStaging::over(&spare, 2),
+            );
+        for peer in [PEER_A, PEER_B] {
+            assert_eq!(
+                shared.ingest(frag(peer, true, 1, 1, b"aaaa"), MASK, 0, |_| {}),
+                IngestOutcome::Begun
+            );
+        }
+        assert!(
+            shared.start_waits_for_buffer(PEER_C, true, Priority::DEFAULT, false),
+            "every slot holds another peer's chain"
+        );
+        assert_eq!(
+            shared.ingest(frag(PEER_C, true, 1, 1, b"cccc"), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "CONTROL: ingested anyway, the start is refused"
+        );
     }
 
     /// A chain ingested to be kept is handed up as its own buffer, read where it was staged: the

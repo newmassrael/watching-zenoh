@@ -1316,6 +1316,10 @@ pub enum DatagramPath {
     /// buffers has none free for, left unread where the link keeps its datagram, to be read on
     /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
     FragmentHeld,
+    /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
+    /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
+    /// the fragment's SN was judged, rather than the message lost while the link went on.
+    FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
     /// receive's call. A receive asks whether it may take input before it reads its link, so this
@@ -1990,8 +1994,20 @@ where
             // buffer for is left unread, its SN not yet judged, and the link is read on from it
             // once a chain gives its buffer back. Its link's input stays where it lies meanwhile,
             // so the peer is held back by the transport and not answered with a loss.
-            if step.may_stop && head.reliable && reliable_start_waits(&head, rejoin) {
-                return (DatagramPath::FragmentHeld, 0, true);
+            if head.reliable && reliable_start_waits(&head, rejoin) {
+                if step.may_stop {
+                    return (DatagramPath::FragmentHeld, 0, true);
+                }
+                // A link that keeps no datagram (or a build with no allocator, which keeps none)
+                // has no place to leave the fragment unread in, and reading on past it would lose
+                // the reliable message while the link goes on. The session is closed instead,
+                // before the fragment's SN is judged, as zenoh-pico closes one whose buffer it
+                // cannot allocate: the peer sees the link end, not a gap in a reliable channel.
+                step_session(
+                    engine,
+                    crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+                );
+                return (DatagramPath::FragmentClosed, unit.len(), false);
             }
             (
                 fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
