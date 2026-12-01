@@ -7204,8 +7204,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.live_on_link(|_, _| ()).is_some()
     }
 
-    /// How many faces' send places one operation's hold tried (`Self::hold_faces`).
-    #[cfg(all(test, feature = "std", wz_face_places))]
+    /// How many faces' send places one operation's hold tried (`Self::hold_faces`): read by a
+    /// listener test (`tests::listen`), so built where it is.
+    #[cfg(all(
+        test,
+        not(wz_round),
+        wz_face_places,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn places_tried_by_an_operation(&self) -> usize {
         let before = self.takes.place_keeps.load(Ordering::SeqCst);
         let _ = self.live_on_link(|_, _| ());
