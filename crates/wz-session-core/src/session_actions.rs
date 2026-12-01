@@ -9305,6 +9305,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return;
         }
         match facts {
+            // An Init's facts are the admission's (`Self::admit_init`), recorded once the session's
+            // step has taken the message, so an Init the step drops takes nothing.
+            #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
+            crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
+                is_ack: false,
+                cookie: Some(cookie),
+                ..
+            }) => {
+                // R89 — Accepting-side OpenSyn arrival: capture the
+                // echoed cookie so the `cookie_valid()` guard can
+                // re-HMAC peer_zid and compare against this slot.
+                // Closes the loop opened by R86 (outbound cookie
+                // mint) — RFC §5.M anti-amplification on both
+                // sides of the handshake.
+                self.fact_inbound_opensyn_cookie(|slot| {
+                    crate::session_init_params::store_session_bytes(slot, cookie);
+                });
+                // R2782 — the cookie is the ONLY thing taken off an OpenSyn
+                // here, because the admission predicate needs it. The RX SN
+                // seed and the lease capture that stood here are applied
+                // once the frame is ADMITTED, by [`Self::admit_open_syn`]:
+                // both were writes on a frame nobody had judged yet, and a
+                // replayed or stray OpenSyn used them to move the RX
+                // baseline and the peer lease of a session already running.
+            }
+            // R2782 — an OpenAck takes nothing at parse time. Its RX SN seed
+            // and lease used to be applied here, on every OpenAck; they are
+            // now [`Self::admit_open_ack`]'s, applied only to the one OpenAck
+            // the initiator is awaiting.
+            _ => {}
+        }
+        // R311la — RX-activity stamp, the zenoh-pico `_received` parity
+        // point (unicast/rx.c:88 sets the flag for EVERY successfully
+        // decoded transport message, and the lease task expires only
+        // when nothing arrived in the window, lease.c:141-149). The
+        // former R72b stamp lived in the KeepAlive arm alone, so a peer
+        // sending only data frames was expired after one lease window —
+        // and the R311kx TX suppression guarantees a busy peer sends no
+        // KeepAlives, making the gap live. An unread message is excluded: pico
+        // never reaches its stamp for an unrecognized MID (the decode
+        // fails before rx.c:88), and the FSM tears the session down on
+        // the FramingError projection anyway. R294 — the stamp shares
+        // the monotonic epoch with the drive loop's clock.
+        if !matches!(facts, crate::inbound::ControlFacts::Unread(_)) {
+            receipt.stamp(self);
+        }
+    }
+
+    /// What an Init the session's step admitted carries, recorded: the peer's zid, role and sizing
+    /// caps, and an InitAck's cookie. Called by the admission of a handshake message
+    /// (`drive::decide_admitted`) once the machine's step is the one that takes this Init and the
+    /// accepting side's admission let it in, so an Init the step drops, a repeat under
+    /// `handshake-stray-message = ignore` among them, overwrites nothing the step recorded; the
+    /// Open's facts are taken the same way (`Self::admit_open_syn`, `Self::admit_open_ack`). A host
+    /// or a test that stands a session at that step without its machine records an Init through
+    /// this as the admission would.
+    #[cfg(feature = "codec-init-body")]
+    pub fn admit_init(&self, facts: &crate::inbound::ControlFacts<'_>) {
+        match facts {
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(
                 init @ crate::inbound::InitFacts { is_ack: true, .. },
@@ -9349,11 +9408,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
                 });
             }
-            // A peer's InitSyn and OpenSyn are recorded only by a build with the accepting
-            // role. Without it neither is an event (`inbound::control_event`) and what
-            // these two arms take is the acceptor's: the zid the cookie binds and the caps
-            // its InitAck answers. On an initiator they would overwrite, before the
-            // dispatch drops the message, what the session took off the InitAck.
+            // A peer's InitSyn is recorded only by a build with the accepting role. Without it
+            // it is no event (`inbound::control_event`) and what this arm takes is the
+            // acceptor's: the zid the cookie binds and the caps its InitAck answers.
             #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Init(
                 init @ crate::inbound::InitFacts { is_ack: false, .. },
@@ -9386,49 +9443,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
                 });
             }
-            #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
-            crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
-                is_ack: false,
-                cookie: Some(cookie),
-                ..
-            }) => {
-                // R89 — Accepting-side OpenSyn arrival: capture the
-                // echoed cookie so the `cookie_valid()` guard can
-                // re-HMAC peer_zid and compare against this slot.
-                // Closes the loop opened by R86 (outbound cookie
-                // mint) — RFC §5.M anti-amplification on both
-                // sides of the handshake.
-                self.fact_inbound_opensyn_cookie(|slot| {
-                    crate::session_init_params::store_session_bytes(slot, cookie);
-                });
-                // R2782 — the cookie is the ONLY thing taken off an OpenSyn
-                // here, because the admission predicate needs it. The RX SN
-                // seed and the lease capture that stood here are applied
-                // once the frame is ADMITTED, by [`Self::admit_open_syn`]:
-                // both were writes on a frame nobody had judged yet, and a
-                // replayed or stray OpenSyn used them to move the RX
-                // baseline and the peer lease of a session already running.
-            }
-            // R2782 — an OpenAck takes nothing at parse time. Its RX SN seed
-            // and lease used to be applied here, on every OpenAck; they are
-            // now [`Self::admit_open_ack`]'s, applied only to the one OpenAck
-            // the initiator is awaiting.
             _ => {}
-        }
-        // R311la — RX-activity stamp, the zenoh-pico `_received` parity
-        // point (unicast/rx.c:88 sets the flag for EVERY successfully
-        // decoded transport message, and the lease task expires only
-        // when nothing arrived in the window, lease.c:141-149). The
-        // former R72b stamp lived in the KeepAlive arm alone, so a peer
-        // sending only data frames was expired after one lease window —
-        // and the R311kx TX suppression guarantees a busy peer sends no
-        // KeepAlives, making the gap live. An unread message is excluded: pico
-        // never reaches its stamp for an unrecognized MID (the decode
-        // fails before rx.c:88), and the FSM tears the session down on
-        // the FramingError projection anyway. R294 — the stamp shares
-        // the monotonic epoch with the drive loop's clock.
-        if !matches!(facts, crate::inbound::ControlFacts::Unread(_)) {
-            receipt.stamp(self);
         }
     }
 

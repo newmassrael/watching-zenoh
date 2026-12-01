@@ -511,9 +511,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // Unlike the silent-drop admissions below, the reject must
     // advance the FSM: hanging until the handshake timeout
     // would mislabel a non-conforming peer as a silent one.
-    // `handle_inbound` already captured the (rejected) caps
-    // into `inbound_peer_init_caps`; inert — the session is
-    // torn down before any mint reads them.
+    // A refused InitAck has recorded nothing: an Init's facts are
+    // recorded only once it is admitted
+    // (`SessionLinkActions::admit_init`), below.
     //
     // R311kj review fix — scoped to `SentInitSyn`, the ONE
     // Initiator state that awaits the InitAck (pico validates
@@ -616,6 +616,17 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             *to_engine = Some(E::FramingError);
             return DriverLoopOutcome::InitSynVersionRejected { version: *version };
         }
+    }
+    // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
+    // and sizing caps the checks and the effects below read. An Init outside the step the machine
+    // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
+    // its establishment) records nothing, as the machine takes nothing from it.
+    #[cfg(feature = "codec-init-body")]
+    if matches!(facts, crate::inbound::ControlFacts::Init(_))
+        && awaited.is_some()
+        && facts.handshake_message() == awaited
+    {
+        actions.admit_init(facts);
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
