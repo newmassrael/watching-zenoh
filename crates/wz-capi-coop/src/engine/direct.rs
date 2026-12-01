@@ -516,6 +516,22 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 }
 
+/// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
+/// link's own timers (its lease, its keep-alive) and a unit that only stamped the lease (a peer's
+/// keep-alive), which carry no record, and the member a group's walk names ahead of each
+/// datagram's records, which none of the session's planes reads. Dispatched, each would count as a
+/// write of the peers' tables (`MatchingRead::wrote`) and owe the session's bookkeeping at the
+/// face's next look, for every datagram of a stream of samples.
+fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
+    matches!(
+        event,
+        IterationEvent::Lease(_)
+            | IterationEvent::KeepAlive(_)
+            | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
+            | IterationEvent::MulticastSource(_)
+    )
+}
+
 /// What a step of a face's read hands the face's records to, whatever the face's kind: each
 /// dispatched under the session's lock, which is let go of before the record is handed out, so its
 /// callback finds the session free and the next record is read after the callback returned. One
@@ -660,22 +676,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 .keep_alives
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // A verdict of the link's own timers (its lease, its keep-alive) and a unit that only
-        // stamped the lease (a peer's keep-alive) carry no record, and no plane reads one:
-        // dispatched, each would count as a write of the peers' tables (`MatchingRead::wrote`) and
-        // owe the session's bookkeeping at the face's next look.
-        if matches!(
-            event,
-            IterationEvent::Lease(_)
-                | IterationEvent::KeepAlive(_)
-                | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
-        ) {
-            return;
-        }
-        // The member a group's walk names ahead of each datagram's records is read by none of
-        // the session's planes: dispatched, it would hand the face's tables out to a write and
-        // so owe the read its bookkeeping for every datagram of a stream of samples.
-        if matches!(event, IterationEvent::MulticastSource(_)) {
+        if passed_over(&event) {
             return;
         }
         // What the Pushes before this event put off is done before it, as it was after each.
@@ -944,6 +945,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&event);
+        }
+        // One no plane reads is handed nothing and calls nothing: the lock stays held across it,
+        // so the member named ahead of each datagram's records costs no let-go and no take again.
+        if passed_over(&event) {
+            self.hand(event);
+            return;
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_events_let_go
+                .fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();

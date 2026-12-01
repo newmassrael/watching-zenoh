@@ -2149,6 +2149,10 @@ pub(crate) struct Takes {
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_steps_own_clock: core::sync::atomic::AtomicUsize,
+    /// The events of a group's step handed with the lock the step is made under let go of: those
+    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
+    pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     #[cfg(not(wz_round))]

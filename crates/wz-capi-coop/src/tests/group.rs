@@ -3058,6 +3058,57 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
+    /// The member a group's walk names ahead of each datagram's records is handed with the lock the
+    /// group's step is made under held across it: a stream of samples from one member lets that
+    /// lock go for no event, only around each sample's hand. CONTROL: every frame's sample is
+    /// delivered. Turned red by a step that lets its lock go and takes it again around an event no
+    /// plane reads (`DirectSink::event` without its `passed_over` branch), one release and one
+    /// take of the session's lock a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/held/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/held/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        let let_go = session.takes.group_events_let_go.load(SeqCst);
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/held/{sn}")]),
+            );
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample"
+        );
+        assert_eq!(
+            session.takes.group_events_let_go.load(SeqCst) - let_go,
+            0,
+            "no event of a sample's datagram let the step's lock go"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
     /// rows made at once with no wait: its walk looks at the dial role's face for the session's
     /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
