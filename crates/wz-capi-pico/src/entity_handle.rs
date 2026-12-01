@@ -8,7 +8,11 @@
 //! is declared. No place of the session's arena is taken for the entity beside its row, and one
 //! body lets every kind go ([`release_entity_handle`]).
 
-use wz_capi_port::{EntityRow, KeyView, SessionEngine};
+use wz_capi_port::{EntityRow, KeyView};
+// The engine's operations, which a build of the cooperative engine reaches as its own type; a
+// build that reaches it as the port's object calls them on that object.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionEngine;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::session::EngineHold;

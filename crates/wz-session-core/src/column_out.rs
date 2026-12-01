@@ -6,7 +6,7 @@
 //! session's round keeps each as a record of no bytes, so what the machine hands on keeps one order
 //! with the samples of the round ([`crate::round`]).
 
-use crate::sample::EntityGlobalId;
+use crate::entity_global_id::EntityGlobalId;
 
 /// Where a get a subscriber's machine asks is asked.
 #[derive(Clone, Copy, Debug)]
@@ -15,9 +15,9 @@ pub enum AskOn {
     History,
     /// One source's cache.
     Source(EntityGlobalId),
-    /// The key of the entry walked, a liveliness token's own: asked by the walk's caller as the
-    /// walk returns, while the entry is still lent, and never held for a later round.
-    Entry,
+    /// A key the machine keeps as a record of its span, at this place, a liveliness token's own:
+    /// kept until the get is asked.
+    Key(usize),
 }
 
 /// A get a subscriber's machine asks: where, the range of sequence numbers it asks for (none for a

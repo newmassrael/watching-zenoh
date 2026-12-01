@@ -105,6 +105,12 @@ pub(super) const fn capacity(span: usize) -> usize {
     span.saturating_sub(RING_HEAD_BYTES) & !(ALIGN - 1)
 }
 
+/// The most records a span of `span` bytes holds at once: each takes its header at least.
+#[cfg(feature = "engine-host")]
+pub(crate) const fn most_records(span: usize) -> usize {
+    capacity(span) / RECORD_HEAD_BYTES
+}
+
 /// The bytes `body`'s record takes, padding included; `None` past the address space.
 pub(super) fn record_bytes(body: &SampleBody<'_>) -> Option<usize> {
     #[cfg(feature = "transport-shm")]
@@ -269,7 +275,7 @@ impl<'a> RecordRing<'a> {
     /// # Safety
     /// `span` is valid for reads and writes for `'a`, and nothing else writes it meanwhile; what
     /// else reads it reads only the records the ring writes nothing of ([`Self::chain_unlink`]).
-    unsafe fn over_raw(span: NonNull<[u8]>) -> Option<Self> {
+    pub(crate) unsafe fn over_raw(span: NonNull<[u8]>) -> Option<Self> {
         let len = span.len();
         let base = span.cast::<u8>();
         if base.as_ptr() as usize % ALIGN != 0 || capacity(len) < RECORD_HEAD_BYTES {
@@ -808,7 +814,7 @@ impl<'a> RecordRing<'a> {
     /// on with it, in the spare room alone ([`Room::Spare`]), answering where it lies: `None` for a
     /// sample that finds no room after the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
-    fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
+    pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
         let body = SampleBody {
             keyexpr: view.keyexpr(),
             payload: view.payload(),
@@ -899,7 +905,7 @@ fn view_in(data: &[u8], at: usize) -> Option<RecordView<'_>> {
 /// `span` is a ring's span, standing for `'v`; the record at `at` was unlinked from its chain
 /// and is not let go of for `'v` ([`RecordRing::chain_unlink`]), so nothing writes its bytes
 /// meanwhile.
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(feature = "advanced-recovery", any(test, feature = "engine-host")))]
 pub(crate) unsafe fn record_view<'v>(span: NonNull<[u8]>, at: usize) -> Option<RecordView<'v>> {
     let records = capacity(span.len());
     let data = span.cast::<u8>().as_ptr().wrapping_add(RING_HEAD_BYTES);
@@ -1142,13 +1148,17 @@ mod tests {
         ring.set_state(TAIL, at);
         ring.set_state(HEAD, capacity);
         ring.set_state(COUNT, 1);
-        ring.data[at + R_TOTAL..at + R_TOTAL + 4].copy_from_slice(&8u32.to_ne_bytes());
-        ring.data[at + R_OWNER..at + R_OWNER + 4].copy_from_slice(&7u32.to_ne_bytes());
+        ring.span_mut(at + R_TOTAL, 4)
+            .expect("in the records")
+            .copy_from_slice(&8u32.to_ne_bytes());
+        ring.span_mut(at + R_OWNER, 4)
+            .expect("in the records")
+            .copy_from_slice(&7u32.to_ne_bytes());
         assert_eq!(ring.live(7), 0);
         assert!(ring.held(at).is_none());
         ring.forget(7);
         assert_eq!(
-            ring.data[at + R_OWNER..at + R_OWNER + 4],
+            ring.data()[at + R_OWNER..at + R_OWNER + 4],
             7u32.to_ne_bytes(),
             "nothing was written for it"
         );

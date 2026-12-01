@@ -28,6 +28,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
+use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(feature = "resource-snapshot")]
@@ -109,7 +110,7 @@ fn counted<W: FaceSession, D>(link: &Link<W, D>) -> Option<BuildMessageReading> 
 
 /// One face as the session keeps it: the face's number and its link, beside whatever else the
 /// session keeps of the face. The supervisor reads and replaces the link alone.
-pub trait FaceRecord<N: CountKind = OneTask> {
+pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// What the face holds of its link while the link is up or in its handshake ([`FaceWire`]):
     /// the link's parts themselves ([`Wire`]), or a handle on the place they lie in apart from
     /// the session's state.
@@ -123,13 +124,16 @@ pub trait FaceRecord<N: CountKind = OneTask> {
     /// A dial under way of the face's link ([`SessionLinks::Dial`]).
     type Dial: PendingDial<Self::Pump, N>;
 
-    /// Where the face's row lies, apart from the record: the session core's table of its faces,
-    /// which the supervisor is handed beside the records and reads each face's row of by the
-    /// face's place.
-    type Rows: ?Sized;
+    /// The face's row of the session core, which its place holds beside the record: the face's
+    /// number and the life of its link lie there.
+    type Row: 'static;
 
-    /// The number of the face at place `at`, read off its row in `rows`.
-    fn id(&self, rows: &Self::Rows, at: usize) -> Option<FaceId>;
+    /// What the face's watchers are still to be told of it, which its place holds beside the
+    /// record and the row.
+    type Told: 'static;
+
+    /// The number of the face, read off its row `row`.
+    fn id(&self, row: &Self::Row) -> Option<FaceId>;
 
     /// The face's link.
     fn link(&self) -> &Link<Self::Wire, Self::Dial>;
@@ -137,41 +141,36 @@ pub trait FaceRecord<N: CountKind = OneTask> {
     /// The face's link, to replace.
     fn link_mut(&mut self) -> &mut Link<Self::Wire, Self::Dial>;
 
-    /// The life of the link of the face at place `at`, in its row in `rows`: where it stands, the
-    /// one state of it the session keeps.
-    fn life<'a>(&'a self, rows: &'a Self::Rows, at: usize) -> Option<&'a UnicastLink>;
+    /// The life of the face's link, in its row `row`: where it stands, the one state of it the
+    /// session keeps.
+    fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
 
-    /// The life of the link of the face at place `at`, to give an input.
-    fn life_mut<'a>(
-        &'a mut self,
-        rows: &'a mut Self::Rows,
-        at: usize,
-    ) -> Option<&'a mut UnicastLink>;
+    /// The life of the face's link, in its row `row`, to give an input.
+    fn life_mut<'a>(&'a mut self, row: &'a mut Self::Row) -> Option<&'a mut UnicastLink>;
 
-    /// Whether the face at place `at` holds the departure of its lost link untold to the session's
-    /// watchers of its faces: the dial role's face dials again only once it does not, so its one
-    /// place never holds the next arrival beside that departure. A record whose faces nothing
-    /// watches holds none, the provided answer.
+    /// Whether the face holds the departure of its lost link untold to the session's watchers of
+    /// its faces, as its place's told mark `told` says: the dial role's face dials again only once
+    /// it does not, so its one place never holds the next arrival beside that departure. A record
+    /// whose faces nothing watches holds none, the provided answer.
     #[cfg(feature = "connectivity")]
-    fn owes_departure(&self, rows: &Self::Rows, at: usize) -> bool {
-        let _ = (rows, at);
+    fn owes_departure(&self, told: &Self::Told) -> bool {
+        let _ = told;
         false
     }
 
-    /// What a look at the face at place `at` reads of the departure of its lost link
+    /// What a look at the face reads of the departure of its lost link
     /// ([`UnicastLink::read_departure`]): the input that dials the dial role's face again.
     #[cfg(feature = "connectivity")]
-    fn read_departure(&self, rows: &Self::Rows, at: usize) -> LinkInput {
-        self.life(rows, at).map_or(LinkInput::Tick, |life| {
-            life.read_departure(|| self.owes_departure(rows, at))
+    fn read_departure(&self, row: &Self::Row, told: &Self::Told) -> LinkInput {
+        self.life(row).map_or(LinkInput::Tick, |life| {
+            life.read_departure(|| self.owes_departure(told))
         })
     }
 
-    /// The link of the face at place `at` while it is established: what the session's sends go
-    /// through.
-    fn up(&self, rows: &Self::Rows, at: usize) -> Option<&Self::Wire> {
+    /// The face's link while it is established: what the session's sends go through.
+    fn up(&self, row: &Self::Row) -> Option<&Self::Wire> {
         if self
-            .life(rows, at)
+            .life(row)
             .is_some_and(|life| life.phase() == LinkPhase::Up)
         {
             self.link().wire()
@@ -2067,12 +2066,13 @@ const OWING_WAITS: usize = {
     }
 };
 
-/// The faces of a session by their places, as its [`LinkSupervisor`] keeps them: the dial role's
-/// face at the first place, which is never taken out, and the faces taken beside it each at a
-/// place it keeps until it is taken out. The table is made whole when the supervisor is, and none
-/// grows after. A session that only dials holds its dial role's face alone, and its table is one
-/// face with no places to walk; one that takes faces beside it keeps a place for each.
-pub trait FacePlaces<F> {
+/// The faces of a session by their places, as the session core's table of its faces holds them:
+/// each place's record of its face ([`TablePlace`]) beside the face's row and what its watchers
+/// are still to be told, the dial role's face at the first place, never taken out, and each face
+/// taken beside it at a place it keeps until it is taken out. The supervisor is behaviour over
+/// this table and holds no face of its own: each of its methods that reads or changes a face is
+/// handed the table.
+pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// Whether the table holds faces beside the dial role's. One that does not holds that face
     /// alone, so every face it is asked of is read in that role (`LinkSupervisor::read_face`).
     const TAKES: bool;
@@ -2081,69 +2081,66 @@ pub trait FacePlaces<F> {
     /// ([`SessionLinks::Dial`]).
     type Dial;
 
-    /// Where the places lie, as the table's maker hands it ([`PlaceStore::Room`]).
-    type Room;
-
-    /// The table whose dial role's face is `dial`, at the first place, its places in `room`:
-    /// how many there are in all (one at least) where the table reserves them itself.
-    fn with_dial(dial: F, room: Self::Room) -> Self;
-
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
     /// The face at place `at`, while one holds it.
-    fn get(&self, at: usize) -> Option<&F>;
+    fn face(&self, at: usize) -> Option<&F>;
 
     /// The face at place `at`, while one holds it, to change.
-    fn get_mut(&mut self, at: usize) -> Option<&mut F>;
+    fn face_mut(&mut self, at: usize) -> Option<&mut F>;
 
-    /// The faces in the order of their places, the dial role's first.
-    fn iter<'a>(&'a self) -> impl Iterator<Item = &'a F>
-    where
-        F: 'a;
+    /// The face at place `at`, while one holds it, with the rest of its place.
+    fn place(&self, at: usize) -> Option<PlaceRef<'_, F, Self::Dial, N>>;
 
-    /// [`Self::iter`], to change each face.
-    fn iter_mut<'a>(&'a mut self) -> impl Iterator<Item = &'a mut F>
+    /// [`Self::place`], to change the face and the rest of its place, each borrowed apart.
+    fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, Self::Dial, N>>;
+
+    /// Each face with its place and the rest of its place, in the order of their places.
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, PlaceRef<'a, F, Self::Dial, N>)>
     where
-        F: 'a;
+        F: 'a,
+        Self::Dial: 'a;
 
     /// Each face with its place, in the order of their places.
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a F)>
+    fn placed_faces<'a>(&'a self) -> impl Iterator<Item = (usize, &'a F)>
     where
-        F: 'a;
+        F: 'a,
+        Self::Dial: 'a,
+    {
+        self.placed().map(|(at, place)| (at, place.face))
+    }
 
-    /// [`Self::placed`], to change each face.
-    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut F)>
+    /// The faces in the order of their places, the dial role's first.
+    fn faces<'a>(&'a self) -> impl Iterator<Item = &'a F>
     where
-        F: 'a;
+        F: 'a,
+        Self::Dial: 'a,
+    {
+        self.placed().map(|(_, place)| place.face)
+    }
 
-    /// The free place `at`, to put a face in or build one in where it lies; `None` at the dial
-    /// role's place, at a place another face holds, and past the table.
+    /// [`Self::placed`], to change each face and the rest of its place.
+    fn placed_mut<'a>(
+        &'a mut self,
+    ) -> impl Iterator<Item = (usize, PlaceMut<'a, F, Self::Dial, N>)>
+    where
+        F: 'a,
+        Self::Dial: 'a;
+
+    /// The place `at`, held by the session and free of a face, to put a face in or build one in
+    /// where it lies; `None` at the dial role's place, at a place a face holds, at a place the
+    /// session holds no row at, and past the table.
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>>;
 
-    /// Drop the face at `at` where it lies, its place free from then: whether one was there. The
-    /// dial role's is never dropped.
+    /// Drop the face at `at` where it lies, and its dial, the place's row staying the session's:
+    /// whether one was there. The dial role's is never dropped.
     fn free(&mut self, at: usize) -> bool;
 
     /// Take out every face but the dial role's.
     fn keep_dial_only(&mut self);
 
-    /// The face at place `at`, while one holds it, with the place's row of the dials: the dial
-    /// under way of that face, which goes with the face when it is taken out.
-    fn face_and_row(&self, at: usize) -> Option<(&F, &DialPlace<Self::Dial>)>;
-
-    /// [`Self::face_and_row`], to change the face and its row.
-    fn face_and_row_mut(&mut self, at: usize) -> Option<(&mut F, &mut DialPlace<Self::Dial>)>;
-
-    /// Each face with its place's row of the dials, in the order of their places.
-    fn faces_and_rows_mut<'a>(
-        &'a mut self,
-    ) -> impl Iterator<Item = (&'a mut F, &'a mut DialPlace<Self::Dial>)>
-    where
-        F: 'a,
-        Self::Dial: 'a;
-
-    /// The faces the table holds beside one of its places ([`Self::split_mut`]).
+    /// The faces the table holds beside one of its places ([`Self::split_face`]).
     type Beside<'a>: Iterator<Item = &'a F> + Clone
     where
         Self: 'a,
@@ -2151,63 +2148,39 @@ pub trait FacePlaces<F> {
 
     /// The face at place `at`, while one holds it, to change, with every other face the table
     /// holds, to read: what a face's own part is written by while the other faces' parts are read.
-    fn split_mut(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)>;
-
-    /// Write at `place` the table whose dial role's face, at the first place, is the face
-    /// `make_dial` builds where that place lies, its places in `room` ([`Self::with_dial`]).
-    ///
-    /// # Safety
-    /// `place` is aligned and valid for writes of the table, and reached by nothing else during the
-    /// call; `make_dial` writes a whole face into the place it is handed.
-    unsafe fn with_dial_in(
-        place: *mut Self,
-        room: Self::Room,
-        make_dial: impl FnOnce(&mut MaybeUninit<F>),
-    );
+    fn split_face(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)>;
 }
 
-/// The faces of a session by their places, one table for every build: the dial role's face at
-/// the first place, held for the table's life, and a place for each face taken beside it. Where
-/// the places lie is the table's one parameter ([`PlaceStore`]), chosen once a build: one place
-/// inline in the table where the build takes no face beside the dial role's ([`OneRow`]), so
-/// every bound and index of it is a constant and no mark says whether it holds a face; places
-/// lent to the table for its life past it ([`LentRows`]), each marked held or free. The bodies are
-/// this table's, one source for either.
-pub struct FaceRows<S>(S);
-
-/// What a face table reads of one of its places ([`PlaceStore::Place`]): the face it holds, with
-/// the place's row of the dials, and whether a face is put in it or taken out of it. A place of a
-/// table that takes faces beside the dial role's is marked held or free ([`TablePlace`]); the one
-/// place of a table of the dial role's face alone holds that face for the table's life and has no
-/// mark ([`DialRolePlace`]).
-pub trait Place<F, D>: sealed::Sealed {
-    /// The face of the place at `at` of its table, while one holds it.
-    fn get_at(&self, at: usize) -> Option<&F>;
-
-    /// [`Self::get_at`], to change the face.
-    fn get_mut_at(&mut self, at: usize) -> Option<&mut F>;
-
-    /// [`Self::get_at`], with the place's row of the dials.
-    fn face_and_row_at(&self, at: usize) -> Option<(&F, &DialPlace<D>)>;
-
-    /// [`Self::face_and_row_at`], to change the face and its row.
-    fn face_and_row_mut_at(&mut self, at: usize) -> Option<(&mut F, &mut DialPlace<D>)>;
-
-    /// Whether the place holds a face.
-    fn holds(&self) -> bool;
-
-    /// The place, to put a face in or build one in where it lies, while it holds none.
-    fn vacant(&mut self) -> Option<VacantPlace<'_, F>>;
-
-    /// Drop the face the place holds, where it lies, and its dial: whether a face was there.
-    fn clear(&mut self) -> bool;
+/// A held place of a face table, read: the face, its row, what its watchers are still to be told
+/// and its row of the dials, each a field of the one place.
+pub struct PlaceRef<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
+    /// The face's record.
+    pub face: &'a F,
+    /// The face's row.
+    pub row: &'a F::Row,
+    /// What the face's watchers are still to be told of it.
+    pub told: &'a F::Told,
+    /// The dial under way of the face, while it dials.
+    pub dials: &'a DialPlace<D>,
 }
 
-/// A place of a table that takes faces beside the dial role's: a face or none, in storage the face
-/// is built in where it lies, so a face whose largest part is built in place
+/// A held place of a face table, to change: [`PlaceRef`]'s fields, each borrowed apart.
+pub struct PlaceMut<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
+    /// The face's record.
+    pub face: &'a mut F,
+    /// The face's row.
+    pub row: &'a mut F::Row,
+    /// What the face's watchers are still to be told of it.
+    pub told: &'a mut F::Told,
+    /// The dial under way of the face, while it dials.
+    pub dials: &'a mut DialPlace<D>,
+}
+
+/// The record column of a place of the session core's face table: a face or none, in storage the
+/// face is built in where it lies, so a face whose largest part is built in place
 /// ([`VacantPlace::fill`]) is moved by nothing, and the place's row of the dials, which holds a dial
-/// only while the face at the place dials. The first place of such a table holds the dial role's
-/// face from the table's making to its drop.
+/// only while the face at the place dials. The first place holds the dial role's face from the
+/// table's making to its drop.
 pub struct TablePlace<F, D> {
     held: bool,
     face: MaybeUninit<F>,
@@ -2215,7 +2188,7 @@ pub struct TablePlace<F, D> {
 }
 
 impl<F, D> TablePlace<F, D> {
-    /// A place no face holds: what a row that lends its place to a [`LentRows`] is made with.
+    /// A place no face holds: what the column of a place taken for a face not built yet holds.
     pub fn free() -> Self {
         Self {
             held: false,
@@ -2224,24 +2197,36 @@ impl<F, D> TablePlace<F, D> {
         }
     }
 
-    /// A place that holds `face`.
-    fn holding(face: F) -> Self {
-        Self {
-            held: true,
-            face: MaybeUninit::new(face),
-            row: None,
+    /// Write at `place` a place that holds the face `make` builds where it lies: the dial role's,
+    /// written as its place is.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for writes of a place, and reached by nothing else during the
+    /// call; `make` writes a whole face into the place it is handed.
+    pub unsafe fn write_holding(place: *mut Self, make: impl FnOnce(&mut MaybeUninit<F>)) {
+        // SAFETY: the caller's contract, for each field, each written once; `held` is set last,
+        // once `make` wrote the face whole.
+        unsafe {
+            core::ptr::addr_of_mut!((*place).row).write(None);
+            make(&mut *core::ptr::addr_of_mut!((*place).face));
+            core::ptr::addr_of_mut!((*place).held).write(true);
         }
     }
 
+    /// Whether the place holds a face.
+    pub fn holds(&self) -> bool {
+        self.held
+    }
+
     /// The face the place holds.
-    fn get(&self) -> Option<&F> {
-        // SAFETY: `held` is set only once the face is written whole (`holding`,
+    pub fn get(&self) -> Option<&F> {
+        // SAFETY: `held` is set only once the face is written whole (`write_holding`,
         // `VacantPlace::put`, `VacantPlace::fill`), and cleared only where it is dropped.
         self.held.then(|| unsafe { self.face.assume_init_ref() })
     }
 
     /// The face the place holds, to change.
-    fn get_mut(&mut self) -> Option<&mut F> {
+    pub fn get_mut(&mut self) -> Option<&mut F> {
         if !self.held {
             return None;
         }
@@ -2262,57 +2247,8 @@ impl<F, D> TablePlace<F, D> {
         // SAFETY: as `get`.
         Some((unsafe { self.face.assume_init_mut() }, &mut self.row))
     }
-}
 
-impl<F, D> sealed::Sealed for TablePlace<F, D> {}
-
-impl<F, D> Place<F, D> for TablePlace<F, D> {
-    // The first place's face is read with no look at its mark, as it holds the dial role's face
-    // for the table's life.
-    #[inline(always)]
-    fn get_at(&self, at: usize) -> Option<&F> {
-        if at == 0 {
-            debug_assert!(self.held, "the dial role's place holds its face");
-            // SAFETY: the first place is made holding its face (`LentRows::with_dial`) and is
-            // never emptied: it is never vacant, never freed, and every cut of a table's walk
-            // keeps it (`FaceRows::vacant`, `FaceRows::free`, `PlaceStore::cut`).
-            return Some(unsafe { self.face.assume_init_ref() });
-        }
-        self.get()
-    }
-
-    #[inline(always)]
-    fn get_mut_at(&mut self, at: usize) -> Option<&mut F> {
-        if at == 0 {
-            debug_assert!(self.held, "the dial role's place holds its face");
-            // SAFETY: as `get_at`.
-            return Some(unsafe { self.face.assume_init_mut() });
-        }
-        self.get_mut()
-    }
-
-    #[inline(always)]
-    fn face_and_row_at(&self, at: usize) -> Option<(&F, &DialPlace<D>)> {
-        if at == 0 {
-            return Some((self.get_at(0)?, &self.row));
-        }
-        self.face_and_row()
-    }
-
-    #[inline(always)]
-    fn face_and_row_mut_at(&mut self, at: usize) -> Option<(&mut F, &mut DialPlace<D>)> {
-        if at == 0 {
-            debug_assert!(self.held, "the dial role's place holds its face");
-            // SAFETY: as `get_at`.
-            return Some((unsafe { self.face.assume_init_mut() }, &mut self.row));
-        }
-        self.face_and_row_mut()
-    }
-
-    fn holds(&self) -> bool {
-        self.held
-    }
-
+    /// The place, to put a face in or build one in where it lies, while it holds none.
     fn vacant(&mut self) -> Option<VacantPlace<'_, F>> {
         if self.held {
             return None;
@@ -2323,8 +2259,9 @@ impl<F, D> Place<F, D> for TablePlace<F, D> {
         })
     }
 
-    // Out of line: a face is taken out where it lies (`FaceRows::free`, a cut of the walk, a
-    // place's drop) through this one body, whose drop of the face is the face's whole record.
+    /// Drop the face the place holds, where it lies, and its dial: whether a face was there.
+    // Out of line: a face is taken out where it lies (`FacePlaces::free`, the table's drop)
+    // through this one body, whose drop of the face is the face's whole record.
     #[inline(never)]
     fn clear(&mut self) -> bool {
         // The next face at the place holds no dial.
@@ -2342,55 +2279,6 @@ impl<F, D> Place<F, D> for TablePlace<F, D> {
 impl<F, D> Drop for TablePlace<F, D> {
     fn drop(&mut self) {
         self.clear();
-    }
-}
-
-/// The one place of a table whose build takes no face beside the dial role's: that face, held for
-/// the table's life, and its row of the dials. Nothing is put in it or taken out, so it keeps no
-/// mark, and its face is a value of its own, dropped with the place. The row is declared first, so
-/// its dial is let go of before the face, as a [`TablePlace`] lets go of its dial before its face.
-pub struct DialRolePlace<F, D> {
-    row: DialPlace<D>,
-    face: F,
-}
-
-impl<F, D> sealed::Sealed for DialRolePlace<F, D> {}
-
-// The place is its table's first and only one, so every place a walk reads it at names it.
-impl<F, D> Place<F, D> for DialRolePlace<F, D> {
-    #[inline(always)]
-    fn get_at(&self, _at: usize) -> Option<&F> {
-        Some(&self.face)
-    }
-
-    #[inline(always)]
-    fn get_mut_at(&mut self, _at: usize) -> Option<&mut F> {
-        Some(&mut self.face)
-    }
-
-    #[inline(always)]
-    fn face_and_row_at(&self, _at: usize) -> Option<(&F, &DialPlace<D>)> {
-        Some((&self.face, &self.row))
-    }
-
-    #[inline(always)]
-    fn face_and_row_mut_at(&mut self, _at: usize) -> Option<(&mut F, &mut DialPlace<D>)> {
-        Some((&mut self.face, &mut self.row))
-    }
-
-    #[inline(always)]
-    fn holds(&self) -> bool {
-        true
-    }
-
-    #[inline(always)]
-    fn vacant(&mut self) -> Option<VacantPlace<'_, F>> {
-        None
-    }
-
-    #[inline(always)]
-    fn clear(&mut self) -> bool {
-        false
     }
 }
 
@@ -2423,568 +2311,138 @@ impl<'a, F> VacantPlace<'a, F> {
     }
 }
 
-/// The storages of a face table and their places are this module's alone: each storage keeps the
-/// first place whole.
-mod sealed {
-    /// Implemented by [`super::OneRow`], [`super::LentRows`] and their places alone.
-    pub trait Sealed {}
+/// A place of the session core's face table whose record column is a [`TablePlace`].
+type CorePlace<F, D, N> =
+    CoreFacePlace<<F as FaceRecord<N>>::Row, <F as FaceRecord<N>>::Told, TablePlace<F, D>>;
+
+/// The faces the session core's table holds beside one of its places, each read off its record
+/// column.
+pub type BesideFaces<'a, F, D, N, S, const P: usize> = core::iter::FilterMap<
+    face_table::Beside<'a, CorePlace<F, D, N>, S, P>,
+    fn(&'a CorePlace<F, D, N>) -> Option<&'a F>,
+>;
+
+/// A held face of a place of the session core's table, read: `None` while the place holds a row
+/// and no face.
+fn place_ref<F: FaceRecord<N>, D, N: CountKind>(
+    place: &CorePlace<F, D, N>,
+) -> Option<PlaceRef<'_, F, D, N>> {
+    let (face, dials) = place.record.face_and_row()?;
+    Some(PlaceRef {
+        face,
+        row: &place.row,
+        told: &place.told,
+        dials,
+    })
 }
 
-/// Where the places of a [`FaceRows`] lie, a form chosen once a build: the places up to the last
-/// one held, the dial role's first, each by its place, and the count of places the table has.
-pub trait PlaceStore: sealed::Sealed {
-    /// The record each place holds.
-    type Face;
-
-    /// The stack's dial each place's row of the dials holds.
-    type Dial;
-
-    /// How each place is kept.
-    type Place: Place<Self::Face, Self::Dial>;
-
-    /// Where the places lie, as the table's maker hands it: how many there are, where the form
-    /// reserves them itself, or the rows that hold them, where it lends them
-    /// ([`LentRows`]).
-    type Room;
-
-    /// Whether the places hold faces beside the dial role's ([`FacePlaces::TAKES`]).
-    const TAKES: bool;
-
-    /// The places of a table whose first holds `dial`, in `room`.
-    fn with_dial(dial: Self::Face, room: Self::Room) -> Self;
-
-    /// How many places the table has, held or free.
-    fn places(&self) -> usize;
-
-    /// The place `at` of the walk, while the walk reaches it.
-    fn place(&self, at: usize) -> Option<&Self::Place>;
-
-    /// [`Self::place`], to change the place.
-    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place>;
-
-    /// Each place of the walk with where it lies, the dial role's first: never empty. Bounded by
-    /// the store's own lifetime, which bounds each place's (a projection outlives what its inputs
-    /// do), so every store's bound is the trait's whatever its places are.
-    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
-    where
-        Self: 'a;
-
-    /// [`Self::walked`], to change each place.
-    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
-    where
-        Self: 'a;
-
-    /// The place `at` past the dial role's, short of [`Self::places`], brought into the walk
-    /// with the free places before it.
-    fn reach(&mut self, at: usize) -> Option<&mut Self::Place>;
-
-    /// End the walk after its first `len` places, one at least: the faces of the places cut off
-    /// are dropped.
-    fn cut(&mut self, len: usize);
-
-    /// The faces the store holds beside one of its places ([`Self::split_at`]), to read while the
-    /// face at that place is changed.
-    type Beside<'a>: Iterator<Item = &'a Self::Face> + Clone
-    where
-        Self: 'a;
-
-    /// The face at place `at`, while one holds it, to change, with every other face the store
-    /// holds, to read.
-    fn split_at(&mut self, at: usize) -> Option<(&mut Self::Face, Self::Beside<'_>)>;
-
-    /// Write at `place` the places of a store whose first holds the face `make_dial` builds where
-    /// that place lies, in `room`: a face whose largest parts are built in place is moved by
-    /// nothing on its way into the store.
-    ///
-    /// # Safety
-    /// `place` is aligned and valid for writes of the store, and reached by nothing else during the
-    /// call; `make_dial` writes a whole face into the place it is handed.
-    unsafe fn with_dial_in(
-        place: *mut Self,
-        room: Self::Room,
-        make_dial: impl FnOnce(&mut MaybeUninit<Self::Face>),
-    );
+/// [`place_ref`], to change: the place borrowed once and its fields apart.
+fn place_mut<F: FaceRecord<N>, D, N: CountKind>(
+    place: &mut CorePlace<F, D, N>,
+) -> Option<PlaceMut<'_, F, D, N>> {
+    let CoreFacePlace { row, told, record } = place;
+    let (face, dials) = record.face_and_row_mut()?;
+    Some(PlaceMut {
+        face,
+        row,
+        told,
+        dials,
+    })
 }
 
-/// The one place of a table whose build takes no face beside the dial role's, inline: its walk
-/// is that place, a constant, and no other place is reached.
-pub struct OneRow<F, D>([DialRolePlace<F, D>; 1]);
-
-impl<F, D> sealed::Sealed for OneRow<F, D> {}
-
-impl<F, D> PlaceStore for OneRow<F, D> {
-    type Face = F;
-    type Dial = D;
-    type Place = DialRolePlace<F, D>;
-    type Room = usize;
-    const TAKES: bool = false;
-
-    fn with_dial(dial: F, _places: usize) -> Self {
-        Self([DialRolePlace {
-            row: None,
-            face: dial,
-        }])
-    }
-
-    #[inline(always)]
-    fn places(&self) -> usize {
-        1
-    }
-
-    #[inline(always)]
-    fn place(&self, at: usize) -> Option<&DialRolePlace<F, D>> {
-        self.0.get(at)
-    }
-
-    #[inline(always)]
-    fn place_mut(&mut self, at: usize) -> Option<&mut DialRolePlace<F, D>> {
-        self.0.get_mut(at)
-    }
-
-    #[inline(always)]
-    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a DialRolePlace<F, D>)>
-    where
-        Self: 'a,
-    {
-        self.0.iter().enumerate()
-    }
-
-    #[inline(always)]
-    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut DialRolePlace<F, D>)>
-    where
-        Self: 'a,
-    {
-        self.0.iter_mut().enumerate()
-    }
-
-    #[inline(always)]
-    fn reach(&mut self, _at: usize) -> Option<&mut DialRolePlace<F, D>> {
-        None
-    }
-
-    #[inline(always)]
-    fn cut(&mut self, _len: usize) {}
-
-    type Beside<'a>
-        = core::iter::Empty<&'a F>
-    where
-        Self: 'a;
-
-    #[inline(always)]
-    fn split_at(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)> {
-        let place = self.0.get_mut(at)?;
-        Some((&mut place.face, core::iter::empty()))
-    }
-
-    unsafe fn with_dial_in(
-        place: *mut Self,
-        _places: usize,
-        make_dial: impl FnOnce(&mut MaybeUninit<F>),
-    ) {
-        // SAFETY: the caller's contract: `place` is aligned and valid for writes of the store, so
-        // its one place is too; the row is written here and the face by `make_dial`, which writes
-        // it whole (a `MaybeUninit<T>` has the layout of `T`), each once.
-        unsafe {
-            let first = core::ptr::addr_of_mut!((*place).0).cast::<DialRolePlace<F, D>>();
-            core::ptr::addr_of_mut!((*first).row).write(None);
-            make_dial(&mut *core::ptr::addr_of_mut!((*first).face).cast::<MaybeUninit<F>>());
-        }
-    }
+/// The face a place of the session core's table holds, read off its record column.
+fn face_of<F: FaceRecord<N>, D, N: CountKind>(place: &CorePlace<F, D, N>) -> Option<&F> {
+    place.record.get()
 }
 
-/// One row of an [`OwnRows`]: a place of the face table, reached through that table alone.
-pub type OwnRow<F, D> = core::cell::UnsafeCell<TablePlace<F, D>>;
+impl<F, D, N, S, const P: usize, M, R> FacePlaces<F, N>
+    for FaceTable<CorePlace<F, D, N>, S, P, M, R>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+    R: face_table::FacePeerRows,
+{
+    const TAKES: bool = P > 1;
 
-/// The rows an [`OwnRows`] keeps, of the storage `P` of the session's tables: lent from the
-/// session's arena at the open ([`Lent`]), or counted at the open and taken of the allocator at
-/// the first row ([`OnUse`]).
-pub type OwnTable<F, D, P> = BoundedVec<OwnRow<F, D>, { usize::MAX }, P>;
-
-/// The places of a face table where the session keeps no other row for each face (a cooperative
-/// engine whose links are tasks of the session), in rows the table owns ([`OwnTable`]): a row for
-/// each place, made free when the table is made and never grown, so a face past them is refused.
-/// The places are the table's: its drop drops each face a place still holds, with its dial.
-pub struct OwnRows<F, D, P: Storage> {
-    rows: OwnTable<F, D, P>,
-}
-
-impl<F, D, P: Storage> OwnRows<F, D, P> {
-    /// The places of `rows`, `places` of them and one at least, each made free in a row of the
-    /// table. `None` where the table refuses one (a lend of fewer rows, an allocator with no room
-    /// for them): memory the open cannot be given.
-    pub fn free_in(mut rows: OwnTable<F, D, P>, places: usize) -> Option<Self> {
-        // The face table reaches a place by its address while the table is moved whole.
-        const {
-            assert!(
-                P::ROWS_STAY_APART,
-                "the rows lie apart from the table, where none moves"
-            )
-        };
-        for _ in 0..places.max(1) {
-            if !rows.push_with(|| core::cell::UnsafeCell::new(TablePlace::free())) {
-                return None;
-            }
-        }
-        Some(Self { rows })
-    }
-}
-
-// SAFETY: a shared value hands out only the places' addresses, and its face table makes a `&mut`
-// of a place only through a `&mut` of itself (`LentRows`), so through `&` each place is read
-// shared, as a table of `TablePlace`s is.
-unsafe impl<F: Sync, D: Sync, P: Storage> Sync for OwnRows<F, D, P> {}
-
-// SAFETY: each place lies in a row of the table this value owns, made free by `Self::free_in`, the
-// first among them, and the table is neither grown nor cut after, its rows apart from it where none
-// moves (`Storage::ROWS_STAY_APART`, asserted there): a place answered stays where it lies while
-// the value stands, reached through its row's cell by the face table that holds the value alone.
-unsafe impl<F, D, P: Storage> LentPlaces for OwnRows<F, D, P> {
-    type Face = F;
     type Dial = D;
 
-    fn rows(&self) -> usize {
-        self.rows.len()
-    }
-
-    fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<F, D>>> {
-        self.rows
-            .get(at)
-            .and_then(|row| core::ptr::NonNull::new(row.get()))
-    }
-}
-
-/// The places of a table whose build takes faces beside the dial role's, lent to the face table
-/// for its life ([`LentPlaces`]): a column of each face's row where the session keeps a row for
-/// each face apart from its face table (the read's rows of a cooperative engine), so the faces are
-/// one table and no place is reserved apart from the rows; rows of the table's own otherwise
-/// ([`OwnRows`]). Only the places up to the last one held are kept in the walk, so every walk over
-/// the faces ends at the last face and passes over no free place past it: a session that keeps
-/// places for many faces and holds one or two walks one or two at each step. The table's own drop
-/// reads none of the places: each face is dropped with the row that holds it.
-pub struct LentRows<R: LentPlaces> {
-    rows: R,
-    /// How many places, from the dial role's, the walk reaches: one at least.
-    walk: usize,
-}
-
-/// The rows a [`LentRows`] lends its places from: the place of each row, once the row is made.
-///
-/// # Safety
-///
-/// The places the rows answer are the table's alone. A place answered for a row stays answered,
-/// at the same address, valid for reads and writes of a [`TablePlace`], and is reached by nothing
-/// but the [`LentRows`] that holds this value, for as long as that table is used; the table reads
-/// none of them in its drop, so the rows may be dropped before it. Each place is free (it holds no
-/// face and no dial) when it is first answered, and the place of the first row is answered from
-/// the table's making.
-pub unsafe trait LentPlaces {
-    /// The record each place holds.
-    type Face;
-
-    /// The stack's dial each place's row of the dials holds.
-    type Dial;
-
-    /// How many rows there are, made or not.
-    fn rows(&self) -> usize;
-
-    /// The place in row `at`, once the row is made.
-    fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<Self::Face, Self::Dial>>>;
-}
-
-impl<R: LentPlaces> LentRows<R> {
-    /// The place `at`, where the walk reaches it and its row is made.
-    #[inline(always)]
-    fn at(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<R::Face, R::Dial>>> {
-        if at >= self.walk {
-            return None;
-        }
-        self.rows.place(at)
-    }
-}
-
-impl<R: LentPlaces> sealed::Sealed for LentRows<R> {}
-
-impl<R: LentPlaces> PlaceStore for LentRows<R> {
-    type Face = R::Face;
-    type Dial = R::Dial;
-    type Place = TablePlace<R::Face, R::Dial>;
-    type Room = R;
-    const TAKES: bool = true;
-
-    fn with_dial(dial: R::Face, rows: R) -> Self {
-        let mut table = Self { rows, walk: 1 };
-        if let Some(first) = table.place_mut(0) {
-            // The place is free (`LentPlaces`), so nothing is dropped by the write.
-            *first = TablePlace::holding(dial);
-        }
-        table
-    }
-
     fn places(&self) -> usize {
-        self.rows.rows()
-    }
-
-    fn place(&self, at: usize) -> Option<&Self::Place> {
-        // SAFETY: a place the rows answer is valid and the table's alone (`LentPlaces`), and is
-        // borrowed here as the table is.
-        self.at(at).map(|place| unsafe { place.as_ref() })
-    }
-
-    fn place_mut(&mut self, at: usize) -> Option<&mut Self::Place> {
-        // SAFETY: as `Self::place`, the table borrowed alone, so the place is.
-        self.at(at).map(|mut place| unsafe { place.as_mut() })
-    }
-
-    fn walked<'a>(&'a self) -> impl Iterator<Item = (usize, &'a Self::Place)>
-    where
-        Self: 'a,
-    {
-        // SAFETY: as `Self::place`.
-        (0..self.walk).filter_map(|at| Some((at, unsafe { self.rows.place(at)?.as_ref() })))
-    }
-
-    fn walked_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut Self::Place)>
-    where
-        Self: 'a,
-    {
-        let rows = &self.rows;
-        // SAFETY: as `Self::place_mut`; each row's place is a value apart from the others and
-        // from the table, and each is lent once by the walk.
-        (0..self.walk).filter_map(move |at| Some((at, unsafe { rows.place(at)?.as_mut() })))
-    }
-
-    fn reach(&mut self, at: usize) -> Option<&mut Self::Place> {
-        if at >= self.rows.rows() {
-            return None;
-        }
-        let mut place = self.rows.place(at)?;
-        // The rows up to `at` join the walk, each free or holding a face as it was.
-        self.walk = self.walk.max(at.saturating_add(1));
-        // SAFETY: as `Self::place_mut`.
-        Some(unsafe { place.as_mut() })
-    }
-
-    fn cut(&mut self, len: usize) {
-        let len = len.max(1);
-        for (_, place) in self.walked_mut().filter(|(at, _)| *at >= len) {
-            place.clear();
-        }
-        self.walk = len.min(self.walk);
-    }
-
-    type Beside<'a>
-        = LentBeside<'a, R>
-    where
-        Self: 'a;
-
-    fn split_at(&mut self, at: usize) -> Option<(&mut R::Face, Self::Beside<'_>)> {
-        let mut place = self.at(at)?;
-        // SAFETY: as `Self::place_mut`, the table borrowed alone, so the place is; the walk beside
-        // it reads every other place, each a value apart from this one and from the table, and
-        // passes over this one.
-        let face = unsafe { place.as_mut() }.get_mut_at(at)?;
-        let beside = LentBeside {
-            rows: &self.rows,
-            walk: self.walk,
-            skip: at,
-            next: 0,
-        };
-        Some((face, beside))
-    }
-
-    unsafe fn with_dial_in(
-        place: *mut Self,
-        rows: R,
-        make_dial: impl FnOnce(&mut MaybeUninit<R::Face>),
-    ) {
-        // SAFETY: the caller's contract: `place` is aligned and valid for writes of the table, so
-        // its fields are, each written once. The first row's place is free when it is first
-        // answered (`LentPlaces`): it holds no face and no dial, so the face `make_dial` writes
-        // whole into it overwrites nothing, and the place is marked held only after.
-        unsafe {
-            core::ptr::addr_of_mut!((*place).walk).write(1);
-            core::ptr::addr_of_mut!((*place).rows).write(rows);
-            if let Some(first) = (*place).rows.place(0) {
-                let first = first.as_ptr();
-                make_dial(&mut *core::ptr::addr_of_mut!((*first).face));
-                core::ptr::addr_of_mut!((*first).held).write(true);
-            }
-        }
-    }
-}
-
-/// The faces a [`LentRows`] holds beside the one place a split lends to change
-/// ([`PlaceStore::split_at`]): every other place of the walk that holds a face, in the order of
-/// their places.
-pub struct LentBeside<'a, R: LentPlaces> {
-    rows: &'a R,
-    walk: usize,
-    skip: usize,
-    next: usize,
-}
-
-impl<R: LentPlaces> Clone for LentBeside<'_, R> {
-    fn clone(&self) -> Self {
-        Self {
-            rows: self.rows,
-            walk: self.walk,
-            skip: self.skip,
-            next: self.next,
-        }
-    }
-}
-
-impl<'a, R: LentPlaces> Iterator for LentBeside<'a, R> {
-    type Item = &'a R::Face;
-
-    fn next(&mut self) -> Option<&'a R::Face> {
-        while self.next < self.walk {
-            let at = self.next;
-            self.next = self.next.saturating_add(1);
-            if at == self.skip {
-                continue;
-            }
-            let Some(place) = self.rows.place(at) else {
-                continue;
-            };
-            // SAFETY: a place the rows answer is valid and the table's alone (`LentPlaces`), and is
-            // read shared here: the one place the split lends to change is `skip`, passed over.
-            if let Some(face) = unsafe { place.as_ref() }.get_at(at) {
-                return Some(face);
-            }
-        }
-        None
-    }
-}
-
-impl<S: PlaceStore> FacePlaces<S::Face> for FaceRows<S> {
-    const TAKES: bool = S::TAKES;
-
-    type Dial = S::Dial;
-
-    type Room = S::Room;
-
-    fn with_dial(dial: S::Face, room: S::Room) -> Self {
-        Self(S::with_dial(dial, room))
-    }
-
-    type Beside<'a>
-        = S::Beside<'a>
-    where
-        Self: 'a,
-        S::Face: 'a;
-
-    #[inline(always)]
-    fn split_mut(&mut self, at: usize) -> Option<(&mut S::Face, Self::Beside<'_>)> {
-        self.0.split_at(at)
-    }
-
-    unsafe fn with_dial_in(
-        place: *mut Self,
-        room: S::Room,
-        make_dial: impl FnOnce(&mut MaybeUninit<S::Face>),
-    ) {
-        // SAFETY: the caller's contract, for the table's one field, its store.
-        unsafe { S::with_dial_in(core::ptr::addr_of_mut!((*place).0), room, make_dial) }
-    }
-
-    fn places(&self) -> usize {
-        self.0.places()
+        FaceTable::places(self)
     }
 
     #[inline(always)]
-    fn get(&self, at: usize) -> Option<&S::Face> {
-        self.0.place(at)?.get_at(at)
+    fn face(&self, at: usize) -> Option<&F> {
+        FaceTable::get(self, at)?.record.get()
     }
 
     #[inline(always)]
-    fn get_mut(&mut self, at: usize) -> Option<&mut S::Face> {
-        self.0.place_mut(at)?.get_mut_at(at)
+    fn face_mut(&mut self, at: usize) -> Option<&mut F> {
+        FaceTable::get_mut(self, at)?.record.get_mut()
     }
 
-    fn iter<'a>(&'a self) -> impl Iterator<Item = &'a S::Face>
+    #[inline(always)]
+    fn place(&self, at: usize) -> Option<PlaceRef<'_, F, D, N>> {
+        place_ref(FaceTable::get(self, at)?)
+    }
+
+    #[inline(always)]
+    fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, D, N>> {
+        place_mut(FaceTable::get_mut(self, at)?)
+    }
+
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, PlaceRef<'a, F, D, N>)>
     where
-        S::Face: 'a,
+        F: 'a,
+        D: 'a,
     {
-        self.placed().map(|(_, face)| face)
+        self.taken()
+            .filter_map(move |(at, _)| Some((at, place_ref(FaceTable::get(self, at)?)?)))
     }
 
-    fn iter_mut<'a>(&'a mut self) -> impl Iterator<Item = &'a mut S::Face>
+    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
     where
-        S::Face: 'a,
+        F: 'a,
+        D: 'a,
     {
-        self.placed_mut().map(|(_, face)| face)
+        self.held_mut()
+            .filter_map(|(at, place)| Some((at, place_mut(place)?)))
     }
 
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a S::Face)>
-    where
-        S::Face: 'a,
-    {
-        self.0
-            .walked()
-            .filter_map(|(at, place)| Some((at, place.get_at(at)?)))
-    }
-
-    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut S::Face)>
-    where
-        S::Face: 'a,
-    {
-        self.0
-            .walked_mut()
-            .filter_map(|(at, place)| Some((at, place.get_mut_at(at)?)))
-    }
-
-    fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, S::Face>> {
+    fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
         if at == 0 {
             return None;
         }
-        self.0.reach(at)?.vacant()
+        FaceTable::get_mut(self, at)?.record.vacant()
     }
 
     fn free(&mut self, at: usize) -> bool {
         if at == 0 {
             return false;
         }
-        let Some(place) = self.0.place_mut(at) else {
-            return false;
-        };
-        let freed = place.clear();
-        // The walk ends at the last place still held, the dial role's at the least.
-        let held = self.0.walked().fold(1, |held, (at, place)| {
-            if place.holds() {
-                at.saturating_add(1)
-            } else {
-                held
-            }
-        });
-        self.0.cut(held);
-        freed
+        FaceTable::get_mut(self, at).is_some_and(|place| place.record.clear())
     }
 
     fn keep_dial_only(&mut self) {
-        self.0.cut(1);
+        for (at, place) in self.held_mut() {
+            if at != 0 {
+                place.record.clear();
+            }
+        }
     }
 
-    #[inline(always)]
-    fn face_and_row(&self, at: usize) -> Option<(&S::Face, &DialPlace<S::Dial>)> {
-        self.0.place(at)?.face_and_row_at(at)
-    }
-
-    #[inline(always)]
-    fn face_and_row_mut(&mut self, at: usize) -> Option<(&mut S::Face, &mut DialPlace<S::Dial>)> {
-        self.0.place_mut(at)?.face_and_row_mut_at(at)
-    }
-
-    fn faces_and_rows_mut<'a>(
-        &'a mut self,
-    ) -> impl Iterator<Item = (&'a mut S::Face, &'a mut DialPlace<S::Dial>)>
+    type Beside<'a>
+        = BesideFaces<'a, F, D, N, S, P>
     where
-        S::Face: 'a,
-        Self::Dial: 'a,
-    {
-        self.0
-            .walked_mut()
-            .filter_map(|(at, place)| place.face_and_row_mut_at(at))
+        Self: 'a,
+        F: 'a;
+
+    #[inline(always)]
+    fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
+        let (place, beside) = FaceTable::split_mut(self, at)?;
+        let face = place.record.get_mut()?;
+        let read: fn(&'a CorePlace<F, D, N>) -> Option<&'a F> = face_of;
+        Some((face, beside.filter_map(read)))
     }
 }
 
@@ -3008,14 +2466,8 @@ impl WaitRoom {
 /// A session's faces, dials and ports over the network `L`, each face kept as the session's
 /// record `F` at a place of its own in the table `P`. The first place is the dial role's face's,
 /// which is never taken out.
-pub struct LinkSupervisor<L: SessionLinks<N>, F, P, N: CountKind = OneTask> {
+pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     links: L,
-    /// The faces by their places, the table made whole at the open for as many places as the
-    /// session holds faces at and never grown: a face keeps the place it was put at until it is
-    /// taken out, so its place names it for that whole time, and the session names the face's
-    /// other tables by the same place. A place no face holds is free for the next. Each place
-    /// holds the dial under way of its face in its row of the dials ([`FacePlaces::face_and_row`]).
-    faces: P,
     #[cfg(feature = "listen")]
     listeners: Vec<Listening<L::Listener>>,
     /// The one buffer a read's waits are gathered in, reserved at the open for every link, port
@@ -3038,9 +2490,9 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, P, N: CountKind = OneTask> {
     /// they were ([`Self::generation`]). A reach of a face to change what the session keeps of
     /// it, which each step makes, does not count. Wraps; only its change is read.
     generation: u64,
-    /// The record each face is kept as, which the table `P` holds, and how its links' handles
-    /// are counted (`N`), which a build without `listen` names in no field: the supervisor
-    /// names both.
+    /// The record each face is kept as, which the session's table of its faces holds and each
+    /// method that reads a face is handed ([`FacePlaces`]), and how its links' handles are counted
+    /// (`N`), which a build without `listen` names in no field: the supervisor names both.
     records: core::marker::PhantomData<fn() -> (F, N)>,
     /// `resource-snapshot` — what the links let go of had counted when they went, retired in the
     /// step that lets each go, so the session's reading never falls when a link does
@@ -3049,88 +2501,33 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, P, N: CountKind = OneTask> {
     receive_ledger: BuildReceiveLedger,
 }
 
-impl<
-        L: SessionLinks<N>,
-        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
-        P: FacePlaces<F, Dial = L::Dial>,
-        N: CountKind,
-    > LinkSupervisor<L, F, P, N>
+impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
+    LinkSupervisor<L, F, N>
 {
-    /// The faces of a session over `links`, `dial` the dial role's at the first place: its places
-    /// where `places` says ([`FacePlaces::Room`]: how many in all, one at least, the dial role's,
-    /// where the table reserves them), each with its row of the dials, and `waits`
-    /// waits a read makes at once, reserved now; `None` when the heap refuses that room, which an
-    /// open answers as it answers an arena that cannot be reserved. The ports are the open's,
-    /// taken as it listens (`listen`). Faces taken after are numbered from 1.
-    pub fn new(links: L, dial: F, places: P::Room, waits: usize) -> Option<Self> {
-        Some(Self::with_room(
-            links,
-            dial,
-            places,
-            WaitRoom::reserved(waits)?,
-        ))
+    /// The supervisor of a session's faces over `links`, `waits` waits a read makes at once
+    /// reserved now; `None` when the heap refuses that room, which an open answers as it answers
+    /// an arena that cannot be reserved. The faces are the session's table's, handed to each
+    /// method that reads them; the ports are the open's, taken as it listens (`listen`). Faces
+    /// taken after the dial role's are numbered from 1.
+    pub fn new(links: L, waits: usize) -> Option<Self> {
+        Some(Self::with_room(links, WaitRoom::reserved(waits)?))
     }
 
-    /// [`Self::with_room`] written at `place`, its dial role's face built by `make_dial` where its
-    /// place in the table lies: a face whose largest parts are built in place is moved by nothing,
-    /// and neither is the table, which lies inline in the supervisor where the build takes no face
-    /// beside the dial role's. Nothing here refuses.
+    /// [`Self::with_room`] written at `place`, where it stays: nothing here refuses.
     ///
     /// # Safety
     /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
-    /// the call; `make_dial` writes a whole face into the place it is handed.
-    pub unsafe fn init_at(
-        place: *mut Self,
-        links: L,
-        places: P::Room,
-        room: WaitRoom,
-        make_dial: impl FnOnce(&mut MaybeUninit<F>),
-    ) {
-        // A field added to the supervisor and not written below would be read uninitialised. This
-        // names every field with no `..`, so adding one without naming it here (and so without
-        // writing it below) does not compile.
-        let _every_field_is_written = |supervisor: &Self| {
-            let Self {
-                links: _,
-                faces: _,
-                #[cfg(feature = "listen")]
-                    listeners: _,
-                waits: _,
-                next_face: _,
-                moves: _,
-                #[cfg(feature = "listen")]
-                    stood_by: _,
-                generation: _,
-                records: _,
-                #[cfg(feature = "resource-snapshot")]
-                    receive_ledger: _,
-            } = supervisor;
-        };
-        // SAFETY: the caller's contract: each field's place is aligned and valid for writes, and
-        // each is written once, the faces' table where it lies by `with_dial_in`, whose own contract
-        // `make_dial` keeps; the list above names every field, so the supervisor is whole after.
-        unsafe {
-            core::ptr::addr_of_mut!((*place).links).write(links);
-            P::with_dial_in(core::ptr::addr_of_mut!((*place).faces), places, make_dial);
-            #[cfg(feature = "listen")]
-            core::ptr::addr_of_mut!((*place).listeners).write(Vec::new());
-            core::ptr::addr_of_mut!((*place).waits).write(Some(room.waits));
-            core::ptr::addr_of_mut!((*place).next_face).write(1);
-            core::ptr::addr_of_mut!((*place).moves).write(0);
-            #[cfg(feature = "listen")]
-            core::ptr::addr_of_mut!((*place).stood_by).write(None);
-            core::ptr::addr_of_mut!((*place).generation).write(0);
-            core::ptr::addr_of_mut!((*place).records).write(core::marker::PhantomData);
-            #[cfg(feature = "resource-snapshot")]
-            core::ptr::addr_of_mut!((*place).receive_ledger).write(BuildReceiveLedger::new());
-        }
+    /// the call.
+    pub unsafe fn init_at(place: *mut Self, links: L, room: WaitRoom) {
+        // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
+        // supervisor, written once.
+        unsafe { place.write(Self::with_room(links, room)) }
     }
 
     /// [`Self::new`] over `room`, the wait room its maker reserved before: nothing here refuses.
-    pub fn with_room(links: L, dial: F, places: P::Room, room: WaitRoom) -> Self {
+    pub fn with_room(links: L, room: WaitRoom) -> Self {
         Self {
             links,
-            faces: P::with_dial(dial, places),
             #[cfg(feature = "listen")]
             listeners: Vec::new(),
             waits: Some(room.waits),
@@ -3150,68 +2547,47 @@ impl<
         &self.links
     }
 
-    /// How many places the table has, held or free.
-    pub fn places(&self) -> usize {
-        self.faces.places()
-    }
-
-    /// Whether the table holds faces beside the dial role's ([`FacePlaces::TAKES`]): what only
-    /// such a face does, going with its link, and what the dial role's does for a node such a face
-    /// holds, standing by, are never asked of a session whose table holds the dial role's alone.
-    pub fn takes_faces(&self) -> bool {
-        P::TAKES
-    }
-
-    /// The face at place `at`, while one holds it.
-    pub fn face(&self, at: usize) -> Option<&F> {
-        self.faces.get(at)
-    }
-
-    /// The face at place `at`, while one holds it, to change what the session keeps of it.
-    pub fn face_mut(&mut self, at: usize) -> Option<&mut F> {
+    /// The face at place `at` of `faces`, while one holds it, to change what the session keeps of
+    /// it: counted as a reach of a face ([`Self::moves`]).
+    pub fn face_mut<'a, P: FacePlaces<F, N>>(
+        &mut self,
+        faces: &'a mut P,
+        at: usize,
+    ) -> Option<&'a mut F> {
         self.moved();
-        self.faces.get_mut(at)
+        faces.face_mut(at)
     }
 
-    /// The faces in the order of their places, the dial role's first.
-    pub fn faces(&self) -> impl Iterator<Item = &F> {
-        self.faces.iter()
-    }
-
-    /// The faces in the order of their places, to change what the session keeps of each.
-    pub fn faces_mut(&mut self) -> impl Iterator<Item = &mut F> {
+    /// The place `at` of `faces`, while a face holds it, its face and the rest of the place each
+    /// borrowed apart, to change: counted as a reach of a face ([`Self::moves`]).
+    pub fn place_mut<'a, P: FacePlaces<F, N>>(
+        &mut self,
+        faces: &'a mut P,
+        at: usize,
+    ) -> Option<PlaceMut<'a, F, P::Dial, N>> {
         self.moved();
-        self.faces.iter_mut()
+        faces.place_mut(at)
     }
 
-    /// Each face with its place, in the order of their places.
-    pub fn placed(&self) -> impl Iterator<Item = (usize, &F)> {
-        self.faces.placed()
+    /// The faces of `faces` with their places, to change what the session keeps of each: counted
+    /// as a reach of a face ([`Self::moves`]).
+    pub fn faces_mut<'a, P: FacePlaces<F, N>>(
+        &mut self,
+        faces: &'a mut P,
+    ) -> impl Iterator<Item = (usize, PlaceMut<'a, F, P::Dial, N>)>
+    where
+        F: 'a,
+        P::Dial: 'a,
+    {
+        self.moved();
+        faces.placed_mut()
     }
 
-    /// The face at place `at`, while one holds it, to change what the session keeps of it beside
-    /// its link: no reach of a face or a port is counted ([`Self::moves`]), so its caller changes
-    /// nothing of the face's link, its life or its dial.
-    pub fn record_mut(&mut self, at: usize) -> Option<&mut F> {
-        self.faces.get_mut(at)
-    }
-
-    /// Each face with its place, in the order of their places, to change what the session keeps
-    /// of it beside its link, as [`Self::record_mut`] does.
-    pub fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut F)> {
-        self.faces.placed_mut()
-    }
-
-    /// The face at place `at`, while one holds it, to change what the session keeps of it beside
-    /// its link, as [`Self::record_mut`] does, with every other face the table holds, to read.
-    pub fn split_record(&mut self, at: usize) -> Option<(&mut F, P::Beside<'_>)> {
-        self.faces.split_mut(at)
-    }
-
-    /// The first place past the dial role's that no face holds, where the next face taken beside
-    /// it goes: none where every place is held, and none in a table of the dial role's face alone.
-    pub fn free_place(&self) -> Option<usize> {
-        (1..self.faces.places()).find(|at| self.faces.get(*at).is_none())
+    /// `faces`, for a walk that names a face by its place and changes what the session keeps of
+    /// it: counted as a reach of a face ([`Self::moves`]).
+    pub fn places_mut<'a, P: FacePlaces<F, N>>(&mut self, faces: &'a mut P) -> &'a mut P {
+        self.moved();
+        faces
     }
 
     /// `resource-snapshot` — what the receive paths of the faces' links have counted, those held
@@ -3219,15 +2595,12 @@ impl<
     /// subtracting two readings. Asked under the lock the links are let go of under, a link that
     /// goes is in the retired total or among the links held, never in both or in neither.
     #[cfg(feature = "resource-snapshot")]
-    pub fn message_reading(&self) -> BuildMessageReading {
-        self.receive_ledger
-            .total(self.faces.iter().filter_map(|face| counted(face.link())))
-    }
-
-    /// The table of the faces by their places, for a walk that names a face by its place.
-    pub fn places_mut(&mut self) -> &mut P {
-        self.moved();
-        &mut self.faces
+    pub fn message_reading<P: FacePlaces<F, N>>(&self, faces: &P) -> BuildMessageReading {
+        self.receive_ledger.total(
+            faces
+                .placed()
+                .filter_map(|(_, place)| counted(place.face.link())),
+        )
     }
 
     /// The count of the reaches of a face or a port to change it, and of the ports that came to
@@ -3271,11 +2644,6 @@ impl<
         }
     }
 
-    /// How many places a face holds, the dial role's among them.
-    pub fn held(&self) -> usize {
-        self.faces().count()
-    }
-
     /// The number the next face taken is known by.
     pub fn next_face_id(&self) -> FaceId {
         self.next_face
@@ -3286,10 +2654,15 @@ impl<
         self.next_face = self.next_face.saturating_add(1);
     }
 
-    /// Put `face` at the free place `at`, which it keeps until it is dropped; handed back at
-    /// the dial role's place, at a place another face holds, and past the table.
-    pub fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
-        match self.vacant_place(at) {
+    /// Put `face` at the free place `at` of `faces`, which it keeps until it is dropped; handed
+    /// back at the dial role's place, at a place another face holds, and past the table.
+    pub fn place_face<P: FacePlaces<F, N>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        face: F,
+    ) -> Result<(), F> {
+        match self.vacant_place(faces, at) {
             Some(place) => {
                 place.put(face);
                 Ok(())
@@ -3298,27 +2671,32 @@ impl<
         }
     }
 
-    /// The free place `at`, to build a face in where it lies ([`VacantPlace::fill`]), which it
-    /// keeps until it is dropped; `None` at the dial role's place, at a place another face holds,
-    /// and past the table.
-    pub fn vacant_place(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
+    /// The free place `at` of `faces`, to build a face in where it lies ([`VacantPlace::fill`]),
+    /// which it keeps until it is dropped; `None` at the dial role's place, at a place another
+    /// face holds, and past the table.
+    pub fn vacant_place<'a, P: FacePlaces<F, N>>(
+        &mut self,
+        faces: &'a mut P,
+        at: usize,
+    ) -> Option<VacantPlace<'a, F>> {
         self.moved();
         self.regenerated();
-        self.faces.vacant(at)
+        faces.vacant(at)
     }
 
-    /// Drop the face at `at` where it lies, its place free from then: the number it was known by.
-    /// The dial role's, at the first, is never dropped. No other face moves. Its number is read
-    /// off its row in `rows`, which the caller lets go of after.
-    pub fn drop_face(&mut self, rows: &F::Rows, at: usize) -> Option<FaceId> {
+    /// Drop the face at `at` of `faces` where it lies, its place free of a face from then, its row
+    /// the session's to let go of after: the number it was known by. The dial role's, at the
+    /// first, is never dropped. No other face moves.
+    pub fn drop_face<P: FacePlaces<F, N>>(&mut self, faces: &mut P, at: usize) -> Option<FaceId> {
         self.moved();
         self.regenerated();
-        let id = self.faces.get(at)?.id(rows, at)?;
+        let place = faces.place(at)?;
+        let id = place.face.id(place.row)?;
         // Read before the face goes, and retired only if it went: the dial role's never does.
         #[cfg(feature = "resource-snapshot")]
-        let gone = self.faces.get(at).and_then(|face| counted(face.link()));
+        let gone = counted(place.face.link());
         // The face's dial, if it dialled, goes with it from its place's row.
-        let freed = self.faces.free(at);
+        let freed = faces.free(at);
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = gone.filter(|_| freed) {
             self.receive_ledger.retire(&gone);
@@ -3399,8 +2777,13 @@ impl<
 
     /// Give the face at `at` the link `link`, in place of the one it holds, which is let go of
     /// with the dial its place's row held. A dial is given with [`Self::put_dial`].
-    pub fn put_link(&mut self, at: usize, link: Link<F::Wire, L::Dial>) {
-        if let Some(row) = self.relink(at, link) {
+    pub fn put_link<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        link: Link<F::Wire, L::Dial>,
+    ) {
+        if let Some(row) = self.relink(faces, at, link) {
             Dial::let_go_in(row);
         }
     }
@@ -3408,8 +2791,14 @@ impl<
     /// Give the face at `at` the dial `dial`, under way, in place of the link it holds, which is
     /// let go of: the dial is written into the face's place's row of the dials, where its link
     /// says it lies. A dial for a face past the table is let go of.
-    pub fn put_dial(&mut self, at: usize, dial: Dial<L::Dial>) {
-        if let Some(row) = self.relink(at, Link::Dialing(DialRow(core::marker::PhantomData))) {
+    pub fn put_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        dial: Dial<L::Dial>,
+    ) {
+        if let Some(row) = self.relink(faces, at, Link::Dialing(DialRow(core::marker::PhantomData)))
+        {
             *row = Some(dial);
         }
     }
@@ -3420,14 +2809,17 @@ impl<
     // of line its body is larger than the calls would save. The dial is written by the caller,
     // from its own frame, so it is moved through no call.
     #[inline(always)]
-    fn relink(
+    fn relink<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
+        faces: &'a mut P,
         at: usize,
         link: Link<F::Wire, L::Dial>,
-    ) -> Option<&mut DialPlace<L::Dial>> {
+    ) -> Option<&'a mut DialPlace<L::Dial>> {
         self.regenerated();
         self.moved();
-        let (face, row) = self.faces.face_and_row_mut(at)?;
+        let PlaceMut {
+            face, dials: row, ..
+        } = faces.place_mut(at)?;
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(face.link()) {
             self.receive_ledger.retire(&gone);
@@ -3438,8 +2830,12 @@ impl<
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
     /// face that holds no dial and for one past the table.
-    pub fn face_dial(&self, at: usize) -> Option<&Dial<L::Dial>> {
-        self.faces.face_and_row(at)?.1.as_ref()
+    pub fn face_dial<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
+        &self,
+        faces: &'a P,
+        at: usize,
+    ) -> Option<&'a Dial<L::Dial>> {
+        faces.place(at)?.dials.as_ref()
     }
 
     /// Let go of the dial of the face at `at`, which is over: the endpoint it dialled, the
@@ -3448,9 +2844,14 @@ impl<
     /// it is, and for one past the table. Out of line: a dial that answered and one that failed
     /// are each ended here.
     #[inline(never)]
-    pub fn end_dial(&mut self, at: usize, row: usize) -> Option<DialEndpoint> {
+    pub fn end_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        row: usize,
+    ) -> Option<DialEndpoint> {
         self.moved();
-        let (face, dials) = self.faces.face_and_row_mut(at)?;
+        let PlaceMut { face, dials, .. } = faces.place_mut(at)?;
         if !face.link_mut().end_dialing() {
             return None;
         }
@@ -3465,7 +2866,12 @@ impl<
     /// is let go of. The time the dial is given up at is its face's life's, read once the ask
     /// returned, so a host whose ask blocks (a refused loopback connect on Windows) does not spend
     /// the dial's time on it.
-    pub fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> DialAnswer<L::Pump, N> {
+    pub fn ask_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        begun: Begun<L::Dial>,
+    ) -> DialAnswer<L::Pump, N> {
         // A dial that answered has handed out all it held (the socket, the link's buffers, the
         // program's link), and keeps only handles that own nothing, so it is let go of here with
         // nothing to observe: every stack's dial takes those out as it answers. One refused at
@@ -3476,7 +2882,7 @@ impl<
         }
         // Written into the face's place's row from the dial this frame holds, and not handed back
         // through the transport and the session's dial, each of which would move it once more.
-        self.put_dial(at, dial);
+        self.put_dial(faces, at, dial);
         None
     }
 
@@ -3486,18 +2892,20 @@ impl<
     /// endpoint it dialled, named by the row the face's life dials unless the dial names one
     /// apart. `None` while the network has not answered, and for a face that holds no dial or
     /// lies past the table.
-    pub fn answer_face_dial(
+    pub fn answer_face_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
-        rows: &F::Rows,
+        faces: &mut P,
         at: usize,
     ) -> Option<FaceDialAnswer<L::Pump, N>> {
         self.moved();
         // The faces apart from the links, so that a refused address can begin its host's next on
         // the links while its face is held.
         let links = &self.links;
-        let (face, dials) = self.faces.face_and_row_mut(at)?;
+        let PlaceMut {
+            face, row, dials, ..
+        } = faces.place_mut(at)?;
         // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
-        let endpoint_row = face.life(rows, at)?.endpoint_row();
+        let endpoint_row = face.life(row)?.endpoint_row();
         // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
         let dial = dials.as_mut()?;
         let answer = dial.answer_on::<N, L>(links)?;
@@ -3512,8 +2920,8 @@ impl<
     /// The face at `at`, whose handshake completed, holds its link up: the link it holds is the
     /// one its handshake ran over, and is now one the session's sends go through, a change of the
     /// faces' links ([`Self::generation`]). A face past the table changes nothing.
-    pub fn establish(&mut self, at: usize) {
-        if self.face(at).is_some() {
+    pub fn establish<P: FacePlaces<F, N>>(&mut self, faces: &P, at: usize) {
+        if faces.face(at).is_some() {
             self.regenerated();
         }
     }
@@ -3521,10 +2929,11 @@ impl<
     /// Whether a face other than `id` holds the node `zid` or brings a link to it up: its link is
     /// up or in its handshake, and reaches that node, each face's number read off its row in
     /// `rows`.
-    pub fn node_is_held(&self, rows: &F::Rows, zid: &[u8], id: FaceId) -> bool {
-        self.placed().any(|(at, face)| {
-            face.id(rows, at) != Some(id)
-                && face
+    pub fn node_is_held<P: FacePlaces<F, N>>(&self, faces: &P, zid: &[u8], id: FaceId) -> bool {
+        faces.placed().any(|(_, place)| {
+            place.face.id(place.row) != Some(id)
+                && place
+                    .face
                     .link()
                     .wire()
                     .and_then(|wire| wire.node())
@@ -3533,15 +2942,17 @@ impl<
     }
 
     /// Whether a face's link holds input it has already taken from its stack.
-    pub fn holds_input(&self) -> bool {
-        self.faces()
-            .any(|face| face.link().wire().is_some_and(FaceWire::holds_input))
+    pub fn holds_input<P: FacePlaces<F, N>>(&self, faces: &P) -> bool {
+        faces
+            .placed()
+            .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::holds_input))
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed.
-    pub fn owes_write(&self) -> bool {
-        self.faces()
-            .any(|face| face.link().wire().is_some_and(FaceWire::owes_write))
+    pub fn owes_write<P: FacePlaces<F, N>>(&self, faces: &P) -> bool {
+        faces
+            .placed()
+            .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::owes_write))
     }
 
     /// What the face at `at`, numbered `id`, holds: its role, and what its link came to since it
@@ -3555,9 +2966,9 @@ impl<
     /// and holds no other face to hold a node.
     // Out of line, so its caller reads the role as a value and takes one path for either role.
     #[inline(never)]
-    pub fn read_face(
+    pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
-        rows: &F::Rows,
+        faces: &mut P,
         at: usize,
         id: FaceId,
         now_us: u64,
@@ -3577,13 +2988,21 @@ impl<
         // the links while its face is held.
         self.moved();
         let links = &self.links;
-        let Some((face, row)) = self.faces.face_and_row_mut(at) else {
+        let Some(PlaceMut {
+            face,
+            row: face_row,
+            told,
+            dials: row,
+        }) = faces.place_mut(at)
+        else {
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
             };
         };
-        let Some(life) = face.life(rows, at) else {
+        #[cfg(not(feature = "connectivity"))]
+        let _ = told;
+        let Some(life) = face.life(face_row) else {
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
@@ -3616,19 +3035,19 @@ impl<
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
         let LinkRead { input, over } = match face.link().wire() {
-            Some(wire) => face.life(rows, at).map_or(LinkRead::NOTHING, |life| {
+            Some(wire) => face.life(face_row).map_or(LinkRead::NOTHING, |life| {
                 life.read_link(now_us, || wire.established(), || wire.finished())
             }),
             #[cfg(feature = "connectivity")]
             None => LinkRead {
-                input: face.read_departure(rows, at),
+                input: face.read_departure(face_row, told),
                 over: false,
             },
             #[cfg(not(feature = "connectivity"))]
             None => LinkRead::NOTHING,
         };
         #[cfg(feature = "listen")]
-        let input = self.read_node(rows, at, id, role, phase, LinkRead { input, over });
+        let input = self.read_node::<P>(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
         let _ = (id, over);
         FaceRead { role, input }
@@ -3640,9 +3059,9 @@ impl<
     /// by dials again once no other face holds the node. Only a table that takes faces besides
     /// the dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
-    fn read_node(
+    fn read_node<P: FacePlaces<F, N>>(
         &mut self,
-        rows: &F::Rows,
+        faces: &P,
         at: usize,
         id: FaceId,
         role: LinkRole,
@@ -3654,7 +3073,7 @@ impl<
             return input;
         }
         if over {
-            if let Some(node) = self.held_node(rows, at, id) {
+            if let Some(node) = self.held_node(faces, at, id) {
                 self.stood_by = Some(node);
                 return LinkInput::HeldElsewhere;
             }
@@ -3662,7 +3081,7 @@ impl<
         if phase == LinkPhase::Held
             && !self
                 .stood_by
-                .is_some_and(|node| self.node_is_held(rows, node.as_slice(), id))
+                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
         {
             return LinkInput::NodeFree;
         }
@@ -3675,9 +3094,9 @@ impl<
     /// dial role's face stands by for a node another face holds and dials again once none does; a
     /// taken face's input is as it came.
     #[cfg(feature = "listen")]
-    pub fn read_dial_node(
+    pub fn read_dial_node<P: FacePlaces<F, N>>(
         &mut self,
-        rows: &F::Rows,
+        faces: &P,
         at: usize,
         id: FaceId,
         phase: LinkPhase,
@@ -3689,15 +3108,20 @@ impl<
         } else {
             LinkRole::Taken
         };
-        self.read_node(rows, at, id, role, phase, LinkRead { input, over })
+        self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
     /// The node the link of the face at `at`, numbered `id`, reached, when another face holds
     /// that node or brings a link to it up: what the dial role's face stands by for once its
     /// handshake is over. Read before the link's task is ended.
-    pub fn held_node(&self, rows: &F::Rows, at: usize, id: FaceId) -> Option<SessionZid> {
-        let node = self.face(at)?.link().wire()?.node()?;
-        if !self.node_is_held(rows, node.as_slice(), id) {
+    pub fn held_node<P: FacePlaces<F, N>>(
+        &self,
+        faces: &P,
+        at: usize,
+        id: FaceId,
+    ) -> Option<SessionZid> {
+        let node = faces.face(at)?.link().wire()?.node()?;
+        if !self.node_is_held(faces, node.as_slice(), id) {
             return None;
         }
         Some(node)
@@ -3705,8 +3129,8 @@ impl<
 
     /// Why the handshake of the face at `at` ended: the Close its peer sent, its task's end, or
     /// its deadline. A face that holds no link ended with it.
-    pub fn handshake_end(&self, at: usize) -> HandshakeEnd {
-        match self.face(at).and_then(|face| face.link().wire()) {
+    pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
+        match faces.face(at).and_then(|face| face.link().wire()) {
             Some(wire) => match (wire.close_reason(), wire.finished()) {
                 (Some(reason), _) => HandshakeEnd::Closed(reason),
                 (None, true) => HandshakeEnd::Ended,
@@ -3719,8 +3143,8 @@ impl<
     /// End the task of the link of the face at `at`, if it holds one.
     /// Out of line: a face's poll and the bring-up of a link end a link in three places.
     #[inline(never)]
-    pub fn abort_link(&self, at: usize) {
-        if let Some(wire) = self.face(at).and_then(|face| face.link().wire()) {
+    pub fn abort_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) {
+        if let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) {
             wire.abort();
         }
     }
@@ -3728,8 +3152,11 @@ impl<
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
     /// a link whose stack has room by now gives back the outbound slot its frame held.
     #[cfg(feature = "session-unicast-accept")]
-    pub fn write_owed_now(&self) {
-        for wire in self.faces().filter_map(|face| face.link().wire()) {
+    pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
+        for wire in faces
+            .placed()
+            .filter_map(|(_, place)| place.face.link().wire())
+        {
             wire.write_owed_now();
         }
     }
@@ -3738,11 +3165,11 @@ impl<
     /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
     /// not in it.
     #[cfg(feature = "session-unicast-accept")]
-    pub fn owing_waits(&self) -> OwingWaits {
+    pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
-        let owing = self
-            .faces()
-            .filter_map(|face| face.link().wire())
+        let owing = faces
+            .placed()
+            .filter_map(|(_, place)| place.face.link().wire())
             .filter(|wire| wire.owes_write())
             .filter_map(|wire| wire.input_wait());
         for on in owing {
@@ -3776,9 +3203,9 @@ impl<
     /// session's buffer waits for it to be handed back instead, for `most` at the longest
     /// ([`IdleWait::Behind`]): the links are that read's, whose step reads what arrives on them,
     /// and a second wait on them would need a buffer of the heap.
-    pub fn idle_wait(
+    pub fn idle_wait<P: FacePlaces<F, N>>(
         &mut self,
-        rows: &F::Rows,
+        faces: &P,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
@@ -3803,9 +3230,10 @@ impl<
         let mut dial_left_ms: Option<u64> = None;
         let mut now = None;
         let mut read_now = || *now.get_or_insert_with(&mut *now_us);
-        for (at, face) in self.faces.placed() {
+        for (_, place) in faces.placed() {
+            let face = place.face;
             // The soonest a face's link is to be looked at again bounds the wait.
-            let wake = face.life(rows, at).and_then(|life| match life.phase() {
+            let wake = face.life(place.row).and_then(|life| match life.phase() {
                 LinkPhase::Up | LinkPhase::Idle | LinkPhase::Held | LinkPhase::Closed => None,
                 _ => life.wake_at(read_now()),
             });
@@ -3909,8 +3337,8 @@ impl<
     /// here whether the wait was made or not, so the next read waits on what it gathers alone. Out
     /// of line: the open's steps and each read hand their wait back.
     #[inline(never)]
-    pub fn waited(&mut self, wait: IdleWait) {
-        self.seen(&wait);
+    pub fn waited<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: IdleWait) {
+        self.seen(faces, &wait);
         self.give_back(wait);
     }
 
@@ -3932,7 +3360,7 @@ impl<
     /// ([`Self::waited`]); telling it again then tells the same. Out of line: one body for the
     /// hand-back and for the read that keeps the buffer.
     #[inline(never)]
-    pub fn seen(&mut self, wait: &IdleWait) {
+    pub fn seen<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: &IdleWait) {
         // A read that made no wait on its links (none to wait on, a sleep) found nothing of them
         // and tells them nothing: what a link was last told stands.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -3945,11 +3373,16 @@ impl<
         // found nothing all the same: what it holds is read whatever it is told, and the next wait
         // or move reads its stack.
         #[cfg(any(feature = "listen", feature = "group"))]
-        for wire in self.faces().filter_map(|face| face.link().wire()) {
+        for wire in faces
+            .placed()
+            .filter_map(|(_, place)| place.face.link().wire())
+        {
             if let Some(port) = wire.input_wait() {
                 wire.input_seen(found.iter().any(|ready| ready.on == port));
             }
         }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = faces;
         #[cfg(feature = "listen")]
         for listening in &mut self.listeners {
             if listening
@@ -3969,8 +3402,11 @@ impl<
     /// what a link took in one receive) passes over a stack that gave nothing until the move
     /// that ends it, so no link waits longer than a move for its input to be read.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub fn links_moved(&self) {
-        for wire in self.faces().filter_map(|face| face.link().wire()) {
+    pub fn links_moved<P: FacePlaces<F, N>>(&self, faces: &P) {
+        for wire in faces
+            .placed()
+            .filter_map(|(_, place)| place.face.link().wire())
+        {
             if wire.input_wait().is_some() {
                 wire.input_seen(true);
             }
@@ -3978,11 +3414,11 @@ impl<
     }
 
     /// Let go of every dial under way, whose connection is then not made, and of every port.
-    pub fn end_dials_and_ports(&mut self) {
+    pub fn end_dials_and_ports<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P) {
         self.moved();
-        for (face, row) in self.faces.faces_and_rows_mut() {
-            if face.link_mut().end_dialing() {
-                Dial::let_go_in(row);
+        for (_, place) in faces.placed_mut() {
+            if place.face.link_mut().end_dialing() {
+                Dial::let_go_in(place.dials);
             }
         }
         #[cfg(feature = "listen")]
@@ -3992,17 +3428,24 @@ impl<
     /// End every face's link, whatever it is doing, telling an established peer so, after
     /// `each` is shown the face. Each face's life is closed, which lets go of what it held; the
     /// dial role's face stays, with no link and no redial; the others go.
-    pub fn end_faces(&mut self, rows: &mut F::Rows, mut each: impl FnMut(&mut F)) {
+    pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        mut each: impl FnMut(&mut F),
+    ) {
         self.regenerated();
         self.moved();
-        for at in 0..self.faces.places() {
-            let Some((face, row)) = self.faces.face_and_row_mut(at) else {
-                continue;
-            };
+        for (_, place) in faces.placed_mut() {
+            let PlaceMut {
+                face,
+                row: face_row,
+                dials: row,
+                ..
+            } = place;
             each(face);
             // A close asks to let go of the dial or the link, which is what follows here for
             // every face alike, so its effects are not read; it reads no time.
-            if let Some(life) = face.life_mut(rows, at) {
+            if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
             let link = core::mem::replace(face.link_mut(), Link::Idle);
@@ -4017,7 +3460,7 @@ impl<
                 Link::Idle => {}
             }
         }
-        self.faces.keep_dial_only();
+        faces.keep_dial_only();
     }
 }
 
@@ -4091,17 +3534,305 @@ mod tests {
 
     type TestLink = Link<TestWire, Answer>;
 
-    /// The faces of these tests over the network `L`, each place of the table holding the dial
-    /// of the tests' stack.
-    type Supervised<L, F = TestFace> = LinkSupervisor<L, F, Owned<F, Answer>>;
+    /// What a place of these tests' face tables holds: the face's record, no row and no told mark
+    /// beside it, as the tests' faces keep their own number and life.
+    type TestPlace<F, D> =
+        CoreFacePlace<<F as FaceRecord>::Row, <F as FaceRecord>::Told, TablePlace<F, D>>;
 
-    /// A table of these tests whose places lie in rows of its own, of the allocator.
-    type Owned<F, D = ()> = FaceRows<LentRows<OwnRows<F, D, wz_session_core::bounded::OnUse>>>;
+    /// The face table of these tests: the session core's, its places in memory the test leaks.
+    type TestTable<F, D, const NP: usize = 8> =
+        FaceTable<TestPlace<F, D>, face_table::Strided<TestPlace<F, D>>, NP>;
 
-    /// The rows of a table of these tests, `places` of them, each place free.
-    fn rows<F, D>(places: usize) -> OwnRows<F, D, wz_session_core::bounded::OnUse> {
-        let table = OwnTable::<F, D, wz_session_core::bounded::OnUse>::counted(places);
-        OwnRows::free_in(table, places).expect("the test allocator answers")
+    /// The faces a test table holds beside one of its places.
+    type TestBeside<'a, F, D, const NP: usize> = <TestTable<F, D, NP> as FacePlaces<F>>::Beside<'a>;
+
+    /// A table of `places` places, the session holding each, the dial role's at the first holding
+    /// `dial` and every other free of a face.
+    fn table<F: FaceRecord<Row = (), Told = ()>, D: 'static, const NP: usize>(
+        dial: F,
+        places: usize,
+    ) -> TestTable<F, D, NP> {
+        let leaked: &'static mut [MaybeUninit<TestPlace<F, D>>] =
+            Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
+        // SAFETY: the places are a leaked array, each aligned for a place and a place's size apart,
+        // reached by the table alone and never given back.
+        let store: face_table::Strided<TestPlace<F, D>> = unsafe {
+            face_table::Strided::over(
+                core::ptr::NonNull::from(leaked).cast::<u8>(),
+                core::mem::size_of::<TestPlace<F, D>>(),
+                places,
+            )
+        };
+        let mut table = FaceTable::over(store);
+        let mut dial = Some(dial);
+        for at in 0..places {
+            let kind = if at == 0 {
+                face_table::FaceKind::Dial
+            } else {
+                face_table::FaceKind::Taken
+            };
+            let face = if at == 0 { dial.take() } else { None };
+            // SAFETY: the maker writes the place whole: its row, its told mark and its record.
+            let made = unsafe {
+                table.take(at, kind, |place, _| {
+                    let place = place.as_mut_ptr();
+                    core::ptr::addr_of_mut!((*place).row).write(());
+                    core::ptr::addr_of_mut!((*place).told).write(());
+                    let record = core::ptr::addr_of_mut!((*place).record);
+                    match face {
+                        Some(face) => TablePlace::write_holding(record, |at| {
+                            at.write(face);
+                        }),
+                        None => record.write(TablePlace::free()),
+                    }
+                })
+            };
+            assert!(made.is_some(), "the table has the place");
+        }
+        table
+    }
+
+    /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
+    /// each method the supervisor's own over that table, so a test reads as it would of a
+    /// supervisor that held its faces.
+    struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
+        links: LinkSupervisor<L, F>,
+        table: TestTable<F, L::Dial, NP>,
+    }
+
+    impl<L, F, const NP: usize> Supervised<L, F, NP>
+    where
+        L: SessionLinks,
+        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()>,
+    {
+        fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
+            Some(Self {
+                links: LinkSupervisor::new(links, waits)?,
+                table: table(dial, places),
+            })
+        }
+
+        fn with_room(links: L, dial: F, places: usize, room: WaitRoom) -> Self {
+            Self {
+                links: LinkSupervisor::with_room(links, room),
+                table: table(dial, places),
+            }
+        }
+
+        fn places(&self) -> usize {
+            FacePlaces::places(&self.table)
+        }
+
+        fn takes_faces(&self) -> bool {
+            <TestTable<F, L::Dial, NP> as FacePlaces<F>>::TAKES
+        }
+
+        fn face(&self, at: usize) -> Option<&F> {
+            FacePlaces::face(&self.table, at)
+        }
+
+        fn face_mut(&mut self, at: usize) -> Option<&mut F> {
+            self.links.face_mut(&mut self.table, at)
+        }
+
+        fn faces(&self) -> impl Iterator<Item = &F> {
+            self.table.placed().map(|(_, place)| place.face)
+        }
+
+        fn faces_mut(&mut self) -> impl Iterator<Item = &mut F> {
+            self.links
+                .faces_mut(&mut self.table)
+                .map(|(_, place)| place.face)
+        }
+
+        fn placed(&self) -> impl Iterator<Item = (usize, &F)> {
+            self.table.placed().map(|(at, place)| (at, place.face))
+        }
+
+        fn record_mut(&mut self, at: usize) -> Option<&mut F> {
+            FacePlaces::face_mut(&mut self.table, at)
+        }
+
+        fn split_record(&mut self, at: usize) -> Option<(&mut F, TestBeside<'_, F, L::Dial, NP>)> {
+            FacePlaces::split_face(&mut self.table, at)
+        }
+
+        fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut F)> {
+            FacePlaces::placed_mut(&mut self.table).map(|(at, place)| (at, place.face))
+        }
+
+        fn free_place(&self) -> Option<usize> {
+            (1..self.places()).find(|at| self.face(*at).is_none())
+        }
+
+        fn held(&self) -> usize {
+            self.faces().count()
+        }
+
+        fn moves(&self) -> u32 {
+            self.links.moves()
+        }
+
+        fn generation(&self) -> u64 {
+            self.links.generation()
+        }
+
+        fn ports_to_ask(&self) -> bool {
+            self.links.ports_to_ask()
+        }
+
+        fn listens(&self) -> bool {
+            self.links.listens()
+        }
+
+        #[cfg(feature = "listen")]
+        fn listen(&mut self, at: Locator, endpoint: Option<usize>) -> Result<(), LinkOpenError> {
+            self.links.listen(at, endpoint)
+        }
+
+        #[cfg(feature = "listen")]
+        fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump>> {
+            self.links.accept_at(at)
+        }
+
+        fn next_face_id(&self) -> FaceId {
+            self.links.next_face_id()
+        }
+
+        fn advance_face_id(&mut self) {
+            self.links.advance_face_id();
+        }
+
+        fn begin_dial(&self, endpoint: &str) -> Result<Begun<L::Dial>, Refusal> {
+            self.links.begin_dial(endpoint)
+        }
+
+        fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
+            self.links.place_face(&mut self.table, at, face)
+        }
+
+        fn drop_face(&mut self, _: &(), at: usize) -> Option<FaceId> {
+            self.links.drop_face(&mut self.table, at)
+        }
+
+        fn put_link(&mut self, at: usize, link: Link<F::Wire, L::Dial>) {
+            self.links.put_link(&mut self.table, at, link);
+        }
+
+        fn put_dial(&mut self, at: usize, dial: Dial<L::Dial>) {
+            self.links.put_dial(&mut self.table, at, dial);
+        }
+
+        fn face_dial(&self, at: usize) -> Option<&Dial<L::Dial>> {
+            self.links.face_dial(&self.table, at)
+        }
+
+        fn end_dial(&mut self, at: usize, row: usize) -> Option<DialEndpoint> {
+            self.links.end_dial(&mut self.table, at, row)
+        }
+
+        fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> DialAnswer<L::Pump> {
+            self.links.ask_dial(&mut self.table, at, begun)
+        }
+
+        fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<FaceDialAnswer<L::Pump>> {
+            self.links.answer_face_dial(&mut self.table, at)
+        }
+
+        fn establish(&mut self, at: usize) {
+            self.links.establish(&self.table, at);
+        }
+
+        #[cfg(feature = "listen")]
+        fn node_is_held(&self, _: &(), zid: &[u8], id: FaceId) -> bool {
+            self.links.node_is_held(&self.table, zid, id)
+        }
+
+        fn holds_input(&self) -> bool {
+            self.links.holds_input(&self.table)
+        }
+
+        fn owes_write(&self) -> bool {
+            self.links.owes_write(&self.table)
+        }
+
+        fn read_face(
+            &mut self,
+            _: &(),
+            at: usize,
+            id: FaceId,
+            now_us: u64,
+            answer: &mut DialAnswer<L::Pump>,
+            dialled: &mut Option<DialEndpoint>,
+        ) -> FaceRead {
+            self.links
+                .read_face(&mut self.table, at, id, now_us, answer, dialled)
+        }
+
+        #[cfg(feature = "listen")]
+        fn read_dial_node(
+            &mut self,
+            _: &(),
+            at: usize,
+            id: FaceId,
+            phase: LinkPhase,
+            input: LinkInput,
+            over: bool,
+        ) -> LinkInput {
+            self.links
+                .read_dial_node(&self.table, at, id, phase, input, over)
+        }
+
+        fn held_node(&self, _: &(), at: usize, id: FaceId) -> Option<SessionZid> {
+            self.links.held_node(&self.table, at, id)
+        }
+
+        fn handshake_end(&self, at: usize) -> HandshakeEnd {
+            self.links.handshake_end(&self.table, at)
+        }
+
+        fn abort_link(&self, at: usize) {
+            self.links.abort_link(&self.table, at);
+        }
+
+        #[cfg(feature = "session-unicast-accept")]
+        fn owing_waits(&self) -> OwingWaits {
+            self.links.owing_waits(&self.table)
+        }
+
+        fn idle_wait(
+            &mut self,
+            _: &(),
+            most: u32,
+            now_us: &mut dyn FnMut() -> u64,
+            others: impl IntoIterator<Item = LinkWait>,
+            beside: Option<LinkWait>,
+        ) -> IdleWait {
+            self.links
+                .idle_wait(&self.table, most, now_us, others, beside)
+        }
+
+        fn waited(&mut self, wait: IdleWait) {
+            self.links.waited(&self.table, wait);
+        }
+
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn links_moved(&self) {
+            self.links.links_moved(&self.table);
+        }
+
+        fn end_dials_and_ports(&mut self) {
+            self.links.end_dials_and_ports(&mut self.table);
+        }
+
+        fn end_faces(&mut self, _: &mut (), each: impl FnMut(&mut F)) {
+            self.links.end_faces(&mut self.table, each);
+        }
+
+        #[cfg(feature = "resource-snapshot")]
+        fn message_reading(&self) -> BuildMessageReading {
+            self.links.message_reading(&self.table)
+        }
     }
 
     struct TestFace {
@@ -4173,9 +3904,10 @@ mod tests {
         type Wire = TestWire;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
-        type Rows = ();
+        type Row = ();
+        type Told = ();
 
-        fn id(&self, _: &(), _: usize) -> Option<FaceId> {
+        fn id(&self, _: &()) -> Option<FaceId> {
             Some(self.id)
         }
 
@@ -4187,11 +3919,11 @@ mod tests {
             &mut self.link
         }
 
-        fn life<'a>(&'a self, _: &'a (), _: usize) -> Option<&'a UnicastLink> {
+        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
         }
 
-        fn life_mut<'a>(&'a mut self, _: &'a mut (), _: usize) -> Option<&'a mut UnicastLink> {
+        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
     }
@@ -4806,14 +4538,14 @@ mod tests {
     }
 
     fn supervisor(link: TestLink, faces: usize) -> Supervised<Net> {
-        LinkSupervisor::new(
+        Supervised::new(
             Net,
             TestFace {
                 id: 100,
                 link,
                 life: idle_life(),
             },
-            rows(faces),
+            faces,
             2,
         )
         .expect("the heap holds two waits")
@@ -4896,9 +4628,10 @@ mod tests {
         type Wire = ApartWire;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
-        type Rows = ();
+        type Row = ();
+        type Told = ();
 
-        fn id(&self, _: &(), _: usize) -> Option<FaceId> {
+        fn id(&self, _: &()) -> Option<FaceId> {
             Some(self.id)
         }
 
@@ -4910,11 +4643,11 @@ mod tests {
             &mut self.link
         }
 
-        fn life<'a>(&'a self, _: &'a (), _: usize) -> Option<&'a UnicastLink> {
+        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
         }
 
-        fn life_mut<'a>(&'a mut self, _: &'a mut (), _: usize) -> Option<&'a mut UnicastLink> {
+        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
     }
@@ -4938,7 +4671,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, ApartFace> =
-            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         assert!(!faces.holds_input(), "CONTROL: a link that holds no input");
         faces.put_link(0, Link::Wire(apart(true, true)));
         assert!(faces.holds_input(), "the handle's input read");
@@ -4969,7 +4702,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, ApartFace> =
-            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         assert!(!faces.owes_write(), "CONTROL: a link that owes nothing");
         faces.put_link(0, Link::Wire(apart(true)));
         assert!(faces.owes_write(), "the link's write owed read");
@@ -4990,8 +4723,12 @@ mod tests {
         };
         let room = WaitRoom::reserved(3).expect("the heap holds three waits");
         let reserved = room.waits.as_ptr();
-        let faces: Supervised<Net> = LinkSupervisor::with_room(Net, dial(), rows(1), room);
-        let held = faces.waits.as_ref().expect("no read waits with the room");
+        let faces: Supervised<Net> = Supervised::with_room(Net, dial(), 1, room);
+        let held = faces
+            .links
+            .waits
+            .as_ref()
+            .expect("no read waits with the room");
         assert!(held.is_empty(), "the room holds no wait");
         assert!(
             held.capacity() >= 3,
@@ -5002,9 +4739,10 @@ mod tests {
             "the room handed, not one of its own"
         );
         let made: Supervised<Net> =
-            LinkSupervisor::new(Net, dial(), rows(1), 2).expect("the heap holds two waits");
+            Supervised::new(Net, dial(), 1, 2).expect("the heap holds two waits");
         assert!(
-            made.waits
+            made.links
+                .waits
                 .as_ref()
                 .is_some_and(|waits| waits.capacity() >= 2),
             "CONTROL: `new` reserves the waits it is told"
@@ -6092,9 +5830,10 @@ mod tests {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
-        type Rows = ();
+        type Row = ();
+        type Told = ();
 
-        fn id(&self, _: &(), _: usize) -> Option<FaceId> {
+        fn id(&self, _: &()) -> Option<FaceId> {
             Some(self.id)
         }
 
@@ -6106,11 +5845,11 @@ mod tests {
             &mut self.link
         }
 
-        fn life<'a>(&'a self, _: &'a (), _: usize) -> Option<&'a UnicastLink> {
+        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
         }
 
-        fn life_mut<'a>(&'a mut self, _: &'a mut (), _: usize) -> Option<&'a mut UnicastLink> {
+        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
     }
@@ -6136,7 +5875,7 @@ mod tests {
             life: idle_life(),
         };
         let mut faces: Supervised<Net, SiteFace> =
-            LinkSupervisor::new(Net, dial, rows(1), 2).expect("the heap holds two waits");
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         let (taken, done) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -6170,8 +5909,8 @@ mod tests {
 
     /// A reach of a face to change it is counted, and a look at one is not: what a session that
     /// left its links settled compares to move them again. A supervisor with no port has none to
-    /// ask. Turned red by a mutable reach that counts nothing (`face_mut`, `put_link`), or a look
-    /// that counts one (`face`, `faces`).
+    /// ask. Turned red by a mutable reach that counts nothing (`face_mut`, `put_link`,
+    /// `places_mut`), or a look that counts one (`face`, `faces`).
     #[test]
     fn a_change_of_a_face_is_counted_and_a_look_is_not() {
         let mut faces = supervisor(Link::Idle, 2);
@@ -6185,7 +5924,15 @@ mod tests {
         let put = faces.moves();
         assert_ne!(put, before, "a link put in is a change");
         assert!(faces.face_mut(0).is_some());
-        assert_ne!(faces.moves(), put, "a reach to change a face is a change");
+        let reached = faces.moves();
+        assert_ne!(reached, put, "a reach to change a face is a change");
+        let Supervised { links, table } = &mut faces;
+        assert!(FacePlaces::face(links.places_mut(table), 0).is_some());
+        assert_ne!(
+            faces.moves(),
+            reached,
+            "a reach of the table to change its faces is a change"
+        );
     }
 
     /// `resource-snapshot` — the reading of a session's links never falls: a link counts from when
@@ -6497,18 +6244,17 @@ mod tests {
         let link = Link::Idle;
         #[cfg(not(feature = "listen"))]
         let link = Link::Idle;
-        let mut faces: LinkSupervisor<Net, TestFace, FaceRows<OneRow<TestFace, Answer>>> =
-            LinkSupervisor::new(
-                Net,
-                TestFace {
-                    id: 100,
-                    link,
-                    life: idle_life(),
-                },
-                2,
-                2,
-            )
-            .expect("the heap holds two waits");
+        let mut faces: Supervised<Net, TestFace, 1> = Supervised::new(
+            Net,
+            TestFace {
+                id: 100,
+                link,
+                life: idle_life(),
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
         assert!(!faces.takes_faces());
         assert!(
             supervisor(Link::Idle, 2).takes_faces(),
@@ -7278,14 +7024,14 @@ mod tests {
         let group = LinkWait::input(WaitOn::Socket(9));
         for (room, waited, ms) in [(2, vec![first, group], 10), (1, vec![first], 1)] {
             let link = Link::Wire(waited_wire(&local, WaitOn::Socket(3), false));
-            let mut faces: Supervised<Net> = LinkSupervisor::new(
+            let mut faces: Supervised<Net> = Supervised::new(
                 Net,
                 TestFace {
                     id: 100,
                     link,
                     life: idle_life(),
                 },
-                rows(1),
+                1,
                 room,
             )
             .expect("the heap holds the waits");
@@ -7483,14 +7229,14 @@ mod tests {
     #[cfg(feature = "listen")]
     fn asks_of_a_port(when_ready: bool) -> u32 {
         let asked = Rc::new(Cell::new(0));
-        let mut faces: Supervised<Ports> = LinkSupervisor::new(
+        let mut faces: Supervised<Ports> = Supervised::new(
             Ports(asked.clone(), when_ready),
             TestFace {
                 life: idle_life(),
                 id: 100,
                 link: Link::Idle,
             },
-            rows(1),
+            1,
             2,
         )
         .expect("the heap holds two waits");
@@ -7544,14 +7290,14 @@ mod tests {
     #[test]
     fn a_port_a_read_bounded_at_nothing_found_ready_is_asked() {
         let asked = Rc::new(Cell::new(0));
-        let mut faces: Supervised<Ports> = LinkSupervisor::new(
+        let mut faces: Supervised<Ports> = Supervised::new(
             Ports(asked.clone(), true),
             TestFace {
                 life: idle_life(),
                 id: 100,
                 link: Link::Idle,
             },
-            rows(1),
+            1,
             2,
         )
         .expect("the heap holds two waits");
@@ -7592,14 +7338,14 @@ mod tests {
     #[test]
     fn a_port_its_read_has_no_room_to_wait_on_is_asked_at_every_look() {
         let asked = Rc::new(Cell::new(0));
-        let mut faces: Supervised<Ports> = LinkSupervisor::new(
+        let mut faces: Supervised<Ports> = Supervised::new(
             Ports(asked.clone(), true),
             TestFace {
                 life: idle_life(),
                 id: 100,
                 link: Link::Idle,
             },
-            rows(1),
+            1,
             0,
         )
         .expect("the heap holds no wait");
@@ -7785,336 +7531,157 @@ mod tests {
         assert!(matches!(dial(&faces).link, Link::Idle));
     }
 
-    /// Put `face` at the place `at` of `table`, as [`LinkSupervisor::place_face`] puts it.
-    fn put<F, P: FacePlaces<F>>(table: &mut P, at: usize, face: F) -> Result<(), F> {
-        match table.vacant(at) {
-            Some(place) => {
-                place.put(face);
-                Ok(())
-            }
-            None => Err(face),
+    /// A test face numbered `id`, holding no link, its life the dial role's not opened yet.
+    fn face_numbered(id: FaceId) -> TestFace {
+        TestFace {
+            id,
+            link: Link::Idle,
+            life: idle_life(),
         }
     }
 
-    /// A face is built where its place lies and dropped there: the face a maker writes in its
-    /// place is the one the place holds, a maker that lends a face it did not build there leaves
-    /// the place free, and a face freed, or one the table still holds when it goes, is dropped
-    /// once.
+    /// A face is built where its place lies, at a place the session holds and no face does: the
+    /// face a maker writes in its place is the one the place holds, and a place freed of its face
+    /// takes the next. The dial role's place is never vacant nor freed, and a place past the table
+    /// lends nothing.
     ///
     /// # Control
     ///
-    /// A `fill` that held a place whatever its maker lent reds the assertion on place 2; a `free`
-    /// or a drop of the table that left the face undropped reds the counts.
+    /// A `vacant` that lent a held place, the dial role's or one past the table reds the `None`s; a
+    /// `free` that freed the dial role's reds its `false`; a `fill` that moved the face in reds the
+    /// address comparison.
     #[test]
-    fn a_face_is_built_where_its_place_lies_and_dropped_there() {
-        let dial = Rc::new(0_u32);
-        let one = Rc::new(1_u32);
-        let mut table = Owned::with_dial(Rc::clone(&dial), rows::<_, ()>(3));
-        let made = table
-            .vacant(1)
-            .and_then(|place| place.fill(|slot| slot.write(Rc::clone(&one))))
-            .map(|face| **face);
-        assert_eq!(made, Some(1), "the face built in its place is lent");
-        assert_eq!(
-            Rc::strong_count(&one),
-            2,
-            "the place holds the face it built"
-        );
-        assert!(table.vacant(1).is_none(), "a place built in is held");
-        let elsewhere = table
-            .vacant(2)
-            .and_then(|place| place.fill(|_| Box::leak(Box::new(Rc::new(7_u32)))));
-        assert!(elsewhere.is_none(), "a face built elsewhere is not placed");
-        assert!(table.get(2).is_none(), "its place stays free");
-        assert!(table.free(1), "the face at place 1 goes");
-        assert_eq!(
-            Rc::strong_count(&one),
-            1,
-            "a face freed is dropped where it lay"
-        );
-        assert!(!table.free(1), "a free place frees nothing");
-        assert_eq!(put(&mut table, 2, Rc::clone(&one)), Ok(()));
-        drop(table);
-        assert_eq!(
-            Rc::strong_count(&one),
-            1,
-            "the table's drop drops what it holds"
-        );
-        assert_eq!(Rc::strong_count(&dial), 1, "the dial role's face with it");
-    }
-
-    /// A table of many faces keeps the dial role's at the first place for good, puts a face at a
-    /// free place only, and walks the held places alone, each with its place.
-    ///
-    /// # Control
-    ///
-    /// A `put` that took the dial role's place, or a `free` that gave it up, reds the first
-    /// assertions; a walk that read the free places reds the `placed` list.
-    #[test]
-    fn a_table_of_many_faces_keeps_each_face_at_its_place() {
-        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(3));
-        assert_eq!(table.places(), 3);
-        assert_eq!(
-            put(&mut table, 0, 11),
-            Err(11),
-            "the dial role's place is never put"
-        );
-        assert!(!table.free(0), "the dial role's face is never taken");
-        assert_eq!(put(&mut table, 2, 12), Ok(()));
-        assert_eq!(
-            put(&mut table, 2, 13),
-            Err(13),
-            "a held place is not put again"
-        );
-        assert_eq!(put(&mut table, 3, 14), Err(14), "past the table");
-        assert_eq!(table.placed().collect::<Vec<_>>(), [(0, &10), (2, &12)]);
-        assert_eq!(table.get(1), None, "a free place holds no face");
-        assert!(table.free(2));
-        assert_eq!(put(&mut table, 1, 15), Ok(()));
-        table.keep_dial_only();
-        assert_eq!(table.iter().collect::<Vec<_>>(), [&10]);
-        assert_eq!(table.places(), 3, "the places stay, free");
-    }
-
-    /// A table of many faces walks its places up to the last one held and no further: a face put
-    /// at a far place brings the free places before it into the walk, and the walk ends at the
-    /// last face again once that face is taken out or every face but the dial role's goes. The
-    /// places past the walk stay, and a face put at the last of them adds no place.
-    ///
-    /// # Control
-    ///
-    /// A `cut` that left the walk as long as it was reds the walk's length after the face at
-    /// place 4 is taken out; a `reach` that stopped one place short reds the put at place 4.
-    #[test]
-    fn a_table_of_many_faces_walks_its_places_up_to_the_last_face_held() {
-        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(11));
-        assert_eq!(table.0.walk, 1, "the dial role's place alone is walked");
-        assert_eq!(put(&mut table, 4, 14), Ok(()));
-        assert_eq!(table.0.walk, 5, "the walk reaches the face at place 4");
-        assert_eq!(put(&mut table, 1, 11), Ok(()));
-        assert_eq!(
-            table.0.walk, 5,
-            "a face before the last does not lengthen the walk"
-        );
-        assert!(table.free(4));
-        assert_eq!(
-            table.0.walk, 2,
-            "the walk ends at the face at place 1 again"
-        );
-        assert_eq!(table.placed().collect::<Vec<_>>(), [(0, &10), (1, &11)]);
-        assert_eq!(table.get(4), None, "a place past the walk holds no face");
-        assert!(!table.free(4), "nor is one taken from it");
-        assert_eq!(put(&mut table, 10, 20), Ok(()), "the last place is put");
-        assert_eq!(put(&mut table, 11, 21), Err(21), "past the table");
-        assert_eq!(
-            table.0.rows.rows.len(),
-            11,
-            "no place was added to the rows made at the open"
-        );
-        table.keep_dial_only();
-        assert_eq!(
-            table.0.walk, 1,
-            "the dial role's place alone is walked again"
-        );
-        assert_eq!(table.places(), 11, "the places stay, free");
-    }
-
-    /// A table of its own rows makes a free place in a row for each place it is asked, one at
-    /// least, and is refused where its rows hold fewer; the faces its places hold are the rows', so
-    /// the table's drop drops each with its row, the dial role's among them.
-    ///
-    /// # Control
-    ///
-    /// A `free_in` that made one place fewer reds the count of places; one that kept the table
-    /// when a push was refused reds the refusal; a drop that left the rows' faces reds the counts.
-    #[test]
-    fn a_table_of_its_own_rows_makes_each_place_free_and_drops_its_faces() {
-        use core::ptr::NonNull;
-        use wz_session_core::bounded::Arena;
-
-        const BYTES: usize = 32768;
-        #[repr(C, align(16))]
-        struct Memory([u8; BYTES]);
-
-        let memory: &'static mut Memory = Box::leak(Box::new(Memory([0; BYTES])));
-        // SAFETY: the memory is leaked, so it outlives the arena and every row it lends; it is
-        // aligned as an arena's spans start, BYTES long, and used by nothing else.
-        let mut arena = unsafe { Arena::over(NonNull::from(memory).cast::<u8>(), BYTES) };
-        let short = arena
-            .lend::<OwnRow<Rc<u32>, ()>, { usize::MAX }>(2)
-            .expect("the memory holds two rows");
+    fn a_face_is_built_where_its_place_lies_and_freed_there() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(100), 3);
+        let mut handed: *const TestFace = core::ptr::null();
+        let made = FacePlaces::vacant(&mut table, 1).and_then(|place| {
+            place.fill(|slot| {
+                let face = slot.write(face_numbered(1));
+                handed = face;
+                face
+            })
+        });
+        assert_eq!(made.map(|face| face as *const TestFace), Some(handed));
+        assert!(FacePlaces::vacant(&mut table, 1).is_none(), "a held place");
         assert!(
-            OwnRows::free_in(short, 3).is_none(),
-            "rows fewer than the places refuse the table"
+            FacePlaces::vacant(&mut table, 0).is_none(),
+            "the dial role's"
         );
-        let lent = arena
-            .lend::<OwnRow<Rc<u32>, ()>, { usize::MAX }>(3)
-            .expect("the memory holds three rows");
-        let face = Rc::new(0_u32);
-        let mut table =
-            FaceRows::<LentRows<OwnRows<_, (), wz_session_core::bounded::Lent>>>::with_dial(
-                Rc::clone(&face),
-                OwnRows::free_in(lent, 3).expect("as many rows as places"),
-            );
-        assert_eq!(table.places(), 3, "a place in each row");
-        assert_eq!(put(&mut table, 2, Rc::clone(&face)), Ok(()));
-        assert_eq!(Rc::strong_count(&face), 3, "row 0 and row 2 hold a face");
-        drop(table);
-        assert_eq!(Rc::strong_count(&face), 1, "each face goes with its row");
+        assert!(
+            FacePlaces::vacant(&mut table, 3).is_none(),
+            "past the table"
+        );
+        assert!(!FacePlaces::free(&mut table, 0), "the dial role's stays");
+        assert!(FacePlaces::free(&mut table, 1));
+        assert!(
+            FacePlaces::face(&table, 1).is_none(),
+            "the place is free of a face"
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 1).is_some(),
+            "and takes the next"
+        );
+        assert_eq!(FacePlaces::face(&table, 0).map(|face| face.id), Some(100));
     }
 
-    /// The face of a session that only dials is its dial role's alone, at the one place, whatever
-    /// count of places the open names: nothing is put beside it, it is never taken, and every walk
-    /// reads it once.
+    /// A face is changed while the faces beside it are read, in the order of their places; a free
+    /// place and one past the table split nothing.
     ///
     /// # Control
     ///
-    /// A `get` that answered past the first place, or a `put` that kept its face, reds the
-    /// assertions on place 1.
-    #[test]
-    fn a_table_of_one_face_holds_its_dial_role_alone() {
-        let mut table = FaceRows::<OneRow<_, ()>>::with_dial(10_u32, 4);
-        assert_eq!(table.places(), 1, "one place, whatever the open counts");
-        assert_eq!(table.get(0), Some(&10));
-        assert_eq!(table.get(1), None, "no place past the first");
-        assert_eq!(put(&mut table, 1, 11), Err(11), "no face is put beside it");
-        assert!(!table.free(0), "the dial role's face is never taken");
-        if let Some(face) = table.get_mut(0) {
-            *face = 12;
-        }
-        table.keep_dial_only();
-        assert_eq!(table.placed().collect::<Vec<_>>(), [(0, &12)]);
-        assert_eq!(table.iter_mut().count(), 1);
-        assert_eq!(
-            table.placed_mut().map(|(at, _)| at).collect::<Vec<_>>(),
-            [0]
-        );
-    }
-
-    /// A face split off its table is changed where it lies while every other face the table holds
-    /// is read beside it, the split face never among them; a free place splits nothing.
-    ///
-    /// # Control
-    ///
-    /// A walk beside the split that read the split face, or passed over a held one, reds the lists
-    /// of the faces beside; a split of a free place that answered reds its `None`.
+    /// A split that read the face it lends, or a free place, reds the ids beside it.
     #[test]
     fn a_split_face_is_changed_while_the_faces_beside_it_are_read() {
-        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(4));
-        assert_eq!(put(&mut table, 1, 11), Ok(()));
-        assert_eq!(put(&mut table, 3, 13), Ok(()));
-        let (face, beside) = table.split_mut(1).expect("place 1 holds a face");
-        assert_eq!(beside.clone().collect::<Vec<_>>(), [&10, &13]);
-        assert_eq!(
-            beside.count(),
-            2,
-            "a copy of the walk reads from where it stood"
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 4);
+        for (at, id) in [(1, 11), (3, 13)] {
+            let put = FacePlaces::vacant(&mut table, at).map(|place| place.put(face_numbered(id)));
+            assert!(put.is_some(), "place {at} is free");
+        }
+        let (face, beside) = FacePlaces::split_face(&mut table, 1).expect("place 1 holds a face");
+        assert_eq!(beside.map(|other| other.id).collect::<Vec<_>>(), [10, 13]);
+        face.id = 21;
+        assert_eq!(FacePlaces::face(&table, 1).map(|face| face.id), Some(21));
+        assert!(
+            FacePlaces::split_face(&mut table, 2).is_none(),
+            "a free place"
         );
-        *face = 21;
-        assert_eq!(
-            table.get(1),
-            Some(&21),
-            "the split face changed where it lies"
+        assert!(
+            FacePlaces::split_face(&mut table, 4).is_none(),
+            "past the table"
         );
-        let (dial, beside) = table.split_mut(0).expect("the dial role's place");
-        assert_eq!(*dial, 10);
-        assert_eq!(beside.collect::<Vec<_>>(), [&21, &13]);
-        assert!(table.split_mut(2).is_none(), "a free place splits nothing");
-        assert!(table.split_mut(4).is_none(), "past the table");
     }
 
-    /// The one face of a session that only dials is split off beside no other face.
+    /// A place's row of the dials holds a dial beside its face, goes with the face as the place is
+    /// freed, and is empty for the next face at the place; taking out every face but the dial
+    /// role's takes their dials and leaves the dial role's.
     ///
     /// # Control
     ///
-    /// A split that read a face beside the dial role's, or answered past the first place, reds the
-    /// count and the `None`.
+    /// The dial role's dial stays through every other place's change; a `TablePlace::clear` that
+    /// left the row as it was reds the next face's empty row.
     #[test]
-    fn a_table_of_one_face_splits_its_dial_role_beside_no_other() {
-        let mut one = FaceRows::<OneRow<_, ()>>::with_dial(10_u32, 4);
-        let (face, beside) = one.split_mut(0).expect("the one place");
+    fn a_places_row_of_the_dials_goes_with_its_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
+        let put = FacePlaces::vacant(&mut table, 1).map(|place| place.put(face_numbered(11)));
+        assert!(put.is_some());
+        for at in 0..2 {
+            let place = FacePlaces::place_mut(&mut table, at).expect("a held place");
+            assert!(place.dials.is_none(), "a face is put with no dial");
+            *place.dials = Some(dialing(None));
+        }
+        assert!(
+            FacePlaces::place(&table, 2).is_none(),
+            "a free place lends no row"
+        );
+        assert!(FacePlaces::free(&mut table, 1));
+        let put = FacePlaces::vacant(&mut table, 1).map(|place| place.put(face_numbered(12)));
+        assert!(put.is_some());
+        assert!(
+            FacePlaces::place(&table, 1).is_some_and(|place| place.dials.is_none()),
+            "the next face at the place holds no dial"
+        );
+        if let Some(place) = FacePlaces::place_mut(&mut table, 1) {
+            *place.dials = Some(dialing(None));
+        }
+        FacePlaces::keep_dial_only(&mut table);
+        assert!(FacePlaces::face(&table, 1).is_none(), "the others go");
+        assert!(
+            FacePlaces::place(&table, 0).is_some_and(|place| place.dials.is_some()),
+            "CONTROL: the dial role's dial stays"
+        );
+    }
+
+    /// A table of one place takes no face beside the dial role's, so a session over it reads every
+    /// place in that role. Turned red by a table of one place that answered it takes faces.
+    #[test]
+    fn a_table_of_one_place_takes_no_face_beside_the_dial_role() {
+        let mut one: TestTable<TestFace, Answer, 1> = table(face_numbered(10), 1);
+        const { assert!(!<TestTable<TestFace, Answer, 1> as FacePlaces<TestFace>>::TAKES) };
+        const { assert!(<TestTable<TestFace, Answer> as FacePlaces<TestFace>>::TAKES) };
+        assert!(
+            FacePlaces::vacant(&mut one, 1).is_none(),
+            "no place past the first"
+        );
+        let (face, beside) = FacePlaces::split_face(&mut one, 0).expect("the one place");
         assert_eq!(beside.count(), 0, "no face beside the dial role's");
-        *face = 12;
-        assert_eq!(one.get(0), Some(&12));
-        assert!(one.split_mut(1).is_none(), "no place past the first");
+        face.id = 12;
+        assert_eq!(FacePlaces::face(&one, 0).map(|face| face.id), Some(12));
     }
 
-    /// A table written in place builds its dial role's face in the place its first place lies at,
-    /// the place its maker is handed, in a table of rows of its own as in one of the dial role's
-    /// face alone, and its places past the first are free.
-    ///
-    /// # Control
-    ///
-    /// A table that built the face elsewhere and moved it in reds the address comparisons; one that
-    /// left the first place unmarked reds its `get`.
+    /// A supervisor written in place is whole: no face taken yet, the next numbered from 1,
+    /// nothing moved, no port. Turned red by a field it leaves unwritten.
     #[test]
-    fn a_table_written_in_place_builds_its_dial_role_where_it_lies() {
-        let mut owned = MaybeUninit::<Owned<u32>>::uninit();
-        let mut handed: *const u32 = core::ptr::null();
-        // SAFETY: the place is this frame's, aligned for a table and reached by nothing else; the
-        // maker writes the face whole.
-        unsafe {
-            <Owned<u32> as FacePlaces<u32>>::with_dial_in(owned.as_mut_ptr(), rows(3), |place| {
-                handed = place.write(10) as *const u32;
-            });
-        }
-        // SAFETY: written whole above, and read in place.
-        let table = unsafe { owned.assume_init_mut() };
-        assert_eq!(table.get(0).map(|face| face as *const u32), Some(handed));
-        assert_eq!(put(table, 1, 11), Ok(()), "the places past it are free");
-        // SAFETY: whole, and dropped once, here.
-        unsafe { owned.assume_init_drop() };
-        let mut inline = MaybeUninit::<FaceRows<OneRow<u32, ()>>>::uninit();
-        let mut handed: *const u32 = core::ptr::null();
-        // SAFETY: as above.
-        unsafe {
-            <FaceRows<OneRow<u32, ()>> as FacePlaces<u32>>::with_dial_in(
-                inline.as_mut_ptr(),
-                4,
-                |place| {
-                    handed = place.write(20) as *const u32;
-                },
-            );
-        }
-        // SAFETY: written whole above, and read in place, never moved.
-        let table = unsafe { inline.assume_init_ref() };
-        assert_eq!(table.get(0).map(|face| face as *const u32), Some(handed));
-        assert_eq!(table.get(0), Some(&20));
-    }
-
-    /// A supervisor written in place builds its dial role's face where the face's place lies, and
-    /// is whole: that face alone at the first place, the places past it free, the next face taken
-    /// numbered from 1.
-    ///
-    /// # Control
-    ///
-    /// A supervisor that built its dial role's face as a value and moved it in reds the address
-    /// comparison; one that wrote no field of its count of faces reds `next_face_id`.
-    #[test]
-    fn a_supervisor_written_in_place_builds_its_dial_role_where_it_lies() {
-        let mut place = MaybeUninit::<Supervised<Net>>::uninit();
-        let mut handed: *const TestFace = core::ptr::null();
+    fn a_supervisor_written_in_place_is_whole() {
+        let mut place = MaybeUninit::<LinkSupervisor<Net, TestFace>>::uninit();
         let room = WaitRoom::reserved(2).expect("the heap holds two waits");
-        // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else;
-        // the maker writes the face whole.
-        unsafe {
-            LinkSupervisor::init_at(place.as_mut_ptr(), Net, rows(3), room, |dial| {
-                handed = dial.write(TestFace {
-                    id: 100,
-                    link: Link::Idle,
-                    life: idle_life(),
-                }) as *const TestFace;
-            });
-        }
+        // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else.
+        unsafe { LinkSupervisor::init_at(place.as_mut_ptr(), Net, room) };
         // SAFETY: written whole above, and read in place.
-        let faces = unsafe { place.assume_init_mut() };
-        assert_eq!(
-            faces.face(0).map(|face| face as *const TestFace),
-            Some(handed)
-        );
-        assert_eq!(faces.held(), 1, "the dial role's face alone");
-        assert_eq!(faces.free_place(), Some(1));
-        assert_eq!(faces.next_face_id(), 1);
+        let links = unsafe { place.assume_init_mut() };
+        assert_eq!(links.next_face_id(), 1);
+        assert_eq!(links.moves(), 0);
+        assert_eq!(links.generation(), 0);
+        assert!(!links.listens());
         // SAFETY: whole, and dropped once, here.
         unsafe { place.assume_init_drop() };
     }
@@ -8155,206 +7722,6 @@ mod tests {
         assert_eq!(faces.free_place(), None, "every place is held");
         assert_eq!(faces.drop_face(&(), 1), Some(7));
         assert_eq!(faces.free_place(), Some(1));
-    }
-
-    /// Rows kept apart from a face table, each lending its place to a [`LentRows`] as a read's row
-    /// lends its own: the first `made` rows are made, the rest not yet.
-    struct ApartRows<F> {
-        first: core::ptr::NonNull<core::cell::UnsafeCell<TablePlace<F, ()>>>,
-        rows: usize,
-        made: Rc<Cell<usize>>,
-    }
-
-    // SAFETY: the rows are a test's `Vec` that outlives every table over them and is not touched
-    // while one is used; each place is made free, and a row once made stays made.
-    unsafe impl<F> LentPlaces for ApartRows<F> {
-        type Face = F;
-        type Dial = ();
-
-        fn rows(&self) -> usize {
-            self.rows
-        }
-
-        fn place(&self, at: usize) -> Option<core::ptr::NonNull<TablePlace<F, ()>>> {
-            if at >= self.rows.min(self.made.get()) {
-                return None;
-            }
-            // SAFETY: `at` is short of the rows, so the row lies in the `Vec`.
-            let row = unsafe { self.first.as_ptr().add(at) };
-            core::ptr::NonNull::new(core::cell::UnsafeCell::raw_get(row))
-        }
-    }
-
-    /// A table whose places lie in rows apart from it holds its faces there: the dial role's at
-    /// the first row from its making, a face put only in a row that is made, the walk the held
-    /// places alone, and a face freed dropped where it lay. The faces are the rows': the table's
-    /// drop drops none of them, the rows' drop drops each.
-    ///
-    /// # Control
-    ///
-    /// A table of reserved places drops its faces with itself; a `LentRows` drop that cleared its
-    /// places reds the count after the table's drop, and a `reach` that lent a row not made reds
-    /// the put at place 3.
-    #[test]
-    fn a_table_of_lent_places_holds_its_faces_in_the_rows() {
-        let face = Rc::new(0_u32);
-        let mut cells: Vec<core::cell::UnsafeCell<TablePlace<Rc<u32>, ()>>> = (0..4)
-            .map(|_| core::cell::UnsafeCell::new(TablePlace::free()))
-            .collect();
-        let made = Rc::new(Cell::new(3));
-        let lent = ApartRows {
-            first: core::ptr::NonNull::new(cells.as_mut_ptr()).expect("a vec's buffer"),
-            rows: cells.len(),
-            made: Rc::clone(&made),
-        };
-        let mut table = FaceRows::<LentRows<ApartRows<Rc<u32>>>>::with_dial(Rc::clone(&face), lent);
-        assert_eq!(table.places(), 4);
-        assert_eq!(
-            Rc::strong_count(&face),
-            2,
-            "the dial role's face is in row 0"
-        );
-        assert!(table.get(0).is_some());
-        assert_eq!(put(&mut table, 1, Rc::clone(&face)), Ok(()));
-        assert_eq!(put(&mut table, 2, Rc::clone(&face)), Ok(()));
-        assert!(
-            put(&mut table, 3, Rc::clone(&face)).is_err(),
-            "a row not made lends no place"
-        );
-        made.set(4);
-        assert_eq!(put(&mut table, 3, Rc::clone(&face)), Ok(()));
-        assert_eq!(Rc::strong_count(&face), 5);
-        assert!(table.free(2), "the face at place 2 goes");
-        assert_eq!(Rc::strong_count(&face), 4, "dropped where it lay");
-        assert_eq!(
-            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
-            [0, 1, 3]
-        );
-        assert!(table.free(3));
-        assert_eq!(
-            table.placed().map(|(at, _)| at).collect::<Vec<_>>(),
-            [0, 1],
-            "the walk ends at the last place held"
-        );
-        drop(table);
-        assert_eq!(
-            Rc::strong_count(&face),
-            3,
-            "the table's drop drops no face of the rows"
-        );
-        drop(cells);
-        assert_eq!(Rc::strong_count(&face), 1, "the rows' drop drops each");
-
-        let owned = Owned::with_dial(Rc::clone(&face), rows::<_, ()>(2));
-        drop(owned);
-        assert_eq!(
-            Rc::strong_count(&face),
-            1,
-            "CONTROL: a table of its own rows drops its faces with them"
-        );
-    }
-
-    /// The one place of a table of the dial role's face alone is that face and its row of the
-    /// dials, with no mark of whether it holds a face: a build of that face alone pays nothing for
-    /// the places of other faces.
-    ///
-    /// # Control
-    ///
-    /// A table of one place kept as a place of many (`TablePlace`), with its mark, reds the size.
-    #[test]
-    fn a_table_of_one_face_keeps_no_mark_beside_its_face() {
-        assert_eq!(
-            core::mem::size_of::<FaceRows<OneRow<u64, u64>>>(),
-            core::mem::size_of::<DialPlace<u64>>() + core::mem::size_of::<u64>()
-        );
-        assert!(
-            core::mem::size_of::<TablePlace<u64, u64>>()
-                > core::mem::size_of::<FaceRows<OneRow<u64, u64>>>(),
-            "CONTROL: a place of many faces keeps a mark"
-        );
-    }
-
-    /// A place of a table of many faces holds the dial of its face in its row, and the row goes
-    /// with the face: freed where it lies, cut off the walk, or dropped with the table, the dial
-    /// is let go of, and the next face at the place finds its row empty; the walk lends each held
-    /// place's row and no free one's. A table of one face keeps its one row beside its face.
-    ///
-    /// # Control
-    ///
-    /// The dial role's row holds its dial through every other place's change. A
-    /// `TablePlace::clear` that left the row as it was reds the counts after place 1 is freed.
-    #[test]
-    fn a_places_row_of_the_dials_goes_with_its_face() {
-        let held = Rc::new(0_u32);
-        // Each dial is told apart by the place it was put at, beside the count it holds.
-        let dial = |at: usize| Dial::new((Rc::clone(&held), at));
-        let mut table = Owned::<u32, (Rc<u32>, usize)>::with_dial(10, rows(4));
-        assert_eq!(put(&mut table, 1, 11), Ok(()));
-        assert_eq!(put(&mut table, 2, 12), Ok(()));
-        for at in 0..3 {
-            let (_, row) = table.face_and_row_mut(at).expect("a held place");
-            assert!(row.is_none(), "a face is put with no dial");
-            *row = Some(dial(at));
-        }
-        assert_eq!(
-            Rc::strong_count(&held),
-            4,
-            "each place's row holds its dial"
-        );
-        assert!(table.face_and_row(3).is_none(), "a free place lends no row");
-        assert!(table.face_and_row(4).is_none(), "past the table");
-
-        assert!(
-            table.free(1),
-            "the face at place 1 goes, place 2 still held"
-        );
-        assert_eq!(Rc::strong_count(&held), 3, "its dial goes with it");
-        assert!(table.face_and_row(1).is_none());
-        assert_eq!(put(&mut table, 1, 13), Ok(()));
-        let (face, row) = table.face_and_row(1).expect("the next face");
-        assert_eq!(*face, 13);
-        assert!(row.is_none(), "the next face at the place holds no dial");
-
-        let walked: Vec<_> = table
-            .faces_and_rows_mut()
-            .map(|(face, row)| (*face, row.as_ref().map(|dial| dial.pending.1)))
-            .collect();
-        assert_eq!(walked, [(10, Some(0)), (13, None), (12, Some(2))]);
-
-        table.keep_dial_only();
-        assert_eq!(
-            Rc::strong_count(&held),
-            2,
-            "a face cut off the walk takes its dial"
-        );
-        let (_, row) = table.face_and_row(0).expect("the dial role's place");
-        assert_eq!(
-            row.as_ref().map(|dial| dial.pending.1),
-            Some(0),
-            "CONTROL: the dial role's dial stays"
-        );
-        drop(table);
-        assert_eq!(
-            Rc::strong_count(&held),
-            1,
-            "the table's drop drops its rows"
-        );
-
-        let mut one = FaceRows::<OneRow<u32, (Rc<u32>, usize)>>::with_dial(10, 4);
-        assert!(one.face_and_row(1).is_none(), "no place past the first");
-        if let Some((_, row)) = one.face_and_row_mut(0) {
-            *row = Some(dial(0));
-        }
-        assert_eq!(
-            one.faces_and_rows_mut()
-                .filter(|(_, row)| row.is_some())
-                .count(),
-            1,
-            "the one row lies beside the one face"
-        );
-        assert_eq!(Rc::strong_count(&held), 2);
-        drop(one);
-        assert_eq!(Rc::strong_count(&held), 1);
     }
 
     /// A face's link is as large whatever its stack's dial: a dial under way lies in its place's

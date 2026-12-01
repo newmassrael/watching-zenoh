@@ -918,6 +918,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             &WireKey::literal(),
             None,
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -1802,6 +1803,7 @@ mod mapped {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares a filter")
             .id;
@@ -1831,6 +1833,7 @@ mod mapped {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares a filter")
             .id;
@@ -2467,6 +2470,7 @@ mod woken {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id
@@ -2820,6 +2824,7 @@ mod in_place {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id
@@ -3542,6 +3547,7 @@ mod member_keyexprs {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id

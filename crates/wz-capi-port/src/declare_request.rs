@@ -222,6 +222,9 @@ pub struct FilteredRequest<'a> {
     pub interest: InterestRule,
     /// Whether the session's own entities count too.
     pub count_local: bool,
+    /// The schema of the encoding the entity is declared with, which the filter's record keeps
+    /// ([`SessionEngine::filter_schema`]); `None` for none.
+    pub schema: Option<&'a [u8]>,
 }
 
 /// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
@@ -386,6 +389,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         plane,
         interest,
         count_local,
+        schema,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
         .map_err(DeclareRefusal::Key)?;
@@ -397,7 +401,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
             let owning = own.owning_in(own.wire());
             let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
             engine
-                .declare_write_filter(plane, keyexpr, &owning, ask, count_local)
+                .declare_write_filter(plane, keyexpr, &owning, ask, count_local, schema)
                 .map(|declared| DeclaredFiltered {
                     filter: declared.id,
                     entity,

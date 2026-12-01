@@ -65,7 +65,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
-    Arena, KeyBacking, KeyMaker, KeyUnkept, RegionLines, RowCounts, TableLender, ZeroEmpty,
+    Arena, ByteBacking, KeyBacking, KeyMaker, KeyUnkept, RegionLines, RowCounts, TableLender,
+    ZeroEmpty,
 };
 
 /// The bytes of a block's header: its length and how many keys hold it (or, free, the next free
@@ -443,11 +444,19 @@ impl KeySpace {
         unsafe { self.store.as_ref() }
     }
 
-    /// `text` kept in the arena, for a row to hold: a block of its own, or none for an empty key.
-    /// Refused, taking nothing and counted, when no free block and not the bump area holds it.
+    /// `text` kept in the arena, for a row to hold as a key: the block [`Self::bytes`] keeps its
+    /// bytes in, read as the text it was made from.
     pub fn key(&self, text: &str) -> Result<KeyRef, KeysExhausted> {
-        if text.is_empty() {
-            return Ok(KeyRef {
+        self.bytes(text.as_bytes()).map(KeyRef)
+    }
+
+    /// `bytes` kept in the arena, for a row to hold: a block of its own, or none for no bytes.
+    /// Refused, taking nothing and counted, when no free block and not the bump area holds them.
+    /// What every block holds, a key's text or bytes no one reads as text (a schema): the arena
+    /// keeps bytes, and a key is a view of them ([`KeyRef`]).
+    pub fn bytes(&self, held: &[u8]) -> Result<ArenaBytes, KeysExhausted> {
+        if held.is_empty() {
+            return Ok(ArenaBytes {
                 store: self.store,
                 at: NIL,
                 len: 0,
@@ -459,7 +468,7 @@ impl KeySpace {
             store.refused.set(store.refused.get().wrapping_add(1));
             KeysExhausted { asked }
         };
-        let Some(need) = block_bytes(text.len()).filter(|_| text.len() <= MAX_KEY_LEN) else {
+        let Some(need) = block_bytes(held.len()).filter(|_| held.len() <= MAX_KEY_LEN) else {
             return Err(refused(None));
         };
         let Some(at) = store.take(need as u32) else {
@@ -470,26 +479,26 @@ impl KeySpace {
         store.set_word(
             at,
             SIZE,
-            held_word(text.len() as u32, size.wrapping_sub(need as u32)),
+            held_word(held.len() as u32, size.wrapping_sub(need as u32)),
         );
         store.set_word(at, LINK, 1);
-        // SAFETY: the block at `at` holds its header and at least `text.len()` bytes after it,
+        // SAFETY: the block at `at` holds its header and at least `held.len()` bytes after it,
         // inside the blocks, and no key reads them until this one is made.
         unsafe {
             core::ptr::copy_nonoverlapping(
-                text.as_ptr(),
+                held.as_ptr(),
                 store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER),
-                text.len(),
+                held.len(),
             );
         }
         // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
         let used = store.used.get().wrapping_add(size);
         store.used.set(used);
         store.peak.set(store.peak.get().max(used));
-        Ok(KeyRef {
+        Ok(ArenaBytes {
             store: self.store,
             at,
-            len: text.len() as u32,
+            len: held.len() as u32,
         })
     }
 
@@ -512,11 +521,11 @@ impl KeySpace {
             }
             if (word >> 2) as usize == text.len() && store.text(at, word >> 2) == text.as_bytes() {
                 store.set_word(at, LINK, store.word(at, LINK).saturating_add(1));
-                return Some(KeyRef {
+                return Some(KeyRef(ArenaBytes {
                     store: self.store,
                     at,
                     len: word >> 2,
-                });
+                }));
             }
             at = at.wrapping_add(held_bytes(word));
         }
@@ -673,11 +682,11 @@ impl<'a> KeysLocked<'a> {
     /// `at` and `len` are what `into_raw` gave for a key of this arena, whose holder they still
     /// are, and are not used again.
     pub unsafe fn adopt(&self, at: u32, len: u32) -> KeyRef {
-        KeyRef {
+        KeyRef(ArenaBytes {
             store: self.keys.store,
             at,
             len,
-        }
+        })
     }
 
     /// `text` for a holder outside the arena's rows: the block the arena keeps it in already, one
@@ -809,18 +818,18 @@ unsafe fn join_keys(base: NonNull<u8>, keys: KeySpace, at: &[usize]) {
 }
 
 impl KeyMaker<KeyRef> for LentKeys {
-    /// A key past the session's `MAX_KEYEXPR_BYTES` the arena was lent with is refused before any
-    /// room is asked ([`KeySpace::holds_key`]), as a row of the static policy refuses one past its
-    /// buffer; a key the arena has no room for is refused and counted by the arena
-    /// ([`KeyCounts::refused`]). A table handed no arena keeps no key.
-    fn key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
+    /// Bytes past the session's `MAX_KEYEXPR_BYTES` the arena was lent with are refused before
+    /// any room is asked ([`KeySpace::holds_key`]), as a row of the static policy refuses a key
+    /// past its buffer; bytes the arena has no room for are refused and counted by the arena
+    /// ([`KeyCounts::refused`]). A table handed no arena keeps none.
+    fn bytes(&self, bytes: &[u8]) -> Result<ArenaBytes, KeyUnkept> {
         let Some(keys) = &self.0 else {
             return Err(KeyUnkept::NoRoom);
         };
-        if !keys.holds_key(text.len()) {
+        if !keys.holds_key(bytes.len()) {
             return Err(KeyUnkept::TooLong);
         }
-        keys.key(text).map_err(|_| KeyUnkept::NoRoom)
+        keys.bytes(bytes).map_err(|_| KeyUnkept::NoRoom)
     }
 
     /// The block the arena keeps `text` in already, one holder more, whoever holds it
@@ -842,65 +851,56 @@ impl KeyMaker<KeyRef> for LentKeys {
     }
 }
 
-/// A key a row holds: where its block lies in its session's key arena and how long it is. It reads
-/// as the key's text ([`Deref`] to `str`); a clone shares the block, which is given back when the
-/// last of them is dropped.
-pub struct KeyRef {
+/// Bytes a row holds in its session's key arena: where their block lies and how many there are,
+/// read as bytes ([`Self::as_bytes`]); a clone shares the block, which is given back when the
+/// last of them is dropped. The one holding of a block: a key is a view of it ([`KeyRef`]), and
+/// bytes no one reads as text (an entity's schema) are held as they are.
+pub struct ArenaBytes {
     store: NonNull<KeyStore>,
-    /// The block, or [`NIL`] for the empty key, which has none.
+    /// The block, or [`NIL`] for no bytes, which take none.
     at: u32,
     len: u32,
 }
 
-impl KeyRef {
-    /// The key's text.
-    pub fn as_str(&self) -> &str {
+impl ArenaBytes {
+    /// The bytes, where their block holds them.
+    pub fn as_bytes(&self) -> &[u8] {
         if self.at == NIL {
-            return "";
+            return &[];
         }
-        // SAFETY: a key with a block points at a store that outlives it (`KeySpace::over`), and
-        // its block holds the `len` bytes of the `str` it was made from.
-        unsafe { core::str::from_utf8_unchecked(self.store.as_ref().text(self.at, self.len)) }
+        // SAFETY: bytes with a block point at a store that outlives them (`KeySpace::over`), and
+        // their block holds the `len` bytes they were made from, which nothing writes while a
+        // holder lives.
+        unsafe { self.store.as_ref().text(self.at, self.len) }
     }
 
-    /// The bytes of the block the key holds, header included; none for the empty key.
+    /// The bytes of the block held, header included; none for no bytes.
     pub fn block_bytes(&self) -> usize {
         if self.at == NIL {
             return 0;
         }
-        // SAFETY: as `as_str`.
+        // SAFETY: as `as_bytes`.
         held_bytes(unsafe { self.store.as_ref() }.word(self.at, SIZE)) as usize
     }
 
-    /// Where the key's block lies and the key's length, taking no count: what tells two keys of
-    /// one arena apart. Reading the key by them needs a holder ([`Self::hold_apart`]).
+    /// Where the block lies and how many bytes it holds, taking no count.
     pub fn parts(&self) -> (u32, u32) {
         (self.at, self.len)
     }
 
-    /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
+    /// Whether the bytes are `space`'s: their block, if they have one, lies in that arena.
     pub fn is_of(&self, space: &KeySpace) -> bool {
         self.store == space.store
     }
 
-    /// One more holder of the key's block, kept apart as [`Self::into_raw`] keeps one: what a
-    /// holder outside the arena owner's lock reads the key by ([`KeySpace::held_text`]) and hands
-    /// back to [`KeysLocked::adopt`] under that lock. Taken under the lock, as a clone is.
-    pub fn hold_apart(&self) -> (u32, u32) {
-        self.clone().into_raw()
-    }
-
-    /// The key as its block's place and its length, still one of the block's holders, which
-    /// nothing counts while it is apart: for a holder outside the arena owner's lock, which hands
-    /// them back to [`KeysLocked::adopt`] under it to share or let go of the key.
-    pub fn into_raw(self) -> (u32, u32) {
+    /// The block's place and the length, still one of the block's holders, which nothing counts
+    /// while it is apart ([`KeyRef::into_raw`]).
+    fn into_raw(self) -> (u32, u32) {
         let this = core::mem::ManuallyDrop::new(self);
         (this.at, this.len)
     }
 
-    /// Let go of the key now and leave the empty key, which holds no block, in its place: for a
-    /// row taken out of its table under the lock that guards the arena and dropped after that lock
-    /// is let go of, for what else it holds.
+    /// Let go of the block now and hold none in its place ([`KeyRef::let_go`]).
     pub fn let_go(&mut self) {
         *self = Self {
             store: self.store,
@@ -910,10 +910,10 @@ impl KeyRef {
     }
 }
 
-impl Clone for KeyRef {
+impl Clone for ArenaBytes {
     fn clone(&self) -> Self {
         if self.at != NIL {
-            // SAFETY: as `as_str`.
+            // SAFETY: as `as_bytes`.
             let store = unsafe { self.store.as_ref() };
             store.assert_owner_lock();
             // A count held at its largest keeps the block for good rather than wrap to none.
@@ -928,7 +928,7 @@ impl Clone for KeyRef {
     }
 }
 
-impl Drop for KeyRef {
+impl Drop for ArenaBytes {
     // One body for every holder: a key is dropped in the drop glue of every row and record that
     // holds one, each a copy of the count's exchange when in line, and none of those drops lies on
     // a sample's way to its subscribers (a row goes with its undeclaration, a record's key with
@@ -938,16 +938,81 @@ impl Drop for KeyRef {
         if self.at == NIL {
             return;
         }
-        // SAFETY: as `as_str`.
+        // SAFETY: as `as_bytes`.
         let store = unsafe { self.store.as_ref() };
         store.assert_owner_lock();
-        // This key is one of the block's holders, so the count is one or more.
+        // These bytes are one of the block's holders, so the count is one or more.
         let holders = store.word(self.at, LINK).wrapping_sub(1);
         if holders > 0 {
             store.set_word(self.at, LINK, holders);
             return;
         }
         store.release(self.at);
+    }
+}
+
+impl fmt::Debug for ArenaBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_bytes(), f)
+    }
+}
+
+impl ByteBacking for ArenaBytes {
+    fn as_bytes(&self) -> &[u8] {
+        ArenaBytes::as_bytes(self)
+    }
+}
+
+/// A key a row holds: the bytes of a block of its session's key arena ([`ArenaBytes`]) made from
+/// the key's text, read as that text ([`Deref`] to `str`); a clone shares the block, which is
+/// given back when the last of them is dropped.
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct KeyRef(ArenaBytes);
+
+impl KeyRef {
+    /// The key's text.
+    pub fn as_str(&self) -> &str {
+        // SAFETY: a key's block holds the bytes of the `str` it was made from (`KeySpace::key`,
+        // `KeyBacking::of_text`), and a key `KeySpace::kept` shares holds the same bytes.
+        unsafe { core::str::from_utf8_unchecked(self.0.as_bytes()) }
+    }
+
+    /// The bytes of the block the key holds, header included; none for the empty key.
+    pub fn block_bytes(&self) -> usize {
+        self.0.block_bytes()
+    }
+
+    /// Where the key's block lies and the key's length, taking no count: what tells two keys of
+    /// one arena apart. Reading the key by them needs a holder ([`Self::hold_apart`]).
+    pub fn parts(&self) -> (u32, u32) {
+        self.0.parts()
+    }
+
+    /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
+    pub fn is_of(&self, space: &KeySpace) -> bool {
+        self.0.is_of(space)
+    }
+
+    /// One more holder of the key's block, kept apart as [`Self::into_raw`] keeps one: what a
+    /// holder outside the arena owner's lock reads the key by ([`KeySpace::held_text`]) and hands
+    /// back to [`KeysLocked::adopt`] under that lock. Taken under the lock, as a clone is.
+    pub fn hold_apart(&self) -> (u32, u32) {
+        self.clone().into_raw()
+    }
+
+    /// The key as its block's place and its length, still one of the block's holders, which
+    /// nothing counts while it is apart: for a holder outside the arena owner's lock, which hands
+    /// them back to [`KeysLocked::adopt`] under it to share or let go of the key.
+    pub fn into_raw(self) -> (u32, u32) {
+        self.0.into_raw()
+    }
+
+    /// Let go of the key now and leave the empty key, which holds no block, in its place: for a
+    /// row taken out of its table under the lock that guards the arena and dropped after that lock
+    /// is let go of, for what else it holds.
+    pub fn let_go(&mut self) {
+        self.0.let_go();
     }
 }
 
@@ -960,8 +1025,14 @@ impl Deref for KeyRef {
 }
 
 impl KeyBacking for KeyRef {
+    type Bytes = ArenaBytes;
+
     fn as_str(&self) -> &str {
         KeyRef::as_str(self)
+    }
+
+    unsafe fn of_text(bytes: ArenaBytes) -> Self {
+        Self(bytes)
     }
 
     fn held(&self) -> Option<&KeyRef> {
@@ -1139,7 +1210,7 @@ mod tests {
         let a = keys.key("first/key").expect("room");
         let b = keys.key("second/key").expect("room");
         let c = keys.key("third/key").expect("room");
-        let (at_b, peak) = (b.at, keys.counts().peak);
+        let (at_b, peak) = (b.0.at, keys.counts().peak);
         drop(b);
         assert_eq!(
             free_blocks(&keys),
@@ -1147,7 +1218,7 @@ mod tests {
         );
         let d = keys.key("fourth/key").expect("the freed block");
         assert_eq!(
-            d.at, at_b,
+            d.0.at, at_b,
             "the same length lands where the dropped key was"
         );
         assert!(free_blocks(&keys).is_empty());
@@ -1169,7 +1240,7 @@ mod tests {
         let a = keys.key("aaaaaaaaaaaaaaaa").expect("room");
         let b = keys.key("bbbbbbbbbbbbbbbb").expect("room");
         let c = keys.key("c").expect("room");
-        let (at_a, block) = (a.at, a.block_bytes() as u32);
+        let (at_a, block) = (a.0.at, a.block_bytes() as u32);
         drop(a);
         drop(b);
         assert_eq!(
@@ -1179,10 +1250,10 @@ mod tests {
         );
         let long = "l".repeat(2 * block as usize - BLOCK_HEADER);
         let both = keys.key(&long).expect("the merged block holds it");
-        assert_eq!(both.at, at_a);
+        assert_eq!(both.0.at, at_a);
         drop(both);
         let short = keys.key("s").expect("room");
-        assert_eq!(short.at, at_a, "the lowest free block that holds it");
+        assert_eq!(short.0.at, at_a, "the lowest free block that holds it");
         let rest = 2 * block - short.block_bytes() as u32;
         assert_eq!(
             free_blocks(&keys),
@@ -1191,6 +1262,40 @@ mod tests {
         drop((short, c));
         assert_eq!(keys.counts().used, 0);
         assert!(free_blocks(&keys).is_empty());
+    }
+
+    /// Bytes no one reads as text are kept as they are, a block of their own counted as a key's
+    /// is, and read back whole; a key is its text's bytes kept the same way, so it reads its bytes
+    /// as they were given. Bytes past the arena's bound are refused before any room is asked, as a
+    /// key is, and none take no block. Turned red by bytes read back as other bytes, by bytes that
+    /// take no block or one counted otherwise, or by a refusal that asks the arena for room.
+    #[test]
+    fn bytes_are_kept_as_given_and_a_key_is_its_texts_bytes() {
+        let keys = keys_of(256);
+        let lent = LentKeys::from(keys);
+        // Not UTF-8: a lone 0xff, and a lead byte 0xc3 that no continuation follows.
+        let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+        let held = KeyMaker::<KeyRef>::bytes(&lent, &schema).expect("room");
+        assert_eq!(held.as_bytes(), schema);
+        let block = block_bytes(schema.len()).expect("a short block");
+        assert_eq!(held.block_bytes(), block);
+        assert_eq!(keys.counts().used, block);
+        let key = lent.key("demo/key").expect("room");
+        assert_eq!(key.as_str().as_bytes(), b"demo/key");
+        let none = KeyMaker::<KeyRef>::bytes(&lent, &[]).expect("no bytes take no room");
+        assert_eq!((none.as_bytes(), none.block_bytes()), (&[][..], 0));
+        let long = std::vec![0xff_u8; crate::caps::MAX_KEYEXPR_BYTES + 1];
+        assert_eq!(
+            KeyMaker::<KeyRef>::bytes(&lent, &long).err(),
+            Some(KeyUnkept::TooLong)
+        );
+        assert_eq!(keys.counts().refused, 0, "bytes too long ask no room");
+        drop((held, key));
+        assert_eq!(keys.counts().used, 0);
+        assert_eq!(
+            KeyMaker::<KeyRef>::bytes(&LentKeys::default(), &schema).err(),
+            Some(KeyUnkept::NoRoom)
+        );
     }
 
     /// A clone shares its key's block: dropping the first holder leaves the text readable and the
@@ -1202,7 +1307,7 @@ mod tests {
         let used = keys.counts().used;
         let second = first.clone();
         assert_eq!(keys.counts().used, used, "a clone takes no block");
-        assert_eq!(first.at, second.at);
+        assert_eq!(first.0.at, second.0.at);
         drop(first);
         assert_eq!(second.as_str(), "shared/key");
         assert_eq!(keys.counts().used, used);
@@ -1222,7 +1327,7 @@ mod tests {
         let kept = keys.key("held/twice").expect("room");
         let beside = keys.key("beside").expect("room");
         let used = keys.counts().used;
-        let (at, block) = (kept.at, kept.block_bytes());
+        let (at, block) = (kept.0.at, kept.block_bytes());
         let mut holders = [kept.clone(), kept.clone()];
         drop(kept);
         assert_eq!(keys.counts().used, used, "two holders are left");

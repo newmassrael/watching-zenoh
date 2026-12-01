@@ -55,7 +55,7 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
 type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
 /// Whether `place`, departed, is owed to no one: its watchers were told it went.
-fn place_is_spent(place: &registry::FacePlace) -> bool {
+fn place_is_spent<Rec>(place: &registry::FacePlace<Rec>) -> bool {
     place.told.departed && !place.told.owes_departure()
 }
 
@@ -88,10 +88,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             Member(wz_session_core::face_table::PeerId),
         }
         let mut first: Option<(u64, First)> = None;
-        for (at, _) in self.transport.links.placed() {
-            let Some(place) = self.session.faces.get(at) else {
-                continue;
-            };
+        for (at, place) in self.session.faces.placed() {
             if let Some(stamp) = place.told.untold.first() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Face(at)));
@@ -108,8 +105,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let groups = self.config.groups.as_slice();
         match first {
             First::Face(at) => {
-                let face = self.transport.links.face(at)?;
-                let place = self.session.faces.get_mut(at)?;
+                let place = self.session.faces.place_mut(at)?;
+                let face = &*place.face;
                 let change = match place.told.untold.take_first()? {
                     UntoldChange::Came(went) => went
                         .or_else(|| face.facts.as_ref()?.row)
@@ -157,11 +154,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     pub(super) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
         let groups = self.config.groups.as_slice();
-        for (place, face) in self.transport.links.placed() {
-            let Some(row) = face
-                .facts(&self.session.faces, place)
-                .and_then(|facts| facts.standing_row())
-            else {
+        for (_, place) in self.session.faces.placed() {
+            let face = place.face;
+            let Some(row) = face.facts(place.row).and_then(|facts| facts.standing_row()) else {
                 continue;
             };
             // A face holds one link, the row its facts keep: past it the cursor moves on by one.
@@ -209,16 +204,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     pub(super) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
         let groups = self.config.groups.as_slice();
-        for (place, face) in self.transport.links.placed() {
-            let Some(told) = self.session.faces.get(place).map(|place| &place.told) else {
-                continue;
-            };
-            let row = match told.untold.announced() {
+        for (_, place) in self.session.faces.placed() {
+            let face = place.face;
+            let row = match place.told.untold.announced() {
                 Announced::Absent => None,
                 Announced::As(row) => Some(row),
-                Announced::AsItStands => face
-                    .facts(&self.session.faces, place)
-                    .and_then(|facts| facts.standing_row()),
+                Announced::AsItStands => {
+                    face.facts(place.row).and_then(|facts| facts.standing_row())
+                }
             };
             let Some(row) = row else {
                 continue;
@@ -264,7 +257,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
         let groups = self.config.groups.as_slice();
         let rows = &self.session.faces;
-        let faces = self.transport.links.placed().filter_map(|(at, face)| {
+        let faces = rows.placed().filter_map(|(_, place)| {
+            let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
@@ -278,7 +272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 names: Some(&face.names),
                 groups,
             };
-            face.facts(rows, at)?.snapshot(&link, &texts)
+            face.facts(place.row)?.snapshot(&link, &texts)
         });
         #[cfg(feature = "group")]
         let faces = faces.chain(self.transport.placed_groups().flat_map(|(place, group)| {
@@ -302,13 +296,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// the dial role's, which stays. Only a face taken besides the dial (`listen`) is removed.
     #[cfg(feature = "listen")]
     pub(super) fn keep_departed(&mut self, at: usize) -> bool {
-        if self.transport.links.face(at).is_none() {
-            return false;
-        }
         let Some((id, owes)) = self
             .session
             .faces
-            .get(at)
+            .place(at)
             .map(|place| (place.row.id, place.told.owes_departure()))
         else {
             return false;
@@ -318,7 +309,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // The face is not dialled again: its life, closed with its link, moves no more. Let go of
         // through the faces, which keep what the link counted.
-        self.transport.links.put_link(at, Link::Idle);
+        self.transport
+            .links
+            .put_link(&mut self.session.faces, at, Link::Idle);
         // Its tables are given back while its place is kept: the place is no longer found as the
         // face's own (`registry::FaceTable`'s `FaceSets`) from here.
         self.session.departed.depart(
@@ -336,10 +329,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Let go of the place at `at` when it is a departed face's owed to no one.
     fn let_go_if_spent(&mut self, at: usize) {
-        let spent = self.transport.links.face(at).is_some()
+        let spent = self.session.faces.face(at).is_some()
             && self.session.faces.get(at).is_some_and(place_is_spent);
         if spent {
-            self.transport.links.drop_face(&self.session.faces, at);
+            self.transport.links.drop_face(&mut self.session.faces, at);
             self.session.faces.let_go(at);
         }
     }
@@ -349,21 +342,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The dial role's place is its own and counts in neither.
     #[cfg(feature = "listen")]
     pub(super) fn full_for_untold(&self) -> bool {
+        let faces = &self.session.faces;
         let untold = || {
-            self.transport
-                .links
+            faces
                 .placed()
-                .filter(|(at, _)| {
-                    *at != 0
-                        && self
-                            .session
-                            .faces
-                            .get(*at)
-                            .is_some_and(|place| place.told.owes_departure())
-                })
+                .filter(|(at, place)| *at != 0 && place.told.owes_departure())
                 .count()
         };
-        full_for_untold(self.transport.links.held(), untold, self.config.max_faces)
+        full_for_untold(faces.faces().count(), untold, self.config.max_faces)
     }
 }
 

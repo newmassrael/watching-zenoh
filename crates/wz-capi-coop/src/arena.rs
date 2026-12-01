@@ -189,9 +189,7 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{
-    registry_bytes, registry_row_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES,
-};
+use crate::engine::{registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -286,7 +284,6 @@ pub enum ArenaPart {
     GroupRows,
     GroupReplyHeads,
     GroupReplyBodies,
-    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -317,8 +314,6 @@ pub enum ArenaPart {
     LinkActions,
     SessionHandleFlag,
     SessionHandle,
-    PublisherPlaceFlags,
-    PublisherPlaces,
     QuerierPlaceFlags,
     QuerierPlaces,
     PendingGetPlaceFlags,
@@ -387,7 +382,6 @@ impl ArenaPart {
             Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
             Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
-            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -418,8 +412,6 @@ impl ArenaPart {
             Self::LinkActions => ("link actions", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
-            Self::PublisherPlaceFlags => ("publisher place flags", "MAX_PUBLISHERS"),
-            Self::PublisherPlaces => ("publisher places", "MAX_PUBLISHERS"),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
             Self::QuerierPlaces => ("querier places", "MAX_QUERIERS"),
             Self::PendingGetPlaceFlags => ("pending get place flags", "MAX_PENDING_QUERIES"),
@@ -506,11 +498,6 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
-/// The places of the face table where the links are tasks of the session (`wz_round`) and the
-/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
-/// row it has there, so the table keeps its places in rows of its own. None where the tables take
-/// their memory on use, whose table takes its rows of the allocator at its making.
-const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -554,6 +541,9 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+/// The session's table of its faces, a place's row, told column and the engine's record of its face
+/// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
+const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -630,7 +620,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
-    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
     + GROUP_REPLY_ROWS
@@ -640,6 +629,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GET_ROWS
     + ROOM_ROWS
     + PEER_ROWS
+    + FACE_TABLE_ROWS
     + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
@@ -686,12 +676,12 @@ pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
 #[cfg(not(wz_on_use))]
 const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
     Some(match kind {
-        EntityKind::Subscriber
+        EntityKind::Publisher
+        | EntityKind::Subscriber
         | EntityKind::Queryable
         | EntityKind::Token
         | EntityKind::LivelinessSubscriber
         | EntityKind::MatchingListener => return None,
-        EntityKind::Publisher => [ArenaPart::PublisherPlaceFlags, ArenaPart::PublisherPlaces],
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
@@ -2691,10 +2681,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
-            // The session's table of its faces: a span of one place's row and told column for each
-            // place, the dial role's first (`engine::registry::FaceTable`).
-            let place_bytes = self.sized(Arena::span(FACE_ROW_PLACE_BYTES));
-            self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
         }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a build of the region's form does.
@@ -3253,13 +3239,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         (self.transport.group_replies, self.transport.group_rx.1)
     }
 
-    /// Lay out the places of the face table where the links are tasks of the session, a row of
-    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
-    /// only row it has, so the table keeps its places in rows of its own, which the open lends
-    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
-    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
-        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
+    /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
+    /// dial role's first (`engine::registry::FaceTable`): a place holds the face's row, its told
+    /// column and the engine's record of the face, whose bytes the engine names, so the open lays
+    /// the places out with its holds. Laid out once, at the open, the plan not settled.
+    #[cfg(wz_lent)]
+    pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
+        let place_bytes = self.sized(Arena::span(bytes));
+        self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
@@ -5004,8 +4991,8 @@ mod tests {
             }
         }
         assert!(
-            !EntityKind::Subscriber.keeps_place() && EntityKind::Publisher.keeps_place(),
-            "CONTROL: a subscriber's handle is its row, a publisher keeps a place"
+            !EntityKind::Publisher.keeps_place() && EntityKind::Querier.keeps_place(),
+            "CONTROL: a publisher's handle is its filter's row, a querier keeps a place"
         );
         assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
         assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
@@ -5021,7 +5008,7 @@ mod tests {
     #[test]
     fn each_kinds_places_take_its_own_rows_and_part() {
         const NAMES: [Option<&str>; ENTITY_KINDS] = [
-            Some("publisher places"),
+            None,
             None,
             None,
             None,
@@ -5072,8 +5059,8 @@ mod tests {
     #[test]
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
         const NAMED: [EntityKind; 3] = [
-            EntityKind::Publisher,
             EntityKind::Querier,
+            EntityKind::PendingGet,
             EntityKind::LinkEventsListener,
         ];
         let place = Layout::new::<[u64; 2]>();
@@ -5087,10 +5074,10 @@ mod tests {
         plan.holding(&held).expect("the places fit");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
         let named = [
-            "publisher place flags",
-            "publisher places",
             "querier place flags",
             "querier places",
+            "pending get place flags",
+            "pending get places",
             "link events listener place flags",
             "link events listener places",
         ];
@@ -5106,9 +5093,9 @@ mod tests {
 
         let wide = Layout::from_size_align(ARENA_ALIGN * 2, ARENA_ALIGN * 2).expect("a layout");
         let mut plan = empty_plan();
-        plan.session.entities.kinds[0] = 1;
+        plan.session.entities.kinds[EntityKind::Querier as usize] = 1;
         let held = HeldPlaces::NONE
-            .with_entity(EntityKind::Publisher, place)
+            .with_entity(EntityKind::Querier, place)
             .with_entity(EntityKind::AdvancedSubscriber, wide);
         assert_eq!(plan.holding(&held), Err(ArenaRefused::TooLarge));
     }
@@ -5195,40 +5182,40 @@ mod tests {
     #[test]
     fn an_on_use_plan_holds_the_abis_places_and_lends_each_of_its_own() {
         let mut plan = empty_plan();
-        plan.session.entities.kinds[0] = 2;
+        plan.session.entities.kinds[EntityKind::Querier as usize] = 2;
         let place = Layout::new::<[u64; 3]>();
         let held = HeldPlaces::handle(place)
-            .with_entity(EntityKind::Publisher, place)
+            .with_entity(EntityKind::Querier, place)
             .with_entity(EntityKind::Token, place);
         plan.holding(&held).expect("the places fit");
         assert_eq!(plan.rows().count(), 0, "no row is laid out for them");
         assert_eq!(plan.handle_bytes(), place.size());
-        assert_eq!(plan.entity_bytes(EntityKind::Publisher), place.size());
+        assert_eq!(plan.entity_bytes(EntityKind::Querier), place.size());
 
         let places = EntityPlaces::counted(plan.places(), plan.entities());
-        assert_eq!(places.counts(EntityKind::Publisher), (0, 2));
+        assert_eq!(places.counts(EntityKind::Querier), (0, 2));
         assert_eq!(places.counts(EntityKind::Token), (0, 0), "a kind of no row");
         assert!(places.claim(EntityKind::Token).is_none());
-        let first = places.claim(EntityKind::Publisher).expect("a place");
-        let second = places.claim(EntityKind::Publisher).expect("another place");
+        let first = places.claim(EntityKind::Querier).expect("a place");
+        let second = places.claim(EntityKind::Querier).expect("another place");
         assert!(
-            places.claim(EntityKind::Publisher).is_none(),
+            places.claim(EntityKind::Querier).is_none(),
             "none past the rows"
         );
         assert_eq!(first.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-        assert_eq!(places.counts(EntityKind::Publisher), (2, 2));
+        assert_eq!(places.counts(EntityKind::Querier), (2, 2));
         let other = EntityPlaces::counted(plan.places(), plan.entities());
         let first = other
             .give_back(first)
             .expect_err("a table takes back no place another lent");
         assert_eq!(places.give_back(first), Ok(()));
-        assert_eq!(places.counts(EntityKind::Publisher), (1, 2));
+        assert_eq!(places.counts(EntityKind::Querier), (1, 2));
         let again = places
-            .claim(EntityKind::Publisher)
+            .claim(EntityKind::Querier)
             .expect("a place given back is lent again");
         assert_eq!(places.give_back(again), Ok(()));
         assert_eq!(places.give_back(second), Ok(()));
-        assert_eq!(places.counts(EntityKind::Publisher), (0, 2));
+        assert_eq!(places.counts(EntityKind::Querier), (0, 2));
 
         let handle = OwnHandle::taken(plan.handle_bytes())
             .expect("the allocator answers")

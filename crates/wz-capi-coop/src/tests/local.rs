@@ -190,6 +190,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
                     aggregate: false,
                 }),
                 count_local,
+                None,
             )
             .expect("a session with ids left declares")
             .id
