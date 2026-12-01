@@ -3535,6 +3535,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Row
     fn try_tx(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
         self.slot.replies().queued() == 0 && self.slot.row_place().is_some_and(|row| row.try_tx(f))
     }
+
+    /// Send `message`, a reply its caller encoded where it lies, through the row's send place, or
+    /// queue it behind the replies that wait. Out of line: every reply kind and every method of the
+    /// sink reaches this one body, so a reply is encoded once, at its caller, whichever way it
+    /// leaves.
+    #[inline(never)]
+    fn admit(&self, message: &OutboundMessage<'_>) {
+        if !self.try_tx(&mut |tx| tx.stage.admit_reply(message)) {
+            let _ = self.slot.replies().keep(message);
+        }
+    }
 }
 
 #[cfg(not(wz_round))]
@@ -3542,22 +3553,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
     for RowReplies<K, C, G>
 {
     fn enqueue(&self, send: OwnedSend) {
-        let mut owned = Some(send);
-        self.try_tx(&mut |tx| {
-            if let Some(send) = owned.take() {
-                tx.stage.enqueue(send);
-            }
-        });
-        if let Some(send) = owned {
-            let _ = with_send(&send, |message| self.slot.replies().keep(&message));
-        }
+        let _ = with_send(&send, |message| self.admit(&message));
     }
 
     #[inline(always)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        if !self.try_tx(&mut |tx| tx.stage.enqueue_reply(reply)) {
-            let _ = reply.encoded(|message| self.slot.replies().keep(message));
-        }
+        let _ = reply.encoded(|message| self.admit(message));
     }
 }
 
