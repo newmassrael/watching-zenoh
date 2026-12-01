@@ -7453,7 +7453,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `Established`, so the question is whether this transport reached a session at all
         // ([`EstablishPhase`]): the whole of establishment — and the re-dial window of a
         // reconnect — answers LINK, which is zenoh's `link.close`.
-        if self.link.establish_phase() == EstablishPhase::Before {
+        if !self.handshake_completed() {
             return false;
         }
         #[cfg(feature = "transport-multilink")]
@@ -14248,6 +14248,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// recover from.
     pub fn is_established(&self) -> bool {
         self.link.establish_phase() == EstablishPhase::Established
+    }
+
+    /// Whether this transport's handshake completed: from the machine's `Established` entry until
+    /// a reopen starts the transport over, the session's closing included, read off the link's
+    /// [`EstablishPhase`]. The question of an owner that brings a link up once its handshake is
+    /// done, which reads a session that completed and ended before it looked as one that
+    /// completed, not as a handshake that failed. Whether the session is established now is
+    /// [`Self::is_established`].
+    pub fn handshake_completed(&self) -> bool {
+        self.link.establish_phase() != EstablishPhase::Before
     }
 
     /// R311kx — the governing lease window in milliseconds:

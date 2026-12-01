@@ -177,8 +177,10 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
 
 /// "Established" is the machine's state and nothing else: a session that completed its handshake
 /// reads established, and once `session.close` moves the machine to `Closing` it no longer does,
-/// though the time it was established at stays recorded. Turned red by a reading of the
-/// establishment's time stamp as the state, which stays set through `Closing`.
+/// though the time it was established at stays recorded, and its handshake still reads completed,
+/// which is what an owner that brings a link up asks. Turned red by a reading of the
+/// establishment's time stamp as the state, which stays set through `Closing`, or by a completed
+/// handshake read off the machine's state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_in_closing_is_not_established() {
     let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
@@ -198,6 +200,10 @@ async fn a_session_in_closing_is_not_established() {
     assert!(
         !actions.is_established(),
         "a session the machine is closing is not established"
+    );
+    assert!(
+        actions.handshake_completed(),
+        "its handshake completed, which the closing does not undo"
     );
 }
 

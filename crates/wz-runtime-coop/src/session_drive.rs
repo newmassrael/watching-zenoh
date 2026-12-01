@@ -2224,6 +2224,11 @@ impl<
     pub fn is_established(&self) -> bool {
         self.session.is_established()
     }
+
+    /// Whether the session's handshake completed ([`LinkSession::handshake_completed`]).
+    pub fn handshake_completed(&self) -> bool {
+        self.session.handshake_completed()
+    }
 }
 
 impl<
@@ -2471,6 +2476,12 @@ impl<
     /// actions, the one record of it.
     pub fn is_established(&self) -> bool {
         self.actions.is_established()
+    }
+
+    /// Whether the session's handshake completed, the session ended since or not: read off its
+    /// actions, as [`Self::is_established`] is.
+    pub fn handshake_completed(&self) -> bool {
+        self.actions.handshake_completed()
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end

@@ -5063,7 +5063,7 @@ struct LinkSession<C: ClockSource + 'static, D: ?Sized + DynSink> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<C, D> {
     fn established(&self) -> bool {
-        self.actions.is_established()
+        self.actions.handshake_completed()
     }
 
     /// The zid the link's peer announced, or the one its admission was asked about when the link
@@ -6435,7 +6435,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> FaceDispatch<C
     /// under way.
     #[cfg(feature = "listen")]
     fn admitted(&self) -> bool {
-        !self.admission.shuts(|| self.actions.is_established())
+        !self.admission.shuts(|| self.actions.handshake_completed())
     }
 
     /// A session that does not listen takes no link but its dial's, which no admission holds back.

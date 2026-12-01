@@ -1747,7 +1747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
 
     fn established(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
-        unsafe { self.pump.assume_init_ref() }.is_established()
+        unsafe { self.pump.assume_init_ref() }.handshake_completed()
     }
 }
 
@@ -2398,12 +2398,12 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static>(
     Some(unsafe { read.rx().pump.assume_init_ref() })
 }
 
-/// Whether the session of the link the row `read` holds is established, read off the read's own
+/// Whether the handshake of the link the row `read` holds completed, read off the read's own
 /// handle on its actions, so a look lends nothing of the face's send place. `false` while no pump
 /// is written.
 #[inline(always)]
 fn established_of<L: CoopLinks + 'static, C: ClockSource + 'static>(read: &RowRead<L, C>) -> bool {
-    records_of(read).is_some_and(|records| records.actions.is_established())
+    records_of(read).is_some_and(|records| records.actions.handshake_completed())
 }
 
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
@@ -2447,8 +2447,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
         facts.read_wrote(mark, link);
         let actions = &records.actions;
         facts.tell(
-            ReadFacts::of_link(link, actions.is_established(), actions.close_reason_word())
-                .after_step(took),
+            ReadFacts::of_link(
+                link,
+                actions.handshake_completed(),
+                actions.close_reason_word(),
+            )
+            .after_step(took),
         );
         // The node a refused handshake's admission was asked about counts as the node its link
         // reached, as the record's own read of it does (`LinkSession::node`).

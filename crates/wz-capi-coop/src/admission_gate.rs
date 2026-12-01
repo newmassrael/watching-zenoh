@@ -89,7 +89,7 @@ impl<P, C: ClockSource + 'static, K: LockKind, D: ?Sized + BoxedLinkDriver + 'st
     /// Whether the link's input is held back: its handshake is complete and the engine has not
     /// admitted it.
     fn shut(&self) -> bool {
-        self.admitted.shuts(|| self.actions.is_established())
+        self.admitted.shuts(|| self.actions.handshake_completed())
     }
 }
 

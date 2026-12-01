@@ -8592,6 +8592,10 @@ mod reconnect_tx_tests {
             "reset must drop Established so declare gates hold until re-handshake"
         );
         assert!(
+            !actions.handshake_completed(),
+            "the replacement transport has completed no handshake"
+        );
+        assert!(
             !actions.link.lease_armed(),
             "no lease monitor runs over the re-dial window"
         );
