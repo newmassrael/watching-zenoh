@@ -210,14 +210,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             .expect("the build bounds a rejoined message");
         // The tokio engine rejoins the two reliabilities of its one link apart and reads into the
         // read storage its open states; the cooperative engine stages chains in the session's one
-        // table and reads into a buffer of the batch it advertised, which no agreed batch outgrows.
+        // pool and reads into a buffer of the batch it advertised, which no agreed batch outgrows.
         #[cfg(feature = "engine-tokio")]
         let (chains, rx_bytes) = (2, wz_session_core::session_init_params::RX_BUFFER_SIZE);
         #[cfg(not(feature = "engine-tokio"))]
         let (chains, rx_bytes) = (
             wz_capi_coop::arena::link_buffers(
                 1,
-                0,
                 u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16"),
                 &limits,
             )
@@ -229,6 +228,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert_eq!(
             (reassembly.door.count, reassembly.door.entry_bytes),
             (chains, message)
+        );
+        // The cooperative engine's pool is the session's `REASSEMBLY_CHAINS`, named as the row's
+        // basis.
+        #[cfg(not(feature = "engine-tokio"))]
+        assert_eq!(
+            (Some(chains), reassembly.basis.as_str()),
+            (limits.reassembly_chains().most(), "REASSEMBLY_CHAINS")
         );
         let buffer = row(&dialled, "link receive buffers");
         assert_eq!((buffer.door.count, buffer.door.entry_bytes), (1, rx_bytes));
@@ -247,25 +253,21 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         {
             let _ = listening;
             let batch = limits.pico_unicast_batch_bytes();
-            // The listener dials nothing: its links are its faces, and the one table they share
-            // holds the session's share for each face read where it lies.
+            // The listener dials nothing: its links are its faces, and the one pool they share
+            // is the session's, as large as the dialler's whatever the faces.
             let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
             let shared = wz_capi_coop::arena::link_buffers(
-                faces,
                 faces,
                 u16::try_from(batch).expect("a batch is a u16"),
                 &limits,
             )
             .expect("the build's batch and pools")
             .chains;
-            assert!(
-                shared >= chains,
-                "a share for each face, the dial's at least"
-            );
+            assert_eq!(shared, chains, "one pool, whatever the faces");
             assert_eq!(
                 (reassembly.door.bounded, reassembly.door.count),
                 (1, shared),
-                "a listener's links share the session's one table"
+                "a listener's links share the session's one pool"
             );
             // The listener's links read and encode into buffers of the advertised batch; where
             // they share pools, the pools' and not one for each of the ten faces.

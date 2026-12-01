@@ -59,21 +59,24 @@
 //!   binds no port and holds none. Where the tables take their memory on use none of them is laid
 //!   out: the ports take rows and buffers of the heap counted to the same (`HeapPorts`);
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
-//!   table for the session, as many as its `REASSEMBLY_CHAINS` for each face read where it lies
-//!   (under the build's; by default one for each reliability a peer has a chain open in and one for
-//!   the rejoined message the round reads where its chain lay, `SESSION_CHAIN_BUFFERS` of
-//!   `wz_runtime_coop::reassembly_rx`), a face's chains open at once held to that share, a
-//!   first fragment that finds none free refused and counted (`LentStaging::refused` of
-//!   `wz_session_core::chain_staging`), each buffer claimed when a chain's first fragment arrives and
-//!   given back when the chain ends or the round lets its message go, each as long as the largest message the session
-//!   rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a chain past it is ended at, as pico
-//!   ends one), with the flags that say which are lent (`TransportRows::lent_from`), lent
-//!   with the links' tables. Where the tables take their memory on use none is laid out: each
-//!   chain takes a buffer of its own of that length at its first fragment, counted against a
-//!   table of the same count, which a kept message holds its buffer out of as it holds a lent
-//!   cell, a face's chains open at once held to the same share, and a buffer the allocator
-//!   refuses is refused and counted as one the table had none free for (`OwnStaging` of
-//!   `wz_session_core::chain_staging`);
+//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
+//!   chains are as many as the messages rejoined at once, which the face bound does not set. By
+//!   default one for each reliability a peer has a chain open in and one for the rejoined
+//!   message the round reads where its chain lay (`SESSION_CHAIN_BUFFERS` of
+//!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
+//!   `face_chains` open at once, so one face never takes the whole of it; a first fragment that
+//!   finds none free is refused and counted (`LentStaging::refused` of
+//!   `wz_session_core::chain_staging`) and its message dropped, the link kept. Each buffer is
+//!   claimed when a chain's first fragment arrives and given back when the chain ends, times out
+//!   or the round lets its message go, and when its face's link is lost; each as long as the
+//!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
+//!   chain past it is ended at, as pico ends one), with the flags that say which are lent
+//!   (`TransportRows::lent_from`), lent with the links' tables. Where the tables take their
+//!   memory on use none is laid out: each chain takes a buffer of its own of that length at its
+//!   first fragment, counted against a table of the same count, which a kept message holds its
+//!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
+//!   `face_chains`, and a buffer the allocator refuses is refused and counted as one the table had
+//!   none free for (`OwnStaging` of `wz_session_core::chain_staging`);
 //! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
 //!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
 //!   each a link's batch long, with their flags and a row beside each for the rest of the
@@ -1621,7 +1624,7 @@ pub struct TransportRows {
     link_bytes: usize,
     /// The length of each buffer a link stages a fragmented message's chain in.
     reassembly_bytes: usize,
-    /// How many such buffers, in the one table the session's links share (`REASSEMBLY_CHAINS`).
+    /// How many such buffers, in the one pool the session's faces share (`REASSEMBLY_CHAINS`).
     reassembly_chains: usize,
     /// The most chains one face's Router holds open at once (`face_chains`).
     face_chains: usize,
@@ -2336,16 +2339,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaLimit::PicoFragMaxBytes,
             limits.pico_frag_max_bytes(),
         );
-        // A face's share of the session's one table of chains, which bounds the chains its Router
-        // holds open; the table is laid out once the faces are counted.
-        let share = match reassembly_chains(limits) {
-            Ok(share) => share,
+        // The session's one pool of chains, which every face's Router claims from and which bounds
+        // the chains a Router holds open; laid out once, whatever the faces.
+        let pool = match reassembly_pool(limits) {
+            Ok(pool) => pool,
             Err(refused) => {
                 self.refuse(refused);
                 0
             }
         };
-        self.transport.face_chains = face_chains(share);
+        self.transport.reassembly_chains = pool;
+        self.transport.face_chains = face_chains(pool);
         // The links' receive buffers and outbound slots, as a report reads them (`link_buffers`).
         #[cfg(not(wz_on_use))]
         match pooled_buffers(links, limits) {
@@ -2384,11 +2388,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             Quota::at_most(limits.key_arena_bytes()),
         );
         let faces = self.sized(shape.faces());
-        // The table of chains, as a report reads it (`link_buffers`).
-        match chain_table(share, FacePeers::sets_of(faces, shape.dial_role())) {
-            Some(chains) => self.transport.reassembly_chains = chains,
-            None => self.refuse(ArenaRefused::TooLarge),
-        }
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
         // (`TransportRows::lent_from`): one row of the plan, the two tables' spans. Where the
@@ -3371,30 +3370,23 @@ pub struct LinkBuffers {
     pub transmit: usize,
     /// The bytes of each receive buffer and of each slot: the batch the session advertises.
     pub bytes: usize,
-    /// The reassembly buffers of the session's one table, which its links share: its stated
-    /// share for each face read where it lies.
+    /// The reassembly buffers of the session's one pool, which its faces share: its stated
+    /// `REASSEMBLY_CHAINS`, whatever the faces.
     pub chains: usize,
 }
 
-/// The buffers of the links of a session that holds `links` links at most, admits `beside` faces
-/// besides its dial role's (its [`CoopConfig::max_faces`] and the groups it joins) and
-/// advertises `batch` under `limits`: what its plan lays out for them, from the same reckoning
+/// The buffers of the links of a session that holds `links` links at most and advertises `batch`
+/// under `limits`: what its plan lays out for them, from the same reckoning
 /// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves.
-/// Refused as the plan refuses the batch, a pool's limit or the table of chains.
+/// Refused as the plan refuses the batch or a pool's limit.
 pub const fn link_buffers(
     links: usize,
-    beside: usize,
     batch: u16,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
     let bytes = tried!(link_batch(batch, limits));
     let (receive, transmit) = tried!(pooled_buffers(links, limits));
-    let share = tried!(reassembly_chains(limits));
-    // The face table's places: the dial role's, whether or not it dials, and one for each face
-    // besides (`FacePeers::sets`).
-    let Some(chains) = chain_table(share, beside.saturating_add(1)) else {
-        return Err(ArenaRefused::TooLarge);
-    };
+    let chains = tried!(reassembly_pool(limits));
     Ok(LinkBuffers {
         receive,
         transmit,
@@ -3403,11 +3395,12 @@ pub const fn link_buffers(
     })
 }
 
-/// A face's share of the session's one table of chains under `limits`: its `REASSEMBLY_CHAINS`,
-/// held under the build's value, which a session lowers and never raises, so a value over it is
-/// refused under its own name. However many links the face holds, as a chain is claimed from the
-/// table and not from a link's own buffers.
-const fn reassembly_chains(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+/// The buffers of the session's one pool of chains under `limits`: its `REASSEMBLY_CHAINS`, held
+/// under the build's value, which a session lowers and never raises, so a value over it is refused
+/// under its own name. However many faces and links the session holds: a chain is claimed from the
+/// pool for as long as its message is being rejoined, so the pool bounds the messages rejoined at
+/// once, which grow with the traffic and not with the face bound.
+const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     lent::<{ caps::REASSEMBLY_CHAINS }>(ArenaLimit::ReassemblyChains, limits.reassembly_chains())
 }
 
@@ -3815,37 +3808,14 @@ pub const fn admitted_faces(limits: &SessionLimits) -> Result<usize, ArenaRefuse
 /// its dial role's face alone, in a table of one place (`wz_runtime_coop::faces::OneRow`).
 pub(crate) const TAKES_FACES: bool = cfg!(any(feature = "listen", feature = "group"));
 
-/// The faces of the face table's `sets` places that are read where they lie, each with a read
-/// slot, a send place and a share of the chain buffers of its own (`crate::engine::direct`):
-/// every place where the session listens, whose ports' connections and attaches take the places
-/// past the dial role's, and the dial role's alone otherwise. A group's session stages its chains
-/// itself, so its place is lent no share, its row of the read slots' table
-/// (`ArenaPlan::lay_direct_faces`) holding that session. Where the links are tasks (`wz_round`)
-/// they stage into the session's one Router, which reads them all.
-const fn read_faces(sets: usize) -> usize {
-    if cfg!(feature = "listen") && !cfg!(wz_round) {
-        sets
-    } else {
-        1
-    }
-}
-
-/// The buffers of the session's one table of chains: `share` for each face read where it lies
-/// among the face table's `sets` places (`read_faces`), so the chains of one face never take
-/// another's buffers. `None` past the address space. The one reckoning of the plan's table and of
-/// a report's (`link_buffers`).
-const fn chain_table(share: usize, sets: usize) -> Option<usize> {
-    share.checked_mul(read_faces(sets))
-}
-
-/// The most chains one face's Router holds open at once where its share of the session's one
-/// table is `share` buffers: the share, up to the chains a Router stages at once
-/// (`LENT_CHAINS`). The build's share is one more than those, for the rejoined message a face's
-/// read keeps out of the table while it reads it where it lies (`SESSION_CHAIN_BUFFERS` of
-/// `wz_runtime_coop::reassembly_rx`); a share a session lowers bounds the chains themselves, so
-/// a session that states one rejoins one chain at a time.
-const fn face_chains(share: usize) -> usize {
-    least(share, LENT_CHAINS)
+/// The most chains one face's Router holds open at once in a session whose pool of chains is
+/// `pool` buffers: the pool, up to the chains a Router stages at once (`LENT_CHAINS`), so one
+/// face never holds the whole of a pool larger than that. The build's pool is one more than those,
+/// for the rejoined message a face's read keeps out of the pool while it reads it where it lies
+/// (`SESSION_CHAIN_BUFFERS` of `wz_runtime_coop::reassembly_rx`); a pool a session lowers bounds
+/// the chains themselves, so a session that states one rejoins one chain at a time.
+const fn face_chains(pool: usize) -> usize {
+    least(pool, LENT_CHAINS)
 }
 
 /// The inbound links in their handshake at once that `limits` admit: the session's
