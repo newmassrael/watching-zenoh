@@ -350,7 +350,7 @@ def merged_table(text: str, updates: dict[str, tuple[int, str | None]]) -> str:
     return "\n".join(head + body) + "\n"
 
 
-def deal(def deal(keys: list[Key], weights: dict[str, int], shards: int) -> dict[str, int]:
+def deal(keys: list[Key], weights: dict[str, int], shards: int) -> dict[str, int]:
     """The shard of each key."""
     parts = census_shard_plan.plan([(k.id, "all-targets") for k in keys], weights, shards, [])
     return {kid: shard for shard, part in enumerate(parts) for kid in part}
