@@ -11103,6 +11103,30 @@
       "carry_forward_bullets": [
         "Lane: the get (steps G1 to G3) and the receive steps U4, U6 and U7 of docs/design/unicast-rtt.md."
       ]
+    },
+    "Round 4820": {
+      "decision_summary": "Take the next steps of the get and the unicast receive toward zenoh-pico's cost, after Round 4819 brought a received message below it and left the get at 1.13 on both sides.\n\nAn operation that held the faces' send places tried every row the face table had made, entering a critical section for each, so a peer with one face and ten places tried 22 times for a reply and its final; it now tries the rows a read walks and no others. A get found its next face up with one walk of the places and then looked at that face's reach with another; one walk now reads both. An empty parameter list went through split and trim to find a consolidation time range; it is answered at once. A read that handed every record in its walk entered the delivery anyway; in a build without the round it reads each queue's word first and enters none when nothing is owed. And a query pinned the queryables it reaches into a fixed vector that zeroed and moved 808 bytes; it pins them into rows written as calls come, as Round 4816 did for subscribers.\n\nA get now costs 12,953 Ir against zenoh-pico's 11,666 (1.11) and the queryable side answering it 10,441 against 10,165 (1.03); a received message 3,867 against 4,042 (0.96). What is left of the get is the door itself, its leg hold and a 1,306-byte reply area zeroed per ended get, set out in docs/design/unicast-rtt.md. The same measurement found that main's open now costs 55,171 Ir against zenoh-pico's 49,847 (1.11) where it cost 38,137 (0.77) before; this lane does not cause it (its own tree reads 54,147), and its source is being bisected over the landings in between.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: hold_faces tries the walked rows alone; places_tried_by_an_operation for the listener test, built under its cfg.",
+        "crates/wz-capi-coop/src/engine.rs: next_face_on reads link, reach and id in one walk; deliver is not entered when owes_delivery reads nothing owed (builds without the round).",
+        "crates/wz-session-core/src/selector_params.rs: param_value answers an empty list with no walk.",
+        "crates/wz-session-core/src/session_tables.rs, query/pinned.rs, crates/wz-capi-coop/src/engine/queries.rs: pin_queryables takes any PinRoom, the coop engine pins into PinnedCalls.",
+        "docs/design/unicast-rtt.md: the get steps made and what is left.",
+        "Inventory: debt-pico-unicast-receive-and-get-cost says what these steps paid."
+      ],
+      "verification_bullets": [
+        "opprofile with PICO_CMP_TRANSPORT=tcp: get op 12,953.0 against 11,665.9, peer 10,441.0 against 10,164.9; on main without this lane 13,151.0 and 11,442.7.",
+        "subprofile with PICO_CMP_TRANSPORT=tcp, 8 B: 3,866.8 Ir a message net against 4,042.3.",
+        "wz-capi-coop 544 passed with listen, query, queryable, 644 with group-host and app-transport added, 387 by default; wz-session-core lib 2076; wz-capi-pico 625; clippy -D warnings on each; group-host all-targets check rc 0; listen_host 10 of 10 runs."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the get door, its leg hold and the zeroed reply area (docs/design/unicast-rtt.md section 3).",
+        "Bisect the open regression on main (55,171 Ir against 38,137) over the landings after fa699854a4."
+      ]
     }
   },
   "inventory_entries": {
