@@ -39,11 +39,10 @@ use super::super::options::{
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
-    Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal, Shared,
-    SubscriberCore,
+    Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal, SubscriberCore,
 };
 use crate::test_alloc::allocations;
-use wz_capi_port::lodge::{ByFns, Lodging, Strong};
+use wz_capi_port::lodge::{Lodging, Strong};
 
 /// The zid the scripted session has, as the port hands it: padded to 16 bytes.
 const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
@@ -90,6 +89,13 @@ struct GetRecord {
     callback: Weak<ReplyCallback>,
 }
 
+/// A get's callback as the script holds it for a column that owns the get: let go of in its fields'
+/// order, the callback, whose drop is the get's end, then the column.
+struct HeldGet {
+    callback: ReplyCallback,
+    _column: Arc<ScriptColumn>,
+}
+
 /// An engine that records and hands over.
 #[derive(Default)]
 struct Script {
@@ -126,6 +132,8 @@ struct Script {
     stopped: Mutex<Vec<TickerId>>,
     /// The side rows tied to a column, by their rows' words and the column's.
     ties: Mutex<Vec<(u64, u64)>>,
+    /// The holds of the columns that own the jobs started, by job.
+    job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
     /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
     ext: ScriptRows,
 }
@@ -202,6 +210,17 @@ impl Script {
     fn callback(&self, n: usize) -> SampleFn {
         let sink = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
         Box::new(move |sample: &dyn wz_session_core::sink::SampleView| sink.call(sample))
+    }
+
+    /// The column whose place is `owner`, if one stands: what an owned get or job holds.
+    fn column_at(&self, owner: Option<usize>) -> Option<Arc<ScriptColumn>> {
+        let owner = owner?;
+        self.columns
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, column)| column.column.at() as usize == owner)
+            .map(|(_, column)| Arc::clone(column))
     }
 
     fn get_count(&self) -> usize {
@@ -286,12 +305,25 @@ impl wz_capi_port::Tickers for Script {
         }
         let id = self.take_id();
         self.event(format!("start ticker {period_ms}"));
+        // A job a column owns holds the column until it is stopped, as an engine holds it.
+        if let Some(column) = self.column_at(tick.owner().map(|owner| owner as usize)) {
+            self.job_holds.lock().unwrap().push((id, column));
+        }
         self.tickers.lock().unwrap().push((id, period_ms, tick));
         Ok(id)
     }
     fn stop_ticker(&self, id: TickerId) {
         self.event("stop ticker");
         self.stopped.lock().unwrap().push(id);
+        // The job runs no more, so its hold of the column goes, after the script's lock.
+        let hold = {
+            let mut holds = self.job_holds.lock().unwrap();
+            holds
+                .iter()
+                .position(|(job, _)| *job == id)
+                .map(|at| holds.swap_remove(at))
+        };
+        drop(hold);
     }
 }
 
@@ -555,6 +587,21 @@ impl SessionEngine for Script {
         }
         let keyexpr = ask.keyexpr;
         let owner = callback.owner().map(|owner| owner as usize);
+        // A get a column owns holds the column until its callback is let go of, after its end, as
+        // an engine holds it.
+        let callback = match self.column_at(owner) {
+            Some(column) => {
+                let held = HeldGet {
+                    callback,
+                    _column: column,
+                };
+                ReplyCallback::shared(move |reply| {
+                    let held = &held;
+                    held.callback.call(reply);
+                })
+            }
+            None => callback,
+        };
         // The get's callback goes with its last share: a get of no leg is over as this returns.
         let callback = Arc::new(callback);
         let kept = Arc::downgrade(&callback);
@@ -628,8 +675,8 @@ impl SessionEngine for Script {
             Entry::Sample(sample) => Some(*sample),
             _ => None,
         };
-        // Read before the lock, as a reply that paused on the clock (`pause_now`) has looked at the
-        // closing and not yet taken the machine.
+        // Read before the lock, as a reply that paused on the clock (`pause_now`) has found the
+        // column and not yet taken the machine.
         let now = self.now_ms();
         let nested = held.held_here();
         let _guard = (!nested).then(|| {
@@ -641,11 +688,20 @@ impl SessionEngine for Script {
                 .push((held.column.at() as usize, std::thread::current().id()));
             guard
         });
-        // SAFETY: the walks of the column are made one at a time under its lock, or inside this
-        // thread's hold of it.
-        unsafe {
-            held.column.walk(entry, now, &mut KeepAll);
-            held.column.hand_out(Handed::Kept(lent));
+        // A row retracted while this walk waited for its lock is walked no more, as an engine's.
+        let stands = self
+            .columns
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, column)| Arc::ptr_eq(column, &held));
+        if stands {
+            // SAFETY: the walks of the column are made one at a time under its lock, or inside
+            // this thread's hold of it.
+            unsafe {
+                held.column.walk(entry, now, &mut KeepAll);
+                held.column.hand_out(Handed::Kept(lent));
+            }
         }
         if !nested {
             *held.holder.lock().unwrap() = None;
@@ -915,7 +971,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (subscriber, delivered, misses) = recording(&script, options);
-    let part = subscriber.shared.clone();
+    let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
     live(&sample(0, 10));
     live(&sample(2, 12));
@@ -924,7 +980,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
 
     // The teardown waits for the call the test holds, so it runs on a thread of its own.
     let tearing_down = std::thread::spawn(move || drop(subscriber));
-    while !part.is_closing() {
+    while !retracted(&script, part) {
         std::thread::sleep(Duration::from_millis(1));
     }
     call.call(&reply(1, 11));
@@ -999,8 +1055,20 @@ fn returns(call: impl FnOnce() + Send + 'static) -> bool {
     }
 }
 
-/// What a test keeps of a subscriber it does not hold: its shared part, to read its gets.
-type Part = Strong<Shared<Arc<dyn SessionEngine>>, ByFns>;
+/// What a test keeps of a subscriber it does not hold: its subscription's row, to read whether the
+/// teardown retracted it ([`retracted`]).
+type Part = EntityRow;
+
+/// Whether the script let go of `part`'s column, as the subscription's retraction does: from there
+/// no walk reaches the machine.
+fn retracted(script: &Script, part: Part) -> bool {
+    !script
+        .columns
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(bits, _)| *bits == part.bits())
+}
 
 /// A recovering subscriber whose own sample callback undeclares it, handing it to `teardown`
 /// inside the delivery of the sample whose payload is `at`; with what it delivered and its
@@ -1031,7 +1099,7 @@ fn undeclaring(
         },
     )
     .expect("the subscriber declares on the scripted engine");
-    let part = subscriber.shared.clone();
+    let part = subscriber.rows.subscriber.expect("its row");
     *own.lock().unwrap() = Some(subscriber);
     (delivered, part)
 }
@@ -1056,7 +1124,7 @@ fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
         "the delivery that undeclares returns"
     );
     assert_eq!(*delivered.lock().unwrap(), [10, 11], "sn 3 waits for sn 2");
-    assert!(part.is_closing());
+    assert!(retracted(&script, part));
     assert!(
         script.gets.lock().unwrap()[0].legs[0]
             .lock()
@@ -1092,7 +1160,7 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
     );
     assert_eq!(*delivered.lock().unwrap(), [10, 12]);
     assert!(script.gets_over());
-    assert!(part.is_closing());
+    assert!(retracted(&script, part));
 }
 
 /// A program whose sample callback puts, asks a get and undeclares the subscriber on its own
@@ -1128,7 +1196,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
     );
     assert_eq!(*delivered.lock().unwrap(), [10]);
     assert!(
-        part.is_closing(),
+        retracted(&script, part),
         "the callback's undeclare took the subscriber down"
     );
 }
@@ -1179,7 +1247,7 @@ fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {
         "nothing reached the program after its undeclare"
     );
     assert!(script.gets_over());
-    assert!(part.is_closing());
+    assert!(retracted(&script, part));
 }
 
 /// A teardown made outside every delivery waits until the call of a get that runs on another
@@ -1206,7 +1274,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
         },
     )
     .expect("the subscriber declares on the scripted engine");
-    let part = subscriber.shared.clone();
+    let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
     live(&sample(0, 10));
     live(&sample(3, 13));
@@ -1234,7 +1302,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
     tearing_down.join().expect("the teardown");
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
     assert!(script.gets_over());
-    assert!(part.is_closing());
+    assert!(retracted(&script, part));
 }
 
 /// A heartbeat beacon ahead of what was delivered asks for the bounded range.
@@ -1367,7 +1435,7 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
                 .all(|(_, _, tick)| matches!(tick, Tick::Raw(_))),
             "each job is a plain function over its context"
         );
-        let place = Strong::as_raw(&subscriber.shared);
+        let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
         assert!(
             tickers
                 .iter()
@@ -1971,9 +2039,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
     let engine = engine(&script);
     let held = Arc::new(());
     let in_callback = Arc::clone(&held);
-    let shared = core::alloc::Layout::new::<
-        core::mem::MaybeUninit<Lodging<super::Shared<Arc<dyn SessionEngine>>, ByFns>>,
-    >();
+    let shared = core::alloc::Layout::new::<super::Shared<Arc<dyn SessionEngine>>>();
     let refused = crate::test_alloc::refusing(shared, || {
         EngineSubscriber::declare(
             &engine,
@@ -2004,7 +2070,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
 fn shared_on(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
+) -> &'static super::Shared<Arc<dyn SessionEngine>> {
     shared_on_key(script, delivered, "demo/data")
 }
 
@@ -2013,46 +2079,52 @@ fn shared_on_key(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
+) -> &'static super::Shared<Arc<dyn SessionEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(s.view().payload()[0])
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = super::fixed_key(base).expect("a key a session stores");
-    let make = |place: core::ptr::NonNull<super::Shared<Arc<dyn SessionEngine>>>| {
-        // SAFETY: the place is the box's, valid for one `Shared`, holding none, never moved.
-        unsafe {
-            super::Shared::write_in(
-                place,
-                handle,
-                // Written as the host writes it: retransmitting, the startup get in flight, no
-                // bound on the samples held back for it.
-                |cell, span| {
-                    State::write_in(
-                        cell,
-                        span,
-                        OnSample::none(),
-                        MissHandlers::default(),
-                        true,
-                        1,
-                        usize::MAX,
-                    )
-                },
-                on_sample,
-                MissHandlers::default(),
-                base_keyexpr,
-                Locality::SessionLocal,
-                1_000,
-            );
-        }
-    };
-    // SAFETY: `make` makes the whole shared part in the place it is handed.
-    let shared = unsafe { Strong::try_boxed_own_in(make) }.expect("the test's heap");
+    let layout = core::alloc::Layout::new::<super::Shared<Arc<dyn SessionEngine>>>();
+    // SAFETY: a part is never of size zero.
+    let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })
+        .expect("the test's heap")
+        .cast::<super::Shared<Arc<dyn SessionEngine>>>();
+    // SAFETY: the block is valid for one `Shared`, holding none, never moved; the column's let-go
+    // frees it, as a declaration's part is freed.
+    unsafe {
+        super::Shared::write_in(
+            place,
+            handle,
+            // Written as the host writes it: retransmitting, the startup get in flight, no
+            // bound on the samples held back for it.
+            |cell, span| {
+                State::write_in(
+                    cell,
+                    span,
+                    OnSample::none(),
+                    MissHandlers::default(),
+                    true,
+                    1,
+                    usize::MAX,
+                )
+            },
+            on_sample,
+            MissHandlers::default(),
+            base_keyexpr,
+            Locality::SessionLocal,
+            1_000,
+            super::PlaceBack::Boxed,
+        );
+    }
+    // SAFETY: the part stands until the script lets its column go, which the test makes no
+    // earlier than its last read of it.
+    let shared: &'static super::Shared<Arc<dyn SessionEngine>> = unsafe { place.as_ref() };
     // The machine is the column of a row of the script's, as a declaration makes it.
     let row = EntityRow::by_id(u32::try_from(script.take_id()).expect("a small id"));
     shared.row.store(row.bits(), Ordering::SeqCst);
-    super::attach_machine(&engine(script), &shared, row).expect("the script holds columns");
+    super::attach_machine(&engine(script), shared, row).expect("the script holds columns");
     shared
 }
 
@@ -2076,10 +2148,10 @@ fn a_gets_end_runs_the_finish_its_tag_names() {
     );
 }
 
-/// A get's one callback, a reply keyed outside the subscription and the get's end take no memory
-/// and no count: the callback names the subscriber's part, which the engine holds for the get its
-/// column owns, and carries the finish as its tag, and its end runs the finish. Turned red by a get
-/// that takes a count of the part (`issue_get`'s owner a count) or an end that lets one go.
+/// A get's one callback, a reply keyed outside the subscription and the get's end take no memory:
+/// the callback names the subscriber's part, which the engine holds for the get its column owns,
+/// and carries the finish as its tag, and its end runs the finish and lets nothing go. Turned red
+/// by an end that lets the part go (`end_get`).
 #[test]
 fn a_gets_callback_and_its_end_take_no_memory() {
     let script = Script::new(1);
@@ -2090,12 +2162,10 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ..reply(0, 10)
     };
 
-    // The script's column holds a count of its own, which this test leaves standing.
-    let standing = Strong::strong_count(&shared);
     let before = allocations();
-    let owner = Strong::as_raw(&shared).cast_mut();
-    // SAFETY: the owner is the part, which `shared` holds past the get, as the engine's hold does
-    // for one `issue_get` makes.
+    let owner = shared.place();
+    // SAFETY: the owner is the part, which the script's column holds past the get, as the
+    // engine's hold does for one `issue_get` makes.
     let callback = unsafe {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<dyn SessionEngine>>,
@@ -2105,19 +2175,14 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         )
     };
     callback.call(&outside);
-    let held = Strong::strong_count(&shared);
     drop(callback);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "asking and ending a get allocates nothing");
     assert_eq!(
-        held, standing,
-        "the callback holds no count of the subscriber"
-    );
-    assert_eq!(
-        Strong::strong_count(&shared),
-        standing,
-        "and its end lets none go"
+        Arc::strong_count(&delivered),
+        2,
+        "the get's end let no part go"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -2125,54 +2190,43 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     );
 }
 
-/// The subscriber's own subscription callback is made over its part and takes no memory and no
-/// count: the column the engine holds for the row keeps the part. Turned red by a callback that
-/// takes a count of the part (`own_sink`).
+/// The subscriber's own subscription callback is made over its part and takes no memory, and its
+/// drop lets nothing go: the column the engine holds for the row keeps the part. Turned red by a
+/// callback whose drop lets the part go (`own_sink`'s let-go).
 #[test]
 fn the_subscribers_own_callback_takes_no_memory_and_no_count() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
-    // The script's column holds a count of its own, which this test leaves standing.
-    let standing = Strong::strong_count(&shared);
 
     let before = allocations();
-    let sink = super::own_sink(&shared, super::on_live::<Arc<dyn SessionEngine>>);
+    let sink = super::own_sink(shared, super::on_live::<Arc<dyn SessionEngine>>);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "the callback allocates nothing");
-    assert_eq!(
-        Strong::strong_count(&shared),
-        standing,
-        "the callback holds no count of the subscriber"
-    );
     drop(sink);
-    assert_eq!(
-        Strong::strong_count(&shared),
-        standing,
-        "and its drop lets none go"
-    );
+    assert_eq!(Arc::strong_count(&delivered), 2, "its drop lets no part go");
 }
 
-/// The engine holds a count of the subscriber for its column, which it lets go of by the part's
-/// let-go once the row is retracted. Turned red by an attachment that takes no count of the part
-/// its column names, or a retraction that never runs the let-go.
+/// The engine's column is the part's one owner: the part stands while the column does and goes,
+/// its callbacks with it, as the row's retraction lets the column go. Turned red by a let-go that
+/// drops nothing (`let_go_part`), or a part some other count keeps.
 #[test]
 fn the_engines_column_holds_the_part_until_its_row_goes() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     assert_eq!(
-        Strong::strong_count(&shared),
+        Arc::strong_count(&delivered),
         2,
-        "the column holds a count of its own"
+        "the part's callback stands"
     );
     let row = shared.row().expect("the column's row");
     script.undeclare_entity(row);
     assert_eq!(
-        Strong::strong_count(&shared),
+        Arc::strong_count(&delivered),
         1,
-        "the row's retraction let it go"
+        "the row's retraction let the part go, its callback with it"
     );
 }
 
@@ -2195,11 +2249,9 @@ fn a_get_the_engine_refuses_ends_at_once() {
         "a live sample is held while the history is in flight"
     );
     script.gets_refused.store(true, Ordering::SeqCst);
-    // The script's column holds a count of its own, which this test leaves standing.
-    let standing = Strong::strong_count(&shared);
 
     super::issue_get(
-        &shared,
+        shared,
         "demo/data/@adv/**",
         &QueryOptions::get(),
         super::Finish::History,
@@ -2210,11 +2262,6 @@ fn a_get_the_engine_refuses_ends_at_once() {
         *delivered.lock().unwrap(),
         [10],
         "the history's end handed on what it held"
-    );
-    assert_eq!(
-        Strong::strong_count(&shared),
-        standing,
-        "the refused get let go of the subscriber"
     );
 }
 
@@ -2229,7 +2276,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
 
     let before = allocations();
     let parameters = super::GetParameters::history(Some(4), Some(Duration::from_millis(1_500)));
-    let opts = super::get_options(&shared, &parameters);
+    let opts = super::get_options(shared, &parameters);
     let parts = opts.query_parts();
     let lent = (
         parts.parameters.as_ptr(),
@@ -2297,7 +2344,7 @@ fn every_get_is_asked_on_the_key_its_data_names() {
         super::GetOn::Source(&[0x02], 7),
         super::GetOn::Token("demo/data/@adv/pub/token"),
     ] {
-        super::ask(&shared, on, &parameters, super::Finish::History);
+        super::ask(shared, on, &parameters, super::Finish::History);
     }
     let asked: Vec<(String, String)> = script
         .gets
@@ -2345,7 +2392,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     );
 
     super::ask(
-        &shared,
+        shared,
         super::GetOn::History,
         &super::GetParameters::history(None, None),
         super::Finish::History,
@@ -2812,20 +2859,14 @@ fn the_late_publisher_callback_is_plain_and_tied_to_the_column() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let subscriber = EngineSubscriber::declare(&engine(&script), "demo/data", options, |_| {})
+    let _subscriber = EngineSubscriber::declare(&engine(&script), "demo/data", options, |_| {})
         .expect("a late-publisher subscriber declares");
-    let held = Strong::strong_count(&subscriber.shared);
     let sink = script.liveliness.lock().unwrap().remove(0).3;
     assert!(
         matches!(*sink, LivelinessSink::Plain(_)),
         "the callback is the plain form, which allocates no closure"
     );
     drop(sink);
-    assert_eq!(
-        Strong::strong_count(&subscriber.shared),
-        held,
-        "the callback held no count"
-    );
     assert_eq!(
         script.ties.lock().unwrap().len(),
         1,
@@ -2865,7 +2906,7 @@ fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
         |_| {},
     )
     .expect("the subscriber declares");
-    let owner = super::owner_of(subscriber.shared.row().expect("its row"));
+    let owner = super::owner_of(subscriber.rows.subscriber.expect("its row"));
     let first = subscriber.sample_miss_listener(|_| {});
     let _second = subscriber.sample_miss_listener(|_| {});
     assert_eq!(
@@ -2880,5 +2921,38 @@ fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
         script.ext.0.declared(owner),
         0,
         "the subscriber takes the rest"
+    );
+}
+
+/// A subscriber run in the background is the engine's alone: its handle let go of holds nothing of
+/// its part, which stands while its rows do and is freed once, as the engine lets its column go
+/// with them. Turned red by a background that frees the part with the handle, or a part the
+/// engine's let-go frees twice or never.
+#[test]
+fn a_background_subscriber_is_freed_once_with_its_engine() {
+    let script = Script::new(1);
+    let held = Arc::new(());
+    let in_callback = Arc::clone(&held);
+    let subscriber = EngineSubscriber::declare(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        move |_| assert!(Arc::strong_count(&in_callback) > 1),
+    )
+    .expect("the subscriber declares");
+    subscriber.background();
+    assert_eq!(
+        Arc::strong_count(&held),
+        2,
+        "the part, its callback with it, stands past its handle"
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    drop(live);
+    drop(script);
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "the engine's let-go of its column freed the part, once"
     );
 }

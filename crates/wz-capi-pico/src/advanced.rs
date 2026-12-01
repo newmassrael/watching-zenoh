@@ -1023,8 +1023,9 @@ impl SampleKept {
 
 /// What an advanced subscriber's place keeps past its state for the host: the C sample closure
 /// the host calls, with the hold on a background subscriber's session, taken out when the host
-/// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here and counted by
-/// the place's own count, whose holds are its counts (`crate::ffi::PART_COUNTS`).
+/// lets go of it; and the part the host's callbacks, gets and jobs share, made here and the
+/// engine's from the subscription's column on, with the one hold of the place it takes, which the
+/// engine's let-go of the column gives back ([`give_back_core`]).
 ///
 /// The session the place lies in holds the miss listeners' rows, which the host's listener and each
 /// owned listener's handle reach after the owner let go, each holding the place while it does (the
@@ -1035,9 +1036,9 @@ impl SampleKept {
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
-    /// The place's count, which the part lodged in `core` is counted by (`crate::ffi::PART_COUNTS`):
-    /// its one count, written before the part is lodged.
-    core_count: core::mem::MaybeUninit<crate::ffi::CountIn>,
+    /// The hold of the place the part made in `core` takes, written before the part is made and
+    /// let go of as the part's place goes back ([`give_back_core`]).
+    core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
 }
@@ -1059,7 +1060,7 @@ impl AdvSubKept {
         unsafe {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
-            core::ptr::addr_of_mut!((*at).core_count).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1068,7 +1069,7 @@ impl AdvSubKept {
             let Self {
                 sample: _,
                 core: _,
-                core_count: _,
+                core_hold: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1498,20 +1499,19 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
-    // The host's part is lodged in the place and counted by the place's own count: each count of
-    // the part is a hold of the place, each keep a keep of it, so the place goes back after the
-    // last of its callbacks, gets and jobs, and nothing counts the part a second time.
-    // SAFETY: as above; the count is written before the part is lent, beside it in the place, which
-    // stands while a count or a keep of the part is held, and its functions take no lock the
-    // engine holds.
+    // The host's part is made in the place, which holds the place once for it, as a closure does:
+    // the engine's let-go of the subscription's column gives the hold back, so the place goes back
+    // after the part, and the close waits for it.
+    // SAFETY: as above; the hold is written before the part is made, beside it in the place, which
+    // it keeps standing until it is given back, once, by the part's let-go or the refusal.
     let core = unsafe {
-        let count = (*kept)
-            .core_count
-            .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state));
-        LentCore::counted_by(
+        let hold = (*kept)
+            .core_hold
+            .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
+        LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
-            &crate::ffi::PART_COUNTS,
-            core::ptr::from_mut(count).cast::<c_void>(),
+            give_back_core,
+            core::ptr::from_mut(hold).cast::<c_void>(),
         )
     };
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
@@ -1554,6 +1554,16 @@ unsafe fn declare_subscriber_state(
             })
         }
     }
+}
+
+/// The place of an advanced subscriber's part given back: the hold of the place its declaration
+/// took for the part, let go of, which gives the place back when it is the last.
+///
+/// # Safety
+/// `context` is the place's `core_hold`, written by the declaration, given back once, here.
+unsafe fn give_back_core(context: *mut c_void) {
+    // SAFETY: the caller's: read out once and dropped, which may give back the place it lies in.
+    drop(unsafe { context.cast::<crate::ffi::HeldIn>().read() });
 }
 
 /// Let go of an advanced subscriber: everything it declared is retracted, which lets the host let
