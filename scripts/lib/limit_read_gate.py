@@ -136,6 +136,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-runtime-coop/src/stream_link.rs", "fit", "a link's ends are named in rows of the build's MAX_LOCATOR_LEN, so a FIFO whose locator is longer than that row is refused where it is admitted"),
     ("crates/wz-runtime-posix/src/unixpipe.rs", "PATH_BUF", "a constant that sizes the buffer a FIFO's path is handed to the host in, a locator row of the build's MAX_LOCATOR_LEN and its NUL"),
     ("crates/wz-session-core/src/face_plane.rs", "MAX_WATCHERS", "a constant that sizes a face plane's list of watchers from the build's listeners of transports and of links; a session's limits hold each kind to fewer"),
+    ("crates/wz-capi-pico/src/connectivity.rs", "init_at", "the connectivity hub's rows are sized by the build's listeners of transports and of links, so each plane is held to the fewer of its session's quota and the build's listeners of it, which a heap build's unbounded quota would pass"),
     ("crates/wz-session-core/src/link.rs", "fmt", "the message of a locator refused for its length names the length of the build's row it did not fit"),
     ("crates/wz-session-core/src/match_set.rs", "SET_WORDS", "a constant that sizes a subscriber set's words, a bit for each row of a table of the build's MAX_SUBSCRIPTIONS"),
     ("crates/wz-session-core/src/session_tables.rs", "PENDING_GET_ROWS", "a constant that sizes the gets' one table from the build's pending queries and liveliness snapshots; a session's limits hold each kind to fewer (TableRows::pending_queries, TableRows::pending_snapshots)"),

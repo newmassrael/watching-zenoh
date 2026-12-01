@@ -892,9 +892,10 @@ type ListenerRows = PlacedRows<
 /// given.
 struct Table {
     rows: ListenerRows,
-    /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it.
+    /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
+    /// build's.
     transports: Quota,
-    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it.
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the build's.
     links: Quota,
     last_id: u64,
 }
@@ -1052,9 +1053,17 @@ impl Connectivity {
     /// the hub stands.
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
+        // The rows are sized by the build's listeners of each plane, so a plane holds no more than
+        // those, which a session whose limits a heap build leaves unbounded would pass.
         let (transports, links) = (
-            limits.max_transport_events_listeners(),
-            limits.max_link_events_listeners(),
+            limits
+                .max_transport_events_listeners()
+                .tighter(Quota::at_most(
+                    wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+                )),
+            limits.max_link_events_listeners().tighter(Quota::at_most(
+                wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
+            )),
         );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
         // inside the place, and its table is made where it stays.
