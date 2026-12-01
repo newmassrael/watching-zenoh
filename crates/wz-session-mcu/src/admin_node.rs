@@ -534,16 +534,7 @@ mod tests {
                 max_iters: None,
             },
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    let n = messages
-                        .iter()
-                        .filter(|m| matches!(m, NetworkMessage::Declare(_)))
-                        .count();
-                    seen.set(seen.get() + n);
-                }
-                // A Declare lent where its frame lies, on a build that lends its control records.
+                // A Declare lent where its frame lies.
                 if let IterationEvent::InPlace(record) = event {
                     if record.declare().is_some() {
                         seen.set(seen.get() + 1);
@@ -585,12 +576,15 @@ mod tests {
         std::assert!(STATUS.sessions().is_empty(), "CONTROL: no session yet");
         std::assert!(!far_actions.is_established(), "CONTROL: nothing dialled");
 
-        node.observer()
-            .borrow_mut()
-            .dispatch_event(IterationEvent::Poll(&put(
+        crate::lend_frame(
+            &put(
                 "@/b1b1b1b1/peer/config/connect/endpoints",
                 br#"["udp/10.0.0.1:7522"]"#,
-            )));
+            ),
+            |event| {
+                node.observer().borrow_mut().dispatch_event(event);
+            },
+        );
         // The tick that dials is not the tick that establishes: the session is
         // spawned and has not run, so nothing has been declared on it, and the
         // node keeps no record that would stop it declaring once it has.

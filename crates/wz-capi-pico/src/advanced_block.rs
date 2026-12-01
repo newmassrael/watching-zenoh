@@ -625,7 +625,7 @@ impl Block {
         let mut wire = PublishOptions::put();
         pico_publish(&mut wire);
         publish_sample(
-            OnePut {
+            &OnePut {
                 keyexpr: publisher.keyexpr(engine),
                 payload: SamplePayload::Bytes(payload),
                 options,
@@ -640,10 +640,7 @@ impl Block {
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
             wire,
             |options| {
-                // A copy, tied to the publisher's borrow: the publisher lends its declared encoding
-                // into the options it sends, and the put's own keep the stamps the copy carries.
-                let mut sent: PublishOptions<'_> = options.clone();
-                match publisher.publish(engine, payload, Some(&mut sent)) {
+                match publisher.publish(engine, payload, Some(options)) {
                     code if code == Z_OK => Ok(payload.len()),
                     // Dropped behind a held conduit: the same drop the plain put answers.
                     code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
@@ -973,7 +970,7 @@ mod tests {
         let mut numbers = [None; 3];
         for number in &mut numbers {
             let sent = publish_sample(
-                OnePut {
+                &OnePut {
                     keyexpr: "demo/numbered",
                     payload: SamplePayload::Bytes(b"x"),
                     options: AdvancedPutOptions::default(),

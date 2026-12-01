@@ -17,6 +17,9 @@
 //! one of the constant offsets below needs no check of its own, and a record whose header does not
 //! lie whole in the span is no record: nothing here reads past the span whatever it holds.
 
+use core::marker::PhantomData;
+use core::ptr::NonNull;
+
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::{reliability::Reliability, sample::QosLevel, sink::SampleView};
@@ -175,11 +178,6 @@ fn record_head(data: &[u8], at: usize) -> Option<&RecordHead> {
     data.get(at..)?.first_chunk::<RECORD_HEAD_BYTES>()
 }
 
-/// The header of the record at `at`, to write; `None` as for [`record_head`].
-fn record_head_mut(data: &mut [u8], at: usize) -> Option<&mut RecordHead> {
-    data.get_mut(at..)?.first_chunk_mut::<RECORD_HEAD_BYTES>()
-}
-
 /// The word `field` of the header of the record at `at`; zero where the header does not lie
 /// whole in `data`.
 fn record_u32(data: &[u8], at: usize, field: usize) -> u32 {
@@ -244,50 +242,110 @@ pub(super) enum Room {
     Spare,
 }
 
-/// A session's ring, read and written over the bytes of its span.
+/// A session's ring, read and written over the bytes of its span. It holds the span by its
+/// address and forms a reference to no more of it than an operation reads or writes: a record a
+/// subscriber hands on with no lock held is read where it lies ([`record_view`]) while a walk of
+/// the ring writes others, and a reference over the whole span would claim those bytes too.
 pub(crate) struct RecordRing<'a> {
     /// The ring's state.
-    head: &'a mut RingHead,
-    /// The records.
-    data: &'a mut [u8],
+    head: NonNull<RingHead>,
+    /// The records' first byte.
+    data: NonNull<u8>,
+    /// The bytes of records.
+    len: usize,
+    _span: PhantomData<&'a mut [u8]>,
 }
 
 impl<'a> RecordRing<'a> {
     /// The ring `span` holds, or `None` for a span too short for one record of no sample, or not
     /// laid on the records' alignment.
     pub(crate) fn over(span: &'a mut [u8]) -> Option<Self> {
-        if span.as_ptr() as usize % ALIGN != 0 || capacity(span.len()) < RECORD_HEAD_BYTES {
+        // SAFETY: the span is borrowed mutably for the ring's life.
+        unsafe { Self::over_raw(NonNull::from(span)) }
+    }
+
+    /// [`Self::over`] over the span at `span`.
+    ///
+    /// # Safety
+    /// `span` is valid for reads and writes for `'a`, and nothing else writes it meanwhile; what
+    /// else reads it reads only the records the ring writes nothing of ([`Self::chain_unlink`]).
+    unsafe fn over_raw(span: NonNull<[u8]>) -> Option<Self> {
+        let len = span.len();
+        let base = span.cast::<u8>();
+        if base.as_ptr() as usize % ALIGN != 0 || capacity(len) < RECORD_HEAD_BYTES {
             return None;
         }
-        let records = capacity(span.len());
-        let (head, rest) = span.split_first_chunk_mut::<RING_HEAD_BYTES>()?;
-        let data = rest.get_mut(..records)?;
-        Some(Self { head, data })
+        // SAFETY: the records start past the state, inside the span, whose bytes past the state
+        // are at least `capacity(len)`.
+        let data = unsafe { NonNull::new_unchecked(base.as_ptr().add(RING_HEAD_BYTES)) };
+        Some(Self {
+            head: base.cast::<RingHead>(),
+            data,
+            len: capacity(len),
+            _span: PhantomData,
+        })
+    }
+
+    /// The ring's state, to read.
+    fn head(&self) -> &RingHead {
+        // SAFETY: the state lies at the span's start, which the ring holds (`Self::over_raw`),
+        // and nothing but the ring reads or writes it.
+        unsafe { self.head.as_ref() }
+    }
+
+    /// The ring's state, to write.
+    fn head_mut(&mut self) -> &mut RingHead {
+        // SAFETY: as `Self::head`'s.
+        unsafe { self.head.as_mut() }
+    }
+
+    /// The records, to read.
+    fn data(&self) -> &[u8] {
+        // SAFETY: the records lie in the span the ring holds; what else reads them only reads.
+        unsafe { core::slice::from_raw_parts(self.data.as_ptr(), self.len) }
+    }
+
+    /// The `len` bytes at `at` of the records, to write: never a record read where it lies
+    /// apart from the ring, which no walk writes ([`Self::chain_unlink`]).
+    fn span_mut(&mut self, at: usize, len: usize) -> Option<&mut [u8]> {
+        if at.checked_add(len)? > self.len {
+            return None;
+        }
+        // SAFETY: the range lies in the records the ring holds, and `&mut self` keeps every other
+        // reference the ring formed out of it meanwhile.
+        Some(unsafe { core::slice::from_raw_parts_mut(self.data.as_ptr().add(at), len) })
+    }
+
+    /// The header of the record at `at`, to write; `None` where it does not lie whole in the
+    /// records.
+    fn record_mut(&mut self, at: usize) -> Option<&mut RecordHead> {
+        self.span_mut(at, RECORD_HEAD_BYTES)?
+            .first_chunk_mut::<RECORD_HEAD_BYTES>()
     }
 
     /// The bytes of records the ring holds.
     pub(super) fn capacity(&self) -> usize {
-        self.data.len()
+        self.len
     }
 
     fn state(&self, at: usize) -> usize {
-        head_u32(self.head, at) as usize
+        head_u32(self.head(), at) as usize
     }
 
     fn set_state(&mut self, at: usize, value: usize) {
-        set_head_u32(self.head, at, word(value));
+        set_head_u32(self.head_mut(), at, word(value));
     }
 
     /// A new cache's owner id: one no record in the ring carries, never the dead one.
     pub(super) fn register(&mut self) -> u32 {
-        let mut owner = head_u32(self.head, NEXT_OWNER);
+        let mut owner = head_u32(self.head(), NEXT_OWNER);
         loop {
             owner = owner.wrapping_add(1);
             if owner != DEAD && self.live(owner) == 0 {
                 break;
             }
         }
-        set_head_u32(self.head, NEXT_OWNER, owner);
+        set_head_u32(self.head_mut(), NEXT_OWNER, owner);
         owner
     }
 
@@ -300,7 +358,7 @@ impl<'a> RecordRing<'a> {
                 at = 0;
             }
             each(at);
-            let total = record_u32(self.data, at, R_TOTAL) as usize;
+            let total = record_u32(self.data(), at, R_TOTAL) as usize;
             if total == 0 {
                 return;
             }
@@ -312,7 +370,7 @@ impl<'a> RecordRing<'a> {
     pub(crate) fn live(&self, owner: u32) -> usize {
         let mut live = 0usize;
         self.each_record(&mut |at| {
-            if record_u32(self.data, at, R_OWNER) == owner {
+            if record_u32(self.data(), at, R_OWNER) == owner {
                 live = live.saturating_add(1);
             }
         });
@@ -323,7 +381,7 @@ impl<'a> RecordRing<'a> {
     fn oldest_of(&self, owner: u32) -> Option<usize> {
         let mut oldest = None;
         self.each_record(&mut |at| {
-            if oldest.is_none() && record_u32(self.data, at, R_OWNER) == owner {
+            if oldest.is_none() && record_u32(self.data(), at, R_OWNER) == owner {
                 oldest = Some(at);
             }
         });
@@ -333,7 +391,7 @@ impl<'a> RecordRing<'a> {
     /// Mark the record at `at` dead, letting go of what it held: its bytes come back when the
     /// tail reaches it.
     fn kill(&mut self, at: usize) {
-        let Some(head) = record_head(self.data, at) else {
+        let Some(head) = record_head(self.data(), at) else {
             return;
         };
         if head_u32(head, R_OWNER) == DEAD {
@@ -348,7 +406,7 @@ impl<'a> RecordRing<'a> {
                 core::ptr::drop_in_place(self.shared_at(at));
             }
         }
-        if let Some(head) = record_head_mut(self.data, at) {
+        if let Some(head) = self.record_mut(at) {
             set_head_u32(head, R_OWNER, DEAD);
         }
     }
@@ -367,7 +425,7 @@ impl<'a> RecordRing<'a> {
             return;
         }
         let tail = self.state(TAIL);
-        let total = record_u32(self.data, tail, R_TOTAL) as usize;
+        let total = record_u32(self.data(), tail, R_TOTAL) as usize;
         self.kill(tail);
         if total == 0 || count == 1 {
             // An empty ring, or one whose tail holds no record it can read past: either way none
@@ -393,7 +451,7 @@ impl<'a> RecordRing<'a> {
             if wrapped && at >= end {
                 at = 0;
             }
-            let total = record_u32(self.data, at, R_TOTAL) as usize;
+            let total = record_u32(self.data(), at, R_TOTAL) as usize;
             self.kill(at);
             if total == 0 {
                 break;
@@ -474,7 +532,7 @@ impl<'a> RecordRing<'a> {
                 self.write(at, need, owner, body, stamps);
                 return Some(at);
             }
-            let tail_dead = record_u32(self.data, self.state(TAIL), R_OWNER) == DEAD;
+            let tail_dead = record_u32(self.data(), self.state(TAIL), R_OWNER) == DEAD;
             if self.state(COUNT) == 0 || !(lets_live_go || tail_dead) {
                 return None;
             }
@@ -539,7 +597,7 @@ impl<'a> RecordRing<'a> {
         let ts_zid = stamps.timestamp.map_or(&[][..], TimestampHint::zid_prefix);
         let si_zid = source_info.map_or(&[][..], SourceInfo::zid_prefix);
         // The room the ring took holds the record whole, so its header lies in the span.
-        let Some(head) = record_head_mut(self.data, at) else {
+        let Some(head) = self.record_mut(at) else {
             return;
         };
         set_head_u32(head, R_TOTAL, word(total));
@@ -570,7 +628,8 @@ impl<'a> RecordRing<'a> {
             head[R_QOS] = stamps.qos.map_or(0, |qos| qos.raw);
             set_head_u32(head, R_NEXT, 0);
         }
-        let mut off = at + RECORD_HEAD_BYTES;
+        // The record's bytes past its header, as offsets of the record itself.
+        let mut off = RECORD_HEAD_BYTES;
         #[cfg(feature = "transport-shm")]
         if let Some(shared) = body.shared {
             // SAFETY: the record's place for a handle lies in the span, laid on its alignment
@@ -579,14 +638,17 @@ impl<'a> RecordRing<'a> {
             unsafe { self.shared_at(at).write(shared) };
             off += SHARED_BYTES;
         }
-        let data = &mut *self.data;
-        off = put_bytes(data, off, body.keyexpr.as_bytes());
+        // The room the ring took holds the record whole.
+        let Some(record) = self.span_mut(at, total) else {
+            return;
+        };
+        off = put_bytes(record, off, body.keyexpr.as_bytes());
         if let Some(schema) = schema {
-            off = put_bytes(data, off, schema);
+            off = put_bytes(record, off, schema);
         }
-        off = put_bytes(data, off, body.payload);
+        off = put_bytes(record, off, body.payload);
         if let Some(attachment) = body.attachment {
-            put_bytes(data, off, attachment);
+            put_bytes(record, off, attachment);
         }
     }
 
@@ -594,7 +656,7 @@ impl<'a> RecordRing<'a> {
     #[cfg(feature = "transport-shm")]
     fn shared_at(&mut self, at: usize) -> *mut wz_session_core::extshm::ShmSendHandle {
         self.data
-            .as_mut_ptr()
+            .as_ptr()
             .wrapping_add(at.saturating_add(RECORD_HEAD_BYTES))
             .cast()
     }
@@ -602,29 +664,29 @@ impl<'a> RecordRing<'a> {
     /// The owner of the record at `at`.
     #[cfg(feature = "advanced-recovery")]
     fn owner_at(&self, at: usize) -> u32 {
-        record_u32(self.data, at, R_OWNER)
+        record_u32(self.data(), at, R_OWNER)
     }
 
     /// The number `order` reads off the record at `at`.
     #[cfg(feature = "advanced-recovery")]
     fn key_at(&self, at: usize, order: Order) -> u64 {
         match order {
-            Order::Sn => u64::from(record_u32(self.data, at, R_SN)),
+            Order::Sn => u64::from(record_u32(self.data(), at, R_SN)),
             #[cfg(feature = "advanced-history")]
-            Order::Time => record_head(self.data, at).map_or(0, |head| head_u64(head, R_TIME)),
+            Order::Time => record_head(self.data(), at).map_or(0, |head| head_u64(head, R_TIME)),
         }
     }
 
     /// The record after the one at `at` in its chain.
     #[cfg(feature = "advanced-recovery")]
     fn next_at(&self, at: usize) -> Option<usize> {
-        at_of(record_u32(self.data, at, R_NEXT))
+        at_of(record_u32(self.data(), at, R_NEXT))
     }
 
     /// Make `next` the record after the one at `at` in its chain.
     #[cfg(feature = "advanced-recovery")]
     fn set_next(&mut self, at: usize, next: Option<usize>) {
-        if let Some(head) = record_head_mut(self.data, at) {
+        if let Some(head) = self.record_mut(at) {
             set_head_u32(head, R_NEXT, link_of(next));
         }
     }
@@ -695,6 +757,14 @@ impl<'a> RecordRing<'a> {
     /// dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn chain_let_go(&mut self, chain: &mut Chain, at: usize) {
+        self.chain_unlink(chain, at);
+        self.let_go(at);
+    }
+
+    /// Take the record at `at` out of `chain`, and keep it: no walk writes its bytes or lets it go
+    /// until [`Self::let_go`] does, so it is read where it lies meanwhile ([`record_view`]).
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn chain_unlink(&mut self, chain: &mut Chain, at: usize) {
         let after = self.next_at(at);
         let mut unlinked = at_of(chain.first) == Some(at);
         if unlinked {
@@ -716,7 +786,6 @@ impl<'a> RecordRing<'a> {
         if unlinked {
             chain.len = chain.len.saturating_sub(1);
         }
-        self.let_go(at);
     }
 
     /// Let every record of `chain` go, and take back what the ring's tail then holds dead: the
@@ -770,18 +839,7 @@ impl<'a> RecordRing<'a> {
     /// The sample of the record at `at`, read where it lies, as a subscriber hands it on.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn view_at(&self, at: usize) -> Option<RecordView<'_>> {
-        let head = record_head(self.data, at)?;
-        let flags = head_u32(head, R_FLAGS);
-        let qos = (flags & F_QOS != 0).then(|| QosLevel::from_raw(head[R_QOS]));
-        Some(RecordView {
-            held: self.held(at)?,
-            qos,
-            reliability: if flags & F_BEST_EFFORT != 0 {
-                Reliability::BestEffort
-            } else {
-                Reliability::Reliable
-            },
-        })
+        view_in(self.data(), at)
     }
 
     /// Let the record at `at` go, and take back the bytes of the dead records at the ring's tail.
@@ -802,7 +860,7 @@ impl<'a> RecordRing<'a> {
     /// Call `each` with every live sample of `owner`, oldest first.
     pub(super) fn each_of(&self, owner: u32, each: &mut dyn FnMut(Held<'_>)) {
         self.each_record(&mut |at| {
-            if record_u32(self.data, at, R_OWNER) == owner {
+            if record_u32(self.data(), at, R_OWNER) == owner {
                 if let Some(held) = self.held(at) {
                     each(held);
                 }
@@ -812,86 +870,132 @@ impl<'a> RecordRing<'a> {
 
     /// The sample of the record at `at`, read where it lies.
     fn held(&self, at: usize) -> Option<Held<'_>> {
-        let data: &[u8] = self.data;
-        let head = record_head(data, at)?;
-        let flags = head_u32(head, R_FLAGS);
-        let key_len = head_u32(head, R_KEY) as usize;
-        let payload_len = head_u32(head, R_PAYLOAD) as usize;
-        let attachment_len = head_u32(head, R_ATTACHMENT) as usize;
-        let schema_len = head_u32(head, R_SCHEMA) as usize;
-        let ts_zid_len = usize::from(head[R_TS_ZID_LEN]);
-        let si_zid_len = usize::from(head[R_SI_ZID_LEN]);
-        let timestamp = if flags & F_STAMPED != 0 {
-            Some(TimestampHint::new(
-                head_u64(head, R_TIME),
-                span_of(head, R_TS_ZID, ts_zid_len)?,
-            )?)
-        } else {
-            None
-        };
-        let source_info = if flags & F_SOURCE != 0 {
-            Some(SourceInfo::new(
-                span_of(head, R_SI_ZID, si_zid_len)?,
-                head_u32(head, R_EID),
-                head_u32(head, R_SN),
-            ))
-        } else {
-            None
-        };
-        let mut off = at + RECORD_HEAD_BYTES;
-        #[cfg(feature = "transport-shm")]
-        let shared = if flags & F_SHARED != 0 {
-            // SAFETY: a live record that says it holds a handle holds one at this place, laid on
-            // its alignment, until it is killed, which takes the ring mutably.
-            let shared = unsafe {
-                &*self
-                    .data
-                    .as_ptr()
-                    .wrapping_add(off)
-                    .cast::<wz_session_core::extshm::ShmSendHandle>()
-            };
-            off += SHARED_BYTES;
-            Some(shared)
-        } else {
-            None
-        };
-        let keyexpr = core::str::from_utf8(span_of(data, off, key_len)?).ok()?;
-        off += key_len;
-        let schema = if flags & F_SCHEMA != 0 {
-            let schema = span_of(data, off, schema_len)?;
-            off += schema_len;
-            Some(schema)
-        } else {
-            None
-        };
-        let payload = span_of(data, off, payload_len)?;
-        off += payload_len;
-        let attachment = if flags & F_ATTACHMENT != 0 {
-            Some(span_of(data, off, attachment_len)?)
-        } else {
-            None
-        };
-        #[cfg(feature = "transport-shm")]
-        let payload = shared.map_or(payload, wz_session_core::extshm::ShmSendHandle::bytes);
-        Some(Held {
-            keyexpr,
-            bytes: payload,
-            source_info,
-            timestamp,
-            kind: if flags & F_DEL != 0 {
-                SampleKind::Del
-            } else {
-                SampleKind::Put
-            },
-            encoding: (flags & F_ENCODING != 0).then(|| EncodingRef {
-                packed_id: head_u32(head, R_ENCODING),
-                schema,
-            }),
-            attachment,
-            #[cfg(feature = "transport-shm")]
-            shared,
-        })
+        held_in(self.data(), at)
     }
+}
+
+/// The sample of the record at `at` of `data`, read where it lies, as a subscriber hands it on.
+#[cfg(feature = "advanced-recovery")]
+fn view_in(data: &[u8], at: usize) -> Option<RecordView<'_>> {
+    let head = record_head(data, at)?;
+    let flags = head_u32(head, R_FLAGS);
+    let qos = (flags & F_QOS != 0).then(|| QosLevel::from_raw(head[R_QOS]));
+    Some(RecordView {
+        held: held_in(data, at)?,
+        qos,
+        reliability: if flags & F_BEST_EFFORT != 0 {
+            Reliability::BestEffort
+        } else {
+            Reliability::Reliable
+        },
+    })
+}
+
+/// The sample of the record at `at` of the ring over `span`, read where it lies, forming a
+/// reference to the record's own bytes alone: what a subscriber hands on with no lock held while
+/// a walk of the ring writes other records. `None` for a place that holds no record whole.
+///
+/// # Safety
+/// `span` is a ring's span, standing for `'v`; the record at `at` was unlinked from its chain
+/// and is not let go of for `'v` ([`RecordRing::chain_unlink`]), so nothing writes its bytes
+/// meanwhile.
+#[cfg(feature = "advanced-recovery")]
+pub(crate) unsafe fn record_view<'v>(span: NonNull<[u8]>, at: usize) -> Option<RecordView<'v>> {
+    let records = capacity(span.len());
+    let data = span.cast::<u8>().as_ptr().wrapping_add(RING_HEAD_BYTES);
+    if at.checked_add(RECORD_HEAD_BYTES)? > records {
+        return None;
+    }
+    // SAFETY: the header lies in the records (checked above), and the caller's: nothing writes it.
+    let head = unsafe { &*data.add(at).cast::<RecordHead>() };
+    let total = head_u32(head, R_TOTAL) as usize;
+    if total < RECORD_HEAD_BYTES || at.checked_add(total)? > records {
+        return None;
+    }
+    // SAFETY: the record lies whole in the records (checked above), and the caller's.
+    let record = unsafe { core::slice::from_raw_parts(data.add(at), total) };
+    view_in(record, 0)
+}
+
+/// The sample of the record at `at` of `data`, read where it lies.
+fn held_in(data: &[u8], at: usize) -> Option<Held<'_>> {
+    let head = record_head(data, at)?;
+    let flags = head_u32(head, R_FLAGS);
+    let key_len = head_u32(head, R_KEY) as usize;
+    let payload_len = head_u32(head, R_PAYLOAD) as usize;
+    let attachment_len = head_u32(head, R_ATTACHMENT) as usize;
+    let schema_len = head_u32(head, R_SCHEMA) as usize;
+    let ts_zid_len = usize::from(head[R_TS_ZID_LEN]);
+    let si_zid_len = usize::from(head[R_SI_ZID_LEN]);
+    let timestamp = if flags & F_STAMPED != 0 {
+        Some(TimestampHint::new(
+            head_u64(head, R_TIME),
+            span_of(head, R_TS_ZID, ts_zid_len)?,
+        )?)
+    } else {
+        None
+    };
+    let source_info = if flags & F_SOURCE != 0 {
+        Some(SourceInfo::new(
+            span_of(head, R_SI_ZID, si_zid_len)?,
+            head_u32(head, R_EID),
+            head_u32(head, R_SN),
+        ))
+    } else {
+        None
+    };
+    let mut off = at + RECORD_HEAD_BYTES;
+    #[cfg(feature = "transport-shm")]
+    let shared = if flags & F_SHARED != 0 {
+        // SAFETY: a live record that says it holds a handle holds one at this place, laid on
+        // its alignment, until it is killed, which a reader of it outlives.
+        let shared = unsafe {
+            &*data
+                .as_ptr()
+                .wrapping_add(off)
+                .cast::<wz_session_core::extshm::ShmSendHandle>()
+        };
+        off += SHARED_BYTES;
+        Some(shared)
+    } else {
+        None
+    };
+    let keyexpr = core::str::from_utf8(span_of(data, off, key_len)?).ok()?;
+    off += key_len;
+    let schema = if flags & F_SCHEMA != 0 {
+        let schema = span_of(data, off, schema_len)?;
+        off += schema_len;
+        Some(schema)
+    } else {
+        None
+    };
+    let payload = span_of(data, off, payload_len)?;
+    off += payload_len;
+    let attachment = if flags & F_ATTACHMENT != 0 {
+        Some(span_of(data, off, attachment_len)?)
+    } else {
+        None
+    };
+    #[cfg(feature = "transport-shm")]
+    let payload = shared.map_or(payload, wz_session_core::extshm::ShmSendHandle::bytes);
+    Some(Held {
+        keyexpr,
+        bytes: payload,
+        source_info,
+        timestamp,
+        kind: if flags & F_DEL != 0 {
+            SampleKind::Del
+        } else {
+            SampleKind::Put
+        },
+        encoding: (flags & F_ENCODING != 0).then(|| EncodingRef {
+            packed_id: head_u32(head, R_ENCODING),
+            schema,
+        }),
+        attachment,
+        #[cfg(feature = "transport-shm")]
+        shared,
+    })
 }
 
 /// Which number of its records orders what one owner holds: a sample's sequence number, or its
@@ -1276,5 +1380,47 @@ mod tests {
         assert!(ring.chain_first(&gone, Order::Sn).is_none());
         assert_eq!(ring.live(owner), 1, "only the other source's record stands");
         assert_eq!(handed(&mut ring, &mut stays), [7]);
+    }
+
+    /// A record taken out of its chain and kept reads back unchanged where it lies, through a view
+    /// of its own bytes alone, after the ring has held and let go of other records beside it: no
+    /// later write lands on it, and the spare room never takes it back while it is kept. Its room
+    /// comes back once it is let go of. Turned red by a write into a kept record's bytes, or a
+    /// hold that takes a live record's room (`Room::Spare` reclaiming it).
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn a_kept_record_reads_back_unchanged_while_the_ring_writes_others() {
+        let mut span = words(RING_HEAD_BYTES + 8 * 96);
+        let base = NonNull::from(bytes(&mut span));
+        // SAFETY: the span stands for the test, and the kept record is read only while it is kept.
+        let mut ring = unsafe { RecordRing::over_raw(base) }.expect("a span of whole records");
+        let owner = ring.register();
+        let mut chain = Chain::default();
+        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(1)));
+        let (_, kept) = ring
+            .chain_first(&chain, Order::Sn)
+            .expect("the record is held");
+        ring.chain_unlink(&mut chain, kept);
+        assert_eq!(chain.held(), 0, "the record left its chain");
+        assert_eq!(ring.live(owner), 1, "and is kept");
+        let mut written = 0;
+        for sn in 2..40 {
+            if ring.hold_in(&mut chain, owner, Order::Sn, &numbered(sn)) {
+                written += 1;
+                let (_, at) = ring.chain_first(&chain, Order::Sn).expect("just held");
+                ring.chain_let_go(&mut chain, at);
+            }
+        }
+        assert!(
+            written >= 6,
+            "CONTROL: the ring wrote records beside the kept one"
+        );
+        // SAFETY: the record was taken out of its chain and is not let go of yet.
+        let view = unsafe { record_view(base, kept) }.expect("the kept record");
+        assert_eq!(view.keyexpr(), "k/a");
+        assert_eq!(view.payload(), [1]);
+        ring.let_go(kept);
+        assert_eq!(ring.live(owner), 0, "let go of, its room comes back");
+        assert!(ring.hold_in(&mut chain, owner, Order::Sn, &numbered(50)));
     }
 }

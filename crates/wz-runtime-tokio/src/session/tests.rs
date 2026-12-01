@@ -937,7 +937,9 @@ fn a_session_resolves_an_shm_put_without_a_hand_installed_resolver() {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         *got.lock().unwrap(),
@@ -1450,7 +1452,9 @@ fn a_session_acknowledges_the_shm_slices_it_receives_through_the_counters_its_pe
             has_ext: false,
             extensions: Vec::new(),
         };
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     };
 
     dispatch_one(b"first");
@@ -1663,7 +1667,9 @@ fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
         (9, None, b"nobody declared 9"),
         (0, Some("home/a"), b"333"),
     ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         *seen.lock().unwrap(),
@@ -1701,7 +1707,9 @@ fn a_callback_that_undeclares_itself_is_not_called_again_in_the_same_frame() {
         (0, Some("home/a"), b"2"),
         (0, Some("home/a"), b"3"),
     ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1734,9 +1742,13 @@ fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_
         (9, None, b"nobody declared 9"),
         (0, Some("home/b"), b"3"),
     ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&first));
+    crate::session_glue::deliver_frame_for_test(&first, |event| {
+        session.dispatch_iteration_event(event)
+    });
     let second = plain_puts_frame(&[(0, Some("home/b"), b"4")]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
+    crate::session_glue::deliver_frame_for_test(&second, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     let want: Vec<(String, Vec<u8>)> = [
         ("home/a", "1"),
@@ -1776,7 +1788,9 @@ fn a_shared_callback_that_undeclares_itself_is_not_handed_the_rest_of_its_frame(
         (0, Some("home/a"), b"2"),
         (0, Some("home/a"), b"3"),
     ]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1842,7 +1856,9 @@ fn an_inbound_alias_in_our_own_space_fires_a_subscriber_after_session_new() {
     });
 
     let outcome = inbound_push_aliased_in_our_space(7, b"22.5");
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         fired.load(Ordering::SeqCst),
@@ -1878,7 +1894,9 @@ fn the_same_alias_fires_nobody_once_our_space_is_released() {
     });
 
     let outcome = inbound_push_aliased_in_our_space(7, b"22.5");
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         fired.load(Ordering::SeqCst),
@@ -1915,11 +1933,15 @@ fn an_undeclared_alias_stops_resolving_without_a_second_install() {
     });
 
     let outcome = inbound_push_aliased_in_our_space(7, b"22.5");
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert_eq!(fired.load(Ordering::SeqCst), 1, "resolves while declared");
 
     session.actions().send_undeclare_kexpr(7);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert_eq!(
         fired.load(Ordering::SeqCst),
         1,
@@ -4759,7 +4781,7 @@ fn deliver_peer_declare(
     body: wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>,
 ) {
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body,
@@ -4774,7 +4796,9 @@ fn deliver_peer_declare(
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 }
 
 #[cfg(all(
@@ -8160,7 +8184,9 @@ fn a_queryable_of_a_session_stating_two_pending_replies_sends_all_ten_it_makes()
     let base = driver.frame_count();
 
     let outcome = query_frame_outcome(make_request_query(21, "home/temp"));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         *told.lock().unwrap(),
@@ -10416,7 +10442,9 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
     let registrar_base = registrar_driver.frame_count();
     let carrier_base = carrier_driver.frame_count();
     let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
-    carrier.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        carrier.dispatch_iteration_event(event)
+    });
     assert_eq!(
         arrived.load(Ordering::SeqCst),
         1,
@@ -10457,7 +10485,7 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
     let (session, _driver) = build_session();
     for (id, key) in [(9, "live/held/a"), (10, "live/held/a"), (11, "live/held/b")] {
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id: None,
             extensions: None,
             body: make_decl_token(id, key),
@@ -10472,7 +10500,9 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
             has_ext: false,
             extensions: Vec::new(),
         };
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     type SampleLog = Arc<Mutex<Vec<(LivelinessSampleKind, String, u64)>>>;
     let row_with = |id: u32, history: bool, log: &SampleLog| {
@@ -10544,7 +10574,7 @@ fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_i
     let _far = row(41, only(1), &far);
     let _open = row(42, RowLinks::ANY, &open);
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_token(9, "live/x/a"),
@@ -10559,7 +10589,9 @@ fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_i
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     session.drain_deferred_fires();
     assert_eq!(*near.lock().unwrap(), vec![LivelinessSampleKind::Put]);
     assert!(far.lock().unwrap().is_empty(), "another slot's row");
@@ -10598,7 +10630,9 @@ fn a_session_told_its_face_link_delivers_a_restricted_subscriber_row_only_throug
     let (_far_row, far) = row(only(1));
     let (_open_row, open) = row(RowLinks::ANY);
     let outcome = plain_puts_frame(&[(0, Some("home/a"), b"1")]);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     session.drain_deferred_fires();
     assert_eq!(near.load(Ordering::SeqCst), 1, "the face's own slot");
     assert_eq!(far.load(Ordering::SeqCst), 0, "another slot's row");
@@ -10999,7 +11033,9 @@ fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 }
 
 /// One drive-loop iteration carrying no application message.
@@ -11011,7 +11047,9 @@ fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
 #[cfg(feature = "declare-subscriber")]
 fn drain_one_drive_iteration(session: &TokioSession) {
     let outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 }
 
 /// R2292 (open-debt item 627) — every `DeclSubscriber.id` and
@@ -11670,9 +11708,13 @@ fn a_peers_queryable_interest_is_answered_with_the_queryable_and_a_final_on_the_
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     let idle = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&idle));
+    crate::session_glue::deliver_frame_for_test(&idle, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     let answers = wire_declares_since(&driver, baseline);
     assert_eq!(
@@ -14509,7 +14551,7 @@ fn an_inbound_peer_undeclare_does_not_flip_a_watch_a_local_queryable_holds() {
 
     let fan = |body: wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>| {
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id: None,
             extensions: None,
             body,
@@ -14524,7 +14566,9 @@ fn an_inbound_peer_undeclare_does_not_flip_a_watch_a_local_queryable_holds() {
             has_ext: false,
             extensions: Vec::new(),
         };
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     };
 
     fan(make_decl_queryable(50, "home/temp"));
@@ -15741,7 +15785,7 @@ fn tapped_qos_group_session_under(
 fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group() {
     use core::num::NonZeroU16;
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15782,7 +15826,9 @@ fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_multicast_iteration_event(IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_multicast_iteration_event(event)
+    });
     session.transport.tx.run_after_join();
 
     let mut answered = Vec::new();
@@ -15836,7 +15882,7 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
     };
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15885,7 +15931,9 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_multicast_iteration_event(IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_multicast_iteration_event(event)
+    });
     session.transport.tx.run_after_join();
 
     let (mut answered, mut finals) = (0, 0);
@@ -16075,9 +16123,9 @@ fn a_group_query_waits_for_one_final_from_each_member() {
             has_ext: false,
             extensions: Vec::new(),
         };
-        session.dispatch_multicast_iteration_event(
-            wz_session_core::driver_loop::IterationEvent::Poll(&outcome),
-        );
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_multicast_iteration_event(event)
+        });
     };
     final_from_a_member();
     assert_eq!(
@@ -16182,9 +16230,9 @@ fn query_from_a_member(
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_multicast_iteration_event(wz_session_core::driver_loop::IterationEvent::Poll(
-        &outcome,
-    ));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_multicast_iteration_event(event)
+    });
 }
 
 /// A queryable on a group answers a query that came over the group on the group: its reply,
@@ -16326,7 +16374,7 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
         .expect("declare-subscriber is on in this lane");
 
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_subscriber(4, "home/temp"),
@@ -16341,7 +16389,9 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         *log.lock().unwrap(),
@@ -16381,7 +16431,7 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
         .expect("declare-subscriber is on in this lane");
 
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_subscriber(8, "home/temp"),
@@ -16397,9 +16447,8 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
         extensions: Vec::new(),
     };
     let mut hook_saw_membership = 0;
-    session.dispatch_iteration_event_with(
-        crate::session_glue::IterationEvent::Poll(&outcome),
-        |obs| {
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event_with(event, |obs| {
             // The hook observes post-dispatch registry state under the
             // SAME lock; the deferred listener has NOT fired yet (the
             // drain runs only after this scope ends).
@@ -16408,8 +16457,8 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
                 log.lock().unwrap().is_empty(),
                 "deferred fire still staged while the hook holds the lock"
             );
-        },
-    );
+        })
+    });
     assert_eq!(hook_saw_membership, 1, "hook ran after the registry fan");
     assert_eq!(
         log.lock().unwrap().len(),
@@ -17108,7 +17157,9 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
     let base = driver.frame_count();
 
     let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(fired.load(Ordering::SeqCst), 1, "handler ran at the drain");
     assert_eq!(
@@ -17152,7 +17203,9 @@ fn unmatched_wire_query_still_sends_final() {
 
     // `garden/temp` RESOLVES (literal, mapping id 0) but matches nothing.
     let outcome = query_frame_outcome(make_request_query(13, "garden/temp"));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         driver.frame_count() - base,
@@ -17186,7 +17239,9 @@ fn queryable_matched_but_silent_handler_still_sends_final() {
     let base = driver.frame_count();
 
     let outcome = query_frame_outcome(make_request_query(12, "home/temp"));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     assert_eq!(
         driver.frame_count() - base,
@@ -17266,7 +17321,9 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
     let outcome = query_frame_outcome(make_request_query(13, "home/temp"));
     {
         let mut obs = session.observer().lock().unwrap();
-        obs.dispatch_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            obs.dispatch_event(event);
+        });
     }
     assert!(q.undeclare(), "undeclare removes the registration");
     // R311ow — snapshot past the routed declare's `Declare(DeclQueryable)` AND
@@ -18522,7 +18579,9 @@ fn session_egress_acl_governs_the_answer_to_an_interest() {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
 
     let (mut declared, mut answered, mut finals) = (0, 0, 0);
     for idx in 0..driver.frame_count() {
@@ -18938,7 +18997,9 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
             has_ext: false,
             extensions: Vec::new(),
         };
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
 
     // A reader that lags the drain: it cannot take the whole burst at once, so
@@ -18985,7 +19046,7 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
 ))]
 fn peer_final_for(interest_id: u64) -> wz_session_core::driver_loop::DriverLoopOutcome {
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: Some(interest_id),
         extensions: None,
         body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(
@@ -19022,9 +19083,9 @@ fn the_inbound_dispatch_ends_the_wait_for_an_interests_final() {
         .expect("liveliness get interest");
     assert!(!session.declarations_synced(), "the answer is owed");
 
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&peer_final_for(
-        14,
-    )));
+    crate::session_glue::deliver_frame_for_test(&peer_final_for(14), |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert!(session.declarations_synced(), "the final was dispatched");
 }
 
@@ -19061,9 +19122,9 @@ fn each_listener_is_told_once_when_the_peers_initial_declarations_are_final() {
 
     // The final of some other interest is some other plane's answer.
     assert!(!session.peer_declarations_final());
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&peer_final_for(
-        5,
-    )));
+    crate::session_glue::deliver_frame_for_test(&peer_final_for(5), |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert!(!session.peer_declarations_final());
     for plane in [&subscribers, &queryables, &tokens] {
         assert!(
@@ -19074,14 +19135,18 @@ fn each_listener_is_told_once_when_the_peers_initial_declarations_are_final() {
 
     // The initial interest's final tells each listener once, whichever plane it listens on.
     let initial = peer_final_for(wz_session_core::extbound::INITIAL_INTEREST_ID);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&initial));
+    crate::session_glue::deliver_frame_for_test(&initial, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert!(session.peer_declarations_final());
     for plane in [&subscribers, &queryables, &tokens] {
         assert_eq!(told(plane), [DeclEvent::Synced { peer: None }]);
     }
 
     // A peer that says it again has said nothing new.
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&initial));
+    crate::session_glue::deliver_frame_for_test(&initial, |event| {
+        session.dispatch_iteration_event(event)
+    });
     for plane in [&subscribers, &queryables, &tokens] {
         assert_eq!(
             told(plane),
@@ -19098,7 +19163,9 @@ fn each_listener_is_told_once_when_the_peers_initial_declarations_are_final() {
         .unwrap()
         .flush_declarations_on_link_loss();
     assert!(!session.peer_declarations_final(), "the link was lost");
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&initial));
+    crate::session_glue::deliver_frame_for_test(&initial, |event| {
+        session.dispatch_iteration_event(event)
+    });
     let synced = || DeclEvent::Synced { peer: None };
     assert_eq!(told(&subscribers), [synced(), synced()]);
     assert_eq!(told(&tokens), [synced(), synced()]);
@@ -19130,9 +19197,10 @@ fn each_listener_is_told_once_when_the_peers_initial_declarations_are_final() {
 fn a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told() {
     use std::sync::{Arc, Mutex};
     let (session, _driver) = build_session();
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&peer_final_for(
-        wz_session_core::extbound::INITIAL_INTEREST_ID,
-    )));
+    crate::session_glue::deliver_frame_for_test(
+        &peer_final_for(wz_session_core::extbound::INITIAL_INTEREST_ID),
+        |event| session.dispatch_iteration_event(event),
+    );
     let seen = Arc::new(Mutex::new(Vec::<DeclEvent>::new()));
     let writer = seen.clone();
     let _listener = session
@@ -19185,9 +19253,10 @@ fn told_by_a_named_peer(peer: &[u8]) -> Vec<DeclEvent> {
     };
     dispatch(&make_decl_subscriber(5, "home/temp"));
     dispatch(&make_undecl_subscriber(5));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&peer_final_for(
-        wz_session_core::extbound::INITIAL_INTEREST_ID,
-    )));
+    crate::session_glue::deliver_frame_for_test(
+        &peer_final_for(wz_session_core::extbound::INITIAL_INTEREST_ID),
+        |event| session.dispatch_iteration_event(event),
+    );
     assert!(listener.undeclare());
     let told = seen.lock().unwrap().clone();
     told
@@ -19472,7 +19541,9 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
         has_ext: false,
         extensions: Vec::new(),
     };
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&inline_push));
+    crate::session_glue::deliver_frame_for_test(&inline_push, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert_eq!(
         *inline_thread.lock().unwrap(),
         Some(dispatching),
@@ -19496,7 +19567,9 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
         .expect("offloaded subscriber declares");
     for i in 0..3u8 {
         let outcome = offload_inbound(&[i], true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     // Three samples were dispatched and the callback is still waiting: the loop was not held up.
     assert!(log.lock().unwrap().is_empty());
@@ -19551,7 +19624,9 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
 
     for i in 0..events {
         let outcome = offload_inbound(&[(i % 250) as u8], true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     let full = offloaded.stats();
     assert_eq!(full.lane.queued_events, events);
@@ -19560,7 +19635,9 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
     // Past the bound: three sent reliably, two sent best-effort.
     for reliable in [true, true, true, false, false] {
         let outcome = offload_inbound(b"late", reliable, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     let refused = offloaded.stats();
     assert_eq!(refused.lane.refused.events_full, 5);
@@ -19620,7 +19697,9 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
 
     for i in 0..events {
         let outcome = offload_inbound(&[(i % 250) as u8], true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     assert_eq!(offloaded.stats().lane.queued_events, events);
 
@@ -19628,7 +19707,9 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
     // and is admitted in its place, so the lane stays full and the last to arrive is the last queued.
     for (payload, reliable) in [(b"L1", true), (b"L2", false), (b"L3", false)] {
         let outcome = offload_inbound(payload, reliable, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     let stats = offloaded.stats();
     assert_eq!(stats.lane.refused.total, 0, "nothing is refused");
@@ -19683,7 +19764,9 @@ async fn a_sample_larger_than_the_byte_area_is_refused_by_the_byte_bound_under_e
             .expect("offloaded subscriber declares");
         let big = vec![7u8; wz_session_core::caps::DELIVERY_LANE_BYTES + 1];
         let outcome = offload_inbound(&big, true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
         let stats = offloaded.stats();
         assert_eq!(stats.lane.refused.bytes_full, 1, "{overload:?}");
         assert_eq!(stats.dropped_reliable, 1, "{overload:?}");
@@ -19727,7 +19810,9 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
 
     for i in 0..events + extra {
         let outcome = offload_inbound(&[(i % 250) as u8], true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     let held = offloaded.stats();
     assert_eq!(held.lane.queued_events, events, "the lane is full");
@@ -19763,7 +19848,9 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
     );
     let late = [201u8];
     let outcome = offload_inbound(&late, true, None);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     assert_eq!(
         offloaded.stats().held,
         extra + 1,
@@ -19887,7 +19974,9 @@ async fn the_offloaded_callback_sees_what_the_inline_one_sees() {
         })
         .expect("offloaded declares");
     let outcome = offload_inbound(b"payload", true, Some(&meta));
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     for _ in 0..200 {
         if offloaded_seen.lock().unwrap().is_some() {
             break;
@@ -19927,14 +20016,18 @@ async fn dropping_an_offloaded_subscriber_stops_its_deliveries() {
         .expect("offloaded subscriber declares");
     for _ in 0..3 {
         let outcome = offload_inbound(b"x", true, None);
-        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
     }
     drop(offloaded);
     gate.release();
     // The sample being run when the handle dropped finishes; the two that waited behind it, and
     // anything dispatched now, are not delivered.
     let outcome = offload_inbound(b"after", true, None);
-    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert!(
         count.load(Ordering::SeqCst) <= 1,

@@ -48,8 +48,8 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::LinkSendOutcome;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, place_next_link, BoxedLinkDriver, DriverLoopOutcome,
-    IterationEvent, NetworkMessage, SessionActionsBinding, SessionLinkActions,
+    new_session_actions, new_session_engine, place_next_link, BoxedLinkDriver, IterationEvent,
+    NetworkMessage, SessionActionsBinding, SessionLinkActions,
 };
 use wz_runtime_tokio::Reliability;
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
@@ -175,15 +175,31 @@ fn put_push(keyexpr: &str) -> PushOwned {
     push
 }
 
-fn frame_event(push: PushOwned) -> DriverLoopOutcome {
-    DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![NetworkMessage::Push(Box::new(push))],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+/// The bytes of a frame that carries `push`, as the peer sends it.
+fn frame_event(push: PushOwned) -> Vec<u8> {
+    NetworkMessage::Push(Box::new(push))
+        .encode_to_vec()
+        .expect("a put encodes")
+}
+
+/// The switchboard's injections of the frame `frame`, its record lent as the receive lends it.
+fn switch(
+    observer: &ApplicationLayerObserver,
+    frame: &[u8],
+    injector: &mut dyn wz_session_core::switchboard::EventInjector,
+) -> usize {
+    let mut fired = 0usize;
+    wz_session_core::driver_loop::lend_batch(
+        frame,
+        true,
+        0,
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| {
+            fired += observer.dispatch_switchboard(event, &mut *injector);
+        },
+    )
+    .expect("the frame walks");
+    fired
 }
 
 /// The `SubjectPublicKeyInfo` this witness's commanding peer "holds". Any bytes
@@ -307,7 +323,7 @@ fn session_close_ingress_closes_a_running_session() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
     assert_eq!(fired, 1, "the mapped row matched exactly once");
     assert_eq!(
@@ -361,7 +377,7 @@ fn a_lifecycle_command_from_an_unverified_peer_is_refused() {
         let fired = {
             let mut injector =
                 SessionLifecycleInjector::new(&actions, monitor(&admit), Some(&opener));
-            observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+            switch(&observer, &outcome, &mut injector)
         };
         assert_eq!(fired, 0, "{keyexpr}: a refused command is not an injection");
     }
@@ -393,7 +409,7 @@ fn session_close_ingress_leaves_an_unmapped_message_alone() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     // ANTI-VACUITY: if the matcher matched everything, the test above would
@@ -449,7 +465,7 @@ fn session_close_ingress_closes_from_a_switchboard_document() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 1, "the declared key fired the declared verb");
@@ -497,7 +513,7 @@ fn a_documented_row_is_still_refused_by_the_authority() {
     let deny = deny_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&deny), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 0, "declared is not the same as permitted");
@@ -529,7 +545,7 @@ fn session_close_ingress_refuses_a_key_that_is_not_the_grammar() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 0, "a key outside the grammar carries out nothing");
@@ -545,7 +561,7 @@ fn session_close_ingress_refuses_a_key_that_is_not_the_grammar() {
     let outcome = frame_event(put_push(CLOSE_KEYEXPR));
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
     assert_eq!(fired, 1);
     assert!(check_requested_close(&actions, &mut engine));
@@ -571,7 +587,7 @@ fn session_close_ingress_hands_the_authority_the_parsed_target() {
     let only = admit_only(CLOSE_TARGET);
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&only), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 1, "the target chunk is what the authority was given");
@@ -601,7 +617,7 @@ fn session_open_ingress_asks_the_opener_for_the_named_peer() {
     };
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), Some(&opener));
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 1, "an accepted open request is an injection");
@@ -644,7 +660,7 @@ fn session_open_ingress_refuses_when_no_opener_is_bound() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 0, "a host with no opener carries out nothing");
@@ -675,7 +691,7 @@ fn an_authority_that_never_heard_of_open_refuses_it() {
     };
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&deny), Some(&opener));
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 0, "silence is refusal, not consent");
@@ -706,7 +722,7 @@ fn an_opener_that_declines_is_not_counted_as_an_injection() {
     };
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), Some(&opener));
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     assert_eq!(fired, 0);
@@ -734,7 +750,7 @@ fn session_close_ingress_refuses_a_close_the_authority_denies() {
     let deny = deny_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&deny), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     // A refusal is observable ONLY as nothing having happened -- this port
@@ -772,7 +788,7 @@ fn session_close_ingress_cannot_be_reached_through_the_signal_path() {
     let admit = admit_all();
     let fired = {
         let mut injector = SessionLifecycleInjector::new(&actions, monitor(&admit), None);
-        observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+        switch(&observer, &outcome, &mut injector)
     };
 
     // The row MATCHED -- a signal row always counts -- so the count is not the
@@ -813,7 +829,7 @@ fn session_close_ingress_judges_the_arriving_keyexpr_not_the_row() {
         let only = admit_only("peer-a");
         let fired = {
             let mut injector = SessionLifecycleInjector::new(&actions, monitor(&only), None);
-            observer.dispatch_switchboard(IterationEvent::Poll(&outcome), &mut injector)
+            switch(&observer, &outcome, &mut injector)
         };
 
         assert_eq!(
@@ -1046,8 +1062,8 @@ fn a_commander_granted_close_alone_cannot_open_and_every_decision_is_recorded() 
         let mut injector =
             SessionLifecycleInjector::new(&actions, Monitor::new(&closer, &kept), Some(&opener));
         (
-            observer.dispatch_switchboard(IterationEvent::Poll(&open), &mut injector),
-            observer.dispatch_switchboard(IterationEvent::Poll(&close), &mut injector),
+            switch(&observer, &open, &mut injector),
+            switch(&observer, &close, &mut injector),
         )
     };
 

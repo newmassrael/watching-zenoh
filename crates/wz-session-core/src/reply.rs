@@ -133,9 +133,8 @@ use crate::reply_acceptance::{ReplyAcceptance, ReplyAcceptanceStored};
 // outer `codec-response` requirement holds in every arm of the `any`.
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 use crate::wireexpr_resolve::resolve_wireexpr_in;
-// R311y739 — the two-space PAIR is `alloc`-only: the `dispatch_messages` /
-// `dispatch_iteration_event` signatures name it under that gate alone, while
-// only the `Response` arm inside them resolves and so carries `codec-response`.
+// R311y739 — the two-space PAIR: the `dispatch_messages` and record dispatch signatures name it,
+// while only the `Response` arm inside them resolves and so carries `codec-response`.
 #[cfg(all(feature = "codec-response-final", feature = "alloc"))]
 use crate::transport_profile::owned::ResponseFinalOwned;
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
@@ -161,10 +160,6 @@ use wz_codecs::reply::ReplyOwnedVariant;
 // `query-reply` consumer that wires no in-process queryable still
 // gets the wire-side `Response` dispatch path with the loopback
 // bridge elided.
-#[cfg(feature = "alloc")]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(feature = "storage-profile")]
-use crate::driver_loop::IterationEvent;
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
 #[cfg(all(feature = "query-queryable", feature = "alloc"))]
@@ -2321,60 +2316,12 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         }
     }
 
-    /// [`Self::dispatch_iteration_event`] to the `ResponseFinal`s of a frame the copying receive
-    /// decoded alone, for a caller that took each of its Responses itself
-    /// (`ReplyReceive::take_response`, with `codec-response` and `alloc`), in their order,
-    /// before this: a `Final` then ends its get after every reply the frame carried. Any other event is a no-op.
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>) {
-        #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                if let NetworkMessage::ResponseFinal(response_final) = message {
-                    self.dispatch_response_final(response_final);
-                }
-            }
-        }
-        #[cfg(not(all(feature = "alloc", feature = "codec-response-final")))]
-        let _ = event;
-    }
-
-    /// Convenience adapter that pulls the `FramePayload.messages` out
-    /// of an `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// surface and forwards to `Self::dispatch_messages`. Mirror
-    /// of `crate::query::QueryPeer::dispatch_iteration_event`
-    /// for the z_get-side. Other `IterationEvent` variants
-    /// (`Lease`, non-FramePayload Poll outcomes) are no-ops.
-    ///
-    /// A Response the in-place receive path lends is taken by its kind
-    /// (`Self::dispatch_record`), not here.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        // A reply lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.dispatch_messages(messages, spaces);
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (event, peer_keyexpr_table);
-    }
-
     /// One record lent where its frame lies: a Response delivered as a view over the frame, a
     /// ResponseFinal by the owned form's rule (`dispatch_response_final`), which reads the request
     /// id and nothing else of it; a record of any other kind is another plane's. What a dispatch
     /// that tells the record's kind hands a reply to.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(
         feature = "storage-profile",
@@ -4382,16 +4329,12 @@ mod tests {
         );
     }
 
-    /// A frame whose Responses a caller took itself, one at a time, is told its `ResponseFinal`s
-    /// alone after them: each reply reaches its get once, and the Final ends the get after them.
-    /// Turned red by a dispatch of the frame's Finals that hands its replies a second time, or
-    /// that drops the Final.
+    /// Responses a caller took itself, one at a time, each reach their get once, and the
+    /// `ResponseFinal` handed after them ends the get. Turned red by a take that hands a reply
+    /// twice, or a Final that leaves its get pending.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_frame_whose_responses_were_taken_ends_its_get_after_them() {
-        if !crate::driver_loop::OWNED_RECORDS {
-            return;
-        }
         let mut reg = ReplyRegistry::new();
         let reply_count = Arc::new(AtomicUsize::new(0));
         let final_count = Arc::new(AtomicUsize::new(0));
@@ -4423,7 +4366,6 @@ mod tests {
                 Some("home/temp"),
                 b"21.5",
             ))),
-            NetworkMessage::ResponseFinal(response_final_for(42)),
         ];
         for message in &messages {
             if let NetworkMessage::Response(response) = message {
@@ -4440,15 +4382,10 @@ mod tests {
             0,
             "CONTROL: no Final before the frame's"
         );
-        let outcome = DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: crate::driver_loop::frame_records(messages),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: crate::qos::Priority::DEFAULT,
-        };
-        reg.dispatch_finals_of(IterationEvent::Poll(&outcome));
+        reg.dispatch_messages(
+            &[NetworkMessage::ResponseFinal(response_final_for(42))],
+            &HashMap::new(),
+        );
         assert_eq!(
             reply_count.load(Ordering::SeqCst),
             2,

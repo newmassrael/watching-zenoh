@@ -82,6 +82,57 @@ extern crate std;
 #[cfg(all(test, not(feature = "session-slot")))]
 mod test_heap;
 
+/// Hand `outcome`, a frame a test wrote as owned messages, to `on_event` as the session's receive
+/// hands a frame: each record lent where the frame lies (`driver_loop::lend_batch`). An outcome
+/// that carries no frame is handed as it is.
+#[cfg(all(
+    test,
+    not(feature = "session-slot"),
+    any(
+        feature = "adminspace-fixed",
+        feature = "adminspace-write",
+        feature = "client-node",
+        all(
+            feature = "query-queryable",
+            feature = "codec-response",
+            feature = "pubsub-put"
+        )
+    )
+))]
+pub(crate) fn lend_frame(
+    outcome: &wz_session_core::driver_loop::DriverLoopOutcome,
+    mut on_event: impl FnMut(wz_session_core::driver_loop::IterationEvent<'_, '_>),
+) {
+    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    if let DriverLoopOutcome::FramePayload {
+        messages,
+        reliable,
+        sn,
+        priority,
+        ..
+    } = outcome
+    {
+        let batch: alloc::vec::Vec<u8> = messages
+            .iter()
+            .flat_map(|message| {
+                message
+                    .encode_to_vec()
+                    .expect("a message a test writes encodes")
+            })
+            .collect();
+        wz_session_core::driver_loop::lend_batch(
+            &batch,
+            *reliable,
+            *sn,
+            *priority,
+            &mut |event: IterationEvent<'_, '_>| on_event(event),
+        )
+        .expect("the frame walks");
+        return;
+    }
+    on_event(IterationEvent::Poll(outcome));
+}
+
 // R2827 — the application layer attached to the session drive.
 pub mod app_layer;
 // Decision D7's contract: a node is asked to hold a peer by its zid. The transports (the admin

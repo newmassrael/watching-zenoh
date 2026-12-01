@@ -850,6 +850,9 @@ pub mod face_row;
 // the session's form (arena spans, a region's array, allocations made on use).
 pub mod face_table;
 
+// What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
+pub mod column_out;
+
 // The session's round of deliveries: what the session hands its callbacks under its lock, held
 // until the lock is let go and handed to them after it, with the calls it owes and the kinds of
 // record it keeps named by the engine. Its rows are shared with the deliveries across threads,
@@ -2860,7 +2863,11 @@ mod multicast_peer_rows;
 #[cfg(all(
     feature = "session-multicast",
     feature = "alloc",
-    feature = "codec-declare"
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
 ))]
 mod multicast_member_scope;
 
@@ -2885,21 +2892,39 @@ pub mod multicast_join;
 // + `multicast_join` + the inbound / frame codecs; the loops own only the IO
 // + clock + their reassembly Router (the divergent tail
 // `multicast_rx::MulticastRxNext` hands back).
-#[cfg(wz_group_frames)]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 pub mod multicast_rx;
 
 // The one step of a group's session, whatever holds it (the read that steps the group where it
 // lies, an MCU image's task): its socket, what its holder sends and runs beside the session's
 // messages, and its members' fragment chains are parameters of one body. Gated as
 // [`multicast_rx`], whose walks it hands each datagram to.
-#[cfg(wz_group_frames)]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 pub mod group_step;
 
 // R2848 — the recording seam of a multicast transport's counts: what the
 // shared RX dispatch ([`multicast_rx`]) and both drive loops report each
 // datagram, transport message, network message and peer change into. `()`
 // records nothing. Gated as its first consumer, [`multicast_rx`], is.
-#[cfg(wz_group_frames)]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 pub mod multicast_stats;
 
 // R311lx — what a multicast group's producers hand its transmit state: the pull seam's offer

@@ -941,9 +941,7 @@ mod tests {
     #[cfg(feature = "codec-push")]
     #[test]
     fn run_multicast_session_publishes_a_put_over_loopback() {
-        use wz_session_core::driver_loop::DriverLoopOutcome;
         use wz_session_core::multicast_tx::multicast_put_literal;
-        use wz_session_core::network_message::NetworkMessage;
 
         let (_serial, link) = lwip_test_link();
         let group = SESSION_MULTICAST_GROUP_DEFAULT;
@@ -992,17 +990,8 @@ mod tests {
             &runtime,
             &link,
             &mut member,
-            // A build that lends a group's records hands the Push where its datagram lies; any
-            // other hands it in an owned batch.
+            // The Push is lent where its datagram lies.
             |event| match event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                    if messages
-                        .iter()
-                        .any(|m| matches!(m, NetworkMessage::Push(_)))
-                    {
-                        saw_push = true;
-                    }
-                }
                 IterationEvent::InPlace(record) if record.push().is_some() => {
                     saw_push = true;
                 }
@@ -1041,7 +1030,6 @@ mod tests {
     #[test]
     fn run_multicast_session_publishes_a_declare_reply_over_loopback() {
         use wz_session_core::declare::local_token::build_final_reply;
-        use wz_session_core::driver_loop::DriverLoopOutcome;
         use wz_session_core::network_message::NetworkMessage;
 
         let (_serial, link) = lwip_test_link();
@@ -1100,22 +1088,9 @@ mod tests {
             &runtime,
             &link,
             &mut member,
-            // A build that lends a group's records hands the Declare where its datagram lies; any
-            // other hands it in an owned batch.
-            |event| match event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                    for m in messages.iter() {
-                        if let NetworkMessage::Declare(d) = m {
-                            std::assert_eq!(
-                                d.interest_id,
-                                Some(9),
-                                "the DeclFinal terminates interest id 9"
-                            );
-                            saw_declare = true;
-                        }
-                    }
-                }
-                IterationEvent::InPlace(record) => {
+            // The Declare is lent where its datagram lies.
+            |event| {
+                if let IterationEvent::InPlace(record) = event {
                     if let Some(d) = record.declare() {
                         std::assert_eq!(
                             d.interest_id,
@@ -1125,7 +1100,6 @@ mod tests {
                         saw_declare = true;
                     }
                 }
-                _ => {}
             },
             || None,
         );
@@ -1410,9 +1384,7 @@ mod tests {
     #[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
     #[test]
     fn run_multicast_session_reassembles_a_fragmented_put_over_loopback() {
-        use wz_session_core::driver_loop::DriverLoopOutcome;
         use wz_session_core::multicast_tx::multicast_put_literal;
-        use wz_session_core::network_message::NetworkMessage;
 
         let (_serial, link) = lwip_test_link();
         let group = SESSION_MULTICAST_GROUP_DEFAULT;
@@ -1488,17 +1460,8 @@ mod tests {
             &runtime,
             &link,
             &mut member,
-            // A build that lends a group's records hands the rejoined Push where its chain lies;
-            // any other hands it in an owned batch.
+            // The rejoined Push is lent where its chain lies.
             |event| match event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                    if messages
-                        .iter()
-                        .any(|m| matches!(m, NetworkMessage::Push(_)))
-                    {
-                        saw_push = true;
-                    }
-                }
                 IterationEvent::InPlace(record) if record.push().is_some() => {
                     saw_push = true;
                 }

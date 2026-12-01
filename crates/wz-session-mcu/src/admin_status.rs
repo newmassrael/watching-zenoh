@@ -570,7 +570,9 @@ mod tests {
         };
 
         // CONTROL: no queryable, no local_data on the wire.
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer", 1)));
+        crate::lend_frame(&get("@/b2a1/peer", 1), |event| {
+            on_event(event);
+        });
         std::assert!(!wire_has(b"\"sessions\""));
 
         STATUS.set_sessions(vec![AdminSession {
@@ -592,13 +594,19 @@ mod tests {
         )
         .expect("a fresh observer takes the admin queryable");
 
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer", 2)));
+        crate::lend_frame(&get("@/b2a1/peer", 2), |event| {
+            on_event(event);
+        });
         std::assert!(wire_has(b"\"sessions\""), "local_data left on the wire");
 
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer", 3)));
+        crate::lend_frame(&get("@/b2a1/peer", 3), |event| {
+            on_event(event);
+        });
         std::assert!(wire_has(b"c3d4"), "the status's peer is in sessions");
 
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer/config", 4)));
+        crate::lend_frame(&get("@/b2a1/peer/config", 4), |event| {
+            on_event(event);
+        });
         std::assert!(wire_has(b"tcp/10.0.0.9:7447"), "the config leg read back");
 
         // R2846 — the connection status leg, readable with writes OFF, naming
@@ -610,25 +618,37 @@ mod tests {
                 reason: "multi_link_group",
             },
         }]);
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer", 6)));
+        crate::lend_frame(&get("@/b2a1/peer", 6), |event| {
+            on_event(event);
+        });
         std::assert!(
             !wire_has(b"multi_link_group"),
             "CONTROL: not on the root leg"
         );
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer/status/connect", 7)));
+        crate::lend_frame(&get("@/b2a1/peer/status/connect", 7), |event| {
+            on_event(event);
+        });
         std::assert!(wire_has(b"multi_link_group"), "the refusal's reason");
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer/status/connect", 8)));
+        crate::lend_frame(&get("@/b2a1/peer/status/connect", 8), |event| {
+            on_event(event);
+        });
         std::assert!(
             wire_has(b"\"verdict\":\"denied\""),
             "the last write's verdict"
         );
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer/**", 9)));
+        crate::lend_frame(&get("@/b2a1/peer/**", 9), |event| {
+            on_event(event);
+        });
         std::assert!(wire_has(b"\"write\":false"), "a ** GET reaches it too");
 
         STATUS.set_read_permit(false);
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer", 5)));
+        crate::lend_frame(&get("@/b2a1/peer", 5), |event| {
+            on_event(event);
+        });
         std::assert!(!wire_has(b"\"sessions\""), "a denied read answers nothing");
-        on_event(IterationEvent::Poll(&get("@/b2a1/peer/status/connect", 10)));
+        crate::lend_frame(&get("@/b2a1/peer/status/connect", 10), |event| {
+            on_event(event);
+        });
         std::assert!(!wire_has(b"multi_link_group"), "nor the status leg");
     }
 
@@ -717,7 +737,9 @@ mod tests {
         static STATUS: NodeStatus = NodeStatus::new(true);
         let (mut on_event, peer) = rig(&STATUS);
         let mut wire = |key: &str, rid: wz_session_core::wire_id::RequestId| {
-            on_event(IterationEvent::Poll(&get(key, rid)));
+            crate::lend_frame(&get(key, rid), |event| {
+                on_event(event);
+            });
             let mut seen = Vec::new();
             while let Some(frame) = peer.try_recv() {
                 seen.extend_from_slice(&frame.bytes);
@@ -773,10 +795,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut document_of = |rid: wz_session_core::wire_id::RequestId| {
-            on_event(IterationEvent::Poll(&get(
-                "@/b2a1/peer/status/connect",
-                rid,
-            )));
+            crate::lend_frame(&get("@/b2a1/peer/status/connect", rid), |event| {
+                on_event(event);
+            });
             let mut seen = Vec::new();
             while let Some(frame) = peer.try_recv() {
                 seen.extend_from_slice(&frame.bytes);
@@ -807,10 +828,9 @@ mod tests {
         let (mut on_event, peer) = rig(&STATUS);
         let mut answered = 0u32;
         for rid in 0..2000 {
-            on_event(IterationEvent::Poll(&get(
-                "@/b2a1/peer/status/connect",
-                rid,
-            )));
+            crate::lend_frame(&get("@/b2a1/peer/status/connect", rid), |event| {
+                on_event(event);
+            });
             while peer.try_recv().is_some() {
                 answered += 1;
             }

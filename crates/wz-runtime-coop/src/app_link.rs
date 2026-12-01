@@ -465,6 +465,19 @@ struct Held {
 }
 
 impl Held {
+    /// Whether the program still carries the link: neither closing nor closed.
+    fn carries(&self) -> bool {
+        self.transport
+            .with(|table| table.state(self.handle))
+            .is_some_and(|state| {
+                !matches!(
+                    state,
+                    wz_session_core::app_link::AppLinkState::Closing
+                        | wz_session_core::app_link::AppLinkState::Closed
+                )
+            })
+    }
+
     /// A link the program opened on its own (a stream or a source it accepted on a listener),
     /// held with the wake of the transport it came on, `waits` (its listener's).
     fn accepted(transport: &Arc<AppTransport>, waits: &wait::Waits, handle: LinkHandle) -> Self {
@@ -1245,17 +1258,7 @@ impl GroupTransport for AppGroupTransport {
     fn service(&self) {}
 
     fn carrier_up(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| {
-            held.transport
-                .with(|table| table.state(held.handle))
-                .is_some_and(|state| {
-                    !matches!(
-                        state,
-                        wz_session_core::app_link::AppLinkState::Closing
-                            | wz_session_core::app_link::AppLinkState::Closed
-                    )
-                })
-        })
+        self.held.as_deref().is_some_and(Held::carries)
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
@@ -1339,6 +1342,12 @@ impl SplitGroup for AppGroupTransport {
 impl GroupReceive for AppGroupReceive {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         self.receive(f)
+    }
+
+    // The link the half holds is the group's, so the half reads its carrier as the transport does:
+    // a group that was left has none.
+    fn carrier_up(&self) -> bool {
+        self.held.as_deref().is_some_and(Held::carries)
     }
 
     // The datagram the table handed over is the half's until the next receive.

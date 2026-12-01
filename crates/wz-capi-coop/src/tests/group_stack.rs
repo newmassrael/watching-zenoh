@@ -48,7 +48,15 @@ pub(super) struct Network {
     pub(super) beacons: Mutex<Vec<u8>>,
     /// Each datagram a member sent on the group, with the member, in the order they were sent.
     pub(super) datagrams: Mutex<Vec<(u8, Vec<u8>)>>,
+    /// What a member's stack asks as it sends each datagram, and the member it asks for: a test of
+    /// what its session holds while it writes the group sets it.
+    pub(super) probe: Mutex<Option<Probe>>,
+    /// What the probe answered at each datagram its member sent, in order.
+    pub(super) probed: Mutex<Vec<bool>>,
 }
+
+/// A member and what its stack asks as it sends each datagram ([`Network::probe`]).
+pub(super) type Probe = (u8, Box<dyn Fn() -> bool + Send>);
 
 impl Network {
     /// How many JOIN beacons `member` sent on the group.
@@ -134,6 +142,12 @@ impl AppPort for MemberStack {
             .lock()
             .unwrap()
             .push((self.member, bytes.to_vec()));
+        if let Some((member, probe)) = self.network.probe.lock().unwrap().as_ref() {
+            if *member == self.member {
+                let answer = probe();
+                self.network.probed.lock().unwrap().push(answer);
+            }
+        }
         let others: Vec<(LinkHandle, Arc<AppTransport>)> = self
             .network
             .joined

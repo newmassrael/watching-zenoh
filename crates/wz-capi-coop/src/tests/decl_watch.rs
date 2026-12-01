@@ -213,7 +213,7 @@ mod watched {
 
     /// More declarations than the watches' room holds (the events of one message, two), carried by
     /// one frame, are each told once, in order, none lost: the read hands the room out after each
-    /// message of a copied frame, and a lent record is one message already. Turned red by a frame
+    /// lent record. Turned red by a frame
     /// whose Declares are all dispatched before the room is handed out, which tells the third as a
     /// loss.
     #[test]

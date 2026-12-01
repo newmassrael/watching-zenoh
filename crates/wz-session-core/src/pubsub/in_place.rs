@@ -203,8 +203,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// This is the sending peer's side, whose aliases the keyexpr resolves through and whose
     /// zid names a self-echo; `subs` are the subscriptions the Push is delivered to.
     ///
-    /// One when the record is a Push no subscription took, as
-    /// `SubscriberPeer::dispatch_iteration_event` counts it, else none.
+    /// One when the record is a Push no subscription took, as `SubscriberPeer::dispatch_record`
+    /// counts it, else none.
     pub(super) fn dispatch_in_place<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
