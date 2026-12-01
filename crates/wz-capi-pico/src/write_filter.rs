@@ -486,6 +486,7 @@ mod tests {
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off
     /// the session's counter, and the filter it gets holds back what it sends while nothing on a
     /// session with no peer matches.
+    #[cfg(feature = "query")]
     #[test]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();

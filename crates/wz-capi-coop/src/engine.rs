@@ -706,6 +706,57 @@ impl CoopConfig {
     }
 }
 
+/// What is due in a session other than input ([`Core::dues`]).
+struct Dues {
+    /// The earliest of it, in milliseconds of the session's clock; `None` for nothing.
+    due_ms: Option<u64>,
+    /// Whether a group's socket may hold a datagram not yet read: it is stepped again at once.
+    #[cfg(feature = "group")]
+    group_took: bool,
+}
+
+/// What a step the program made did and left ([`CoopEngine::step_reported`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepReport {
+    /// How long the session can go unstepped, in milliseconds of its clock: 0 with input held for
+    /// the next step, `u32::MAX` with nothing due.
+    pub next_due_ms: u32,
+    /// How many of the session's links are up.
+    pub faces_up: usize,
+    /// How many writes were refused for want of a link since the last report
+    /// ([`CoopEngine::write_unlinked`]).
+    pub writes_not_sent: u32,
+}
+
+/// What a session opened with [`OpenUntil::DialBegun`] keeps of its writes made while no link is
+/// up: that such a write is refused, and how many were since the program last asked.
+struct UnlinkedWrites {
+    refused: AtomicBool,
+    not_sent: core::sync::atomic::AtomicU32,
+}
+
+impl UnlinkedWrites {
+    const fn new() -> Self {
+        Self {
+            refused: AtomicBool::new(false),
+            not_sent: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+}
+
+/// How far an open takes the first dial of its session before it returns
+/// ([`CoopEngine::open_assembled_until`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenUntil {
+    /// Until the dial's link is up, the session stepped on the opening thread meanwhile: the open
+    /// of a session its read task or a program's steps drive from then on.
+    LinkUp,
+    /// Until the dial is begun: the handshake is completed by the steps that follow, made by the
+    /// program on its own thread. For a session whose link calls are all made inside the
+    /// program's calls, whose events the program may hand in only after the open has returned.
+    DialBegun,
+}
+
 /// The program's word that a clock it moves has moved on, as a read of this engine waits on it
 /// ([`CoopConfig::clock_moves`]).
 #[cfg(feature = "time-base")]
@@ -1858,6 +1909,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// the lock; a stale `true` costs one step that finds nothing, after which the read waits.
     #[cfg(wz_round)]
     input_held: AtomicBool,
+    /// Whether a write is refused while no link is up, and how many were since the last take: the
+    /// state of a session opened with [`OpenUntil::DialBegun`] ([`CoopEngine::write_unlinked`]).
+    unlinked_writes: UnlinkedWrites,
     /// Where a read waits behind the read that holds the session's buffer of waits. Only a build
     /// with a read task beside the program's calls has two reads at once.
     #[cfg(feature = "threads")]
@@ -9162,6 +9216,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
     /// (`direct`): the session keeps no copy of it.
     fn idle_wait(&mut self, #[cfg(not(wz_round))] faces_due_us: u64, most_ms: u32) -> IdleWait {
+        let Dues {
+            due_ms,
+            #[cfg(feature = "group")]
+            group_took,
+        } = self.dues(
+            #[cfg(not(wz_round))]
+            faces_due_us,
+        );
+        // The clock is read when something is due, and that reading serves every bound after it:
+        // a wait with nothing due reads it not at all.
+        let mut clock_now: Option<u64> = None;
+        let bound = self.config.idle_wait_ms.min(most_ms);
+        let most = match due_ms {
+            Some(due_ms) => Self::wait_until(
+                bound,
+                due_ms,
+                *clock_now.get_or_insert_with(|| self.now_us()),
+            ),
+            None => bound,
+        };
+        self.idle_wait_after(
+            most,
+            clock_now,
+            #[cfg(feature = "group")]
+            group_took,
+        )
+    }
+
+    /// How long from now the session can go unstepped before something other than input is due,
+    /// in milliseconds of its clock, as [`Self::idle_wait`] reads it with no bound of its own:
+    /// `u32::MAX` for nothing due, or for a due past what the count holds. What a program that
+    /// steps the session sleeps for ([`CoopEngine::step_reported`]). `faces_due_us` as
+    /// [`Self::idle_wait`] takes it.
+    fn left_ms(&mut self, #[cfg(not(wz_round))] faces_due_us: u64) -> u32 {
+        let due = self
+            .dues(
+                #[cfg(not(wz_round))]
+                faces_due_us,
+            )
+            .due_ms;
+        match due {
+            Some(due_ms) => Self::wait_until(u32::MAX, due_ms, self.now_us()),
+            None => u32::MAX,
+        }
+    }
+
+    /// What is due other than input, the earliest of it in milliseconds of the session's clock,
+    /// and whether a group's socket may hold a datagram not yet read. `faces_due_us` as
+    /// [`Self::idle_wait`] takes it.
+    fn dues(&mut self, #[cfg(not(wz_round))] faces_due_us: u64) -> Dues {
         // What is due other than input, the earliest of it in milliseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read at the root of the index of the gets' deadlines, so no table is walked and a get
@@ -9196,18 +9300,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         .into_iter()
         .flatten()
         .min();
-        // The clock is read when something is due, and that reading serves every bound after it:
-        // a wait with nothing due reads it not at all.
-        let mut clock_now: Option<u64> = None;
-        let bound = self.config.idle_wait_ms.min(most_ms);
-        let most = match due_ms {
-            Some(due_ms) => Self::wait_until(
-                bound,
-                due_ms,
-                *clock_now.get_or_insert_with(|| self.now_us()),
-            ),
-            None => bound,
-        };
+        Dues {
+            due_ms,
+            #[cfg(feature = "group")]
+            group_took,
+        }
+    }
+
+    /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
+    /// as `clock_now` read it if it did.
+    fn idle_wait_after(
+        &mut self,
+        most: u32,
+        mut clock_now: Option<u64>,
+        #[cfg(feature = "group")] group_took: bool,
+    ) -> IdleWait {
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).
         #[cfg(feature = "group")]
@@ -9649,7 +9756,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Open the links of `engine`, which [`Self::assemble`] built: an open that fails here ends
     /// what it began as a dropped session does.
     pub fn open_assembled(engine: EngineHold<Self>) -> Result<EngineHold<Self>, OpenError> {
-        engine.open_links()?;
+        Self::open_assembled_until(engine, OpenUntil::LinkUp)
+    }
+
+    /// [`Self::open_assembled`], its first dial taken as far as `until` says before it returns.
+    pub fn open_assembled_until(
+        engine: EngineHold<Self>,
+        until: OpenUntil,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        // Nothing holds the link up while the program's steps bring it up, so a write made
+        // meanwhile goes nowhere: it is refused and counted rather than dropped unseen.
+        if until == OpenUntil::DialBegun {
+            engine
+                .unlinked_writes
+                .refused
+                .store(true, Ordering::Relaxed);
+        }
+        engine.open_links(until)?;
         Ok(engine)
     }
 
@@ -10517,6 +10640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
+            addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
             #[cfg(feature = "threads")]
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10590,6 +10714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     owed: _,
                 #[cfg(wz_round)]
                     input_held: _,
+                unlinked_writes: _,
                 #[cfg(feature = "threads")]
                     hand_back: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10649,9 +10774,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// open once it is bound and joined; one that dials is open once a link completes its
     /// handshake. Never inlined: what it holds under the session's first steps is the guard of the
     /// engine's state, which nothing else can take before the open returns the engine.
+    /// With [`OpenUntil::DialBegun`] the first endpoint is dialled and nothing is waited for.
     #[cfg(wz_round)]
     #[inline(never)]
-    fn open_links(&self) -> Result<(), OpenError> {
+    fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.core.lock();
         let core = &mut held.0;
         core.transport.listen_on_config()?;
@@ -10676,7 +10802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // Open once the dial's link is up, or once the node it reached is held by a face that
             // came first (a peer that listens and dials its own listener's peer).
-            while !core.transport.dial_settled(&core.session.faces) {
+            while until == OpenUntil::LinkUp && !core.transport.dial_settled(&core.session.faces) {
                 let mut wait = core.idle_wait(NO_STEP_BOUND_MS);
                 wait.wait(core.rooms.waits(), sleep_ms);
                 core.transport.links.waited(&core.session.faces, wait);
@@ -10954,6 +11080,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .map(|at| at.to_string())
                 .collect()
         })
+    }
+
+    /// Whether a write (a put, a delete, a get) made now is refused because no link of the session
+    /// is up, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
+    /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
+    /// with no transport. A declaration is not a write: the session's tables keep it, and the link
+    /// that comes up is told it as a link that comes up again is. `false` in any other session.
+    pub fn write_unlinked(&self) -> bool {
+        if !self.unlinked_writes.refused.load(Ordering::Relaxed) || self.faces_up() > 0 {
+            return false;
+        }
+        self.unlinked_writes
+            .not_sent
+            .fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// How many writes [`Self::write_unlinked`] refused since the last take, counted anew from
+    /// here.
+    pub fn take_writes_not_sent(&self) -> u32 {
+        self.unlinked_writes.not_sent.swap(0, Ordering::Relaxed)
+    }
+
+    /// [`SessionDrive::step_once`], answered with what the step left: when the session is next
+    /// due, read as the next step's own wait would read it with no bound of the program's, how
+    /// many links are up, and the writes refused since the last report. The due is the one the
+    /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
+    /// keep-alive, lease and dial again when the task would.
+    pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
+        SessionDrive::step_once(self, most_ms)?;
+        Ok(StepReport {
+            next_due_ms: self.next_due_ms(),
+            faces_up: self.faces_up(),
+            writes_not_sent: self.take_writes_not_sent(),
+        })
+    }
+
+    /// [`StepReport::next_due_ms`] as the round's wait reads it: 0 with input held.
+    #[cfg(wz_round)]
+    fn next_due_ms(&self) -> u32 {
+        if self.holds_input() {
+            return 0;
+        }
+        self.live().map_or(u32::MAX, |mut held| held.0.left_ms())
     }
 
     /// How many faces have a link that is up, whose handshake has completed.

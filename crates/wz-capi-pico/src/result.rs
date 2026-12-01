@@ -220,6 +220,21 @@ pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -25;
 /// for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = -26;
 
+/// A start of the read task (`zp_start_read_task`) was asked of a session the application drives
+/// (`zext_config_drive`), which no thread of the library drives: nothing was started. wz's own
+/// code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+pub const ZEXT_ERR_APP_DRIVEN: ZResult = -27;
+
+/// A call whose work is the drive's own (a step, the close) was made on a thread other than the
+/// drive thread of a session the application drives, or a session was opened over a transport
+/// another thread's session holds bound: nothing was done. wz's own code, for the reason
+/// [`ZEXT_ERR_POLICY_OFF`] is.
+pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -28;
+
+/// A step of a session the application drives was asked from inside a step of it or a call into
+/// its transport: nothing was done. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +279,9 @@ mod tests {
             ZEXT_ERR_PAYLOAD_WIRE,
             ZEXT_ERR_SCOUT_REENTERED,
             ZEXT_ERR_READ_TASK_RUNS,
+            ZEXT_ERR_APP_DRIVEN,
+            ZEXT_ERR_NOT_DRIVE_THREAD,
+            ZEXT_ERR_STEP_REENTERED,
         ];
         for (at, code) in wz.iter().enumerate() {
             assert!(*code < 0, "{code} must read as a failure");

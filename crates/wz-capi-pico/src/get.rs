@@ -1422,6 +1422,12 @@ pub(crate) unsafe fn get_door(
         Ok(source) => source,
         Err(code) => return code,
     };
+    // A get on a session the application drives while no link of it is up is refused and
+    // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
+    #[cfg(not(feature = "engine-tokio"))]
+    if source.engine.write_unlinked() {
+        return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    }
     let ask = moved.ask(
         parameters_in(parameters, parameters_len),
         source.shape,

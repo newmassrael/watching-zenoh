@@ -134,6 +134,7 @@ impl<T> Slot<T> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
@@ -156,6 +157,7 @@ impl<T> Slot<T> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
@@ -244,6 +246,7 @@ impl Lender {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
@@ -613,15 +616,18 @@ impl<T, K> Answering<T, K> {
             feature = "declarations-synced-event"
         )
     ))]
-    #[cfg(any(
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        all(
-            test,
-            not(feature = "engine-tokio"),
-            feature = "peer",
-            feature = "query"
+    // Made whole by value by tests alone: a declaration watch's, an advanced beacon's and the
+    // places' own.
+    #[cfg(all(
+        test,
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event",
+            all(
+                not(feature = "engine-tokio"),
+                feature = "peer",
+                any(feature = "query", feature = "advanced")
+            )
         )
     ))]
     pub(crate) fn keeping(value: T, kept: K) -> Self {
@@ -799,7 +805,7 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 /// went first.
 ///
 /// # Safety
-/// As [`count_in_entity`].
+/// As [`count_in_entity`]. Taken by a listener (`connectivity`) and the tests.
 #[cfg(any(
     feature = "connectivity",
     all(
