@@ -2854,6 +2854,59 @@ pub enum DeclaredKind {
     Token,
 }
 
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+impl DeclaredKind {
+    /// What a multicast group is told an entity of this kind as, a queryable with whether it
+    /// answers a query `complete`ly: the one kind a group's announcement and its retraction are
+    /// built for, read off the kind a link is told.
+    pub const fn on_group(self, complete: bool) -> crate::declare_form::GroupDeclaration {
+        use crate::declare_form::GroupDeclaration;
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => GroupDeclaration::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => GroupDeclaration::Queryable { complete },
+            #[cfg(feature = "declare-token")]
+            Self::Token => GroupDeclaration::Token,
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod declared_kind_tests {
+    use super::DeclaredKind;
+    use crate::declare_form::GroupDeclaration;
+
+    /// Each kind is told a group as its own kind, a queryable with the completeness it is
+    /// handed and the other two with none. Turned red by an arm that names another kind, or a
+    /// queryable that drops or inverts its completeness.
+    #[test]
+    fn each_kind_is_told_a_group_as_its_own() {
+        assert_eq!(
+            DeclaredKind::Subscriber.on_group(true),
+            GroupDeclaration::Subscriber
+        );
+        for complete in [false, true] {
+            assert_eq!(
+                DeclaredKind::Queryable.on_group(complete),
+                GroupDeclaration::Queryable { complete }
+            );
+        }
+        assert_eq!(DeclaredKind::Token.on_group(true), GroupDeclaration::Token);
+    }
+}
+
 /// R2952 — the runtime's hand-off: run a [`BlockFirstJob`] off the sending
 /// thread (tokio: `spawn_blocking`, upstream's own seam). `Send + Sync` because
 /// the session it lives in is shared across the runtime's threads.

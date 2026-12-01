@@ -46,13 +46,11 @@ use wz_session_core::bounded::BoundedVec;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::caps;
-use wz_session_core::declare_form::{GroupDeclaration, RetractionKey};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
-use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -78,6 +76,8 @@ use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::transport_tx::{Outbound, TxCount};
 use wz_session_core::tx_deadline::PushOutcome;
 use wz_session_core::wire_id::{EntityId, ExprId};
+
+use super::replay::ToldEntity;
 #[cfg(not(wz_round))]
 use {
     super::direct::LinkWord,
@@ -2113,46 +2113,60 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         unsafe { self.slot.members().read() }
     }
 
-    /// Tell the group of `entity`, which the session declared, as the group's declarations say
-    /// (the port's rules: `GroupDeclarations::announced_id`, `key`, `retraction_key`, the tokio
-    /// engine's groups' too), the `Declare` built by the session core's builder
-    /// (`multicast_tx_group_announcement`, written from its parts) and pushed onto the group's
-    /// stage. Best effort, as a put on the group is: a key past the codec's bound is announced
-    /// nowhere, and a group whose session ended is told nothing.
-    pub(super) fn announce<P: GroupPush + ?Sized>(&self, push: &P, entity: GroupEntity<'_>) {
+    /// Tell the group of `entity`, which the session declared, as a link is told it
+    /// (`replay::told`) and as the group's declarations say (the port's rules:
+    /// `GroupDeclarations::announced_id`, `names`, the tokio engine's groups' too), the `Declare`
+    /// built by the session core's builder (`multicast_tx_group_announcement`, written from its
+    /// parts) and pushed onto the group's stage. Best effort, as a put on the group is: a key past
+    /// the codec's bound is announced nowhere, and a group whose session ended is told nothing.
+    pub(super) fn announce<P: GroupPush + ?Sized>(&self, push: &P, entity: ToldEntity<'_>) {
         if self.has_ended() {
             return;
         }
         let told = self.declarations;
-        let Some(id) = told.announced_id(entity.what, entity.entity, entity.allowed_origin) else {
+        let what = entity.kind.on_group(entity.complete);
+        let Some(id) = told.announced_id(what, entity.id, entity.origin) else {
             return;
         };
-        let _ = multicast_tx_group_announcement(
-            entity.what,
-            id,
-            told.key(entity.keyexpr, entity.wire),
-            |message| push.push(message),
-        );
+        let wire = entity.key.wire();
+        let key = told.names(entity.key.text(), wire.id(), wire.suffix());
+        let _ = multicast_tx_group_announcement(what, id, key, |message| push.push(message));
     }
 
     /// Tell the group that `entity`, read off its row before the row goes, is retracted
-    /// (`multicast_tx_group_retraction`), by the id it is announced under and the key its
-    /// retraction names, as the group's declarations say: what the group was told is read off
-    /// the session's tables, which the group keeps no list of. An entity the group is not
-    /// announced (one of the session alone), a group told no retraction, or one whose session
-    /// ended, is told nothing. A member told the retraction of an entity it was not announced
-    /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
-    /// that hears an undeclaration of an id it never heard does not.
-    pub(super) fn retract<P: GroupPush + ?Sized>(&self, push: &P, entity: GroupEntity<'_>) {
+    /// (`multicast_tx_group_retraction`), by the id it is announced under and the key a link's
+    /// retraction names, `names` (`0` and the whole key for a literal), as the group's
+    /// declarations name it (`GroupDeclarations::names`): what the group was told is read off the
+    /// session's tables, which the group keeps no list of. An entity whose retraction names no key
+    /// (a link is told its id alone) is retracted under the key it was announced on, which a
+    /// group's retraction always names. An entity the group is not announced (one of the session
+    /// alone), a group told no retraction, or one whose session ended, is told nothing. A member
+    /// told the retraction of an entity it was not announced (one declared before this join of the
+    /// group) has nothing to retract, as a zenoh-pico peer that hears an undeclaration of an id it
+    /// never heard does not.
+    pub(super) fn retract<P: GroupPush + ?Sized>(
+        &self,
+        push: &P,
+        entity: ToldEntity<'_>,
+        names: Option<(ExprId, &str)>,
+    ) {
         let told = self.declarations;
         if self.has_ended() || !told.retracts() {
             return;
         }
-        let Some(id) = told.announced_id(entity.what, entity.entity, entity.allowed_origin) else {
+        let what = entity.kind.on_group(entity.complete);
+        let Some(id) = told.announced_id(what, entity.id, entity.origin) else {
             return;
         };
-        let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-        let _ = multicast_tx_group_retraction(entity.what, id, key, |message| push.push(message));
+        let keyexpr = entity.key.text();
+        let key = match names {
+            Some((mapping_id, rest)) => told.names(keyexpr, mapping_id, Some(rest)),
+            None => {
+                let wire = entity.key.wire();
+                told.names(keyexpr, wire.id(), wire.suffix())
+            }
+        };
+        let _ = multicast_tx_group_retraction(what, id, key, |message| push.push(message));
     }
 
     /// Ask the group for its members' liveliness tokens on the key of the liveliness subscriber
@@ -3665,19 +3679,6 @@ fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl As
 /// and nothing of the key is copied.
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
-}
-
-/// One entity the session declared, as a group is told of it: its kind, its entity id, the key
-/// it is declared on and how that key is named to the peers, the key its retraction names, and
-/// the traffic it takes.
-#[derive(Clone, Copy)]
-pub(super) struct GroupEntity<'a> {
-    pub(super) what: GroupDeclaration,
-    pub(super) entity: EntityId,
-    pub(super) keyexpr: &'a str,
-    pub(super) wire: &'a WireKey,
-    pub(super) retraction: Option<&'a RetractionKey>,
-    pub(super) allowed_origin: Locality,
 }
 
 /// One publication the session puts on its groups.

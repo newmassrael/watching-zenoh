@@ -12,7 +12,7 @@ use alloc::string::String;
 use wz_session_core::declare_form::{GroupDeclaration, GroupKey, RetractionKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::wire_id::EntityId;
+use wz_session_core::wire_id::{EntityId, ExprId};
 
 use crate::WireKey;
 use wz_session_core::limits::SessionLimits;
@@ -138,17 +138,30 @@ impl GroupDeclarations {
         matches!(self, Self::Entities | Self::Mapped)
     }
 
-    /// How the group is told the key of an entity declared on `keyexpr` and named to the peers
-    /// as `wire`: by that declaration only when the group is told the session's keyexprs
-    /// ([`Self::declares_keyexprs`]), and by the literal otherwise, as zenoh-pico names a key on
-    /// a multicast transport at its default.
-    pub fn key<'a>(self, keyexpr: &'a str, wire: &'a WireKey) -> GroupKey<'a> {
-        match wire.names_in(keyexpr) {
-            (mapping_id, suffix) if self.declares_keyexprs() && mapping_id != 0 => {
-                GroupKey { mapping_id, suffix }
-            }
-            _ => GroupKey::literal(keyexpr),
+    /// How the group is told the key `keyexpr` a link is told as the declaration `mapping_id`
+    /// and `suffix` (`0` and the whole key for a literal): by that declaration only when the
+    /// group is told the session's keyexprs ([`Self::declares_keyexprs`]), and by the literal
+    /// otherwise, as zenoh-pico names a key on a multicast transport at its default. The key is
+    /// the one a link is told, a declaration's and a retraction's alike: whether to name it by
+    /// the declaration is the one choice a group makes that a link does not.
+    pub fn names<'a>(
+        self,
+        keyexpr: &'a str,
+        mapping_id: ExprId,
+        suffix: Option<&'a str>,
+    ) -> GroupKey<'a> {
+        if self.declares_keyexprs() && mapping_id != 0 {
+            GroupKey { mapping_id, suffix }
+        } else {
+            GroupKey::literal(keyexpr)
         }
+    }
+
+    /// How the group is told the key of an entity declared on `keyexpr` and named to the peers
+    /// as `wire` ([`Self::names`]).
+    pub fn key<'a>(self, keyexpr: &'a str, wire: &'a WireKey) -> GroupKey<'a> {
+        let (mapping_id, suffix) = wire.names_in(keyexpr);
+        self.names(keyexpr, mapping_id, suffix)
     }
 
     /// The key a retraction names on the group: the entity's own key the declaring ABI retracts
@@ -304,6 +317,35 @@ mod tests {
         }
         assert!(!GroupDeclarations::Subscribers.retracts());
         assert!(!GroupDeclarations::None.retracts());
+
+        for told in [GroupDeclarations::None, GroupDeclarations::Entities] {
+            assert_eq!(
+                told.names("demo/a", 3, Some("/a")),
+                GroupKey::literal("demo/a"),
+                "{told:?} names every key whole"
+            );
+        }
+        assert_eq!(
+            GroupDeclarations::Mapped.names("demo/a", 3, Some("/a")),
+            GroupKey {
+                mapping_id: 3,
+                suffix: Some("/a")
+            },
+            "a group told the keyexprs names a key by its declaration"
+        );
+        assert_eq!(
+            GroupDeclarations::Mapped.names("demo/a", 3, None),
+            GroupKey {
+                mapping_id: 3,
+                suffix: None
+            },
+            "and by the declaration alone where it covers the key"
+        );
+        assert_eq!(
+            GroupDeclarations::Mapped.names("demo/a", 0, Some("demo/a")),
+            GroupKey::literal("demo/a"),
+            "a literal stays one"
+        );
 
         let wire = WireKey::aliased_tail(3, "/a".len());
         let own = RetractionKey::declared(5, "/a");

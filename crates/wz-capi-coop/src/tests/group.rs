@@ -1704,6 +1704,76 @@ mod mapped {
         SessionDrive::close(&*member);
     }
 
+    /// A retraction reaches the group under the key a link's retraction names, the one the
+    /// declaring ABI retracts by, made literal as the group names it: a subscriber announced by the
+    /// session's declaration of its prefix and retracted by its whole key leaves one datagram at
+    /// its undeclaration, naming the whole key. CONTROL: the announcement names the key by the
+    /// declaration, so the whole key is not in it. Turned red by a group that keeps a key of its
+    /// own for a retraction (the key it was announced on).
+    #[test]
+    fn a_retraction_reaches_the_group_under_the_key_a_links_retraction_names() {
+        use wz_session_core::declare_form::RetractionKey;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::sink::SampleView;
+
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || -> Vec<Vec<u8>> {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect()
+        };
+        let whole = |datagram: &Vec<u8>| {
+            datagram
+                .windows(b"demo/mapped/told".len())
+                .any(|at| at == b"demo/mapped/told")
+        };
+        let prefix = member
+            .acquire_keyexpr("demo/mapped")
+            .expect("a row is free");
+        let before = sent().len();
+        let subscriber = member
+            .declare_entity_on_wire(
+                "demo/mapped/told",
+                WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
+                Some(RetractionKey::literal()),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_: &dyn SampleView| {}),
+                },
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let announced = sent();
+        assert_eq!(
+            announced.len() - before,
+            1,
+            "CONTROL: the announcement left"
+        );
+        assert!(
+            announced.last().is_some_and(|datagram| !whole(datagram)),
+            "CONTROL: the announcement names the key by its prefix's declaration"
+        );
+        member.undeclare_entity(subscriber);
+        let retracted = sent();
+        assert_eq!(
+            retracted.len() - before,
+            2,
+            "the retraction left at the undeclaration"
+        );
+        assert!(
+            retracted.last().is_some_and(whole),
+            "the retraction names the whole key, as a link's does"
+        );
+        prefix.release(&*member);
+        SessionDrive::close(&*member);
+    }
+
     /// Whether a datagram `member` sent carries `bytes`.
     #[cfg(feature = "query")]
     fn carried(network: &Network, member: u8, bytes: &[u8]) -> bool {
