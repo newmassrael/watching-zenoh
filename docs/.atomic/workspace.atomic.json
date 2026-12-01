@@ -11184,6 +11184,30 @@
       "carry_forward_bullets": [
         "The parts the model leaves out (listeners and accepted links, groups and sources, the writer remainder, the drive thread of the application-driven mode, the host's order across links) are the next item of the debt."
       ]
+    },
+    "Round 4824": {
+      "decision_summary": "The code of the pico C library moves with a capacity in fewer places: a table, a text and a key held to a build's capacity keep their counts ahead of their storage, read their room as a value (wz_session_core::bounded::room, a volatile read of the constant), and are made, filled and walked where they lie instead of being returned or moved by value. PinnedCalls takes its calls in the order they were put through a cursor (no reverse, no walk bounded by N); PlacedBytes and PlacedText (length first) back BoundedString's fixed policies, FixedText and NamedKeyexpr; NamedKeyexpr, the advanced subscriber's keys and the publisher detection key are written in place; a face's owed Finals are handed out where its stage holds them (FinalStage::hand_owed); BoundedEncoding, FaceTable, PeerRows and the advanced subscriber's shared part lay their capacity-sized storage last. The carry falls from 93 functions and 3,247 bytes of difference on main to 38 and 830.",
+      "changes_bullets": [
+        "crates/wz-session-core: bounded.rs (room, PinnedCalls by cursor), bounded/placed_text.rs (new: PlacedBytes, PlacedText), text_out.rs, lent_control.rs, reply_stage.rs, sample.rs, face_table.rs, session_actions.rs, multicast_tx.rs, limits.rs, query/pinned.rs.",
+        "crates/wz-capi-coop: engine/pinned.rs, engine/queries.rs (calls taken in order, borrowed), engine/registry.rs, engine/direct.rs, engine/group.rs, engine.rs (Finals handed in place).",
+        "crates/wz-ext-pubsub: advanced_ke.rs, advanced_subscriber/host.rs and its tests (keys written in place, the shared part's sized parts last).",
+        "crates/wz-capi-pico: advanced.rs (the detection key written in place, the kept core last).",
+        "deploy/capacity_text.json: the carry the gate reads now."
+      ],
+      "verification_bullets": [
+        "capacity_text_gate.py --selftest passes; its Layer C1cs leg passes against the table this item writes (api 26 functions, peer 5, client 7).",
+        "Layer C1pc passes; per crate through bx: wz-session-core --lib 2079 passed, wz-ext-pubsub --all-features --lib 179 passed and clean under valgrind, wz-capi-coop --lib (group,query,liveliness-get) 519 passed; clippy -D warnings of the three.",
+        "Layer C1cs against main at the same base (012d86a82d): sessions text falls in every coop case (api 244,646 to 244,045; peer 79,213 to 79,084; client 60,315 to 60,275; on-use 67,833 to 67,770) and codec 67,786 to 67,172; its failing legs are main's and each failed at the base, and no row that passed at the base fails.",
+        "valgrind found main's a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing reading the freed subscriber part (the script engine called a retracted row's sink); fixed in the script, which now calls no retracted row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "38 functions still move with a capacity (api 26 / 754 B, peer 5 / 27 B, client 7 / 49 B): field offsets of the engine's state behind its inline tables (PartsAt::init, hand_history, admit_to, put_on_group_rows), and frames that hold a capacity-sized local (a pin's room, a key's text), whose frame adjustment and slots no layout keeps the same while the storage stays on the stack.",
+        "declare_subscriber_state's row rose 19 to 30 B; hand_peer_token (6 B) and hand_lent_push_held (6 and 22 B, uncarried on main already) are carried: each is such a frame.",
+        "Rows main's C1cs already fails moved a little: inline copies of PlacedRows::as_slice 640 to 826 B (the face table's kinds now lie after its peers); size ledger links 17,981 to 18,010 B. One table of face places holding each place's kind and peer chain takes both back."
+      ]
     }
   },
   "inventory_entries": {
