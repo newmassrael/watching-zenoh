@@ -4120,11 +4120,24 @@ where
 /// [`network_message_priority`], [`stats_keyexpr`]) by the same rules, so a record counts the
 /// same whichever form the build received it in, and counting a lent record decodes nothing
 /// again and allocates nothing.
+// Built where the record walk is (`try_for_each_record_while`), its one reader: a test build reads
+// the walk only where it walks Pushes off the wire or control records, so every item here carries
+// the walk's test term rather than a bare `test`.
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames)
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
 ))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RecordClass<'k> {
@@ -4138,7 +4151,17 @@ pub(crate) struct RecordClass<'k> {
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames)
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
 ))]
 impl<'k> RecordClass<'k> {
     /// The key expression the record addresses, an alias resolved through no space, as
@@ -4234,7 +4257,17 @@ impl<'k> RecordClass<'k> {
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4242,14 +4275,34 @@ impl<'k> RecordClass<'k> {
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-response",
         feature = "rx-response"
     )
@@ -4270,7 +4323,17 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4278,14 +4341,34 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-response",
         feature = "rx-response"
     )
@@ -4318,7 +4401,17 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4326,7 +4419,17 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4334,7 +4437,17 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-request",
         feature = "request-put-del"
     )
@@ -4346,7 +4459,17 @@ const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_hea
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames),
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    ),
     feature = "codec-push",
     feature = "rx-push"
 ))]
@@ -4396,7 +4519,17 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4404,7 +4537,17 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-request",
         feature = "request-put-del"
     ),
@@ -4412,7 +4555,17 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-push",
         feature = "rx-push"
     )
@@ -4459,7 +4612,17 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4467,7 +4630,17 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-request",
         feature = "request-put-del"
     ),
@@ -4475,7 +4648,17 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(test, feature = "session-unicast", wz_group_frames),
+        any(
+            all(
+                test,
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                )
+            ),
+            feature = "session-unicast",
+            wz_group_frames
+        ),
         feature = "codec-push",
         feature = "rx-push"
     )
@@ -4502,7 +4685,17 @@ fn del_view_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames),
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    ),
     feature = "codec-request"
 ))]
 fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> RecordClass<'f> {
@@ -4525,7 +4718,17 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames),
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    ),
     feature = "codec-request"
 ))]
 fn request_body_class(
@@ -4563,7 +4766,17 @@ fn request_body_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames),
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    ),
     feature = "codec-request"
 ))]
 fn query_view_class(
@@ -4591,7 +4804,17 @@ fn query_view_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(test, feature = "session-unicast", wz_group_frames),
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    ),
     feature = "codec-response",
     feature = "rx-response"
 ))]
