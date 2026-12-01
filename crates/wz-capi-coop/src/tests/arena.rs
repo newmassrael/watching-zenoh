@@ -3100,12 +3100,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)
-        } else if !cfg!(wz_round)
-            && ["reassembly flags", "reassembly buffers"].contains(&theirs.part())
-        {
-            // Each face's read stages its chains in a Router of its own (`direct`): the table
-            // holds a share for each set of tables.
-            ours.count / client.peers().sets() * peer.peers().sets()
         } else {
             ours.count
         };
