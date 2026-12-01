@@ -369,6 +369,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         side,
     })) as *mut c_void;
     let calls = zext_transport_t {
+        struct_size: core::mem::size_of::<zext_transport_t>(),
         context,
         open: Some(on_open),
         send: Some(on_send),
@@ -940,6 +941,7 @@ fn the_programs_calls_are_refused_by_name() {
         );
         // A transport without its required calls is not made.
         let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
             context: std::ptr::null_mut(),
             open: Some(on_open),
             send: None,

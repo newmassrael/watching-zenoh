@@ -429,6 +429,7 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         side,
     })) as *mut c_void;
     let calls = zext_transport_t {
+        struct_size: core::mem::size_of::<zext_transport_t>(),
         context,
         open: Some(on_open),
         send: Some(on_send),
@@ -962,6 +963,7 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         member,
     })) as *mut c_void;
     let calls = zext_transport_t {
+        struct_size: core::mem::size_of::<zext_transport_t>(),
         context,
         open: Some(group_open),
         send: Some(group_send),

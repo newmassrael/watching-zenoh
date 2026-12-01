@@ -13,13 +13,15 @@
  * Include the drop-in header of the library first; the declarations here use its types.
  *
  * SIZED STRUCTS. Each struct a door writes into the program's memory, and the
- * counts the object pool doors read from it, starts with size_t struct_size,
- * which the program sets to the sizeof of the struct it was compiled with. A
- * field is only ever added at the end of its struct. A door writes no byte
- * past struct_size and sets struct_size to the bytes it wrote; it reads no
- * count past struct_size, reading such a count as 0; and it refuses a
- * struct_size short of the struct as it was when it took its size with
- * Z_EINVAL, writing nothing.
+ * counts and the tables of calls the doors read from it, starts with size_t
+ * struct_size, which the program sets to the sizeof of the struct it was
+ * compiled with. A field is only ever added at the end of its struct. A door
+ * writes no byte past struct_size and sets struct_size to the bytes it wrote;
+ * it reads no field past struct_size, reading such a field as 0 (a call as
+ * NULL); it refuses a struct_size short of the struct's base (the struct as it
+ * was when it took its size, or as its own text says) with Z_EINVAL, writing
+ * nothing; and it refuses a struct read from the program that is longer than
+ * the library's and sets a byte past it with ZEXT_ERR_UNSUPPORTED.
  */
 
 #ifndef ZEXT_H
@@ -2066,8 +2068,11 @@ typedef uint8_t zext_link_event_t;
                                          drained */
 
 /* The calls the program supplies. open, send and close are required; drained
- * and drop may be NULL. */
+ * and drop may be NULL. struct_size is sizeof(zext_transport_t) as the
+ * program's header declares it, and the table is read no further (THE SIZE
+ * OF A TABLE, below). */
 typedef struct zext_transport_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
   zext_link_result_t (*open)(void *context, zext_link_t link,
                                zext_link_kind_t kind, const char *locator);
@@ -2091,7 +2096,18 @@ typedef struct zext_moved_transport_t {
 
 /* A transport over the calls in transport, which is copied. this_ holds the
  * null state on every error. Z_OK; Z_ERR_NULL for a NULL this_ or transport,
- * or a NULL open, send or close. */
+ * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
+ * of close; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * whose bytes past it are not all zero.
+ *
+ * THE SIZE OF A TABLE. A table of the program's calls (this one and
+ * zext_time_base_t) is read no further than its struct_size; a call past it
+ * is read as NULL, so a program built before an optional call was added
+ * still hands a whole table. Its base, the struct_size every program gives at
+ * least, ends after its last required call; a call added later is optional.
+ * A table longer than the library's is taken when every byte past the
+ * library's table is zero: a call the program sets and the library does not
+ * have is refused rather than left uncalled. */
 z_result_t zext_transport_new(zext_owned_transport_t *this_,
                                 const zext_transport_t *transport);
 
@@ -2172,8 +2188,11 @@ bool zext_internal_transport_check(const zext_owned_transport_t *this_);
  * reference goes.
  */
 
-/* The calls the program supplies. now_ns is required; drop may be NULL. */
+/* The calls the program supplies. now_ns is required; drop may be NULL.
+ * struct_size is sizeof(zext_time_base_t) as the program's header declares
+ * it (THE SIZE OF A TABLE, at zext_transport_new). */
 typedef struct zext_time_base_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
   uint64_t (*now_ns)(void *context);
   void (*drop)(void *context);
@@ -2191,7 +2210,9 @@ typedef struct zext_moved_time_base_t {
 
 /* A time base over the calls in time_base, which are copied. this_ holds the
  * null state on every error. Z_OK; Z_ERR_NULL for a NULL this_ or time_base,
- * or a NULL now_ns. */
+ * or a NULL now_ns; Z_EINVAL for a struct_size short of the end of now_ns;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
+ * bytes past it are not all zero. */
 z_result_t zext_time_base_new(zext_owned_time_base_t *this_,
                                 const zext_time_base_t *time_base);
 

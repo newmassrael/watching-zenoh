@@ -646,8 +646,11 @@ pub mod session_step;
     feature = "connectivity"
 ))]
 mod sim_world;
-// The structs the doors write into memory the program sized: each starts with its size.
+// The structs the doors write into memory the program sized, or read from it: each starts with its
+// size.
 #[cfg(any(
+    feature = "app-transport",
+    feature = "time-base",
     feature = "object-pool",
     feature = "session-memory",
     feature = "event-ring",

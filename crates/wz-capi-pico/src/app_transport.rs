@@ -112,15 +112,24 @@ pub type zext_transport_drained_fn = unsafe extern "C" fn(context: *mut c_void, 
 pub type zext_transport_drop_fn = unsafe extern "C" fn(context: *mut c_void);
 
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
-/// may be NULL.
+/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
+/// added later lies past the base, and a program's table that ends before it has it as NULL.
 #[repr(C)]
 pub struct zext_transport_t {
+    pub struct_size: usize,
     pub context: *mut c_void,
     pub open: Option<zext_transport_open_fn>,
     pub send: Option<zext_transport_send_fn>,
     pub close: Option<zext_transport_close_fn>,
     pub drained: Option<zext_transport_drained_fn>,
     pub drop: Option<zext_transport_drop_fn>,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
+// context, a NULL call).
+unsafe impl crate::sized::SizedIn for zext_transport_t {
+    /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
+    const BASE: usize = core::mem::offset_of!(zext_transport_t, drained);
 }
 
 /// An owned transport: the handle in its one word, null for the gravestone.
@@ -272,13 +281,15 @@ pub(crate) unsafe fn transport_of<'a>(
     Some(&*((*this_).handle as *const AppTransport))
 }
 
-/// A transport over the program's calls in `transport`, which is copied. `this_` holds the
-/// gravestone on every error.
+/// A transport over the program's calls in `transport`, which is copied no further than its
+/// `struct_size` (`crate::sized::read_in`). `this_` holds the gravestone on every error.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`.
+/// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
+/// Z_EINVAL for a `struct_size` short of `close`; ZEXT_ERR_UNSUPPORTED for one past this build's
+/// table with a call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `transport` is null or readable.
+/// `this_` is writable; `transport` is null or holds `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_transport_new(
     this_: *mut zext_owned_transport_t,
@@ -289,10 +300,10 @@ pub unsafe extern "C" fn zext_transport_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_transport_t::null_value();
-        if transport.is_null() {
-            return Z_ERR_NULL;
-        }
-        let calls = &*transport;
+        let calls = match crate::sized::read_in(transport) {
+            Ok(calls) => calls,
+            Err(code) => return code,
+        };
         let (Some(open), Some(send), Some(close)) = (calls.open, calls.send, calls.close) else {
             return Z_ERR_NULL;
         };
@@ -586,6 +597,85 @@ const GROUPS_CARRIED: bool = cfg!(feature = "multicast-transport");
 mod tests {
     use super::*;
     use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    unsafe extern "C" fn refuse_open(
+        _context: *mut c_void,
+        _link: zext_link_t,
+        _kind: zext_link_kind_t,
+        _locator: *const c_char,
+    ) -> zext_link_result_t {
+        ZEXT_LINK_FAILED
+    }
+
+    unsafe extern "C" fn refuse_send(
+        _context: *mut c_void,
+        _link: zext_link_t,
+        _data: *const u8,
+        _len: usize,
+        _written: *mut usize,
+    ) -> zext_link_result_t {
+        ZEXT_LINK_FAILED
+    }
+
+    unsafe extern "C" fn ignore_close(_context: *mut c_void, _link: zext_link_t) {}
+
+    unsafe extern "C" fn count_drop(context: *mut c_void) {
+        // SAFETY: the test's counter, alive for the test.
+        unsafe { &*(context as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The program's table is read no further than its `struct_size`: this build's table whole, a
+    /// table that ends after `close` in a buffer exactly that long (its `drop` then absent, so not
+    /// run), a table longer than this build's with its tail zero, each made a transport; a size
+    /// short of `close` and 0 refused with `Z_EINVAL`, a longer table with a byte set past this
+    /// build's refused with `ZEXT_ERR_UNSUPPORTED`, each leaving the gravestone. Turned red by a
+    /// door that reads the whole table whatever its size, or skips the tail's check.
+    #[test]
+    fn the_table_is_read_no_further_than_its_size() {
+        let drops = AtomicUsize::new(0);
+        let full = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: &drops as *const AtomicUsize as *mut c_void,
+            open: Some(refuse_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: Some(count_drop),
+        };
+        let mut made = 0;
+        crate::sized::the_size_rule_holds(&full, Z_OK, |at| {
+            let mut this = zext_owned_transport_t::null_value();
+            // SAFETY: `this` is writable and `at` holds its `struct_size` bytes.
+            let code = unsafe { zext_transport_new(&mut this, at) };
+            // SAFETY: `this` is a live slot.
+            let live = unsafe { zext_internal_transport_check(&this) };
+            assert_eq!(live, code == Z_OK);
+            if live {
+                made += 1;
+                // SAFETY: a live transport, dropped once.
+                unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
+            }
+            code
+        });
+        assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "a table of the base has no drop to run"
+        );
+    }
+
+    /// The table's base ends after its last required call.
+    #[test]
+    fn the_tables_base_ends_after_close() {
+        use crate::sized::SizedIn;
+        assert_eq!(
+            zext_transport_t::BASE,
+            core::mem::offset_of!(zext_transport_t, close)
+                + core::mem::size_of::<Option<zext_transport_close_fn>>()
+        );
+    }
 
     #[test]
     fn the_kind_numbers_are_the_tables() {

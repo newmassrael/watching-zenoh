@@ -2758,6 +2758,7 @@ impl TimeBasePair {
         };
         let mut time_base: Box<zext_owned_time_base_t> = Box::new(std::mem::zeroed());
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: std::ptr::null_mut(),
             now_ns: Some(program_now_ns),
             drop: None,
