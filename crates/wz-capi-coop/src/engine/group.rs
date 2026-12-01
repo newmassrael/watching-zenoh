@@ -2428,6 +2428,13 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// Whether the group's driver holds a frame its socket refused, which the group's next step
+    /// offers again: what makes the group due on its tick (`GroupFace::due_us`).
+    #[cfg(not(wz_round))]
+    pub(super) fn holds_frame(&self) -> bool {
+        self.stage.holds()
+    }
+
     /// Put a publication on the group, naming its key by the declaration the group was told when
     /// it is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`), and in full
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its

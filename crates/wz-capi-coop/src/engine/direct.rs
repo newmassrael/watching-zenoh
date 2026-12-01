@@ -1106,6 +1106,11 @@ trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// keeps: `None` while the hold does not keep that row's place, or the place holds no group's.
     #[cfg(feature = "group")]
     fn group_of(&self, at: usize) -> Option<&dyn super::group::GroupPush>;
+
+    /// What a send told the group whose row lies at place `at`, through the place this hold
+    /// keeps, left to the reader (`CoopEngine::group_sent`).
+    #[cfg(feature = "group")]
+    fn group_told(&self, at: usize);
 }
 
 /// The hold of a face's send place an operation keeps in the face (`FacesMark`), with the mark of
@@ -1286,6 +1291,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> HeldFaces<C, Sink
         self.engine.groups_told.fetch_add(1, Ordering::Relaxed);
         Some(group as &dyn super::group::GroupPush)
     }
+
+    #[cfg(feature = "group")]
+    fn group_told(&self, at: usize) {
+        let Some(row) = self.engine.direct.get(at) else {
+            return;
+        };
+        if let Some(group) = row.kept.group_for(self.mark) {
+            self.engine.group_sent(row, group);
+        }
+    }
 }
 
 #[cfg(wz_face_places)]
@@ -1388,6 +1403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> GroupPlaces for C
                 #[cfg(all(test, feature = "app-transport", feature = "threads"))]
                 self.groups_told.fetch_add(1, Ordering::Relaxed);
                 tell(group as &dyn super::group::GroupPush);
+                self.group_sent(row, group);
             }
         });
     }
@@ -1987,6 +2003,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         };
         if let Some(group) = faces.group_of(at) {
             tell(group);
+            faces.group_told(at);
         }
     }
 
@@ -4772,6 +4789,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// The group row `row`'s send part `group`, written through the row's send place, left the
+    /// group due where its driver holds a frame its socket refused: the row is marked due at once
+    /// and the session's reader woken (`Self::mark_group_due`).
+    #[cfg(feature = "group")]
+    pub(super) fn group_sent(&self, row: &DirectFace<L, C>, group: &GroupTxOf<L, C>) {
+        if group.holds_frame() {
+            self.mark_group_due(row);
+        }
+    }
+
+    /// Mark the group row `row` due at once and wake the session's reader: the cause of a group's
+    /// due writes it, and the reader's turn of the row, which reads the clock and holds the tick,
+    /// writes when the group is next due (`Self::group_turn`). Where no other thread reads the
+    /// session, the read that follows finds the row due.
+    #[cfg(feature = "group")]
+    pub(super) fn mark_group_due(&self, row: &DirectFace<L, C>) {
+        row.read.due.lower_pump_us(0);
+        #[cfg(feature = "threads")]
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+    }
+
     /// `step` on the batch window of each group the session joined, where the read steps each
     /// group itself: through each group's row's send place, the one reach of the group's transmit
     /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
@@ -4800,6 +4840,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wz_capi_port::BatchStep::Flush => tx.batch_flush(),
                 wz_capi_port::BatchStep::Stop => tx.batch_stop(),
             }
+            self.group_sent(row, tx);
             stepped = stepped.saturating_add(1);
         }
         stepped
@@ -6260,7 +6301,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let lent = row.site.try_lend(|parts| {
                     // SAFETY: as below: a shared borrow of the lend, which ends before it.
                     let group = unsafe { parts.parts_mut() }.tx().group()?;
-                    Some(self.group_leg_held(group, at, put))
+                    let sent = self.group_leg_held(group, at, put);
+                    self.group_sent(row, group);
+                    Some(sent)
                 });
                 match lent {
                     Lend::Lent(sent) => return sent,
@@ -6278,7 +6321,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // before it, and puts nothing into the parts.
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
-        Some(self.group_leg_held(group, at, put))
+        let sent = self.group_leg_held(group, at, put);
+        self.group_sent(row, group);
+        Some(sent)
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
@@ -6331,7 +6376,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let group = unsafe { parts.parts_mut() }.tx().group()?;
                 #[cfg(test)]
                 self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-                Some(group.publish(put))
+                let sent = group.publish(put);
+                self.group_sent(row, group);
+                Some(sent)
             });
             if let Lend::Lent(Some(sent @ Err(_))) = lent {
                 outcome = sent;

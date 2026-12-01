@@ -1942,6 +1942,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
     /// nothing.
     seat: seat::ReaderSeat<ReaderOwn>,
+    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
+    /// off the session's lock: a thread that causes the session work off that lock (a group's send
+    /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
+    /// does the stop of the read task.
+    #[cfg(feature = "threads")]
+    reader_wake: Option<core::task::Waker>,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -9493,7 +9499,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // The one link the read steps itself, by its life and its session's deadlines.
             #[cfg(not(wz_round))]
             (faces_due_us != u64::MAX).then_some(faces_due_us.div_ceil(1000)),
-            #[cfg(feature = "group")]
+            // Where the read steps each group itself, a group's due is its row's, read above with
+            // the faces': its turn writes it, and a send that leaves it due off the lock marks it
+            // (`CoopEngine::group_sent`). Where each group is a task, its own.
+            #[cfg(all(feature = "group", wz_round))]
             if group_took {
                 None
             } else {
@@ -10849,6 +10858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         let held_drop = core.engine.config.tx_queue.held_drop;
         let idle_wait_ms = core.engine.config.idle_wait_ms;
+        #[cfg(feature = "threads")]
+        let reader_wake = core.engine.wake.as_ref().map(|wake| wake.waker.clone());
         #[cfg(wz_round)]
         let reader_own = room;
         #[cfg(not(wz_round))]
@@ -10924,6 +10935,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 reader_own,
                 idle_wait_ms,
             );
+            #[cfg(feature = "threads")]
+            addr_of_mut!((*at).reader_wake).write(reader_wake);
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
@@ -11011,6 +11024,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     input_held: _,
                 unlinked_writes: _,
                 seat: _,
+                #[cfg(feature = "threads")]
+                    reader_wake: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
@@ -16277,11 +16292,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The step it is in ends now, not at its wait's bound, and the task stands up from the
             // reader's seat: its wait is ended by the session's wake, which every read waits on
             // beside its links.
-            if let Some(waker) = self
-                .live()
-                .and_then(|core| core.0.engine.wake.as_ref().map(|wake| wake.waker.clone()))
-            {
-                waker.wake();
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
             }
             task.thread.join();
         }
@@ -16619,12 +16631,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn send_join_on_groups(&self) -> Result<usize, Declined> {
         let mut guard = self.live().ok_or(Declined::Closed)?;
         let core = &mut guard.0;
-        let asked = core
-            .engine
-            .groups
-            .joins()
-            .filter(|group| group.ask_join())
-            .count();
+        let mut asked = 0usize;
+        for group in core.engine.groups.joins() {
+            if !group.ask_join() {
+                continue;
+            }
+            asked = asked.saturating_add(1);
+            // The JOIN asked is sent by the turn of the group's row, which a read whose seat
+            // another reader holds does not make: the row is due at once, and that reader woken.
+            #[cfg(not(wz_round))]
+            if let Some(row) = self.direct.get(group.at()) {
+                self.mark_group_due(row);
+            }
+        }
         if asked == 0 {
             return Ok(0);
         }

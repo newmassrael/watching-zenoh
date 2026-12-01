@@ -2188,6 +2188,15 @@ mod cut {
 
     impl GatedMember {
         fn open(network: &Arc<Network>, member: u8) -> Self {
+            Self::open_with(network, member, |_| {})
+        }
+
+        /// [`Self::open`], its config changed by `change` before the open.
+        fn open_with(
+            network: &Arc<Network>,
+            member: u8,
+            change: impl FnOnce(&mut CoopConfig),
+        ) -> Self {
             let own = Arc::new(Mutex::new(Weak::new()));
             let full = Arc::new(AtomicBool::new(false));
             let wire = Arc::new(Mutex::new(Vec::new()));
@@ -2206,7 +2215,7 @@ mod cut {
                 }),
             ));
             *own.lock().unwrap() = Arc::downgrade(&transport);
-            let config = CoopConfig {
+            let mut config = CoopConfig {
                 tx_queue: TxQueueConf {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
@@ -2215,6 +2224,7 @@ mod cut {
                 },
                 ..member_config(member, GROUP)
             };
+            change(&mut config);
             let engine = Engine::open(
                 app_links(SessionTransport::new(
                     Arc::clone(&transport),
@@ -2240,6 +2250,98 @@ mod cut {
             let link = self.link.lock().unwrap().expect("the group was joined");
             let _ = self.transport.event(link, ProgramEvent::Writable);
         }
+    }
+
+    /// A put whose frame the group's socket refused, made by a thread that is not the reader, marks
+    /// the group's row due at once, so the reader, whose wait reads the row's due, offers the
+    /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: before
+    /// the put the row is due at that beacon, and the put's frame is held, not sent nor dropped.
+    /// Turned red by a put that leaves its group's row due as it was (`CoopEngine::group_sent`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open_with(&network, 1, |config| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        });
+        let row_due = || {
+            first
+                .engine
+                .group_row_and_rejoin_due_us()
+                .expect("the group's row")
+                .0
+        };
+        let at_the_beacon = row_due();
+        first.full.store(true, Ordering::SeqCst);
+        let sent = first.engine.publish_on_wire_all(
+            "demo/group/held",
+            &WireKey::literal(),
+            b"held-by-the-driver",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        assert!(
+            !first
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|datagram| datagram.windows(18).any(|at| at == b"held-by-the-driver")),
+            "CONTROL: the put's frame is not sent while the socket is full"
+        );
+        assert_eq!(
+            first.engine.group_congestion_drops(Priority::DEFAULT),
+            0,
+            "CONTROL: the put's frame is held, not dropped"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
+    /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
+    /// seat, so the call's own read reads nothing, leaves at once: the call marks the group's row
+    /// due and wakes the reader, which turns the row and sends it, and not at the next beacon a
+    /// minute away. CONTROL: the open's JOIN alone has left once the reader waits. Turned red by a
+    /// call that marks no row due (`CoopEngine::send_join_on_groups` without
+    /// `CoopEngine::mark_group_due`), the reader then asleep until the beacon.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        // The reader's wait is bounded by what is due alone.
+        config.idle_wait_ms = u32::MAX;
+        let member = open_member(&network, 1, config).expect("the member joins");
+        SessionDrive::start_read_task(&*member).expect("the member's read task starts");
+        // The reader settles into its wait: nothing is due before the beacon a minute away.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "CONTROL: the open's JOIN alone has left"
+        );
+        let asked = Instant::now();
+        assert_eq!(
+            member.send_join_on_groups(),
+            Ok(1),
+            "the one group is asked"
+        );
+        eventually("the JOIN asked to leave", || network.beacons_of(1) >= 2);
+        assert!(
+            asked.elapsed() < Duration::from_millis(1_000),
+            "the JOIN left at once, not at the next beacon: {:?}",
+            asked.elapsed()
+        );
+        SessionDrive::close(&*member);
     }
 
     /// How many JOINs the socket took.
