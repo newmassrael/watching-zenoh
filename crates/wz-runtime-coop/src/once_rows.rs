@@ -513,7 +513,7 @@ mod tests {
         #[derive(Clone, Copy)]
         struct Block([u8; ARENA_ALIGN]);
         let region: &'static mut [Block] =
-            std::vec![Block([fill; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+            alloc::vec![Block([fill; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
         let base = NonNull::from(region).cast::<u8>();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, holds `bytes` bytes and is leaked; an
         // arena told it is zeroed over a region that is not shows what its lend writes.
