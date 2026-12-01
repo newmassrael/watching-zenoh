@@ -360,13 +360,16 @@ figures not moving is the witness of the commit that moves it.
 
 ### 5.2 Linker scripts by absolute path
 
-The two configurations that add a linker script stop naming its path. Each sets a variable in
-`[env]` with `relative = true` (resolved against the configuration's own directory, so it holds
-wherever the file is read from), and the helper of 5.3 turns it into
-`cargo:rustc-cdylib-link-arg=-Wl,-T,<absolute path>`, with `rerun-if-changed` on the script (what
-`wz-capi-pico-lib/build.rs` lines 46 to 57 do now). `-fuse-ld=bfd` stays a flag. The ABI crate's
-refusal of the discarding script beside `std` (`crates/wz-capi-pico/build.rs`) reads the variable,
-and the size gate's reference link (`link_args`, `reference_build`) takes the scripts from it.
+The two configurations that add a linker script keep naming it by its path from wz's `crates/`,
+which is where cargo runs the linker for a member of wz's workspace, so wz's own builds and the size
+gate's reading of those flags (`link_args`, `reference_build`, `link_findings`) do not change. A
+pinning repository's linker runs in its own workspace, so `capi_library_build.py` (5.5) renders
+each such configuration into the repository's target directory with the script named by its
+absolute path in the pinned checkout (`rendered_config`), and names the rendered file; a
+configuration that names no relative path is named where it is. The rendering is generated from the
+one file each time, not kept, so it cannot drift. The helper of 5.3 watches the scripts by their
+absolute path (`PICO_LINK_SCRIPTS`). This replaces the `[env]` variable first planned here, which
+would have moved the scripts out of the flags every reading of the size gate is derived from.
 
 ### 5.3 The build helper
 
