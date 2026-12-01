@@ -9,9 +9,8 @@
 //!
 //! - Push messages only. R90 landed Push decoding; R98 wires the
 //!   FramePayload → subscriber → callback path so an application can
-//!   actually observe pub/sub data over a session; R99 added the
-//!   `dispatch_iteration_event` adapter so the registry plugs into
-//!   `drive_session_until_terminal` as an observer.
+//!   actually observe pub/sub data over a session; a host's observer hands
+//!   the registry each record its loop lends (`dispatch_record`).
 //! - Keyexpr matching follows zenoh-spec chunk wildcards (R100,
 //!   R220): chunks are split on `/`, `*` matches exactly one chunk,
 //!   `**` matches zero or more chunks (including the empty
@@ -186,10 +185,6 @@ use crate::wire::{PushOwned, PushOwnedVariant};
     feature = "pubsub-attachment"
 ))]
 use crate::attachment::{decode_attachment_ext_shared, ATTACHMENT_EXT_ID_PUSH};
-#[cfg(feature = "alloc")]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(feature = "storage-profile")]
-use crate::driver_loop::IterationEvent;
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
 // R311y530 — the inbound SUBSCRIBER-Interest parse (`declare-subscriber`), the
@@ -1279,19 +1274,6 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         self.subscribers.is_empty()
     }
 
-    /// [`SubscriberPeer::dispatch_iteration_event`] over this table, from `peer`, the side of the
-    /// registry the sending peer owns.
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_iteration_event<Q: Storage>(
-        &mut self,
-        peer: &mut SubscriberPeer<Q>,
-        event: IterationEvent<'_, '_>,
-    ) where
-        C: SampleSink,
-    {
-        peer.dispatch_iteration_event(self, &mut (), event);
-    }
-
     /// [`SubscriberPeer::dispatch_record`] over this table, from `peer`, the side of the registry
     /// the sending peer owns.
     #[cfg(all(feature = "storage-profile", wz_lent_records))]
@@ -1979,72 +1961,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
 }
 
 impl<Q: Storage> SubscriberPeer<Q> {
-    /// Route an `IterationEvent` produced by the wz-runtime-tokio
-    /// `drive_session_until_terminal` loop
-    /// to matching subscriber callbacks. The adapter pulls
-    /// `FramePayload.messages` out of `IterationEvent::Poll` and
-    /// dispatches each record via `dispatch`,
-    /// threading the frame's `reliable` discriminator through so the
-    /// downstream `Sample.reliability` carries the link-layer
-    /// classification (R226 — zenoh-pico `_z_trigger_push` argument
-    /// mirror). `Lease` events and non-FramePayload poll outcomes are
-    /// no-ops. Callers use this as the registry's observer callback so
-    /// they need not hand-write the `if let Poll(FramePayload { ... })`
-    /// matcher at the integration site.
-    ///
-    /// A Push the in-place receive path lends is no event here: it is taken by its kind
-    /// (`Self::dispatch_record`), as a borrowed sample over the frame's own bytes: the
-    /// same subscribers, the same projection, the same self-echo rule, and no
-    /// heap for a Put whose keyexpr fits (see `pubsub::in_place`).
-    ///
-    /// This is the side the sending peer owns (its aliases, its interests); `subs` are the
-    /// session's subscriptions, any [`LocalSubscribers`], passed in so one table serves many
-    /// sessions. A [`SubscriberRegistry`] passes its own table.
-    ///
-    /// Returns how many of the event's Pushes no subscription took: one that matched no
-    /// subscription, one the key gate refused, and one dropped before any match (a key that does
-    /// not resolve, a body this build does not deliver, the session's own sample echoed back).
-    /// Nothing else says that a peer's put reached no one, and a node that keeps no count of it
-    /// lets the value go.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_iteration_event<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
-        &mut self,
-        subs: &mut L,
-        cx: &mut X,
-        event: IterationEvent<'_, '_>,
-    ) -> usize {
-        // A build that delivers no sample reads no context, and one that reads no frame reads no
-        // table. A record lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record`).
-        let _ = (&subs, &cx);
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            messages, reliable, ..
-        }) = event
-        {
-            let mut untaken: usize = 0;
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let reliability = Reliability::from_reliable_bool(*reliable);
-                for message in messages {
-                    untaken = untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
-                }
-            }
-            return untaken;
-        }
-        let _ = event;
-        0
-    }
-
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
     /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
-    /// and a record of any other kind left to its own plane. Returns what
-    /// [`Self::dispatch_iteration_event`] returns for it.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    /// and a record of any other kind left to its own plane. Returns one when the record is a Push
+    /// no subscription took (one that matched none, one the key gate refused, or one dropped
+    /// before any match: a key that does not resolve, a body this build does not deliver, the
+    /// session's own sample echoed back), else none; nothing else says that a peer's put reached
+    /// no one.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
@@ -2086,7 +2013,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
             ))]
             if record.is_past_sender_bound() {
                 self.naming.aliases_mut().count_refused();
@@ -2117,15 +2043,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `reliability` is the link-layer classification of the frame
     /// that carried this message; it is threaded into Push dispatch so
     /// the resulting `Sample.reliability` reflects the actual delivery
-    /// guarantee (R226 — see `dispatch_iteration_event` for the
-    /// canonical caller that derives this from
-    /// `FramePayload.reliable`). Declare-arm dispatch ignores
+    /// guarantee (R226). Declare-arm dispatch ignores
     /// `reliability` because the peer-mapping absorb is reliability-
     /// agnostic (declarations always travel on the reliable channel).
     ///
-    /// `subs` are the subscriptions delivered to; see
-    /// [`dispatch_iteration_event`](Self::dispatch_iteration_event), which says what the
-    /// returned count is: one for a Push no subscription took, else none.
+    /// `subs` are the subscriptions delivered to; it returns one for a Push no subscription took,
+    /// else none, as [`Self::dispatch_record`] does.
     #[cfg(feature = "alloc")]
     pub fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
@@ -5402,15 +5325,6 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.peer.own_zid()
     }
 
-    /// [`SubscriberTable::dispatch_iteration_event`] for this registry's peer.
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_iteration_event(&mut self, event: IterationEvent<'_, '_>)
-    where
-        C: SampleSink,
-    {
-        self.table.dispatch_iteration_event(&mut self.peer, event);
-    }
-
     /// [`SubscriberTable::dispatch_record`] for this registry's peer.
     #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub fn dispatch_record(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>)
@@ -6152,7 +6066,7 @@ mod tests {
             })
             .expect("no quota is stated on this table");
         let push = push_with_keyexpr("topic/a");
-        let outcome = DriverLoopOutcome::FramePayload {
+        let outcome = crate::driver_loop::DriverLoopOutcome::FramePayload {
             priority: crate::qos::Priority::DEFAULT,
             reliable: false,
             sn: 0,
@@ -6161,10 +6075,10 @@ mod tests {
             extensions: Vec::new(),
         };
         // A build that lends every record hands the Push lent, taken by its kind.
-        crate::driver_loop::deliver_frame(&outcome, |event| match event {
-            #[cfg(wz_lent_records)]
-            IterationEvent::InPlace(record) => registry.dispatch_record(&record),
-            event => registry.dispatch_iteration_event(event),
+        crate::driver_loop::deliver_frame(&outcome, |event| {
+            if let crate::driver_loop::IterationEvent::InPlace(record) = event {
+                registry.dispatch_record(&record);
+            }
         });
         assert_eq!(
             *captured.lock().unwrap(),

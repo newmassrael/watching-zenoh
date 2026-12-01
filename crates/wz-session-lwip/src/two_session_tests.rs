@@ -33,7 +33,6 @@ use core::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use wz_codecs::push::PushOwnedVariant;
 use wz_link_lwip::rx_sockets::{
     SessionRxSocket, SESSION_MULTICAST_GROUP_DEFAULT, SESSION_MULTICAST_RX_SLOTS,
 };
@@ -46,11 +45,10 @@ use wz_link_lwip::LwipLink;
 use wz_runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
-use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::WhatAmI;
@@ -147,25 +145,11 @@ fn group_params(zid: &[u8], lease_ms: u64) -> MulticastParams {
 const GROUP_ZID: &[u8] = &[0xAA, 0xBB, 0xCC, 0xDD];
 const MEMBER_ZID: &[u8] = &[0x01, 0x02, 0x03, 0x04];
 
-/// The payloads of every Put a drive event carries, in order: the owned ones of
-/// a `FramePayload`, and the one a Push lent where its frame lies carries (the
-/// `IterationEvent::InPlace` a session that reads its units in place reports
-/// for each Push). A log that read only the first would
-/// miss every Put on that path.
+/// The payload of the Put a drive event carries: the one a Push lent where its frame lies
+/// carries (the `IterationEvent::InPlace` the session reports for each Push).
 fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     match event {
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-            for m in messages.iter() {
-                if let NetworkMessage::Push(p) = m {
-                    if let PushOwnedVariant::CodecZenohMsgPut(put) = &p.body {
-                        let bytes = wz_session_core::put_payload::inline_bytes(put)
-                            .expect("an inline payload");
-                        out.push(bytes.to_vec());
-                    }
-                }
-            }
-        }
         IterationEvent::InPlace(record) => {
             use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
             use wz_codecs::push::PushViewVariant;

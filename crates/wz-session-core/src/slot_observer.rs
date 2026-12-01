@@ -395,33 +395,10 @@ pub trait RequesterTables {
     #[cfg(feature = "liveliness-get")]
     fn claims(&self, interest_id: u64) -> bool;
 
-    /// Fan `event` into the pending snapshots, then the pending gets, resolving the peer's keys
-    /// through `peer_table`.
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_iteration_event<T: Storage, O: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
-    );
-
-    /// [`Self::dispatch_iteration_event`] to the Finals alone, for a caller that handed each answer
-    /// of a frame the copying receive decoded to the pending gets and snapshots itself, in their
-    /// order, before this (`ReplyReceive::take_response`, `LivelinessGetRegistry::claim_token`):
-    /// each Final then ends its get after every answer the frame carried.
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>);
-
-    /// [`Self::dispatch_iteration_event`] for one record lent where its frame lies, which a
-    /// dispatch that tells the record's kind hands here for a Declare, a Response or a
-    /// ResponseFinal alone. A requester side that holds no pending get takes nothing of it.
+    /// One record lent where its frame lies, into the pending snapshots, then the pending gets,
+    /// the peer's keys resolved through `peer_table`: a dispatch that tells the record's kind hands
+    /// here a Declare, a Response or a ResponseFinal alone. A requester side that holds no pending
+    /// get takes nothing of it.
     #[cfg(any(
         feature = "codec-response",
         feature = "codec-response-final",
@@ -448,35 +425,6 @@ impl<R: ReplySink, G: ReplySink, P: Storage> RequesterTables for Requesters<R, G
     #[cfg(feature = "liveliness-get")]
     fn claims(&self, interest_id: u64) -> bool {
         self.liveliness_gets.has_pending(interest_id)
-    }
-
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_iteration_event<T: Storage, O: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
-    ) {
-        #[cfg(feature = "liveliness-get")]
-        self.liveliness_gets
-            .dispatch_iteration_event(event, peer_table);
-        #[cfg(any(feature = "codec-response", feature = "codec-response-final"))]
-        self.replies.dispatch_iteration_event(event, peer_table);
-    }
-
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>) {
-        #[cfg(feature = "liveliness-get")]
-        self.liveliness_gets.dispatch_finals_of(event);
-        #[cfg(any(feature = "codec-response", feature = "codec-response-final"))]
-        self.replies.dispatch_finals_of(event);
     }
 
     #[cfg(any(
@@ -524,25 +472,6 @@ impl RequesterTables for NoRequesters {
     fn claims(&self, _interest_id: u64) -> bool {
         false
     }
-
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_iteration_event<T: Storage, O: Storage>(
-        &mut self,
-        _event: IterationEvent<'_, '_>,
-        _peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
-    ) {
-    }
-
-    #[cfg(any(
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-get"
-    ))]
-    fn dispatch_finals_of(&mut self, _event: IterationEvent<'_, '_>) {}
 
     #[cfg(feature = "liveliness-get")]
     fn has_finalized(&self) -> bool {
@@ -640,25 +569,9 @@ pub struct TakenAhead {
     pub declares: bool,
 }
 
-/// Whether `event` is a frame of owned records, whose Declares a caller may take one message at a
-/// time (`TakenAhead::declares`); a record lent where its frame lies is one message already.
-fn owned_frame(event: IterationEvent<'_, '_>) -> bool {
-    #[cfg(feature = "alloc")]
-    {
-        matches!(
-            event,
-            IterationEvent::Poll(crate::driver_loop::DriverLoopOutcome::FramePayload { .. })
-        )
-    }
-    #[cfg(not(feature = "alloc"))]
-    {
-        let _ = event;
-        false
-    }
-}
-
 /// [`TakenAhead`] with what the entry point itself says of the answers to the pending gets and
 /// snapshots, taken ahead by a caller of the planes beside the subscribers.
+#[cfg(wz_lent_records)]
 #[derive(Clone, Copy)]
 struct Taken {
     replies: bool,
@@ -2044,8 +1957,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// `Request` whose `Final` the table cannot hold never reaches one
     /// ([`crate::reply_stage`]). `requesters` is the session's own.
     ///
-    /// Returns how many of the event's Pushes no subscription took
-    /// (`SubscriberPeer::dispatch_iteration_event`), for a node that says so.
+    /// Returns how many of the event's Pushes no subscription took (`SubscriberPeer::dispatch_record`:
+    /// one for a lent Push none took, none for any other event), for a node that says so.
     // Not inlined, for the stack: each plane's fan leaves its temporaries in the frame it runs
     // in, and inlined into the session's `on_event` they are all there for the length of the
     // application layer's call.
@@ -2092,26 +2005,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        // A record is no event of the planes: it is taken by its kind, by the planes it names alone,
-        // and a build that lends no record holds nothing in one.
+        // A record is taken by its kind, by the planes it names alone; an event that carries no
+        // record is no plane's, and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
             #[cfg(wz_lent_records)]
             return self.dispatch_record_among(cx, peers, requesters, &record, others, taken);
             #[cfg(not(wz_lent_records))]
-            {
-                let _ = (record, others, taken);
-                return 0;
-            }
+            let _ = record;
         }
-        let untaken = peers
-            .subscribers
-            .dispatch_iteration_event(&mut self.tables, cx, event);
-        let taken = Taken {
-            replies: false,
-            ahead: taken,
-        };
-        self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
-        untaken
+        let _ = (cx, peers, requesters, others, taken);
+        0
     }
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
@@ -2186,19 +2089,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
     ) {
-        let taken = Taken {
-            replies: true,
-            ahead: taken,
-        };
-        // A record is no event of the planes, as in `Self::dispatch_event_among`.
+        // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
+        // no record is no plane's.
         if let IterationEvent::InPlace(record) = event {
             #[cfg(wz_lent_records)]
-            self.planes_of_record(cx, peers, requesters, &record, others, taken);
+            self.planes_of_record(
+                cx,
+                peers,
+                requesters,
+                &record,
+                others,
+                Taken {
+                    replies: true,
+                    ahead: taken,
+                },
+            );
             #[cfg(not(wz_lent_records))]
             let _ = record;
-            return;
         }
-        self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
+        #[cfg(not(wz_lent_records))]
+        let _ = (cx, peers, requesters, others, taken);
     }
 
     /// A Response or a ResponseFinal of one session lent where its frame lies, handed to the
@@ -2367,7 +2277,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             RecordKind::Oam => {}
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, others, taken.replies);
+        let _ = (&cx, &peers, &requesters, others, taken.replies, taken.ahead);
     }
 
     /// The queryables' plane of a Request lent where its frame lies, unless the caller took it
@@ -2536,184 +2446,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     .mapping_spaces_over(self.tables.own_space()),
             );
         }
-    }
-
-    /// The planes after the subscribers' side of an event, the pending gets and snapshots told
-    /// its answers and the queryables its queries unless the caller took them (`taken`). Inlined into each of its calls, so each keeps the one
-    /// frame the planes' temporaries lie in.
-    #[inline(always)]
-    fn planes_beside_subscribers<Q: RequesterTables, O: OtherPeers, T: Storage>(
-        &mut self,
-        cx: &mut K::Delivery,
-        peers: &mut PeerTables<T>,
-        requesters: &mut Q,
-        event: IterationEvent<'_, '_>,
-        others: &O,
-        taken: Taken,
-    ) {
-        // A peer's query is resolved through both id spaces while the queryables are asked, so
-        // the tables lend the two apart.
-        #[cfg(feature = "query-queryable")]
-        if !taken.ahead.queries {
-            let (own, queryables) = self.tables.queries_mut();
-            let spaces = peers.subscribers.mapping_spaces_over(own);
-            peers.queries.dispatch_iteration_event(
-                queryables,
-                cx,
-                event,
-                spaces,
-                &mut peers.replies,
-                &mut peers.finals,
-            );
-        }
-        // A peer's token is resolved through both id spaces while the liveliness subscribers are
-        // told, so the tables lend the two apart. A `Declare(DeclToken)` whose outer
-        // `interest_id` names a pending liveliness GET belongs to that GET and to no subscriber.
-        #[cfg(feature = "liveliness-subscriber")]
-        {
-            #[cfg(feature = "liveliness-get")]
-            let claimed = |id: u64| requesters.claims(id);
-            #[cfg(not(feature = "liveliness-get"))]
-            let claimed = |_: u64| false;
-            let (own, subscribers) = self.tables.liveliness_mut();
-            if taken.ahead.tokens {
-                if let Some(subscribers) = subscribers {
-                    crate::declare::liveliness_subscriber::mark_histories_unclaimed(
-                        subscribers,
-                        event,
-                        &claimed,
-                    );
-                }
-            } else {
-                let spaces = peers.subscribers.mapping_spaces_over(own);
-                match subscribers {
-                    Some(subscribers) => {
-                        #[cfg(feature = "shared-application-half")]
-                        let subscribers = &mut CountedSubscribers {
-                            subs: subscribers,
-                            holders: &mut self.token_holders,
-                        };
-                        peers.tokens.dispatch_iteration_event_unclaimed(
-                            subscribers,
-                            cx,
-                            event,
-                            spaces,
-                            &claimed,
-                        )
-                    }
-                    // Tables that keep no liveliness subscriber still keep the peer's tokens.
-                    None => peers.tokens.dispatch_iteration_event_unclaimed(
-                        &mut crate::session_tables::AbsentTable::<
-                            <K::Tables<P> as LivelinessTables<
-                                K::LivelinessSubscriber,
-                                K::LivelinessSubscriberId,
-                            >>::LivelinessSubscribers,
-                        >::new(),
-                        cx,
-                        event,
-                        spaces,
-                        &claimed,
-                    ),
-                }
-            }
-        }
-        // The two id spaces this session resolves through, as the subscriber side
-        // just refreshed them (R311y739): an `M=0` alias names an id WE declared
-        // and is answered out of the right table on every plane.
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token",
-            feature = "liveliness-get",
-            feature = "codec-response",
-            feature = "codec-response-final",
-        ))]
-        let peer_table = peers
-            .subscribers
-            .mapping_spaces_over(self.tables.own_space());
-        // R311y788 -- the remote-subscriber fan carries the session-local half of
-        // the matching verdict, read from the sibling subscriber table.
-        // A caller that dispatches each Declare of an owned frame itself
-        // (`TakenAhead::declares`) leaves the frame's to the planes below it alone.
-        let declares = !(taken.ahead.declares && owned_frame(event));
-        // The session's own half of every kind's verdict, which each kind's table asks of its own
-        // kind's criteria alone (`dispatch_iteration_event_of_kind`).
-        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let own_tables = &self.tables;
-        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let own = |criterion: &crate::declare::remote::Criterion| {
-            Self::own_half(own_tables, others, criterion)
-        };
-        #[cfg(feature = "declare-subscriber")]
-        if declares {
-            self.remote_subscribers.dispatch_iteration_event_of_kind(
-                &mut peers.remote_subscribers,
-                event,
-                peer_table,
-                &own,
-            );
-        }
-        #[cfg(feature = "declare-queryable")]
-        if declares {
-            self.remote_queryables.dispatch_iteration_event_of_kind(
-                &mut peers.remote_queryables,
-                event,
-                peer_table,
-                &own,
-            );
-        }
-        // A `Declare(DeclToken)` whose outer `interest_id` names a pending
-        // liveliness GET belongs to that GET and to no observer plane (zenoh
-        // answers the query and returns first): the claim is per id.
-        #[cfg(all(feature = "liveliness-token", feature = "liveliness-get"))]
-        if declares {
-            self.liveliness
-                .dispatch_iteration_event_unclaimed(event, peer_table, &|id| requesters.claims(id));
-        }
-        #[cfg(all(feature = "liveliness-token", not(feature = "liveliness-get")))]
-        if declares {
-            self.liveliness.dispatch_iteration_event(event, peer_table);
-        }
-        // Read only by the declaration planes, which a build with none of them lacks.
-        #[cfg(not(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        )))]
-        let _ = declares;
-        // R283 -- stage an interest-response for each inbound non-final liveliness
-        // Interest, whole chains or none, into THIS session's staging. A build that answers no
-        // peer's Interest (`interest-answer` off) stages none, as the subscriber plane does
-        // (`SubscriberPeer`'s `ignore_subscriber_interest`).
-        #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
-        {
-            peers.token_answers.answer_iteration_event(
-                self.tables.held_tokens(),
-                event,
-                peer_table,
-            );
-        }
-        #[cfg(any(
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "liveliness-get"
-        ))]
-        if taken.replies {
-            requesters.dispatch_finals_of(event);
-        } else {
-            requesters.dispatch_iteration_event(event, peer_table);
-        }
-        // Consumed only by the arms above, which a build with none of them lacks.
-        #[cfg(not(any(
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "liveliness-get"
-        )))]
-        let _ = (&requesters, taken.replies);
-        // Read only by the queries' plane, which a build with no queryable lacks.
-        #[cfg(not(feature = "query-queryable"))]
-        let _ = taken.ahead.queries;
-        let _ = (&peers, &cx, event, others);
     }
 
     /// Drain what the last [`Self::dispatch_event`] staged for this session
@@ -4596,18 +4328,14 @@ mod tests {
         );
     }
 
-    /// A dispatch whose caller takes the frame's Declares one message at a time
-    /// (`TakenAhead::declares`) tells the declaration planes none of them, and the caller's
-    /// dispatch of the one `Declare` tells it as the frame's would have. The CONTROL is the same
-    /// frame with nothing taken, which tells it in the frame's pass. Turned red by a frame pass that
-    /// tells a Declare its caller took, which a watch would be told twice, or a message dispatch
-    /// that tells nothing. A build that lends every record (`OWNED_RECORDS` false) delivers the
-    /// frame as records lent one at a time, each one message already, which the planes tell
-    /// whatever the caller says it took: there the frame's pass tells it in both rounds.
+    /// A Declare lent where its frame lies is one message already: the planes tell it whatever the
+    /// caller says it took of a frame's Declares (`TakenAhead::declares`), and a caller's dispatch
+    /// of the owned `Declare` message (`Self::dispatch_declare_message`) tells it as the record's
+    /// pass does. Turned red by a record pass that skips a lent Declare its caller named taken, or
+    /// a message dispatch that tells nothing.
     #[cfg(feature = "declare-subscriber")]
     #[test]
     fn a_caller_that_takes_the_declares_tells_each_once_by_its_message() {
-        let owned = crate::driver_loop::OWNED_RECORDS;
         for taken in [false, true] {
             let mut f = fixture(true);
             let outcome = own_alias_frame();
@@ -4624,29 +4352,23 @@ mod tests {
                     },
                 )
             });
-            let told: Vec<String> = if taken && owned {
-                Vec::new()
-            } else {
-                vec!["ours/x".to_string()]
-            };
-            assert_eq!(*f.declared.lock().unwrap(), told, "the frame's pass");
-            if taken && owned {
-                let declare = NetworkMessage::Declare(Box::new(
-                    fx::declare_envelope_decl_subscriber(fx::decl_subscriber_nonlocal(1, 7, None)),
-                ));
-                f.observer.dispatch_declare_message(
-                    &mut f.peers,
-                    &f.requesters,
-                    &declare,
-                    &NoOtherPeers,
-                );
-                assert_eq!(
-                    *f.declared.lock().unwrap(),
-                    vec!["ours/x".to_string()],
-                    "the message's dispatch tells it once"
-                );
-            }
+            assert_eq!(
+                *f.declared.lock().unwrap(),
+                vec!["ours/x".to_string()],
+                "the frame's pass"
+            );
         }
+        let mut f = fixture(true);
+        let declare = NetworkMessage::Declare(Box::new(fx::declare_envelope_decl_subscriber(
+            fx::decl_subscriber_nonlocal(1, 7, None),
+        )));
+        f.observer
+            .dispatch_declare_message(&mut f.peers, &f.requesters, &declare, &NoOtherPeers);
+        assert_eq!(
+            *f.declared.lock().unwrap(),
+            vec!["ours/x".to_string()],
+            "the message's dispatch tells it once"
+        );
     }
 
     /// The session's own half of a matching verdict answers each kind from its own side: a

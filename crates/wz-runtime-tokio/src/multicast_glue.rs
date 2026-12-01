@@ -2791,7 +2791,6 @@ pub fn spawn_router_mcast_group(
     opts: crate::McastGroupOptions,
     node_stats: Option<crate::node_stats::NodeStats>,
 ) -> RouterMcastGroup {
-    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::network_message::NetworkMessage;
 
     use crate::accept_loop::{McastIngressBody, McastIngressItem};
@@ -2861,9 +2860,9 @@ pub fn spawn_router_mcast_group(
         // Declarations are still not folded: they are handled per peer
         // upstream of here, in the dispatcher.
         move |event: IterationEvent<'_, '_>| {
-            // Item 751 — the member the next `Poll` is from, named by the RX
-            // dispatch just before it. Taken (and so cleared) at the `Poll`, so a
-            // frame can never be attributed to the member before it.
+            // Item 751 — the member the next frame's records are from, named by the RX
+            // dispatch just before them, so a frame can never be attributed to the member
+            // before it.
             if let IterationEvent::MulticastSource(member) = event {
                 source = Some(member);
                 return;
@@ -2883,33 +2882,6 @@ pub fn spawn_router_mcast_group(
                         priority: record.priority(),
                         from: source,
                     });
-                }
-                return;
-            }
-            if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                messages,
-                reliable,
-                priority,
-                ..
-            }) = event
-            {
-                let from = source.take();
-                for msg in messages {
-                    if let Some(body) = ingress_body(msg) {
-                        // R311y227 — carry the frame's decoded QoS band across
-                        // the fold so the forwarder re-injects at that priority
-                        // (DEFAULT on a non-qos group). The Query arm carries it
-                        // too rather than branching the item: the band is a
-                        // property of the FRAME both rode in on, and
-                        // `route_mcast_ingress_request` simply has no argument
-                        // for it, which is that method's own note.
-                        let _ = ingress_tx.send(McastIngressItem {
-                            body,
-                            reliable: *reliable,
-                            priority: *priority,
-                            from,
-                        });
-                    }
                 }
             }
         },

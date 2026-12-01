@@ -33,10 +33,6 @@ use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
 use crate::declare::matching::MatchingWatchList;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::driver_loop::IterationEvent;
 #[cfg(feature = "storage-profile")]
 use crate::locality::Locality;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
@@ -382,6 +378,14 @@ impl RemoteDeclPeer<crate::bounded::Heap> {
 }
 
 impl<P: Storage> RemoteDeclPeer<P> {
+    /// Give this peer a vote no other peer half has: a peer of the static policy, or one laid out
+    /// in zeroed bytes, starts with the voter every such peer shares, and the faces of one shared
+    /// application half must be counted apart.
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    pub(crate) fn vote_apart(&mut self) {
+        self.voter = crate::declare::matching::MatchingVoter::next();
+    }
+
     /// The vote this peer's declarations give a matching watch: its own where the build shares an
     /// application half among several faces, and the one voter every peer shares where it does not.
     #[cfg(feature = "session-matching")]
@@ -973,7 +977,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration as
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
@@ -1195,39 +1199,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
     }
 
-    /// The entry point the observer's fan uses: an iteration event's owned records, through the
-    /// table of `kind`. A record lent in place is no event: the fan hands it by its kind
-    /// ([`Self::dispatch_record_with_local`]). Other events are no-ops.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        kind: DeclKind,
-        peer: &mut RemoteDeclPeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
-        // A Declare lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record_with_local`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.dispatch_messages_with_local(kind, peer, messages, spaces, local_matching);
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (kind, peer, event, peer_keyexpr_table, local_matching);
-    }
-
     /// One record lent where its frame lies, through the table of `kind`: a Declare read as
     /// [`Self::dispatch_declare_view_with_local`] reads it, the initial interest's final ending
     /// the peer's first declarations of a kind that waits for it; a record of any other kind is
     /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event_with_local` is.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(

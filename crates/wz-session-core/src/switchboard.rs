@@ -148,12 +148,11 @@ pub use alloc_impl::{SwitchboardEntry, SwitchboardRegistry, SwitchboardRowKind};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 mod alloc_impl {
     use super::EventInjector;
-    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use crate::driver_loop::IterationEvent;
     // R2662 — the one-sided matcher is gone from this module: `dispatch` was
     // its last caller, so a literal read of an arriving key cannot return here
     // without the import being re-added on purpose.
     use crate::keyexpr_match::keyexpr_intersects;
-    use crate::network_message::NetworkMessage;
     use crate::reliability::Reliability;
     use crate::sample_kind::SampleKind;
     use crate::sink::{BorrowedSample, SampleView};
@@ -408,8 +407,8 @@ mod alloc_impl {
             injected
         }
 
-        /// Fan an [`IterationEvent`] into the switchboard: for each inbound
-        /// `FramePayload` Push, resolve its keyexpr against `peer_table`
+        /// Fan an [`IterationEvent`] into the switchboard: for a Push the receive
+        /// lends, resolve its keyexpr against `peer_table`
         /// (the shared `resolve_wireexpr` SSOT — the same resolver the
         /// data-callback / declare consumer registries use), then
         /// [`dispatch`](Self::dispatch) the resulting sample through
@@ -417,8 +416,8 @@ mod alloc_impl {
         ///
         /// `peer_table` is the subscribers' single peer keyexpr table,
         /// passed in by the [`ApplicationLayerObserver`](crate::observer)
-        /// fan-out so resolution is never duplicated. Only `FramePayload`
-        /// Push messages drive injection; every other `IterationEvent`
+        /// fan-out so resolution is never duplicated. Only a lent Push
+        /// drives injection; every other `IterationEvent`
         /// (Lease, non-Push records) is a no-op. This is the wire-inbound
         /// (ACL = wire -> domain) path; local self-publishes do not inject.
         pub fn dispatch_iteration_event<
@@ -433,26 +432,6 @@ mod alloc_impl {
         ) -> usize {
             let peer_table = peer_table.into();
             match event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                    messages,
-                    reliable,
-                    ..
-                }) => {
-                    let reliability = Reliability::from_reliable_bool(*reliable);
-                    let mut injected: usize = 0;
-                    for message in messages {
-                        let NetworkMessage::Push(push) = message else {
-                            continue;
-                        };
-                        injected = injected.saturating_add(self.dispatch_push(
-                            push,
-                            reliability,
-                            peer_table,
-                            injector,
-                        ));
-                    }
-                    injected
-                }
                 // ARCHITECTURE section 9.2 — a Push the in-place receive path
                 // lent. The switchboard is the AP's dynamic table and composes
                 // its keyexpr on the heap anyway, so the lent Push is projected
@@ -779,6 +758,12 @@ mod tests {
 
     // Build a wire-inbound Put Push carrying a literal keyexpr (id=0 ⇒
     // resolve_wireexpr returns the suffix verbatim, no table lookup).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     fn put_push(keyexpr: &str, payload: &[u8]) -> crate::wire::PushOwned {
         use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};
         use wz_codecs::push::PushOwnedVariant;
@@ -800,23 +785,43 @@ mod tests {
         push
     }
 
-    fn frame_event(push: crate::wire::PushOwned) -> crate::driver_loop::DriverLoopOutcome {
-        use crate::network_message::NetworkMessage;
-        use std::boxed::Box;
-        use std::vec;
-        crate::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Push(Box::new(push))],
-            has_ext: false,
-            extensions: Vec::new(),
-        }
+    /// What the switchboard injects of `push` arriving in a frame, lent as the receive lends it.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
+    fn injected_by<'a, PS: crate::bounded::Storage + 'a, OS: crate::bounded::Storage + 'a>(
+        board: &SwitchboardRegistry,
+        push: crate::wire::PushOwned,
+        spaces: impl Into<crate::wireexpr_resolve::MappingSpaces<'a, PS, OS>>,
+        inj: &mut RecordingInjector,
+    ) -> usize {
+        let spaces = spaces.into();
+        let wire = push.try_as_borrowed().expect("a view").encode_to_vec();
+        let mut fired = 0usize;
+        crate::driver_loop::lend_batch(
+            &wire,
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+            &mut |event: crate::driver_loop::IterationEvent<'_, '_>| {
+                fired += board.dispatch_iteration_event(event, spaces, &mut *inj);
+            },
+        )
+        .expect("the frame walks");
+        fired
     }
 
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     #[test]
     fn wire_inbound_push_injects_mapped_event() {
-        use crate::driver_loop::IterationEvent;
         use hashbrown::HashMap;
 
         let mut board = SwitchboardRegistry::new();
@@ -824,9 +829,12 @@ mod tests {
         let mut inj = RecordingInjector::default();
         let table: HashMap<u64, String> = HashMap::new();
 
-        let outcome = frame_event(put_push("home/livingroom/temp", b"22.0"));
-        let fired =
-            board.dispatch_iteration_event(IterationEvent::Poll(&outcome), &table, &mut inj);
+        let fired = injected_by(
+            &board,
+            put_push("home/livingroom/temp", b"22.0"),
+            &table,
+            &mut inj,
+        );
 
         assert_eq!(fired, 1);
         assert_eq!(inj.calls.len(), 1);
@@ -837,6 +845,12 @@ mod tests {
 
     /// R311y740 (N37) — the `M=0` (`Mapping::Receiver`) twin of [`put_push`]:
     /// the mapping id names OUR space, not the peer's.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     fn put_push_own_alias(
         mapping_id: crate::wire_id::ExprId,
         payload: &[u8],
@@ -871,9 +885,14 @@ mod tests {
     /// a row is registered for each. A wrong-space read injects the OTHER
     /// domain event — the statechart takes a transition it was never asked
     /// for, which is the ACL boundary this registry exists to police.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     #[test]
     fn an_own_space_alias_resolves_in_our_space_on_the_switchboard_plane() {
-        use crate::driver_loop::IterationEvent;
         use crate::wireexpr_resolve::MappingSpaces;
         use hashbrown::HashMap;
 
@@ -887,9 +906,9 @@ mod tests {
         let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
         own.insert(7, "ours/temp".to_string());
 
-        let outcome = frame_event(put_push_own_alias(7, b"22.0"));
-        let fired = board.dispatch_iteration_event(
-            IterationEvent::Poll(&outcome),
+        let fired = injected_by(
+            &board,
+            put_push_own_alias(7, b"22.0"),
             MappingSpaces::with_own(&peer, &own),
             &mut inj,
         );
@@ -904,9 +923,14 @@ mod tests {
 
     /// ANTI-VACUITY twin: with only the peer's space the same Push resolves
     /// nothing and NO event is injected.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     #[test]
     fn without_an_own_space_the_switchboard_plane_refuses_the_same_alias() {
-        use crate::driver_loop::IterationEvent;
         use hashbrown::HashMap;
 
         let mut board = SwitchboardRegistry::new();
@@ -917,8 +941,7 @@ mod tests {
         let mut peer: HashMap<u64, String> = HashMap::new();
         peer.insert(7, "theirs/temp".to_string());
 
-        let outcome = frame_event(put_push_own_alias(7, b"22.0"));
-        let fired = board.dispatch_iteration_event(IterationEvent::Poll(&outcome), &peer, &mut inj);
+        let fired = injected_by(&board, put_push_own_alias(7, b"22.0"), &peer, &mut inj);
 
         assert_eq!(
             fired, 0,
@@ -928,9 +951,14 @@ mod tests {
         assert!(inj.calls.is_empty());
     }
 
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
     #[test]
     fn wire_inbound_push_non_matching_injects_nothing() {
-        use crate::driver_loop::IterationEvent;
         use hashbrown::HashMap;
 
         let mut board = SwitchboardRegistry::new();
@@ -938,9 +966,12 @@ mod tests {
         let mut inj = RecordingInjector::default();
         let table: HashMap<u64, String> = HashMap::new();
 
-        let outcome = frame_event(put_push("home/kitchen/humidity", b"55"));
-        let fired =
-            board.dispatch_iteration_event(IterationEvent::Poll(&outcome), &table, &mut inj);
+        let fired = injected_by(
+            &board,
+            put_push("home/kitchen/humidity", b"55"),
+            &table,
+            &mut inj,
+        );
 
         assert_eq!(fired, 0);
         assert!(inj.calls.is_empty());

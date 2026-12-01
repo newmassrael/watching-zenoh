@@ -463,7 +463,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use wz_codecs::lent::{Push, PushVariant, Wireexpr, WireexprNonlocal, WireexprVariant};
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::network_message::NetworkMessage;
 
     const ZID: &str = "a1b2";
@@ -502,7 +502,9 @@ mod tests {
             has_ext: false,
             extensions: Vec::new(),
         };
-        observer.dispatch_event(IterationEvent::Poll(&outcome));
+        crate::lend_frame(&outcome, |event| {
+            observer.dispatch_event(event);
+        });
     }
 
     fn live(control: &ConnectControl) -> (u32, Vec<String>) {

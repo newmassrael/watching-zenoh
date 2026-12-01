@@ -522,15 +522,7 @@ impl Node {
     }
 
     fn deliver(&self, id: u64, message: NetworkMessage) {
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority: Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![message],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
-        self.fwd.forward(FaceId(id), IterationEvent::Poll(&outcome));
+        super::route_frame_lent(&*self.fwd, FaceId(id), &[message], true, Priority::DEFAULT);
     }
 
     /// What every face was sent since the last call, sorted so that the order

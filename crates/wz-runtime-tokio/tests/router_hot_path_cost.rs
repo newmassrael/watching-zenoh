@@ -3,9 +3,9 @@
 
 #![cfg(feature = "routing-router-hat")]
 
-//! What one `forward` costs the router on the path where nothing is full: a Put from one face
-//! routed to `K` subscribed faces whose links always have room, counted in heap allocations and
-//! the bytes they ask for.
+//! What one frame costs the router on the path where nothing is full: a Put from one face, its
+//! record lent through the face's read, routed to `K` subscribed faces whose links always have
+//! room, counted in heap allocations and the bytes they ask for.
 //!
 //! This is the instrument of Step 6 of `docs/router-task-per-face.md`: a change to the router's
 //! data path is judged against the path that is not congested, and no wall clock says what it cost
@@ -51,7 +51,6 @@ use wz_runtime_tokio::session_glue::{
 use wz_runtime_tokio::Reliability;
 use wz_runtime_tokio_test_support::{established_session_actions, fixture_session_init_params};
 use wz_session_core::declare_build::build_declare_subscriber;
-use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::push_build::{build_push_literal, build_push_literal_with_meta};
@@ -122,16 +121,22 @@ fn client_over(link: &Arc<CountingLink>, peer: Zid) -> Arc<SessionLinkActions> {
     actions
 }
 
+/// `messages` as one frame face `face` received: each record lent where the frame lies, through
+/// the face's read, as the face's receive lends a frame's records.
 fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(face, IterationEvent::Poll(&outcome));
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    let mut host = |_: IterationEvent<'_, '_>| {};
+    fwd.read_unit(face, &mut host, &mut |sink| {
+        wz_session_core::driver_loop::lend_batch(&batch, true, 0, Priority::DEFAULT, sink)
+            .expect("the frame walks");
+    });
 }
 
 fn put(congestion: CongestionControl) -> NetworkMessage {
@@ -201,16 +206,10 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
         };
     }
 
-    // The frames the loop forwards, made first.
-    let outcomes: Vec<DriverLoopOutcome> = (0..n)
-        .map(|_| DriverLoopOutcome::FramePayload {
-            priority: Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![put(congestion)],
-            has_ext: false,
-            extensions: Vec::new(),
-        })
+    // The frames the loop forwards, their bytes made first: each is read and its record lent
+    // through the face's read, as the face's receive does.
+    let batches: Vec<Vec<u8>> = (0..n)
+        .map(|_| put(congestion).encode_to_vec().expect("a put encodes"))
         .collect();
 
     let (allocations_before, bytes_before) = (
@@ -218,8 +217,12 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
         BYTES.load(Ordering::Relaxed),
     );
     let started = Instant::now();
-    for outcome in &outcomes {
-        fwd.forward(publisher, IterationEvent::Poll(outcome));
+    for batch in &batches {
+        let mut host = |_: IterationEvent<'_, '_>| {};
+        fwd.read_unit(publisher, &mut host, &mut |sink| {
+            wz_session_core::driver_loop::lend_batch(batch, true, 0, Priority::DEFAULT, sink)
+                .expect("the frame walks");
+        });
     }
     let elapsed = started.elapsed();
     let (allocations, bytes) = (

@@ -40,15 +40,7 @@ fn client(peer: Zid) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
 
 /// `message` brought by `face`, as the face's drive hands a frame to the router.
 fn bring(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: vec![message],
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(face, IterationEvent::Poll(&outcome));
+    super::route_frame_lent(fwd, face, &[message], true, Priority::DEFAULT);
 }
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {

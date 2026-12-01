@@ -80,10 +80,6 @@ pub use crate::reply_sink::BoxedReplySink;
 use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant};
 
 #[cfg(feature = "alloc")]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(feature = "storage-profile")]
-use crate::driver_loop::IterationEvent;
-#[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_wireexpr_in;
@@ -796,30 +792,8 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         )
     }
 
-    /// [`Self::dispatch_iteration_event`] to the `DeclFinal`s of a frame the copying receive
-    /// decoded alone, for a caller that took each alive token of it answering a pending get
-    /// itself (`Self::claim_token`), in their order, before this: a `DeclFinal` then ends its
-    /// get after every token the frame carried. Any other event is a no-op.
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_finals_of(&mut self, event: IterationEvent<'_, '_>) {
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                if let NetworkMessage::Declare(declare) = message {
-                    if let (Some(interest_id), DeclareOwnedVariant::CodecZenohDeclFinal(_)) =
-                        (declare.interest_id, &declare.body)
-                    {
-                        self.fire_final_for(interest_id);
-                    }
-                }
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = event;
-    }
-
     /// `Self::dispatch_declare` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same two arms over the declaration as it
     /// is decoded where its frame lies. The keyexpr is resolved by
     /// [`resolve_wireexpr_viewed`](crate::wireexpr_resolve::resolve_wireexpr_viewed)
     /// into a bounded buffer; a reply past it is counted
@@ -881,36 +855,11 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         }
     }
 
-    /// [`IterationEvent`] adapter; mirror of the sibling registries.
-    /// Routes `FramePayload` events through `Self::dispatch_messages`;
-    /// other variants (Lease branch, non-poll outcomes) are no-ops.
-    /// `alloc`-gated (consumes owned messages).
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn dispatch_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        // A Declare lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.dispatch_messages(messages, spaces);
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (event, peer_keyexpr_table);
-    }
-
     /// One record lent where its frame lies: a Declare that answers a pending get, read as
     /// [`Self::dispatch_declare_view`] reads it; a record of any other kind is another plane's.
     /// What a dispatch that tells the record's kind hands a Declare to.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
@@ -1180,18 +1129,14 @@ mod tests {
         assert_eq!(reg.len(), 0, "DeclFinal removes the pending get");
     }
 
-    /// A frame whose alive tokens a caller claimed and handed itself, one at a time, is told its
-    /// `DeclFinal`s alone after them: the token reaches the get once, by the key the claim wrote
-    /// into the caller's room, and the Final ends the get after it. A token that answers no
-    /// pending get, and a Final, are claimed by none. Turned red by a claim that hands the get the
-    /// token itself, one that claims a stranger's token or a Final, or a dispatch of the frame's
-    /// Finals that hands the token a second time or drops the Final.
+    /// An alive token a caller claimed and handed itself reaches the get once, by the key the claim
+    /// wrote into the caller's room, and the `DeclFinal` handed after it ends the get. A token
+    /// that answers no pending get, and a Final, are claimed by none. Turned red by a claim that
+    /// hands the get the token itself, one that claims a stranger's token or a Final, or a Final
+    /// that leaves its get pending.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_frame_whose_tokens_were_claimed_ends_its_get_after_them() {
-        if !crate::driver_loop::OWNED_RECORDS {
-            return;
-        }
         let mut reg = LivelinessGetRegistry::new();
         let r: Captured = Arc::new(Mutex::new(Vec::new()));
         let f: Arc<Mutex<Vec<crate::wire_id::RequestId>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1229,18 +1174,10 @@ mod tests {
         assert_eq!(key, "liveliness/dev11");
         assert_eq!(reg.dispatch_reply_borrowed(42, key), 1);
 
-        let outcome = DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: crate::driver_loop::frame_records(vec![
-                NetworkMessage::Declare(alloc::boxed::Box::new(token)),
-                NetworkMessage::Declare(alloc::boxed::Box::new(fin)),
-            ]),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: crate::qos::Priority::DEFAULT,
-        };
-        reg.dispatch_finals_of(IterationEvent::Poll(&outcome));
+        reg.dispatch_messages(
+            &[NetworkMessage::Declare(alloc::boxed::Box::new(fin))],
+            &HashMap::new(),
+        );
         assert_eq!(
             *r.lock().unwrap(),
             vec![(42, "liveliness/dev11".to_string())],

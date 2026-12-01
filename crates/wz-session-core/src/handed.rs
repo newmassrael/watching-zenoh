@@ -137,12 +137,31 @@ fn bit_of(at: usize) -> Option<(usize, u64)> {
     Some((word, 1u64.checked_shl(shift)?))
 }
 
-/// One publish a session keeps for its other faces: its key, payload and attachment in a place of
-/// its own, of the table's storage `P`, the rest of its options beside them, and the faces it was
-/// dropped on.
+/// How a kept publish names its key: by the text it was made on, or by the write filter of the
+/// entity whose publish it is, whose row keeps the entity's key and its wire form, read back by the
+/// holder that sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandedKey<'a> {
+    /// The key's text, kept in the publish's place.
+    Text(&'a str),
+    /// The id of the write filter whose row names the key; nothing of the key is kept.
+    Filter(u64),
+}
+
+impl<'a> From<&'a str> for HandedKey<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// One publish a session keeps for its other faces: its key (or the write filter whose row names
+/// it), payload and attachment in a place of its own, of the table's storage `P`, the rest of its
+/// options beside them, and the faces it was dropped on.
 pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
     bytes: P::Place,
     key: usize,
+    /// The write filter whose row names the key, `None` for a key kept as text.
+    filter: Option<u64>,
     payload: usize,
     attachment: Option<usize>,
     encoding: Option<BoundedEncoding>,
@@ -151,7 +170,13 @@ pub struct HandedLeg<const WORDS: usize, P: LegStorage = Lent> {
 }
 
 impl<const WORDS: usize, P: LegStorage> HandedLeg<WORDS, P> {
-    /// The publish's key expression.
+    /// The write filter whose row names the publish's key, `None` for a key kept as text
+    /// ([`Self::keyexpr`]).
+    pub fn filter(&self) -> Option<u64> {
+        self.filter
+    }
+
+    /// The publish's key expression, empty for one named by its write filter ([`Self::filter`]).
     pub fn keyexpr(&self) -> &str {
         let key = P::bytes(&self.bytes).get(..self.key).unwrap_or_default();
         core::str::from_utf8(key).unwrap_or_default()
@@ -369,10 +394,11 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
     /// Keep the publish of `payload` on `keyexpr` with `options`, dropped on `dropped_on`:
     /// `false`, keeping nothing, when no place is free or none can be taken, no row can be, the
     /// publish is longer than a place, or its encoding's schema is longer than a kept encoding
-    /// holds. A place claimed for a publish not kept is given back.
-    pub fn keep(
+    /// holds. A place claimed for a publish not kept is given back. A key named by a write filter
+    /// keeps no text ([`HandedKey::Filter`]).
+    pub fn keep<'k>(
         &mut self,
-        keyexpr: &str,
+        keyexpr: impl Into<HandedKey<'k>>,
         payload: &[u8],
         options: &PublishOptions<'_>,
         dropped_on: FaceSlots<WORDS>,
@@ -387,7 +413,10 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
         let Some(mut bytes) = P::claim(&mut self.places) else {
             return false;
         };
-        let key = keyexpr.as_bytes();
+        let (key, filter) = match keyexpr.into() {
+            HandedKey::Text(text) => (text.as_bytes(), None),
+            HandedKey::Filter(id) => (&[][..], Some(id)),
+        };
         if !write_parts(
             P::bytes_mut(&mut bytes),
             [key, payload, attachment.unwrap_or_default()],
@@ -398,6 +427,7 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
         let leg = HandedLeg {
             bytes,
             key: key.len(),
+            filter,
             payload: payload.len(),
             attachment: attachment.map(<[u8]>::len),
             encoding,
@@ -416,10 +446,10 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
     /// Keep the publish as [`Self::keep`] does, within `limits`: `false`, keeping nothing, where
     /// its priority keeps as many publishes already as `limits` allows it, as a message that
     /// finds its transmission queue full is dropped.
-    pub fn keep_within(
+    pub fn keep_within<'k>(
         &mut self,
         limits: &HandedLimits,
-        keyexpr: &str,
+        keyexpr: impl Into<HandedKey<'k>>,
         payload: &[u8],
         options: &PublishOptions<'_>,
         dropped_on: FaceSlots<WORDS>,
@@ -504,6 +534,31 @@ mod tests {
     fn a_kept_publish_reads_back_whole_and_its_place_comes_back() {
         let mut arena = arena(1 << 14);
         reads_back_whole(table(&mut arena, 2, 32));
+    }
+
+    /// A publish named by its write filter keeps no key text: it reads back the filter's id, an
+    /// empty key and its payload whole, and one kept by text reads back no filter. Turned red by a
+    /// filter's publish that keeps the key's bytes, or a text publish that reads back a filter.
+    #[test]
+    fn a_publish_named_by_its_filter_keeps_the_filter_and_no_key() {
+        let mut arena = arena(1 << 14);
+        let mut handed = table(&mut arena, 2, 32);
+        assert!(handed.keep(
+            HandedKey::Filter(7),
+            b"one",
+            &PublishOptions::put(),
+            FaceSlots::none(0)
+        ));
+        assert!(handed.keep("demo/b", b"two", &PublishOptions::put(), FaceSlots::none(0)));
+        let first = handed.take_first().expect("the filter's publish");
+        assert_eq!(first.filter(), Some(7));
+        assert_eq!(first.keyexpr(), "");
+        assert_eq!(first.payload(), b"one");
+        handed.give_back(first);
+        let second = handed.take_first().expect("the text publish");
+        assert_eq!(second.filter(), None);
+        assert_eq!(second.keyexpr(), "demo/b");
+        handed.give_back(second);
     }
 
     /// The same where the table takes its memory on use: its rows and its places its own, two of
