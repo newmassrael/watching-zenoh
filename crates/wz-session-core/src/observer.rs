@@ -918,7 +918,20 @@ impl ApplicationLayerObserver {
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
-        self.fan(event, |_peers| ());
+        self.fan(event, None, |_peers| ());
+    }
+
+    /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
+    /// in `finals` (its rows of the queries it answers, `crate::query_plane::FinalHolds`): every
+    /// query the event carries arrives at `finals`, and nothing of it is staged in the peer's own
+    /// Finals. A build that dispatches no lent record, or answers no query, dispatches no query
+    /// here, and tells `finals` nothing.
+    pub fn dispatch_event_with_finals(
+        &mut self,
+        event: IterationEvent<'_, '_>,
+        finals: &mut dyn crate::reply_stage::RequestFinals,
+    ) {
+        self.fan(event, Some(finals), |_peers| ());
     }
 
     /// [`Self::dispatch_event`], and `stage_finals` handed the `Final`s the dispatch left owed
@@ -931,14 +944,16 @@ impl ApplicationLayerObserver {
         event: IterationEvent<'_, '_>,
         stage_finals: impl FnOnce(FinalStage) -> Rt,
     ) -> Rt {
-        self.fan(event, |peers| stage_finals(peers.finals.take_owed()))
+        self.fan(event, None, |peers| stage_finals(peers.finals.take_owed()))
     }
 
     /// The fan of [`Self::dispatch_event`], with `then` run over the peer's tables in the same
-    /// hold of the application half.
+    /// hold of the application half. With `finals`, the event's queries are taken ahead of the
+    /// planes and arrive at `finals` ([`Self::dispatch_event_with_finals`]).
     fn fan<Rt>(
         &mut self,
         event: IterationEvent<'_, '_>,
+        finals: Option<&mut dyn crate::reply_stage::RequestFinals>,
         then: impl FnOnce(&mut PeerTables) -> Rt,
     ) -> Rt {
         #[cfg(all(
@@ -961,7 +976,24 @@ impl ApplicationLayerObserver {
             if shared {
                 peers.subscribers.reconcile(&app.tables.subscribers);
             }
-            app.dispatch_event(&mut (), &mut *peers, requesters, event);
+            let taken = crate::slot_observer::TakenAhead {
+                queries: finals.is_some(),
+                ..crate::slot_observer::TakenAhead::default()
+            };
+            app.dispatch_event_among(
+                &mut (),
+                &mut *peers,
+                requesters,
+                event,
+                &crate::slot_observer::NoOtherPeers,
+                taken,
+            );
+            #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+            if let (Some(finals), IterationEvent::InPlace(record)) = (finals, event) {
+                app.dispatch_query_record(&mut (), &mut *peers, &record, &mut DynFinals(finals));
+            }
+            #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
+            let _ = finals;
             then(peers)
         });
         // A peer's QUERYABLE Interest is answered from the queryables this session holds (see
@@ -1358,6 +1390,26 @@ impl ApplicationLayerObserver {
     /// R311r — type-ungated alongside the underlying buffer.
     pub fn pending_final_count(&self) -> usize {
         self.peers.finals.len()
+    }
+}
+
+/// A keeper of Finals the observer is lent as a trait object, handed to a dispatch that names its
+/// keeper's type.
+#[cfg(all(wz_lent_records, feature = "query-queryable"))]
+struct DynFinals<'a>(&'a mut dyn crate::reply_stage::RequestFinals);
+
+#[cfg(all(wz_lent_records, feature = "query-queryable"))]
+impl crate::reply_stage::RequestFinals for DynFinals<'_> {
+    fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+        self.0.arrive(rid)
+    }
+
+    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: crate::sample::QosLevel) {
+        self.0.owe_final(rid, qos);
+    }
+
+    fn close(&mut self, rid: crate::wire_id::RequestId) {
+        self.0.close(rid);
     }
 }
 
@@ -3904,6 +3956,73 @@ mod shared_half_window_tests {
         assert_eq!(handed, vec![(true, 1)]);
         assert_eq!(observer.pending_final_count(), 0, "the final was taken");
         assert!(!held.load(Ordering::SeqCst));
+    }
+
+    /// What a dispatch tells a keeper of Finals of each Request, in order.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    #[derive(Default)]
+    struct Told {
+        arrived: Vec<crate::wire_id::RequestId>,
+        owed: Vec<crate::wire_id::RequestId>,
+    }
+
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    impl crate::reply_stage::RequestFinals for Told {
+        fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+            self.arrived.push(rid);
+            true
+        }
+
+        fn owe_final(&mut self, rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+            self.owed.push(rid);
+        }
+
+        fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+    }
+
+    /// A session that keeps what its queries owe of their Finals itself is told each query's
+    /// arrival and its Final by the observer's dispatch, and nothing of it is staged in the peer's
+    /// own Finals. The CONTROL is the plain dispatch, which stages the Final there. Turned red by a
+    /// dispatch that stages the Final as well, or tells the keeper nothing.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    #[test]
+    fn a_dispatch_with_the_sessions_finals_stages_none_in_the_peers() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let half: Arc<dyn HalfLock> = Arc::new(WatchedHalf {
+            half: Mutex::new(SlotObserver::new()),
+            held: Arc::new(AtomicBool::new(false)),
+        });
+        let mut observer = ApplicationLayerObserver::sharing(half, &limits);
+        observer
+            .with_app(|app| {
+                app.queryables.register("home/temp", |_query, responder| {
+                    responder.reply(b"21.0");
+                })
+            })
+            .expect("a table of the build's bound has room");
+        let mut told = Told::default();
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event_with_finals(event, &mut told);
+        });
+        assert_eq!(
+            told.arrived,
+            [42],
+            "the query arrives at the session's Finals"
+        );
+        assert_eq!(told.owed, [42], "and owes its Final there");
+        assert_eq!(
+            observer.pending_final_count(),
+            0,
+            "none staged in the peer's"
+        );
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event(event);
+        });
+        assert_eq!(
+            observer.pending_final_count(),
+            1,
+            "CONTROL: the plain dispatch stages it"
+        );
     }
 }
 
