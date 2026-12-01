@@ -110,6 +110,7 @@ wz-lock = [
     "abi/shared-key-ids",
     "abi/single-thread",
     "abi/supervision",
+    "abi/switch-doors",
     "abi/tables-on-use",
     "abi/time-base",
     "abi/tls-mbedtls",
