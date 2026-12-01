@@ -3152,8 +3152,8 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its legs counted as the
-/// engine counts them: begun with the asker's own leg, one leg more for the face, held there under
-/// the id its Interest carries; the asker's end leaves the face's leg owed, and the one Final the
+/// engine counts them: begun with the asker's own leg, one leg more for the face, its bit set in
+/// the row's column and the row named by its Interest's id; the asker's end leaves the face's leg owed, and the one Final the
 /// face owes ends that leg and, with it, the snapshot, which the tables then owe as ended. The
 /// CONTROL is the snapshot after the asker's end: standing, with no end owed. Turned red by a
 /// snapshot's row that counts a leg no face holds, or a face's leg held owing more than its Final.
@@ -3176,18 +3176,10 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         )
         .expect("a snapshot's row")
         .handle;
-    let interest_id: u64 = 9;
-    let mut legs: crate::get_legs::GetLegs<u8, PendingGetHandle> = Default::default();
-    let mut chain = crate::get_legs::LegChain::default();
-    assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
+    let face = 1;
     assert!(
-        legs.hold(
-            &mut chain,
-            1,
-            crate::wire_id::interest_id_as_read(interest_id),
-            snapshot
-        ),
-        "and held under its Interest's id"
+        tables.owe_leg(snapshot, face, crate::get_legs::LegOwes::Final, false),
+        "the face's leg is counted in the snapshot's row"
     );
     assert_eq!(
         tables.end_leg(snapshot),
@@ -3198,12 +3190,12 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         !tables.owes_ended_get(),
         "CONTROL: the snapshot stands for its face's Final"
     );
-    let ended = legs
-        .end_leg(&mut chain, crate::wire_id::interest_id_as_read(interest_id))
-        .expect("the face's one Final ends its leg");
-    assert_eq!(ended, snapshot);
-    assert!(legs.is_empty());
-    assert_eq!(tables.end_leg(ended), Some(LegEnded::Over));
+    assert_eq!(
+        tables.snapshot_get(snapshot_interest_of(snapshot)),
+        Ok(snapshot),
+        "its Interest's id names it"
+    );
+    assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
     assert_eq!(
         tables.next_ended_get(&mut 0),
@@ -8451,6 +8443,76 @@ fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
             callback,
         )
         .unwrap()
+}
+
+/// A get asked of a link and of two groups, as the engine asks it (each group owed a Final of
+/// each of its members, counted when the get is asked, the last group's leg taking the asker's),
+/// counts each group's Finals by that group's place: a member's Final of one group leaves the
+/// other's count, the link's Final ends its own leg alone, and the get ends answered once, at the
+/// very last Final, with every later Final stray. Turned red by a member's Final taken from
+/// another group's count, by a group's bit cleared before its last member answers, or by a get
+/// that ends twice or before its last leg.
+#[test]
+fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_once() {
+    use crate::get_legs::LegOwes;
+    let (link, first, second) = (1, 4, 9);
+    let mut tables = Tables::new();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    assert!(tables.owe_leg(get.handle, link, LegOwes::Final, false));
+    assert!(tables.owe_leg(get.handle, first, LegOwes::Members(2), false));
+    assert!(
+        tables.owe_leg(get.handle, second, LegOwes::Members(3), true),
+        "the last group takes the asker's leg"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.legs()),
+        Some(6),
+        "the link's one Final and each member's"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        Some(LegEnded::Owed(5))
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        Some(LegEnded::Owed(4))
+    );
+    assert_eq!(tables.answer_leg(get.handle, link), Some(LegEnded::Owed(3)));
+    assert_eq!(
+        tables.answer_leg(get.handle, link),
+        None,
+        "the link answered"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        Some(LegEnded::Owed(2))
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        None,
+        "the first group's members all answered"
+    );
+    assert!(
+        !tables.owes_ended_get(),
+        "CONTROL: the second group still owes"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        Some(LegEnded::Owed(1))
+    );
+    assert_eq!(tables.answer_leg(get.handle, second), Some(LegEnded::Over));
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        None,
+        "a Final past the last ends nothing"
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_ended_get(&mut cursor),
+        Some((get.handle, GetEnd::Answered)),
+        "ended answered"
+    );
+    assert_eq!(tables.next_ended_get(&mut cursor), None, "and once");
 }
 
 /// A get's legs are bits of its row: each face asked owes one Final, the last leg takes the

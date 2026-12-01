@@ -183,8 +183,6 @@ use wz_session_core::slot_observer::RequesterRows;
 
 #[cfg(all(wz_face_spans, not(wz_lent)))]
 use crate::engine::departed_row_bytes;
-#[cfg(all(feature = "query", wz_lent))]
-use crate::engine::leg_bytes;
 #[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
@@ -1441,27 +1439,16 @@ pub struct EntityRows {
     pub keyexprs: usize,
 }
 
-/// The legs of the session's pending gets a session's arena lends, as shares of one relation: how
-/// many rows of each kind one holder of legs takes, and how many holders there are, one for each
-/// face the session may hold at once and, with `local-queryable`, one for the gets its own
-/// queryables answer. A get has at most one leg on each holder.
+/// The pending gets a session holds, and the holders of their legs: how many gets of each kind it
+/// holds pending, and how many holders a get's column names, one for each face the session may
+/// hold at once and, with `local-queryable`, its own queryables. A get's legs are a column of its
+/// row in the session's tables, so the arena lends them nothing of their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GetTables {
     /// The rows of one holder's share: the gets of each kind the session holds pending.
     pub rows: RequesterRows,
     /// How many holders.
     pub tables: usize,
-}
-
-impl GetTables {
-    /// The rows of the session's relations of legs (`engine::registry::Legs`): one holder's share
-    /// for each holder.
-    pub const fn legs(&self) -> RequesterRows {
-        RequesterRows {
-            queries: self.rows.queries.saturating_mul(self.tables),
-            liveliness_gets: self.rows.liveliness_gets.saturating_mul(self.tables),
-        }
-    }
 }
 
 /// The tables of what a face's peer writes and is owed that a session's arena lends: how many rows
@@ -2636,20 +2623,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             },
             tables,
         };
-        // The legs of the session's gets, one relation the state's gets' part is lent at the open
-        // (`GetTables::legs`, `PartsAt::init`), counted as a share for each holder of legs: the
-        // shares' spans hold the one span of all of them. A build that asks no query holds no leg,
-        // and its plan no row of them. A build of the region's form holds them in its region
-        // (`RegistryRegion`).
-        #[cfg(all(feature = "query", wz_lent))]
-        {
-            let share_bytes = self.sized(leg_bytes(self.session.gets.rows));
-            self.put(
-                ArenaPart::PendingGets,
-                self.session.gets.tables,
-                share_bytes,
-            );
-        }
         // The replies the gets that consolidate hold to their ends: a row for each reply, in one
         // table of the session's tables shared by every get, each tagged with its get's handle,
         // laid out with the tables (`Self::tables`). The limit is held either way, so a config

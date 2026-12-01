@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The application's half and the legs of the gets of a session whose shape the build fixes, laid
-//! out as fields of the session's region (`crate::region::StateRegion`) instead of lent from an
-//! arena: the two, the rows of the application's tables, of the faces' sets and of the legs of
-//! the session's gets. The application's and the legs' tables are placed over their rows by the
-//! region's walk at the open (`place_region`); a face's set is written and placed over its
+//! The application's half of a session whose shape the build fixes, laid out as a field of the
+//! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half, the
+//! rows of the application's tables and of the faces' sets. The application's tables are placed
+//! over their rows by the region's walk at the open (`place_region`); a face's set is written and placed over its
 //! place's rows as the face is made (`sets::SetSource::build`), the dial role's among them. A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
 //! out at the open), so the region holds one face's row.
 //!
-//! Each of the two lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
+//! The half lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
 //! order, before the round the session delivers to, as values it held by value would go.
 
@@ -24,13 +23,9 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 
 #[cfg(not(wz_face_spans))]
 use super::described::FaceRowRows;
-#[cfg(feature = "query")]
-use super::described::{legs_places, LegRows, LEG_LINES};
 use super::described::{AppRowsAt, APP_LINES};
 #[cfg(test)]
 use super::FaceRow;
-#[cfg(feature = "query")]
-use super::Legs;
 use super::{AppHold, CoopSinks, FacePlace, FaceTable, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
@@ -42,8 +37,8 @@ use wz_session_core::key_arena::KeySpace;
 unsafe impl ZeroEmpty for FaceRowRows {}
 
 /// The rows of the registry: the application's watchers' and tables', the places of the table of
-/// faces, each holding the engine's record `Rec` of its face beside the face's row, the one set's
-/// tables' rows, and the legs of the session's gets.
+/// faces, each holding the engine's record `Rec` of its face beside the face's row, and the one
+/// set's tables' rows.
 struct RegistryRows<Rec> {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
@@ -56,43 +51,32 @@ struct RegistryRows<Rec> {
     /// the head (`wz_face_spans`), and the head holds the places and the sets' headers alone.
     #[cfg(not(wz_face_spans))]
     set_rows: [FaceRowRows; FACE_SETS],
-    #[cfg(feature = "query")]
-    legs: LegRows,
 }
 
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
 unsafe impl<Rec> ZeroEmpty for RegistryRows<Rec> {}
 
-/// The application's half and the legs of the session's gets of a session of the build's shape
-/// and their rows, a field of the session's region. The legs are the state's gets'
-/// part (`SessionParts::Gets`), which the state holds by its handle here.
+/// The application's half of a session of the build's shape and its rows, a field of the session's
+/// region.
 pub(crate) struct RegistryRegion<Rec> {
     app: MaybeUninit<AppHold>,
-    #[cfg(feature = "query")]
-    gets: MaybeUninit<Legs>,
     rows: RegistryRows<Rec>,
 }
 
 // SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
 unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
 
-/// The lines of the legs of the session's gets, none in a build that asks nothing.
-#[cfg(feature = "query")]
-const GETS_LINES: usize = LEG_LINES;
-#[cfg(not(feature = "query"))]
-const GETS_LINES: usize = 0;
-
-/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's and the
-/// legs'. A set's are walked by its build, as its face is made.
-pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES + GETS_LINES;
+/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's. A set's are
+/// walked by its build, as its face is made.
+pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;
 
 impl<Rec> RegistryRegion<Rec> {
-    /// The description of a registry region at `at` in a region: the application's half's and the
-    /// legs' descriptions over the rows laid out beside them, the lines that place each of their
-    /// tables over its rows and hand each its handle to the region's key arena.
+    /// The description of a registry region at `at` in a region: the application's half's
+    /// description over the rows laid out beside it, the lines that place each of its tables over
+    /// its rows and hand each its handle to the region's key arena.
     pub(crate) const fn places(at: usize) -> RegionLines<REGISTRY_REGION_LINES> {
         let rows = at.wrapping_add(offset_of!(Self, rows));
-        let lines = RegionLines::EMPTY.with(
+        RegionLines::EMPTY.with(
             &AppHold::places(
                 at.wrapping_add(offset_of!(Self, app)),
                 AppRowsAt {
@@ -101,36 +85,7 @@ impl<Rec> RegistryRegion<Rec> {
                 },
             ),
             0,
-        );
-        #[cfg(feature = "query")]
-        let lines = lines.with(
-            &legs_places(
-                at.wrapping_add(offset_of!(Self, gets)),
-                rows.wrapping_add(offset_of!(RegistryRows<Rec>, legs)),
-            ),
-            0,
-        );
-        lines
-    }
-
-    /// Write, where they lie, the parts of the zeroed registry region at `at` whose empty value is
-    /// not all zero bytes: the legs of the session's gets with the read of its own queryables'
-    /// replies. Asked before the region is placed, which then hands them their rows and the key
-    /// arena over what is written here. A face's set is written as the face is made, and a build
-    /// that asks no get has no part to write.
-    ///
-    /// # Safety
-    /// `at` points at a `RegistryRegion` of all zero bytes, aligned, that nothing else reaches.
-    #[cfg(feature = "query")]
-    pub(crate) unsafe fn write_parts(at: NonNull<Self>) {
-        // SAFETY: the caller's contract; the legs are written once, whole, before anything reads
-        // them.
-        unsafe {
-            core::ptr::write(
-                addr_of_mut!((*at.as_ptr()).gets).cast::<Legs>(),
-                Legs::default(),
-            )
-        };
+        )
     }
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
@@ -158,22 +113,6 @@ impl<Rec> RegistryRegion<Rec> {
 }
 
 impl<Rec: 'static> RegistryRegion<Rec> {
-    /// The handle of the legs of the session's gets in the placed registry region at `at`, which
-    /// the region's open wrote and placed (`StateRegion::place`): the state's gets' part.
-    ///
-    /// # Safety
-    /// As [`Self::bind`]'s, and the handle is made once.
-    #[cfg(feature = "query")]
-    pub(in crate::engine) unsafe fn gets(at: NonNull<Self>) -> RegionField<Legs> {
-        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
-        // null either.
-        unsafe {
-            RegionField::new(NonNull::new_unchecked(
-                addr_of_mut!((*at.as_ptr()).gets).cast::<Legs>(),
-            ))
-        }
-    }
-
     /// The session's table of its faces over the places of the placed registry region at `at`,
     /// none held, `sets` building each face's set as the face takes a place: the dial role's face
     /// takes the first as its record is made.
@@ -262,8 +201,7 @@ mod tests {
 
     impl Drop for Block {
         fn drop(&mut self) {
-            // SAFETY: the region is dropped once, in place (its application's half and legs, never
-            // bound, are `MaybeUninit`s the drop leaves alone and hold nothing to give back);
+            // SAFETY: the region is dropped once, in place (its application's half, never bound, is `MaybeUninit`s the drop leaves alone and hold nothing to give back);
             // then the block
             // goes back with the layout it was given with.
             unsafe {
@@ -396,8 +334,8 @@ mod tests {
         for key in Region::DESCRIPTION.key_lines() {
             assert!(!places.contains(key), "no set's table is handed the keys");
         }
-        // Where faces come and go the registry's rows are the application's and the legs' and the
-        // places' alone: a place is its record and its set's header.
+        // Where faces come and go the registry's rows are the application's and the places'
+        // alone: a place is its record and its set's header.
         #[cfg(wz_face_spans)]
         assert_eq!(FACE_SETS, crate::arena::MAX_FACE_SETS);
     }

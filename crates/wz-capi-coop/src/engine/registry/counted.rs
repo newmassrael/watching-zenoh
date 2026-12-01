@@ -323,15 +323,8 @@ mod tests {
         // key of them.
         let keys = unsafe { budget.keys() };
         let (app, departed, sets) = many(&limits, keys, 3, true);
-        // The legs of the session's gets, counted apart from the other parts, as the open counts
-        // them.
-        #[cfg(feature = "query")]
-        let gets = super::super::counted_legs(RequesterRows {
-            queries: 3,
-            liveliness_gets: 0,
-        });
-        #[cfg(not(feature = "query"))]
-        let gets = crate::engine::NoGets;
+        // The session's gets' part, by value as the open writes it: a get's legs are its row's.
+        let gets = Default::default();
         let mut state = super::super::test_faces::state_of(
             app,
             departed,

@@ -351,7 +351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         // face's own (`registry::FaceTable`'s `FaceSets`) from here.
         session.departed.depart(
             #[cfg(feature = "query")]
-            &mut session.gets,
+            tables_mut(&mut session.app),
             &session.matching,
             &mut session.faces,
             HeldFace::new(at, id),

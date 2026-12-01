@@ -363,11 +363,13 @@ fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
     });
 }
 
-/// A session that has handed out every `u32` interest id asks no face: the snapshot is issued on
-/// no leg, rather than on one whose Interest carries an id a standing Interest may hold. The
-/// CONTROL is the same ask before the ids are spent, which issues its leg.
+/// A snapshot is asked under the Interest id its row names (`snapshot_interest_of`), in the range
+/// no other Interest of the session takes, and not under one its link's counter hands out: a
+/// session that has spent every counted id still asks its face. The CONTROL is the same ask before
+/// the ids are spent. Turned red by a snapshot's leg that takes its id from the link's counter
+/// (`alloc_next_interest_id`), which a spent counter refuses.
 #[test]
-fn a_snapshot_asks_no_face_once_the_interest_ids_are_spent() {
+fn a_snapshot_is_asked_once_the_links_interest_ids_are_spent() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     router.send(Command::MuteInterests);
@@ -377,9 +379,12 @@ fn a_snapshot_asks_no_face_once_the_interest_ids_are_spent() {
     let (issued, _open_leg) = ask(&engine, "demo/snap/a", 0, None, None);
     assert_eq!(issued, Ok(1), "CONTROL: one leg while ids remain");
     engine.spend_interest_ids();
-    let (issued, leg) = ask(&engine, "demo/snap/b", 0, None, None);
-    assert_eq!(issued, Ok(0), "no face is asked once the ids are spent");
-    assert!(leg.lock().unwrap().replies.is_empty());
+    let before = router.seen(|s| s.interests);
+    let (issued, _leg) = ask(&engine, "demo/snap/b", 0, None, None);
+    assert_eq!(issued, Ok(1), "the face is asked under the row's own id");
+    until(&engine, "the Interest to go out", || {
+        router.seen(|s| s.interests) > before
+    });
 }
 
 /// A cancelled token ends the snapshot's leg at once, though nothing steps the session: `cancel`
