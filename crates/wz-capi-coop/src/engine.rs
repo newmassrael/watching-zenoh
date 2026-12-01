@@ -2293,6 +2293,9 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(wz_face_places)]
+    pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `CoopEngine::pump_wait`).
     #[cfg(not(wz_round))]

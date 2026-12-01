@@ -6330,12 +6330,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// by a hold that waits for another send that holds it now and kept in its face under the
     /// hold's mark, then the session's lock: what an operation holds where each face keeps its own
     /// place. `None` once the session is closed, the places let go of first.
+    ///
+    /// The rows tried are those a read walks (`PumpRows::walked`): a row past the last that holds
+    /// a face or a group holds no link an operation sends on, and its place is tried by nothing,
+    /// where a try of each cost a critical section a row. A link placed in such a row while the
+    /// operation runs is reached by a try of its place, as one placed in a row whose hold found it
+    /// empty is.
     // Out of line: every operation but a publish holds the faces through this one body.
     #[cfg(wz_face_places)]
     #[inline(never)]
     fn hold_faces(&self) -> Option<FacesHeld<'_, L, C>> {
         let faces = FacesMark::new(self);
-        for face in self.direct.iter() {
+        for face in self.direct.walked() {
+            #[cfg(test)]
+            self.takes.place_keeps.fetch_add(1, Ordering::Relaxed);
             // SAFETY: `face.site` is the place of the face `face.kept` lies in, which lies in the
             // engine's place until the engine drops; `faces` lets go of every hold it marked in
             // its drop, on this thread, before its borrow of the faces ends; and an operation
@@ -7194,6 +7202,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn an_operation_runs(&self) -> bool {
         self.live_on_link(|_, _| ()).is_some()
+    }
+
+    /// How many faces' send places one operation's hold tried (`Self::hold_faces`).
+    #[cfg(all(test, feature = "std", wz_face_places))]
+    pub(crate) fn places_tried_by_an_operation(&self) -> usize {
+        let before = self.takes.place_keeps.load(Ordering::SeqCst);
+        let _ = self.live_on_link(|_, _| ());
+        self.takes.place_keeps.load(Ordering::SeqCst) - before
     }
 
     /// Inside an operation, how many faces whose place holds a link a try of their place finds

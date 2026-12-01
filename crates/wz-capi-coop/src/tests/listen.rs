@@ -811,6 +811,38 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
     });
 }
 
+/// An operation of a listener tries the send places of the rows its reads walk and no further:
+/// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
+/// to come, the client's place held. CONTROL: the table keeps a row past those two. Turned red by
+/// a hold that tries the place of every row the table made (`CoopEngine::hold_faces` walking
+/// `PumpRows::iter`), a critical section a row an operation does not send on. Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[cfg(all(not(wz_round), wz_face_places))]
+#[test]
+fn an_operation_tries_the_places_of_the_walked_rows_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
+        let _client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        assert!(
+            listener.direct_faces().0 > 2,
+            "CONTROL: the table keeps rows past the dial role's and the client's"
+        );
+        assert_eq!(listener.walked_rows(), 2, "CONTROL: two rows walked");
+        assert_eq!(
+            listener.places_tried_by_an_operation(),
+            2,
+            "the dial role's place and the client's"
+        );
+        assert_eq!(
+            listener.places_held_by_an_operation(),
+            (1, 0),
+            "the client's place, which holds its link, is held"
+        );
+    });
+}
+
 /// An operation of a listener holds the send place of each face that holds a link, reaches each
 /// face through the wire its hold keeps in that face, and lets every place go as it ends: with two
 /// clients, both faces are held and reached, none by a try, and no place is held after. Turned red
