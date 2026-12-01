@@ -2699,11 +2699,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The face departures held for the watchers of the session's faces (`face-departures`, off by
     # default since a build with no watcher holds none): the dial role's lost link waiting in
     # `Departing` until its owner tells it (`link_life::`), a group's admission counting the member
-    # rows its host keeps for departures untold (`multicast_dispatch::`), and the MCU group drive that
-    # names it (`group_drive::`). NOT YET MEASURED.
+    # rows its host keeps for departures untold (`multicast_dispatch::`). The MCU group drive named
+    # it until the member table's watch of its members went (84d58374f7), which took the feature
+    # out of `wz-session-mcu`. NOT YET MEASURED.
     "wz-session-core|hook|session-unicast,face-departures|link_life::"
     "wz-session-core|hook|session-multicast,face-departures|multicast_dispatch::"
-    "wz-session-mcu|hook|codec-push,transport-multicast,face-departures|group_drive::"
     # And with `transport-stats`: what the pump receives and what it and the stage send are counted
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
@@ -2817,10 +2817,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The one record view of the receive: the record fan that hands a lent record to the planes its
     # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
     # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
-    # the build that lends its control records, which no default build is.
+    # the build that lends its control records, which no default build is. The test module reads a
+    # unicast session's frames (`codec-frame`, `session-unicast`).
     "wz-session-core|hook|\
         storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
-        rx-control|slot_observer::tests::the_record_fan"
+        codec-frame,session-unicast,rx-control|slot_observer::tests::the_record_fan"
     "wz-session-core|hook|\
         storage-profile,codec-frame,codec-declare,rx-control,\
         session-unicast|ext_admit::tests::the_chain_hook"
@@ -2880,11 +2881,14 @@ session_actions::bundle_tests::reply_egress_gate::"
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put
     # body op on, so the Push those tests drive was always delivered there; in this build the
     # Push is parsed and delivers no sample, which the tests assert, while the declaration planes
-    # still resolve the same frame through both id spaces. The filter is the module path. NOT YET
-    # MEASURED.
+    # still resolve the same frame through both id spaces. The tests read a group's frames, which
+    # a build reads with its Join and Close codecs (`wz_group_frames`). The filter is the module
+    # path. NOT YET MEASURED.
     "wz-session-core|hook|\
+        codec-close,\
         codec-declare,\
         codec-frame,\
+        codec-join,\
         codec-push,\
         codec-response,\
         codec-response-final,\
