@@ -51,6 +51,8 @@ on:
       # The ship rule every crate of the library is compiled with and the check of what it ships.
       - "scripts/lib/build_normalization.py"
       - "scripts/lib/shipped_names.py"
+      # The pinning repository whose package the pinned-library job builds under its own name.
+      - "examples/pinned-library/**"
       # zenoh-pico's own programs run on the package (`pico-upstream-windows`): the runner, the
       # units it links beside them, which live under crates/wz-capi-pico below, and the integration
       # lane's file it reads the client test's replacements from.
@@ -1565,6 +1567,41 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-with-udp-listen-x64
+          path: |
+            ${{ steps.package.outputs.directory }}/*.zip
+            ${{ steps.package.outputs.directory }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release profile's package under another library's name, built from the pinning repository
+  # of examples/pinned-library (`--library pinned_pico --crate wz-example-pinned-library
+  # --manifest-path examples/pinned-library/Cargo.toml`), and tested as every package is: the proof
+  # that a repository which pins wz ships the same checked package under its own name, by reference
+  # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
+  # form a release ships; no release carries it. No Rust cache, as for `package-windows`.
+  package-windows-pinned-library:
+    name: pico library package x64 of a pinning repository's name (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: build the package and run its regression test
+        id: package
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: x64
+          form: single
+          library: pinned_pico,wz-example-pinned-library,examples/pinned-library/Cargo.toml
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-pinned-library-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
