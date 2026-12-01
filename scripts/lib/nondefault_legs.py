@@ -10,10 +10,14 @@ checks, one spelling of a leg; it hands this module one record per leg it runs
 
 ## A build key
 
-What cargo compiles for a leg is fixed by its package, `--no-default-features` or not, its
-feature SET (the order a row spells it in changes nothing cargo builds) and the `@env` words
-it builds in, on the gate's one profile and host. Legs that agree on those share one build; the
-filter only selects among what it built. A key's TARGETS are the union of its legs': every test
+What cargo compiles for a leg is fixed by its package, the feature set cargo RESOLVES for it and
+the `@env` words it builds in, on the gate's one profile and host. The resolved set is what
+`cargo tree -p <pkg> <feature arguments> -e normal,build,dev -f {f}` reports for the package: the
+row's features and the default ones, every feature they imply, and those a dev-dependency turns on
+for the package (resolver 2 unifies them for its tests). Two rows that spell one set differently
+(an order, a feature another implies, the defaults named or not) are one key and one build. Legs
+that agree share it; the filter only selects among what it built. A key is built with
+`--no-default-features --features <the resolved set>`, which cargo resolves to the same set. A key's TARGETS are the union of its legs': every test
 target when a leg names none (`cargo test`'s default selection), else exactly the targets its
 legs name. Its id is the package and the CRC of that spelling, so it does not move when rows do.
 
@@ -96,6 +100,7 @@ import tempfile
 import threading
 import time
 import zlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,7 +149,6 @@ class Spelling:
     """What cargo compiles for a leg, its targets aside."""
 
     pkg: str
-    no_default: bool
     features: tuple[str, ...]
     env: tuple[str, ...]
 
@@ -174,7 +178,8 @@ def parse_records(text: str) -> list[Leg]:
     return legs
 
 
-def spelling(leg: Leg) -> Spelling:
+def requested(leg: Leg) -> tuple[bool, tuple[str, ...]]:
+    """What a leg's feature arguments ask: whether without the defaults, and the names, sorted."""
     no_default = False
     names: set[str] = set()
     words = list(leg.features)
@@ -186,12 +191,21 @@ def spelling(leg: Leg) -> Spelling:
             names.update(n for n in words.pop(0).split(",") if n)
         else:
             raise ValueError(f"leg {leg.key}: feature argument {word!r} is none this plan knows")
-    return Spelling(leg.pkg, no_default, tuple(sorted(names)), tuple(sorted(leg.env)))
+    return no_default, tuple(sorted(names))
+
+
+#: Resolves a package's requested features (package, without defaults, names) to the set cargo
+#: builds it with.
+Resolver = Callable[[str, bool, tuple[str, ...]], tuple[str, ...]]
+
+
+def spelling(leg: Leg, resolve: Resolver) -> Spelling:
+    no_default, names = requested(leg)
+    return Spelling(leg.pkg, resolve(leg.pkg, no_default, names), tuple(sorted(leg.env)))
 
 
 def key_id(s: Spelling) -> str:
-    canon = "\n".join((s.pkg, "no-default" if s.no_default else "default", ",".join(s.features),
-                       " ".join(s.env), PROFILE, HOST))
+    canon = "\n".join((s.pkg, ",".join(s.features), " ".join(s.env), PROFILE, HOST))
     return f"{s.pkg}:{zlib.crc32(canon.encode()):08x}"
 
 
@@ -204,10 +218,10 @@ def leg_target(leg: Leg) -> str | None:
     return None
 
 
-def group(legs: list[Leg]) -> list[Key]:
+def group(legs: list[Leg], resolve: Resolver) -> list[Key]:
     by: dict[Spelling, list[Leg]] = {}
     for leg in legs:
-        by.setdefault(spelling(leg), []).append(leg)
+        by.setdefault(spelling(leg, resolve), []).append(leg)
     keys = []
     for s, members in by.items():
         named = [leg_target(leg) for leg in members]
@@ -219,7 +233,7 @@ def group(legs: list[Leg]) -> list[Key]:
     return sorted(keys, key=lambda k: k.id)
 
 
-def check_plan(legs: list[Leg], keys: list[Key]) -> list[str]:
+def check_plan(legs: list[Leg], keys: list[Key], resolve: Resolver) -> list[str]:
     problems = []
     seen: dict[int, str] = {}
     for key in keys:
@@ -227,7 +241,7 @@ def check_plan(legs: list[Leg], keys: list[Key]) -> list[str]:
             if leg.idx in seen:
                 problems.append(f"leg {leg.key} is in key {seen[leg.idx]} and in key {key.id}")
             seen[leg.idx] = key.id
-            if spelling(leg) != key.spelling:
+            if spelling(leg, resolve) != key.spelling:
                 problems.append(f"leg {leg.key} builds otherwise than its key {key.id}")
             target = leg_target(leg)
             if key.targets is not None and (target is None or target not in key.targets):
@@ -238,13 +252,16 @@ def check_plan(legs: list[Leg], keys: list[Key]) -> list[str]:
     return problems
 
 
+def key_feature_args(key: Key) -> list[str]:
+    """The resolved set, spelled so that cargo resolves exactly it again."""
+    args = ["--no-default-features"]
+    if key.spelling.features:
+        args += ["--features", ",".join(key.spelling.features)]
+    return args
+
+
 def build_argv(key: Key) -> list[str]:
-    s = key.spelling
-    argv = ["test", "-p", s.pkg]
-    if s.no_default:
-        argv.append("--no-default-features")
-    if s.features:
-        argv += ["--features", ",".join(s.features)]
+    argv = ["test", "-p", key.spelling.pkg, *key_feature_args(key)]
     for target in key.targets or ():
         argv += ["--test", target]
     return argv + ["--no-run", "--message-format=json-render-diagnostics"]
@@ -382,11 +399,51 @@ def plan_lines(legs: list[Leg], keys: list[Key], owner: dict[str, int],
     return lines
 
 
+def tree_features(crates: Path, pkg: str, no_default: bool, names: tuple[str, ...]) -> list[str]:
+    """The features cargo resolves for `pkg` when its tests are built with these arguments."""
+    argv = ["cargo", "tree", "-p", pkg, "-e", "normal,build,dev", "--depth", "0", "--prefix",
+            "none", "-f", "{p}|{f}", "--quiet"]
+    if no_default:
+        argv.append("--no-default-features")
+    if names:
+        argv += ["--features", ",".join(names)]
+    done = subprocess.run(argv, cwd=crates, capture_output=True, text=True, errors="replace",
+                          check=False)
+    line = next((ln for ln in done.stdout.splitlines() if ln.startswith(f"{pkg} ") and "|" in ln),
+                None)
+    if done.returncode != 0 or line is None:
+        tail = " ".join(done.stderr.split()[-40:])
+        raise ValueError(f"cargo tree could not resolve the features of {pkg} for "
+                         f"{'--no-default-features ' if no_default else ''}{','.join(names)}: {tail}")
+    return sorted(f for f in line.split("|", 1)[1].strip().split(",") if f)
+
+
+def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None) -> Resolver:
+    """A resolver over `cargo tree`, asked once for each spelling the legs use. The shard and
+    the run of one gate invocation share the answers through `cache`."""
+    def name(pkg: str, no_default: bool, names: tuple[str, ...]) -> str:
+        return f"{pkg}\t{int(no_default)}\t{','.join(names)}"
+
+    known: dict[str, list[str]] = {}
+    if cache is not None and cache.is_file() and cache.stat().st_size:
+        known = json.loads(cache.read_text(encoding="utf-8"))
+    wanted = sorted({(leg.pkg, *requested(leg)) for leg in legs})
+    missing = [w for w in wanted if name(*w) not in known]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for w, got in zip(missing, pool.map(lambda w: tree_features(crates, *w), missing)):
+            known[name(*w)] = got
+    if cache is not None and missing:
+        cache.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
+    return lambda pkg, no_default, names: tuple(known[name(pkg, no_default, names)])
+
+
 def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
-            notes: list[str]) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
+            notes: list[str], cache: Path | None
+            ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
     legs = parse_records(records.read_text(encoding="utf-8"))
-    keys = group(legs)
-    problems = check_plan(legs, keys)
+    resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache)
+    keys = group(legs, resolve)
+    problems = check_plan(legs, keys, resolve)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
     weights = key_weights(
@@ -541,13 +598,8 @@ def rocksdb_keys(crates: Path, order: list[Key]) -> list[Key]:
                                       pkgs)))
         asked = [k for k in order if can[k.spelling.pkg]]
 
-        def spelled(k: Key) -> list[str]:
-            extra = ["--no-default-features"] if k.spelling.no_default else []
-            return extra + (["--features", ",".join(k.spelling.features)]
-                            if k.spelling.features else [])
-
-        holds = list(pool.map(lambda k: reaches_rocksdb(crates, k.spelling.pkg, spelled(k)),
-                              asked))
+        holds = list(pool.map(lambda k: reaches_rocksdb(crates, k.spelling.pkg,
+                                                        key_feature_args(k)), asked))
     return [k for k, held in zip(asked, holds) if held]
 
 
@@ -690,12 +742,16 @@ class Slot:
         """Evict the test units of the keys whose legs have all run, except a unit a key in flight
         lists too.
 
-        Two keys of different spellings can be one unit to cargo: a feature one row names and
-        another row's feature implies resolves to the same set, and the second key's build finds
-        the first's units current. Evicting the first key's units after its last leg then took the
-        executable the second key's legs were about to run (a leg that failed with exit 101 and no
-        test output, its key built in 0 s). A finished key whose units a key in flight lists waits
-        until that key has finished as well."""
+        Two keys of different spellings were one unit to cargo when keys were the spelling: a
+        feature one row names and another row's feature implies resolved to the same set, and the
+        second key's build found the first's units current. Evicting the first key's units after
+        its last leg then took the executable the second key's legs were about to run (exit 101, no
+        test output, its key built in 0 s). Keys are now the resolved feature set, so two rows of
+        one set are one key; two keys still name the same units when they differ only in `@env`
+        words, which cargo's unit hash does not hold. The `@env` barrier orders those, and this
+        hold is the guard that keeps a key in flight from losing a unit to a finished one whatever
+        the order: a finished key whose units a key in flight lists waits until that key has
+        finished as well."""
         if self.keep:
             return
         with self.lock:
@@ -909,30 +965,49 @@ def selftest() -> int:
     )) + "\n"
     legs = parse_records(text)
     assert [leg.idx for leg in legs] == [0, 1, 2, 3, 4, 5], legs
-    keys = group(legs)
+    # What cargo resolves each spelling to, as `cargo tree` would answer: the defaults joined.
+    resolved = {("a", False, ("x", "y")): ("default", "x", "y"), ("a", False, ("x",)): ("default", "x"),
+                ("a", True, ("default", "x", "y")): ("default", "x", "y"), ("b", True, ("z",)): ("z",),
+                ("a", False, ("w",)): ("default", "w", "x", "y")}
+
+    def resolve(pkg: str, no_default: bool, names: tuple[str, ...]) -> tuple[str, ...]:
+        return resolved[(pkg, no_default, names)]
+
+    keys = group(legs, resolve)
     # A feature set spelled in two orders is one build; an env word makes another.
     assert len(keys) == 4, keys
+    # The defaults named or not, and a feature that implies others, are keyed by what they resolve
+    # to: one spelling that names the defaults is the same build, one that adds `w` is not.
+    named = parse_records(rec(6, "a:*:6", "a", US.join(("--no-default-features", "--features",
+                                                         "default,x,y"))) + "\n" +
+                          rec(7, "a:*:7", "a", US.join(("--features", "w"))) + "\n")
+    merged = group([legs[0], *named], resolve)
+    assert [[leg.idx for leg in k.legs] for k in sorted(merged, key=lambda k: k.legs[0].idx)] == [
+        [0, 6], [7]], merged
     by_first = {k.legs[0].idx: k for k in keys}
     assert [leg.idx for leg in by_first[0].legs] == [0, 1] and by_first[0].targets is None
     # Legs that each name a target build exactly the union of the targets.
     assert by_first[2].targets == ("f", "it"), by_first[2]
     assert by_first[4].spelling.env == ("WZ_A=off",) and by_first[4].id != by_first[2].id
-    assert by_first[5].spelling.no_default and by_first[5].spelling.features == ("z",)
-    assert not check_plan(legs, keys)
+    assert by_first[5].spelling.features == ("z",) and by_first[0].spelling.features == (
+        "default", "x", "y")
+    assert not check_plan(legs, keys, resolve)
     # The plan refuses a leg in no key, a leg on another key's build, and a target not built.
-    assert any("in no key" in p for p in check_plan(legs, keys[1:])), check_plan(legs, keys[1:])
+    assert any("in no key" in p for p in check_plan(legs, keys[1:], resolve))
     stray = Key(by_first[2].id, by_first[2].spelling, ("f",), by_first[2].legs)
     assert any("does not build the target" in p
-               for p in check_plan(legs, [stray] + [k for k in keys if k is not by_first[2]]))
+               for p in check_plan(legs, [stray] + [k for k in keys if k is not by_first[2]],
+                                   resolve))
     moved = Key(by_first[5].id, by_first[5].spelling, None, by_first[5].legs + (legs[0],))
-    problems = check_plan(legs, [moved] + [k for k in keys if k is not by_first[5]])
+    problems = check_plan(legs, [moved] + [k for k in keys if k is not by_first[5]], resolve)
     assert any("builds otherwise" in p for p in problems), problems
     assert any("is in key" in p for p in problems), problems
     # The build and the legs are spelled as cargo is called.
-    assert build_argv(by_first[0]) == ["test", "-p", "a", "--features", "x,y", "--no-run",
+    assert build_argv(by_first[0]) == ["test", "-p", "a", "--no-default-features", "--features",
+                                       "default,x,y", "--no-run",
                                        "--message-format=json-render-diagnostics"]
-    assert build_argv(by_first[2]) == ["test", "-p", "a", "--features", "x", "--test", "f", "--test",
-                                       "it", "--no-run",
+    assert build_argv(by_first[2]) == ["test", "-p", "a", "--no-default-features", "--features",
+                                       "default,x", "--test", "f", "--test", "it", "--no-run",
                                        "--message-format=json-render-diagnostics"], by_first[2]
     assert leg_argv(legs[1]) == ["test", "-p", "a", "--features", "y,x", "m::", "--quiet",
                                  "--", "--skip", "t"]
@@ -973,7 +1048,7 @@ def selftest() -> int:
     # A record of the wrong shape and a feature argument the plan does not know are refused.
     for bad in ("1\t2\n", rec(0, "c", "c", "--all-features") + "\n"):
         try:
-            group(parse_records(bad))
+            group(parse_records(bad), resolve)
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
@@ -1047,6 +1122,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--shard", type=int, default=0)
         p.add_argument("--weights", type=Path, required=True)
         p.add_argument("--build-weights", type=Path, required=True)
+        p.add_argument("--resolved", type=Path, default=None)
         if mode == "run":
             p.add_argument("--repo", type=Path, required=True)
             p.add_argument("--target", type=Path, required=True)
@@ -1085,7 +1161,7 @@ def main(argv: list[str]) -> int:
     notes: list[str] = []
     try:
         legs, keys, weights, owner = planned(args.records, args.weights, args.build_weights,
-                                             args.shards, notes)
+                                             args.shards, notes, args.resolved)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
