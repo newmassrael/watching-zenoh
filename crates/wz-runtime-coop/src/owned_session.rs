@@ -110,7 +110,7 @@ pub type OwnedSession<C, D, K, P> = (SessionHandle<C, D, K>, OwnedLinkParts<D, K
 /// on it, and the hold that owns the link.
 pub type PlacedLink<D, K> = (RowPlace<D, <K as LockKind>::Word>, OwnedLinkHold<D, K>);
 
-/// `owner`'s link placed on a gate of `gates`, its runtime's table: the place a transmit half keeps
+/// `owner`'s link placed on a gate of `gates`, the table its holder keeps: the place a transmit half keeps
 /// on it, and the hold that owns the link, retires the gate before it lets the link go and keeps a
 /// count on the table. What a holder that makes a transmit half of its own over a link (a group's)
 /// places the link with, as [`held_actions`] places a session's. `None`, the link let go of, when
@@ -208,10 +208,12 @@ where
     // The bound of the runtime's `ShareValues` impl, as [`owned_actions`] states it.
     K::Halves: HeapHalves,
 {
-    let gates = clock.gates().ok_or(HeapRefused)?;
+    // The session's own table: its cell and its hold each keep a count on it, so it outlives every
+    // place on its gate, and a build that makes no owned session keeps no table anywhere.
+    let gates = crate::gates::new_gates().ok_or(HeapRefused)?;
     let claim =
         CellRc::<GatedActions<C, D, K>, K::LinkCount>::claim_of(&HeapCells).ok_or(HeapRefused)?;
-    // SAFETY: the runtime's table keeps its gates while a count on it is held, the cell's and the
+    // SAFETY: the table keeps its gates while a count on it is held, the cell's and the
     // hold's among them, so the gate lies as long as any place on it; the link's hold retires it
     // before the owner lets the link go.
     let row = unsafe { gates.place::<K::Word, D>(NonNull::from(&*sink)) }.ok_or(HeapRefused)?;
@@ -719,12 +721,12 @@ mod tests {
         assert_eq!(drops.get(), 1, "the actions kept no link of their own");
     }
 
-    /// A count on a runtime's gate table, for a test that places a link on it.
+    /// A count on a gate table, for a test that places a link on it.
     fn test_gates() -> GatesRef {
         crate::gates::new_gates().expect("the heap has room")
     }
 
-    /// A link placed on a gate of a runtime's table resolves through its place while its hold
+    /// A link placed on a gate of a table resolves through its place while its hold
     /// stands, and once the hold goes the place resolves to nothing and the link is let go of once:
     /// the place counts nothing, and reads past its hold the gate's word, which the table keeps
     /// while the test holds a count on it. CONTROL: the table holds the gate live while the hold

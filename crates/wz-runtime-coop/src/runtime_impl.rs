@@ -165,38 +165,6 @@ pub(crate) struct RuntimeInner<C: ClockSource> {
     pub(crate) executor: ExecutorState,
     pub(crate) timers: TimerQueue,
     pub(crate) clock: C,
-    /// The gate table of the runtime's owned sessions ([`crate::gates`]), made when the first is:
-    /// a runtime that makes none takes nothing of the heap for it.
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    gates: crate::cs::Mutex<core::cell::RefCell<Option<crate::gates::GatesRef>>>,
-}
-
-#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-impl<C: ClockSource> RuntimeInner<C> {
-    /// A count on the runtime's gate table, made now when no session of the runtime made it
-    /// before: `None` when the heap has no room for it.
-    pub(crate) fn gates(&self) -> Option<crate::gates::GatesRef> {
-        if let Some(gates) = crate::cs::with(|cs| self.gates.borrow_ref(cs).clone()) {
-            return Some(gates);
-        }
-        // Made outside the critical section; one made by another caller meanwhile is kept, and
-        // this one let go of outside it too.
-        let made = crate::gates::new_gates()?;
-        let kept = crate::cs::with(|cs| {
-            let mut gates = self.gates.borrow_ref_mut(cs);
-            match &*gates {
-                Some(gates) => Err(gates.clone()),
-                None => {
-                    *gates = Some(made.clone());
-                    Ok(())
-                }
-            }
-        });
-        match kept {
-            Ok(()) => Some(made),
-            Err(gates) => Some(gates),
-        }
-    }
 }
 
 /// The link driver a [`CoopRuntime`] is made over when it is not told one: the trait object, where
@@ -361,8 +329,6 @@ impl<C: ClockSource> CoopRuntime<C> {
             executor,
             timers,
             clock,
-            #[cfg(feature = "session-unicast")]
-            gates: crate::cs::Mutex::new(core::cell::RefCell::new(None)),
         })
         .ok()?;
         Some(Self {
@@ -569,17 +535,12 @@ impl<C: ClockSource> CoopRuntime<C> {
                 executor: _,
                 timers: _,
                 clock: _,
-                #[cfg(feature = "session-unicast")]
-                    gates: _,
             } = inner;
         };
         let inner = unsafe {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);
             ptr::addr_of_mut!((*state).clock).write(clock);
-            #[cfg(feature = "session-unicast")]
-            ptr::addr_of_mut!((*state).gates)
-                .write(crate::cs::Mutex::new(core::cell::RefCell::new(None)));
             claim.written()
         };
         let runtime = Self {
@@ -681,13 +642,6 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// rather than this method.
     pub fn clock(&self) -> &C {
         &self.inner.clock
-    }
-
-    /// A count on the gate table of the runtime's owned sessions ([`crate::gates`]), made when
-    /// the first asks for it: `None` when the heap has no room for it.
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    pub fn gates(&self) -> Option<crate::gates::GatesRef> {
-        self.inner.gates()
     }
 
     /// Borrow the runtime's timer queue. Crate-internal accessor for

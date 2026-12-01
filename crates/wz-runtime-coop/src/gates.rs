@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The gate table of a runtime's sessions whose links one owner holds (the per-session gate table,
-//! ruling g2): a link takes a gate of the runtime's table when its session is made, and every send
-//! of the session resolves the link through it.
+//! The gate table of the sessions whose links one owner holds (the per-session gate table, ruling
+//! g2): a link takes a gate of its session's table when the session is made, and every send of the
+//! session resolves the link through it.
 //!
-//! The table keeps `wz_session_core::row_link::GateTable`'s contract for a runtime: its gates lie
+//! The table keeps `wz_session_core::row_link::GateTable`'s contract on the heap: its gates lie
 //! in chunks of the heap, each allocated once and never moved nor given back while the table
 //! lives, and a gate's word only moves forward, so a place kept past its link reads a word that is
 //! still the table's and answers that the link is gone. A gate is never kept beside what holds a
 //! place on it: the drop of that value would take the gate by a unique borrow while a place in it
 //! is still read.
 //!
-//! The table is shared by a count ([`GatesRef`]), taken by the runtime when its first owned session
-//! is made and by every holder of a place on its gates (the actions' cell, the link's hold), so it
-//! outlives each of them whatever order they go in.
+//! The table is shared by a count ([`GatesRef`]), made by what places links on it (an owned
+//! session, a group's driver) and taken by every holder of a place on its gates (the actions'
+//! cell, the link's hold), so it outlives each of them whatever order they go in. No runtime keeps
+//! one: a build that places no link on such a table carries none.
 
 use core::cell::RefCell;
 use core::ptr::NonNull;
@@ -24,8 +25,8 @@ use wz_session_core::runtime_cell::WordCell;
 
 use crate::kept;
 
-/// How many gates a chunk of a runtime's table holds: a chunk is allocated when every gate of the
-/// chunks before it holds a live link, so a runtime of a few sessions takes one.
+/// How many gates a chunk of a table holds: a chunk is allocated when every gate of the chunks
+/// before it holds a live link, so a table of a few links takes one.
 const CHUNK_GATES: usize = 8;
 
 /// A chunk of gates and the chunk allocated before it.
@@ -133,7 +134,7 @@ impl<W: WordCell> Drop for GateChunks<W> {
     }
 }
 
-/// The gate table of a runtime's owned sessions: a list of chunks for each word kind a session's
+/// The gate table of owned sessions and groups' drivers: a list of chunks for each word kind a session's
 /// lock kind may name (`crate::sync::LockKind::Word`).
 pub struct RuntimeGates {
     cells: GateChunks<core::cell::Cell<u64>>,
@@ -169,17 +170,17 @@ impl RuntimeGates {
     }
 }
 
-/// A count on a runtime's gate table, which keeps the table while it is held.
+/// A count on a gate table, which keeps the table while it is held.
 pub type GatesRef = kept::Shared<RuntimeGates>;
 
-/// A table of no gate, counted: what a runtime takes when its first owned session is made
-/// (`CoopRuntime::gates`), and a test that places links of its own on one. `None` when the heap
+/// A table of no gate, counted: what an owned session or a group's driver is placed on
+/// (`crate::owned_session::held_actions`), and a test that places links of its own on one. `None` when the heap
 /// has no room for its count.
 pub fn new_gates() -> Option<GatesRef> {
     kept::Shared::try_boxed(RuntimeGates::new()).ok()
 }
 
-/// A word a gate of a runtime's table is made of: one of the word kinds a session's lock kind
+/// A word a gate of a table is made of: one of the word kinds a session's lock kind
 /// names, each kept in a list of its own.
 pub trait GateWord: WordCell + Sized {
     /// The list of the table's gates of this word kind.
@@ -204,7 +205,7 @@ mod tests {
     use super::*;
     use core::cell::Cell;
 
-    /// A runtime's table places a link on a gate of its first chunk, takes another chunk when every
+    /// A table places a link on a gate of its first chunk, takes another chunk when every
     /// gate holds a live link, takes a retired gate again before it takes more of the heap, and
     /// answers a place kept past its link that the link is gone. Turned red by a table that places
     /// two links on one gate, a list that loses a chunk, or a gate taken again that resolves an old
