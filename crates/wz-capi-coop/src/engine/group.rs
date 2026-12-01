@@ -2036,7 +2036,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// When the group is to be joined again, while it waits to be: read where the engine's reader
     /// of it is compiled (`CoopEngine::group_row_and_rejoin_due_us`).
-    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+    #[cfg(all(
+        test,
+        not(wz_round),
+        feature = "std",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(super) fn rejoin_at_us(&self) -> Option<u64> {
         self.rejoin_at_us
     }

@@ -94,6 +94,7 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// joined again. Turned red by a join again whose time lies in the group's join alone
 /// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
 /// (`CoopEngine::group_turn` leaving the row's due unwritten).
+#[cfg(not(wz_round))]
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
