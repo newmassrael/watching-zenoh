@@ -11367,6 +11367,10 @@
       "source": "open-debt register",
       "reason": "CLOSED in the round that lands 'fix(capi-coop): Build the test form the Vtsan library unit runs': take_on is cfg(all(test, std, runtime-plan)) as its callers (lay_region_plan, tests::arena) are; the same commit matches Owed::len/is_empty and seven test accessors (face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told) to their std readers. Layer Vtsan pass (library wz-capi-coop 131, host-lock 380)."
     },
+    "debt-coop-bare-drop-put-waits-other-builds": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on the cooperative engine a declared publisher's bare put (z_publisher_put with no options) reaches the engine as a plain put whose congestion setting is read only under the session's lock, so it is judged not droppable before that; the build with a send place per face (wz_face_places, the default and release build) now judges its face legs by the setting it read (crates/wz-capi-coop/src/engine.rs put_on_faces), but a client-only build with threads (no listen or group) and the build without per-value locks (WZ_COOP_VALUE_LOCKS=off) still take the face's send place or the session's lock before the way is read, so a Drop put waits behind a Block put on a full link up to wait_before_drop (5 s) instead of being dropped at once as zenoh-pico's try-lock does. Paid when every threaded cooperative build drops such a put at once under the pico profile, held by a test of each build."
+    },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
@@ -11508,6 +11512,10 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a pico C ABI program cannot configure a session from one file: zext_config_document takes JSON5 text and reads the zext member only, so mode and endpoints still need zp_config_insert. Paid when zext_config_from_file(config, path) and the general members (mode, connect/listen endpoints and timeouts, scouting, timestamping) land with the four rules of docs/design/pico-config-file.md (call order, unknown names refused, UTF-8 path through the wide API on Windows, all or nothing), a leading UTF-8 BOM accepted, a size bound, and samples."
     },
+    "debt-pico-connect-keeps-one-endpoint": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a pico program that inserts Z_CONFIG_CONNECT_KEY more than once keeps only the last endpoint on wz's pico C ABI (crates/wz-capi-pico/src/config.rs ConfigEntries::insert replaces a held key; session.rs OpenConfig.connect is one endpoint; the cooperative engine opens to the first of a list that answers), where zenoh-pico pushes every value (vendor/zenoh-pico/src/protocol/config.c @ _z_str_intmap_insert_push) and a peer opens a transport to the first and adds the others (vendor/zenoh-pico/src/net/session.c @ _z_open_locators_peer, _z_add_peers). Found by scenario S4 of docs/link-policy-effects.md (a peer publisher that dials a relay and a second subscriber). Paid when a peer of the release library dials every connect endpoint as zenoh-pico does and S4 measures on it."
+    },
     "debt-pico-declarationless-profile-unnamed": {
       "status": "active",
       "source": "open-debt register",
@@ -11517,6 +11525,10 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (owner: wz smaller than zenoh-pico, ratchet + debt loop, docs/upstream-parity.md D9). The pico C ABI host libraries read 2.49 (cooperative client) to 7.7 (peer, default) times the text of zenoh-pico built as the same build in the same run (Layer C1cs, deploy/pico_host_ceiling.json). Each case is a ratchet row that may only move toward pico; paid largest ratio first, one case or one cause per round, the row tightened by the round's reading. Closed when every row of deploy/pico_host_ceiling.json is locked at WIN."
+    },
+    "debt-pico-preset-table-in-code": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the pico C ABI still carries a preset table of its own in code (SessionLimits::PICO_PRESET, generated from [limit.pico_preset] of deploy/wz-config.toml), and of its 44 values most are reductions of what zenoh-pico bounds by no count (its examples or tests hold N: MAX_PENDING_QUERIES 2, MAX_QUERIERS 2, HELD_* and the payload pools, CONFIG_*, MAX_ADVANCED_* and others), which CONFIG_WZ_LIMITS_ZENOH_PICO=y puts into the pico preset Kconfig. Owner decision 2026-12-01: a session opens at its build's Kconfig values, no separate preset table lives in code, the pico preset defconfig states only bounds zenoh-pico itself has (Z_LISTEN_MAX_CONNECTION_NB=10 for MAX_FACES, UDP_PORT_SLOTS and MAX_TASKS; one accept at a time for MAX_ACCEPT_PENDING; and any other with a cited zenoh-pico constant or structure), each with its zenoh-pico source cited, and size is saved only through an MCU build's Kconfig. Paid when PICO_PRESET is gone from code and tests, [limit.pico_preset] holds only cited zenoh-pico bounds, and the size gates read the result."
     },
     "debt-pico-session-groups-unexposed": {
       "status": "active",
