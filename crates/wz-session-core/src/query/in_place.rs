@@ -793,6 +793,7 @@ mod tests {
     }
 
     /// What a dispatch tells a keeper of Finals of each Request, in order.
+    #[cfg(not(feature = "rx-lent-only"))]
     #[derive(Default)]
     struct Told {
         arrived: Vec<crate::wire_id::RequestId>,
@@ -800,6 +801,7 @@ mod tests {
         closed: Vec<crate::wire_id::RequestId>,
     }
 
+    #[cfg(not(feature = "rx-lent-only"))]
     impl crate::reply_stage::RequestFinals for Told {
         fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
             self.arrived.push(rid);
