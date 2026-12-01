@@ -367,7 +367,6 @@ use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
 pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
 // The face table's trait, which the read that steps each link itself hands its dispatches.
-#[cfg(not(wz_round))]
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
 #[cfg(all(feature = "queryable", not(wz_lent)))]
