@@ -172,7 +172,7 @@ mod tests {
     fn multicast_dispatch_event_fires_declared_subscriber() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use wz_runtime_tokio::session::SubscribeOptions;
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+        use wz_session_core::driver_loop::IterationEvent;
         use wz_session_core::push_build::build_push_literal;
 
         // No TX side exercised here (a producer no loop ever attaches); the
@@ -196,19 +196,21 @@ mod tests {
             })
         };
 
-        // The IterationEvent a wire Push Frame produces: a FramePayload batch
-        // carrying one NetworkMessage::Push built through the production
-        // builder so the fixture cannot drift from the wire shape.
+        // The IterationEvent a wire Push Frame produces: the Push lent where the
+        // frame lies, built through the production builder so the fixture cannot
+        // drift from the wire shape.
         let push = build_push_literal("demo/mc", b"wire-rx").expect("push fixture");
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: std::vec![NetworkMessage::Push(Box::new(push))],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
-        session.dispatch_multicast_iteration_event(IterationEvent::Poll(&outcome));
+        let frame = NetworkMessage::Push(Box::new(push))
+            .encode_to_vec()
+            .expect("a Put encodes");
+        wz_session_core::driver_loop::lend_batch(
+            &frame,
+            true,
+            0,
+            wz_session_core::qos::Priority::DEFAULT,
+            &mut |event: IterationEvent<'_, '_>| session.dispatch_multicast_iteration_event(event),
+        )
+        .expect("the frame walks");
 
         assert_eq!(
             fired.load(Ordering::SeqCst),

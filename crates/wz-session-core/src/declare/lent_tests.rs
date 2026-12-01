@@ -12,10 +12,6 @@
 //! empty: a lent record that a registry ignored would pass an equality test of two empty logs, so
 //! every test also pins what the log holds.
 //!
-//! In the build that lends every record (the cooperative C library's and the MCU kit's) the tables
-//! keep no owned dispatch, so there is no owned form to compare: both registries read the lent
-//! record ([`owned_form`]), and what each test pins of the lent log is the claim it makes there.
-//!
 //! The end-to-end claim (the lent records cost the heap nothing on a real session)
 //! is `wz-session-lwip`'s `slot_control_records`; what this file adds is the
 //! per-registry equivalence that file cannot see for the planes it does not
@@ -39,7 +35,7 @@ use crate::declare_build::{
     build_declare_subscriber, build_declare_token, build_declare_token_reply,
     build_undeclare_queryable, build_undeclare_subscriber, build_undeclare_token,
 };
-use crate::driver_loop::{InPlaceRecord, OWNED_RECORDS};
+use crate::driver_loop::InPlaceRecord;
 use crate::locality::Locality;
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
@@ -55,34 +51,11 @@ fn lines(log: &Log) -> Vec<String> {
     log.lock().expect("not poisoned").clone()
 }
 
-/// What a registry is handed of one record: its owned message, dispatched one at a time, or the
-/// record read where its frame lies, handed by its kind.
-#[derive(Clone, Copy)]
-enum Form<'a, 'r, 'f> {
-    Owned(&'a [NetworkMessage]),
-    Lent(&'a InPlaceRecord<'r, 'f>),
-}
-
-/// What the registry fed the owned form is handed for a record: its owned messages `messages`
-/// where this build's tables keep their owned dispatch ([`OWNED_RECORDS`]), and the lent record
-/// `lent` where they do not. There both registries read the one form the build has, and each
-/// test's claim is what it pins of the lent result.
-fn owned_form<'a, 'r, 'f>(
-    messages: &'a [NetworkMessage],
-    lent: &'a InPlaceRecord<'r, 'f>,
-) -> Form<'a, 'r, 'f> {
-    if OWNED_RECORDS {
-        Form::Owned(messages)
-    } else {
-        Form::Lent(lent)
-    }
-}
-
-/// Hand `declare` to `owned` as its owned message ([`owned_form`]) and to `lent` as the record
-/// read where its frame lies.
+/// Hand `declare` to `owned` as its owned message and to `lent` as the record read where its
+/// frame lies.
 fn both_declare(
     declare: &DeclareOwned,
-    mut owned: impl FnMut(Form<'_, '_, '_>),
+    mut owned: impl FnMut(&[NetworkMessage]),
     mut lent: impl FnMut(&InPlaceRecord<'_, '_>),
 ) {
     let owned_messages = vec![NetworkMessage::Declare(Box::new(declare.clone()))];
@@ -99,7 +72,7 @@ fn both_declare(
         0,
         Priority::DEFAULT,
     );
-    owned(owned_form(&owned_messages, &record));
+    owned(&owned_messages);
     lent(&record);
 }
 
@@ -134,10 +107,7 @@ fn a_lent_subscriber_declaration_reaches_the_remote_subscribers_as_the_owned_one
     ] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record(record, &table),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record(record, &table),
         );
     }
@@ -171,10 +141,7 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     for declare in [build_declare_final_reply(7), build_declare_final()] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record(record, &table),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record(record, &table),
         );
     }
@@ -188,10 +155,7 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     );
     both_declare(
         &build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
-        |form| match form {
-            Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-            Form::Lent(record) => owned.dispatch_record(record, &table),
-        },
+        |messages| owned.dispatch_messages(messages, &table),
         |record| lent.dispatch_record(record, &table),
     );
     assert_eq!(
@@ -238,10 +202,7 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
     ] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record(record, &table),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record(record, &table),
         );
     }
@@ -303,10 +264,7 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
     ] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record_unclaimed(record, &table, &|_| false),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record_unclaimed(record, &table, &|_| false),
         );
     }
@@ -354,10 +312,7 @@ fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_comp
     ] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record(record, &table),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record(record, &table),
         );
     }
@@ -411,10 +366,7 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
     ] {
         both_declare(
             &declare,
-            |form| match form {
-                Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-                Form::Lent(record) => owned.dispatch_record(record, &table),
-            },
+            |messages| owned.dispatch_messages(messages, &table),
             |record| lent.dispatch_record(record, &table),
         );
     }
@@ -469,10 +421,7 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             0,
             Priority::DEFAULT,
         );
-        match owned_form(&owned_messages, &record) {
-            Form::Owned(messages) => owned_pending.answer_messages(&registry, messages, &table),
-            Form::Lent(record) => owned_pending.answer_record(&registry, record, &table),
-        }
+        owned_pending.answer_messages(&registry, &owned_messages, &table);
         lent_pending.answer_record(&registry, &record, &table);
         assert_eq!(
             owned_pending.refusals(),
@@ -560,10 +509,7 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
             0,
             Priority::DEFAULT,
         );
-        match owned_form(&owned_messages, &record) {
-            Form::Owned(messages) => owned.dispatch_messages(messages, &table),
-            Form::Lent(record) => owned.dispatch_record(record, &table),
-        }
+        owned.dispatch_messages(&owned_messages, &table);
         lent.dispatch_record(&record, &table);
     }
     assert_eq!(lines(&lent_log), vec!["final 7"]);
@@ -597,13 +543,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     // The alias a peer minted: the same id must name the same keyexpr afterwards.
     both_declare(
         &build_declare_kexpr(5, "i/area").expect("build"),
-        |form| match form {
-            Form::Owned(messages) => {
-                for message in messages {
-                    owned.dispatch(message, crate::reliability::Reliability::Reliable);
-                }
+        |messages| {
+            for message in messages {
+                owned.dispatch(message, crate::reliability::Reliability::Reliable);
             }
-            Form::Lent(record) => owned.dispatch_record(record),
         },
         |record| lent.dispatch_record(record),
     );
@@ -638,13 +581,8 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         0,
         Priority::DEFAULT,
     );
-    match owned_form(&owned_messages, &record) {
-        Form::Owned(messages) => {
-            for message in messages {
-                owned.dispatch(message, crate::reliability::Reliability::Reliable);
-            }
-        }
-        Form::Lent(record) => owned.dispatch_record(record),
+    for message in &owned_messages {
+        owned.dispatch(message, crate::reliability::Reliability::Reliable);
     }
     lent.dispatch_record(&record);
     assert_eq!(
@@ -671,13 +609,8 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         0,
         Priority::DEFAULT,
     );
-    match owned_form(&owned_messages, &record) {
-        Form::Owned(messages) => {
-            for message in messages {
-                owned.dispatch(message, crate::reliability::Reliability::Reliable);
-            }
-        }
-        Form::Lent(record) => owned.dispatch_record(record),
+    for message in &owned_messages {
+        owned.dispatch(message, crate::reliability::Reliability::Reliable);
     }
     lent.dispatch_record(&record);
     assert_eq!(
