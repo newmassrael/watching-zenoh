@@ -1966,14 +1966,8 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// what a holder that kept only that address finds the row by. `None` for an address no live
     /// row covers.
     pub fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
-        self.row_over(at).map(|(handle, _)| handle)
-    }
-
-    /// The live row whose place in the table's column lies over the address `at`, with its
-    /// handle, as [`Self::handle_over`] finds it: one lookup of the row, for a holder that reads
-    /// the row it finds. `None` for an address no live row covers.
-    pub fn row_over(&self, at: *const u8) -> Option<(Handle<K>, &T)> {
-        self.live_handle_at(self.rows.place_over(at)?)
+        let place = self.rows.place_over(at)?;
+        self.live_handle_at(place).map(|(handle, _)| handle)
     }
 
     /// The live row at `place`, whatever its generation, with its handle, to read:
