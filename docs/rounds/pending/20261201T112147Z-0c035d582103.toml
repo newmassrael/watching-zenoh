@@ -1,0 +1,208 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"]
+decision = '''
+Measure where the release-shaped pico ABI stands against zenoh-pico 1.10.2 built with the same switches, cell by cell, and give every cell it loses a lane and a debt.
+
+Linux: the matrix of docs/pico-perf-matrix.md (scripts/pico-compare.sh perf 3 8,64,1024 as bx --command pico-perf, the host held alone) at e359527c85, arm W the library built as zenoh-pico's preset on the cooperative engine, no_std. Windows x64: the release DLL (profile host-peer-ext, single form, cooperative engine, no_std) built from 3870e5a84b with the handle-layout fix 0b84f720e0, run with scripts/host-bench/windows/perf_matrix.ps1 at 3 repetitions. A verdict is the 95% bootstrap interval of the wz/pico cost ratio: WIN wholly below 1, LOSS wholly above, TIE otherwise; below 1 is wz ahead for every figure.
+
+Against the 2026-11-25 reading (wz tcp rtt p50 33 to 39 us against 23 to 25, batching-on small throughput 190k against 2.16M msg/s): on Linux the tcp rtt p50 is now 13.0 to 16.5 us against 12.5 to 14.3 (every row TIE, points 1.03 to 1.19), batching-on throughput 5.02M against 3.91M msg/s at 8 B and 4.48M against 2.40M at 64 B (WIN). On Windows every tcp rtt row WINS (0.87 to 0.92).
+
+Lost cells: Linux rss_kib, all 21 rows, 1.068 to 1.093; Linux multicast off rtt 8 B p50 1.279 and p99 1.361; Windows multicast off rtt 8 B p99 1.002 and multicast on rtt 1024 B pong cpu 1.036. Each is a release-blocking debt with a lane. The RSS lane found the cause and lands its first step here: a face table held its group peers' rows (352 rows of 112 B) inline, so open built two frames of 79,800 and 42,568 B on the caller's stack and the main stack went resident to 140 KiB; the rows now lie apart in the arena, written as peers take them, and the main stack reads 20 to 28 KiB against zenoh-pico's 20 to 24, rss_kib 1.033 to 1.039. The multicast lane has the costs: a received message 7,248 Ir against 3,527, a put 2,506 against 2,389.
+
+The measurement found two defects of wz. The program transport's throughput cells all failed: a stream link of a build without owed stream writes failed when what it held passed the receive bound (2050 B in the preset) instead of waiting for room, which zext.h asks of a library-driven session; it now holds what fits and waits. And the probe handed in up to 64 KiB per call, which the door refuses past the bound; it now cuts the call. The second defect is not fixed: on a busy host the publisher's reading thread never takes the session lock during a tight put loop, the session's lease runs out about 9 s in, and puts answered as sent are lost, on Linux and Windows alike. It is a release-blocking debt with a lane. Windows unicast throughput cells could not be measured: their pinned CPUs read foreign use the runner does not cause; that is a debt too.
+
+Linux table (median W, median P, cost ratio, interval, verdict):
+tcp/off/rtt/8 rtt_p50_us: W 15.62 P 13.76 cost 1.136 [0.791, 1.457] TIE
+tcp/off/rtt/8 rtt_p99_us: W 19.77 P 18.01 cost 1.098 [0.773, 1.484] TIE
+tcp/off/rtt/8 pong_cpu_ns_per_rtt: W 7869 P 7996 cost 0.984 [0.857, 1.563] TIE
+tcp/off/rtt/8 rss_kib: W 5288 P 4840 cost 1.093 [1.078, 1.099] LOSS
+tcp/off/rtt/64 rtt_p50_us: W 12.99 P 12.55 cost 1.035 [0.702, 1.387] TIE
+tcp/off/rtt/64 rtt_p99_us: W 16.21 P 15.73 cost 1.030 [0.024, 1.380] TIE
+tcp/off/rtt/64 pong_cpu_ns_per_rtt: W 7206 P 6722 cost 1.072 [0.907, 1.203] TIE
+tcp/off/rtt/64 rss_kib: W 5236 P 4836 cost 1.083 [1.078, 1.099] LOSS
+tcp/off/rtt/1024 rtt_p50_us: W 13.77 P 13.34 cost 1.033 [0.871, 1.142] TIE
+tcp/off/rtt/1024 rtt_p99_us: W 17.84 P 18.98 cost 0.940 [0.863, 1.169] TIE
+tcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 7501 P 7319 cost 1.025 [0.878, 1.225] TIE
+tcp/off/rtt/1024 rss_kib: W 5276 P 4848 cost 1.088 [1.076, 1.097] LOSS
+tcp/off/thr/8 msgs_per_s: W 2.821e+05 P 2.544e+05 cost 0.902 [0.821, 1.032] TIE
+tcp/off/thr/8 cpu_ns_per_msg: W 6730 P 7332 cost 0.918 [0.874, 1.055] TIE
+tcp/off/thr/8 rss_kib: W 5268 P 4840 cost 1.088 [1.083, 1.091] LOSS
+tcp/off/thr/64 msgs_per_s: W 2.826e+05 P 2.628e+05 cost 0.930 [0.907, 1.207] TIE
+tcp/off/thr/64 cpu_ns_per_msg: W 6638 P 7061 cost 0.940 [0.904, 1.190] TIE
+tcp/off/thr/64 rss_kib: W 5268 P 4840 cost 1.088 [1.084, 1.092] LOSS
+tcp/off/thr/1024 msgs_per_s: W 2.673e+05 P 1.819e+05 no verdict (too-few)
+tcp/off/thr/1024 cpu_ns_per_msg: W 4789 P 7344 no verdict (too-few)
+tcp/off/thr/1024 rss_kib: W 5264 P 4836 no verdict (too-few)
+tcp/on/rtt/8 rtt_p50_us: W 15.55 P 13.1 cost 1.187 [0.935, 1.224] TIE
+tcp/on/rtt/8 rtt_p99_us: W 20.21 P 16.49 cost 1.225 [0.946, 1.322] TIE
+tcp/on/rtt/8 pong_cpu_ns_per_rtt: W 7321 P 6807 cost 1.075 [0.983, 1.312] TIE
+tcp/on/rtt/8 rss_kib: W 5244 P 4840 cost 1.083 [1.078, 1.098] LOSS
+tcp/on/rtt/64 rtt_p50_us: W 16.51 P 14.31 cost 1.154 [0.817, 1.264] TIE
+tcp/on/rtt/64 rtt_p99_us: W 22.07 P 19.29 cost 1.144 [0.854, 1.167] TIE
+tcp/on/rtt/64 pong_cpu_ns_per_rtt: W 8809 P 7497 cost 1.175 [0.789, 1.281] TIE
+tcp/on/rtt/64 rss_kib: W 5292 P 4840 cost 1.093 [1.090, 1.097] LOSS
+tcp/on/rtt/1024 rtt_p50_us: W 16.39 P 14.12 cost 1.160 [0.894, 1.203] TIE
+tcp/on/rtt/1024 rtt_p99_us: W 23.65 P 18.45 cost 1.282 [0.829, 1.380] TIE
+tcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 8346 P 7842 cost 1.064 [0.861, 1.190] TIE
+tcp/on/rtt/1024 rss_kib: W 5244 P 4844 cost 1.083 [1.078, 1.095] LOSS
+tcp/on/thr/8 msgs_per_s: W 5.021e+06 P 3.912e+06 cost 0.779 [0.649, 0.987] WIN
+tcp/on/thr/8 cpu_ns_per_msg: W 351 P 485.5 cost 0.723 [0.676, 0.915] WIN
+tcp/on/thr/8 rss_kib: W 5268 P 4836 cost 1.089 [1.085, 1.091] LOSS
+tcp/on/thr/64 msgs_per_s: W 4.48e+06 P 2.4e+06 cost 0.536 [0.529, 0.651] WIN
+tcp/on/thr/64 cpu_ns_per_msg: W 398.7 P 657.4 cost 0.606 [0.552, 0.775] WIN
+tcp/on/thr/64 rss_kib: W 5264 P 4840 cost 1.088 [1.084, 1.090] LOSS
+tcp/on/thr/1024 msgs_per_s: W 2.472e+05 P 2.232e+05 no verdict (too-few)
+tcp/on/thr/1024 cpu_ns_per_msg: W 7711 P 7123 no verdict (too-few)
+tcp/on/thr/1024 rss_kib: W 5272 P 4840 no verdict (too-few)
+multicast/off/rtt/8 rtt_p50_us: W 14.37 P 11.23 cost 1.279 [1.069, 1.728] LOSS
+multicast/off/rtt/8 rtt_p99_us: W 20.54 P 15.09 cost 1.361 [1.121, 1.944] LOSS
+multicast/off/rtt/8 pong_cpu_ns_per_rtt: W 7594 P 6492 cost 1.170 [0.917, 1.309] TIE
+multicast/off/rtt/8 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.083] LOSS
+multicast/off/rtt/64 rtt_p50_us: W 13.14 P 11.22 cost 1.171 [0.756, 1.604] TIE
+multicast/off/rtt/64 rtt_p99_us: W 17.59 P 14.9 cost 1.181 [0.785, 1.869] TIE
+multicast/off/rtt/64 pong_cpu_ns_per_rtt: W 7621 P 6462 cost 1.179 [0.838, 1.417] TIE
+multicast/off/rtt/64 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.071] LOSS
+multicast/off/rtt/1024 rtt_p50_us: W 13.95 P 11.73 cost 1.189 [0.716, 1.577] TIE
+multicast/off/rtt/1024 rtt_p99_us: W 19.76 P 16.37 cost 1.207 [0.694, 2.456] TIE
+multicast/off/rtt/1024 pong_cpu_ns_per_rtt: W 8293 P 6929 cost 1.197 [0.818, 1.286] TIE
+multicast/off/rtt/1024 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.072] LOSS
+multicast/off/thr/8 msgs_per_s: W 3.275e+05 P 2.09e+05 cost 0.638 [0.540, 1.061] TIE
+multicast/off/thr/8 cpu_ns_per_msg: W 5198 P 9528 cost 0.546 [0.439, 0.815] WIN
+multicast/off/thr/8 rss_kib: W 5232 P 4848 cost 1.079 [1.077, 1.080] LOSS
+multicast/off/thr/64 msgs_per_s: W 3.2e+05 P 2.415e+05 cost 0.755 [0.673, 0.962] WIN
+multicast/off/thr/64 cpu_ns_per_msg: W 5341 P 8777 cost 0.608 [0.515, 0.769] WIN
+multicast/off/thr/64 rss_kib: W 5236 P 4852 cost 1.079 [1.077, 1.084] LOSS
+multicast/off/thr/1024 msgs_per_s: W 3.017e+05 P 2.435e+05 cost 0.807 [0.791, 1.022] TIE
+multicast/off/thr/1024 cpu_ns_per_msg: W 5643 P 8713 cost 0.648 [0.637, 0.793] WIN
+multicast/off/thr/1024 rss_kib: W 5236 P 4856 cost 1.078 [1.077, 1.081] LOSS
+multicast/on/rtt/8 rtt_p50_us: W 16.45 P 11.39 cost 1.444 [0.997, 1.676] TIE
+multicast/on/rtt/8 rtt_p99_us: W 21.68 P 14.7 cost 1.475 [0.882, 1.575] TIE
+multicast/on/rtt/8 pong_cpu_ns_per_rtt: W 7213 P 6057 cost 1.191 [0.889, 1.511] TIE
+multicast/on/rtt/8 rss_kib: W 5264 P 4852 cost 1.085 [1.068, 1.087] LOSS
+multicast/on/rtt/64 rtt_p50_us: W 14.12 P 12.13 cost 1.164 [0.817, 1.475] TIE
+multicast/on/rtt/64 rtt_p99_us: W 18.05 P 16.45 cost 1.098 [0.723, 2.494] TIE
+multicast/on/rtt/64 pong_cpu_ns_per_rtt: W 6923 P 6122 cost 1.131 [0.864, 1.472] TIE
+multicast/on/rtt/64 rss_kib: W 5196 P 4856 cost 1.070 [1.065, 1.087] LOSS
+multicast/on/rtt/1024 rtt_p50_us: W 15.2 P 12.66 cost 1.201 [0.990, 1.814] TIE
+multicast/on/rtt/1024 rtt_p99_us: W 21.49 P 16 cost 1.343 [0.904, 1.833] TIE
+multicast/on/rtt/1024 pong_cpu_ns_per_rtt: W 7621 P 6429 cost 1.185 [0.855, 1.621] TIE
+multicast/on/rtt/1024 rss_kib: W 5188 P 4856 cost 1.068 [1.067, 1.089] LOSS
+multicast/on/thr/8 msgs_per_s: W 4.102e+06 P 3.786e+06 cost 0.923 [0.803, 1.010] TIE
+multicast/on/thr/8 cpu_ns_per_msg: W 470.7 P 508.6 cost 0.925 [0.815, 0.989] WIN
+multicast/on/thr/8 rss_kib: W 5228 P 4852 cost 1.077 [1.076, 1.078] LOSS
+multicast/on/thr/64 msgs_per_s: W 3.156e+06 P 2.267e+06 cost 0.718 [0.643, 0.998] WIN
+multicast/on/thr/64 cpu_ns_per_msg: W 603 P 901.4 cost 0.669 [0.606, 0.899] WIN
+multicast/on/thr/64 rss_kib: W 5236 P 4852 cost 1.079 [1.077, 1.082] LOSS
+multicast/on/thr/1024 msgs_per_s: W 3.089e+05 P 2.295e+05 cost 0.743 [0.659, 0.998] WIN
+multicast/on/thr/1024 cpu_ns_per_msg: W 5693 P 8989 cost 0.633 [0.533, 0.794] WIN
+multicast/on/thr/1024 rss_kib: W 5232 P 4852 cost 1.078 [1.077, 1.081] LOSS
+
+Windows x64 table:
+tcp/off/rtt/8 rtt_p50_us: W 44.3 P 48.6 cost 0.912 [0.908, 0.916] WIN
+tcp/off/rtt/8 rtt_p99_us: W 55.1 P 61.7 cost 0.893 [0.870, 0.901] WIN
+tcp/off/rtt/8 pong_cpu_ns_per_rtt: W 3.033e+04 P 3.191e+04 cost 0.950 [0.875, 0.981] WIN
+tcp/off/rtt/8 rss_kib: W 1.179e+04 P 1.178e+04 cost 1.001 [0.997, 1.004] TIE
+tcp/off/rtt/64 rtt_p50_us: W 44.4 P 48.7 cost 0.912 [0.904, 0.916] WIN
+tcp/off/rtt/64 rtt_p99_us: W 55.4 P 62.6 cost 0.885 [0.863, 0.903] WIN
+tcp/off/rtt/64 pong_cpu_ns_per_rtt: W 2.888e+04 P 3.271e+04 cost 0.883 [0.861, 0.903] WIN
+tcp/off/rtt/64 rss_kib: W 1.179e+04 P 1.175e+04 cost 1.003 [1.000, 1.004] TIE
+tcp/off/rtt/1024 rtt_p50_us: W 44.9 P 49.5 cost 0.907 [0.905, 0.913] WIN
+tcp/off/rtt/1024 rtt_p99_us: W 57.2 P 64.3 cost 0.890 [0.860, 0.949] WIN
+tcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 2.976e+04 P 3.285e+04 cost 0.906 [0.816, 0.968] WIN
+tcp/off/rtt/1024 rss_kib: W 1.18e+04 P 1.18e+04 cost 1.000 [0.997, 1.003] TIE
+tcp/off/thr/8 msgs_per_s: W - P - no verdict (too-few)
+tcp/off/thr/8 cpu_ns_per_msg: W - P - no verdict (too-few)
+tcp/off/thr/8 rss_kib: W - P - no verdict (too-few)
+tcp/off/thr/64 msgs_per_s: W 4.594e+04 P 4.554e+04 no verdict (too-few)
+tcp/off/thr/64 cpu_ns_per_msg: W 2.76e+04 P 2.96e+04 no verdict (too-few)
+tcp/off/thr/64 rss_kib: W 1.151e+04 P 1.158e+04 no verdict (too-few)
+tcp/off/thr/1024 msgs_per_s: W - P 4.352e+04 no verdict (too-few)
+tcp/off/thr/1024 cpu_ns_per_msg: W - P 3.106e+04 no verdict (too-few)
+tcp/off/thr/1024 rss_kib: W - P 1.159e+04 no verdict (too-few)
+tcp/on/rtt/8 rtt_p50_us: W 45.1 P 49.3 cost 0.915 [0.911, 0.919] WIN
+tcp/on/rtt/8 rtt_p99_us: W 57.1 P 64.9 cost 0.880 [0.869, 0.944] WIN
+tcp/on/rtt/8 pong_cpu_ns_per_rtt: W 2.948e+04 P 3.268e+04 cost 0.902 [0.845, 0.995] WIN
+tcp/on/rtt/8 rss_kib: W 1.178e+04 P 1.178e+04 cost 0.999 [0.998, 1.004] TIE
+tcp/on/rtt/64 rtt_p50_us: W 45.2 P 49.3 cost 0.917 [0.915, 0.923] WIN
+tcp/on/rtt/64 rtt_p99_us: W 56.6 P 65.1 cost 0.869 [0.853, 0.973] WIN
+tcp/on/rtt/64 pong_cpu_ns_per_rtt: W 3.007e+04 P 3.159e+04 cost 0.952 [0.861, 1.021] TIE
+tcp/on/rtt/64 rss_kib: W 1.18e+04 P 1.178e+04 cost 1.002 [0.999, 1.004] TIE
+tcp/on/rtt/1024 rtt_p50_us: W 45.9 P 50 cost 0.918 [0.913, 0.926] WIN
+tcp/on/rtt/1024 rtt_p99_us: W 56.3 P 63.7 cost 0.884 [0.813, 0.907] WIN
+tcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 2.988e+04 P 3.196e+04 cost 0.935 [0.919, 1.052] TIE
+tcp/on/rtt/1024 rss_kib: W 1.178e+04 P 1.178e+04 cost 1.000 [0.997, 1.003] TIE
+tcp/on/thr/8 msgs_per_s: W 2.918e+06 P 2.728e+06 cost 0.935 [0.928, 0.993] WIN
+tcp/on/thr/8 cpu_ns_per_msg: W 642.7 P 640.3 cost 1.004 [0.980, 1.055] TIE
+tcp/on/thr/8 rss_kib: W 1.155e+04 P 1.16e+04 cost 0.996 [0.991, 0.997] WIN
+tcp/on/thr/64 msgs_per_s: W 1.048e+06 P 9.121e+05 cost 0.870 [0.784, 0.915] WIN
+tcp/on/thr/64 cpu_ns_per_msg: W 1408 P 1455 cost 0.968 [0.941, 1.049] TIE
+tcp/on/thr/64 rss_kib: W 1.152e+04 P 1.164e+04 cost 0.989 [0.988, 0.991] WIN
+tcp/on/thr/1024 msgs_per_s: W - P - no verdict (too-few)
+tcp/on/thr/1024 cpu_ns_per_msg: W - P - no verdict (too-few)
+tcp/on/thr/1024 rss_kib: W - P - no verdict (too-few)
+multicast/off/rtt/8 rtt_p50_us: W 265.3 P 265.1 cost 1.001 [0.994, 1.003] TIE
+multicast/off/rtt/8 rtt_p99_us: W 313.9 P 313.2 cost 1.002 [1.001, 1.013] LOSS
+multicast/off/rtt/8 pong_cpu_ns_per_rtt: W 1.885e+05 P 1.856e+05 cost 1.015 [0.938, 1.070] TIE
+multicast/off/rtt/8 rss_kib: W 1.17e+04 P 1.421e+04 cost 0.823 [0.822, 0.824] WIN
+multicast/off/rtt/64 rtt_p50_us: W 265.7 P 266.5 cost 0.997 [0.992, 1.014] TIE
+multicast/off/rtt/64 rtt_p99_us: W 318.3 P 315.7 cost 1.008 [0.978, 1.046] TIE
+multicast/off/rtt/64 pong_cpu_ns_per_rtt: W 1.801e+05 P 1.876e+05 cost 0.960 [0.889, 1.042] TIE
+multicast/off/rtt/64 rss_kib: W 1.173e+04 P 1.418e+04 cost 0.827 [0.825, 0.829] WIN
+multicast/off/rtt/1024 rtt_p50_us: W 265.9 P 266 cost 1.000 [0.999, 1.007] TIE
+multicast/off/rtt/1024 rtt_p99_us: W 329.8 P 328.7 cost 1.003 [0.942, 1.035] TIE
+multicast/off/rtt/1024 pong_cpu_ns_per_rtt: W 1.924e+05 P 1.869e+05 cost 1.030 [0.928, 1.074] TIE
+multicast/off/rtt/1024 rss_kib: W 1.17e+04 P 1.42e+04 cost 0.824 [0.822, 0.826] WIN
+multicast/off/thr/8 msgs_per_s: W 5617 P 5508 cost 0.981 [0.966, 0.987] WIN
+multicast/off/thr/8 cpu_ns_per_msg: W 1.865e+05 P 1.906e+05 cost 0.979 [0.928, 1.016] TIE
+multicast/off/thr/8 rss_kib: W 1.138e+04 P 1.4e+04 cost 0.813 [0.812, 0.818] WIN
+multicast/off/thr/64 msgs_per_s: W 5630 P 5506 cost 0.978 [0.975, 0.989] WIN
+multicast/off/thr/64 cpu_ns_per_msg: W 1.851e+05 P 1.897e+05 cost 0.976 [0.961, 0.988] WIN
+multicast/off/thr/64 rss_kib: W 1.144e+04 P 1.399e+04 cost 0.818 [0.813, 0.818] WIN
+multicast/off/thr/1024 msgs_per_s: W 5380 P 5237 cost 0.973 [0.951, 0.985] WIN
+multicast/off/thr/1024 cpu_ns_per_msg: W 1.861e+05 P 1.869e+05 cost 0.996 [0.964, 1.003] TIE
+multicast/off/thr/1024 rss_kib: W 1.143e+04 P 1.398e+04 cost 0.818 [0.816, 0.818] WIN
+multicast/on/rtt/8 rtt_p50_us: W 267 P 266.6 cost 1.002 [0.998, 1.027] TIE
+multicast/on/rtt/8 rtt_p99_us: W 318 P 323 cost 0.985 [0.965, 1.039] TIE
+multicast/on/rtt/8 pong_cpu_ns_per_rtt: W 1.886e+05 P 1.851e+05 cost 1.019 [0.922, 1.057] TIE
+multicast/on/rtt/8 rss_kib: W 1.168e+04 P 1.416e+04 cost 0.825 [0.824, 0.827] WIN
+multicast/on/rtt/64 rtt_p50_us: W 266.3 P 267 cost 0.997 [0.997, 1.007] TIE
+multicast/on/rtt/64 rtt_p99_us: W 320.4 P 318 cost 1.008 [0.968, 1.126] TIE
+multicast/on/rtt/64 pong_cpu_ns_per_rtt: W 1.893e+05 P 1.85e+05 cost 1.023 [0.959, 1.033] TIE
+multicast/on/rtt/64 rss_kib: W 1.172e+04 P 1.419e+04 cost 0.826 [0.823, 0.826] WIN
+multicast/on/rtt/1024 rtt_p50_us: W 267.3 P 266.6 cost 1.003 [0.999, 1.004] TIE
+multicast/on/rtt/1024 rtt_p99_us: W 319.7 P 327.6 cost 0.976 [0.929, 1.002] TIE
+multicast/on/rtt/1024 pong_cpu_ns_per_rtt: W 1.934e+05 P 1.867e+05 cost 1.036 [1.005, 1.046] LOSS
+multicast/on/rtt/1024 rss_kib: W 1.173e+04 P 1.42e+04 cost 0.826 [0.824, 0.828] WIN
+multicast/on/thr/8 msgs_per_s: W 3.579e+05 P 2.424e+05 cost 0.677 [0.634, 0.698] WIN
+multicast/on/thr/8 cpu_ns_per_msg: W 3005 P 4173 cost 0.720 [0.697, 0.743] WIN
+multicast/on/thr/8 rss_kib: W 1.145e+04 P 1.4e+04 cost 0.818 [0.815, 0.820] WIN
+multicast/on/thr/64 msgs_per_s: W 1.067e+05 P 8.072e+04 cost 0.757 [0.737, 0.765] WIN
+multicast/on/thr/64 cpu_ns_per_msg: W 9623 P 1.227e+04 cost 0.784 [0.740, 0.794] WIN
+multicast/on/thr/64 rss_kib: W 1.143e+04 P 1.398e+04 cost 0.817 [0.814, 0.819] WIN
+multicast/on/thr/1024 msgs_per_s: W 5473 P 5177 cost 0.946 [0.923, 0.971] WIN
+multicast/on/thr/1024 cpu_ns_per_msg: W 1.891e+05 P 1.879e+05 cost 1.006 [0.997, 1.018] TIE
+multicast/on/thr/1024 rss_kib: W 1.142e+04 P 1.398e+04 cost 0.817 [0.813, 0.820] WIN
+'''
+changes = '''
+scripts/host-bench/perf_probe.c: the program transport hands in at most what the link takes, halving a call Z_EINVAL refuses; another refusal is said and closes the link.
+crates/wz-session-core/src/app_link_table.rs: hold_remainder_within holds the front that fits the bound and says how much; crates/wz-runtime-coop/src/app_link.rs: Held::send_all and AppStreamSocket::write return what was taken, so write_all waits for room.
+crates/wz-session-core/src/face_table.rs: PeerRows takes its rows from a storage of its own, lent or taken on use; FaceTable::made_with.
+crates/wz-capi-coop/src/arena.rs, engine.rs, engine/registry.rs: ArenaPart::FacePeers, one row per member of each group the session joins, lent beside the face table.
+docs/design/rss-parity.md: the resident set of the pico ABI against zenoh-pico, part by part, and the steps that close it.
+Inventory: debt-pico-rss-above-zenoh-pico, debt-pico-multicast-round-trip-and-receive-cost, debt-windows-perf-unicast-throughput-unmeasured, debt-coop-reliable-puts-lost-on-a-busy-host.
+'''
+verification = '''
+Linux matrix: bx --command pico-perf at e359527c85, host held alone, 3 repetitions; readings by perf_matrix.readings over its perf.json. The table deploy/pico_perf_ceiling.json has no row filled, so --gate --without-external reads FAIL on every row by its own sentence.
+Windows x64 matrix: pico_windows_package.py --build OUT --profile host-peer-ext --arch x64 --form single, perf_matrix.py windows-plan PKG PKG plan.json, perf_matrix.ps1 -Mode all -Reps 3 -ClientCpus 2,3,4,5 -ServerCpus 6,7,8,9; 152 measured, 28 disturbed, 36 not applicable.
+Program transport: env PICO_CMP_PERF_TRANSPORTS=program bash scripts/pico-compare.sh perf 1 8,64,1024 before the fix lost every throughput cell; after it lost none (batching on 8 B 5.82M msg/s, off 8 B 1.26M).
+Program transport tests: wz-session-core --features app-link app_link_table 62 passed; wz-runtime-coop app_link 39 passed with and without default features; clippy -D warnings on both crates.
+RSS step: PERF_SMAPS=1 tcp and multicast rtt 8 B, 3 repetitions, both arms on one host: main stack 20-28 KiB (was 140), rss_kib cost 1.033-1.039 (was 1.068-1.093).
+RSS step tests: wz-session-core face_table 15 passed, wz-capi-coop 523 and 398 passed in two feature sets, wz-capi-pico 623 passed; clippy -D warnings on each.
+Tail loss: a reordered due walk (read the first held unit, then judge the lease) was tested under four CPU hogs on the pinned CPUs and did not stop the loss, so it is not landed.
+'''
+carry = '''
+Windows x86 and x64 matrices at dff81b9d55 are running; their table is the next round.
+Lane: reliable puts lost on a busy host (reader starved of the session lock during a put loop).
+Lane: multicast receive and round trip (a received message 7,248 Ir against 3,527).
+Lane: RSS, library text resident 480 KiB against 272.
+Windows unicast throughput cells: attribute the foreign CPU use with an ETW trace of one cell.
+'''
