@@ -175,6 +175,32 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
     }
 }
 
+/// "Established" is the machine's state and nothing else: a session that completed its handshake
+/// reads established, and once `session.close` moves the machine to `Closing` it no longer does,
+/// though the time it was established at stays recorded. Turned red by a reading of the
+/// establishment's time stamp as the state, which stays set through `Closing`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_in_closing_is_not_established() {
+    let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
+        return;
+    };
+    engine.process_event(E::OutboundStart);
+    engine.process_event(E::LinkOpened);
+    let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8])).await;
+    let _ = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
+    assert_eq!(engine.get_current_state(), S::Established);
+    assert!(
+        actions.is_established(),
+        "CONTROL: the established session reads so"
+    );
+    engine.process_event(E::SessionClose);
+    assert_eq!(engine.get_current_state(), S::Closing);
+    assert!(
+        !actions.is_established(),
+        "a session the machine is closing is not established"
+    );
+}
+
 /// An OpenAck that reaches an initiator still waiting for its InitAck is out of its step too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
