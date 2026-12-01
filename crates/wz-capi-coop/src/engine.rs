@@ -8799,28 +8799,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
     /// takes a get to, when `remote`: how a get limited to a set, or a querier's under
-    /// `write-filter-scope = link`, walks the faces it asks (`TransportState::next_up_face`).
+    /// `write-filter-scope = link`, walks the faces it asks, in the order
+    /// `TransportState::next_up_face` walks them.
+    ///
+    /// One walk of the places, each read once for its link, its reach and its id, where a walk for
+    /// the least face up past `after` and another for that face's reach were made again for each
+    /// face the reach turned away.
     #[cfg(feature = "query")]
     fn next_face_on(
         &self,
         remote: bool,
-        mut after: Option<FaceId>,
+        after: Option<FaceId>,
         reach: Reach<'_>,
     ) -> Option<FaceId> {
-        loop {
-            let face = self
-                .transport
-                .next_up_face(&self.session.faces, remote, after)?;
-            let admitted = self
-                .session
-                .faces
-                .placed()
-                .any(|(_, place)| place.row.id == face && reach.face(place.row));
-            if admitted {
-                return Some(face);
-            }
-            after = Some(face);
+        if !remote {
+            return None;
         }
+        self.session
+            .faces
+            .placed()
+            .filter(|(_, place)| place.face.up(place.row).is_some() && reach.face(place.row))
+            .filter_map(|(_, place)| place.face.id(place.row))
+            .filter(|id| after.is_none_or(|after| *id > after))
+            .min()
     }
 
     /// The link of face `id` while it is up, which a send to that face's peer goes over.
