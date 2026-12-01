@@ -981,7 +981,7 @@ fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[inline(never)]
 fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>>,
-    rows: &FaceTable,
+    rows: &FaceTable<crate::engine::FaceRec>,
     place: usize,
     on_refusal: OnRefusal,
     send: &dyn SendTo<C, SinkOf<L>>,

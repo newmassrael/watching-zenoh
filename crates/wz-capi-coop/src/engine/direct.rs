@@ -404,7 +404,12 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// link), to the planes `planes` names of the face's tables `hand` reaches, the held
     /// session's, and send what it staged.
     #[cfg(feature = "queryable")]
-    fn dispatch(&self, hand: &mut Dispatch<'_>, event: IterationEvent<'_, '_>, planes: Planes) {
+    fn dispatch(
+        &self,
+        hand: &mut Dispatch<'_, crate::engine::FaceRec>,
+        event: IterationEvent<'_, '_>,
+        planes: Planes,
+    ) {
         let face = self.face;
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
@@ -421,7 +426,11 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// kind names of the face's tables `hand` reaches, the held session's, and send what it
     /// staged.
     #[cfg(feature = "queryable")]
-    fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
+    fn dispatch_record(
+        &self,
+        hand: &mut Dispatch<'_, crate::engine::FaceRec>,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
         let face = self.face;
         // What the declaration watches are told of this record is this face's peer's.
         #[cfg(any(
@@ -483,7 +492,12 @@ impl<X: RecordActions> RecordsLent<'_, X> {
 
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
-    fn dispatch(&self, hand: &mut Dispatch<'_>, event: IterationEvent<'_, '_>, planes: Planes) {
+    fn dispatch(
+        &self,
+        hand: &mut Dispatch<'_, crate::engine::FaceRec>,
+        event: IterationEvent<'_, '_>,
+        planes: Planes,
+    ) {
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -495,7 +509,11 @@ impl<X: RecordActions> RecordsLent<'_, X> {
 
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
-    fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
+    fn dispatch_record(
+        &self,
+        hand: &mut Dispatch<'_, crate::engine::FaceRec>,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
         // What the declaration watches are told of this record is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",

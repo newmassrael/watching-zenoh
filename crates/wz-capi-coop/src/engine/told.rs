@@ -55,7 +55,7 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
 type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
 /// Whether `place`, departed, is owed to no one: its watchers were told it went.
-fn place_is_spent(place: &registry::FacePlace) -> bool {
+fn place_is_spent(place: &registry::FacePlace<crate::engine::FaceRec>) -> bool {
     place.told.departed && !place.told.owes_departure()
 }
 

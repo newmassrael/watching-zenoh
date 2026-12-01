@@ -154,9 +154,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
         let row = unsafe {
             session.faces.take(at, FaceKind::Taken, |row, sets| {
-                registry::make_place(row, held.id(), (times, LinkRole::Taken, endpoints), |set| {
-                    sets.make_set(at, set)
-                });
+                registry::make_place(
+                    row,
+                    held.id(),
+                    (times, LinkRole::Taken, endpoints),
+                    |set| sets.make_set(at, set),
+                    |record| {
+                        record.write(());
+                    },
+                );
             })
         };
         if row.is_none() {
