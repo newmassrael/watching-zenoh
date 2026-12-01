@@ -9579,6 +9579,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
     /// as `clock_now` read it if it did.
+    /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
+    /// whose one link input is a group's to leave out and wait in that group's receive instead
+    /// (`group::awaited_alone`): none where the session has no wake, and none where the clock is
+    /// one the program moves, whose word that it moved only the wake carries.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+        #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+        {
+            #[cfg(feature = "time-base")]
+            if self.config.clock_moves.is_some() {
+                return None;
+            }
+            self.wake
+                .as_ref()
+                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on))
+        }
+        #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
+        {
+            None
+        }
+    }
+
     fn idle_wait_after(
         &mut self,
         most: u32,

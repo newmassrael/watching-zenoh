@@ -5190,12 +5190,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wait = held.0.idle_wait(due_us, most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
+        // A wait on one group's input, with the session's wake beside it or not, is made in the
+        // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(feature = "group")]
-        if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &wait) {
-            if let [only] = on.as_slice() {
-                if held.0.transport.groups().any(|group| group.awaits(only)) {
-                    *awaits = Some(u64::from(*ms) * 1000);
-                }
+        let mut wait = wait;
+        #[cfg(feature = "group")]
+        if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &mut wait) {
+            let core = &held.0;
+            if super::group::awaited_alone(on, core.wake_left_to_groups(), |only| {
+                core.transport.groups().any(|group| group.awaits(only))
+            }) {
+                *awaits = Some(u64::from(*ms) * 1000);
             }
         }
         #[cfg(not(feature = "group"))]
