@@ -13061,6 +13061,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if stuck.is_some() {
             return (outcome, stuck);
         }
+        // A put limited to a set reaches no group, none of which a slot names yet.
+        #[cfg(feature = "group")]
+        if !link_sets::reaches_groups(leg.links) {
+            return (outcome, None);
+        }
         #[cfg(all(feature = "group", wz_round))]
         if let sent @ Err(_) = self.publish_to_groups(core, put, leg.send, skip) {
             return (sent, None);
@@ -13085,6 +13090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
+            links,
         } = *put;
         // The key as the session's tables name it, by the declaration the ABI named it by while
         // that declaration stands, and whole otherwise. A plain put of a publisher, with options
@@ -13100,6 +13106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             send,
             head,
             planned: false,
+            links,
         })
     }
 
