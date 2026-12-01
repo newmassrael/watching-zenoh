@@ -240,7 +240,7 @@ async fn wz_to_wz_over_quic_reaches_established_and_delivers_put() {
 /// dialer is a real zenohd; this one keeps the same discriminator inside the crate
 /// that owns the code, so a regression reds without a foreign binary present.
 ///
-/// LINUX ONLY, by what it asks and not by accident. It reads `/sys/class/net` for a
+/// LINUX ONLY, by what it asks and not by accident. It reads `/proc/self/net/dev` for a
 /// device to bind to and relies on `SO_BINDTODEVICE` accepting it, and neither exists
 /// on macOS or Windows. It carried only the feature gate until the host legs began
 /// to build `locator-iface` (the multicast plane needs it), and then the first hosted
@@ -254,10 +254,18 @@ async fn a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects() {
     // a fine answer: `SO_BINDTODEVICE` accepts it and loopback traffic still never
     // arrives on it. Sorted for reproducibility; a `lo`-only host panics rather than
     // skipping, because a skipped arm is a green test that proved nothing.
-    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .expect("read /sys/class/net (Linux host with sysfs)")
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    //
+    // The names are the devices of THIS process's network namespace, which is what
+    // `SO_BINDTODEVICE` resolves against. `/proc/self/net/dev` answers for the
+    // reader's namespace; `/sys/class/net` answers for the namespace that mounted
+    // sysfs, so in a sandbox with a network of its own over the machine's `/` it
+    // lists the machine's devices, and binding to one of them fails with ENODEV.
+    let mut names: Vec<String> = std::fs::read_to_string("/proc/self/net/dev")
+        .expect("read /proc/self/net/dev (Linux host with procfs)")
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim().to_owned())
         .filter(|n| n != "lo")
         .collect();
     names.sort();

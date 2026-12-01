@@ -1031,6 +1031,11 @@ fn a_region_table_of_zero_bytes_placed_by_its_lines_holds_n_rows() {
     // SAFETY: the lines name the table's two columns and the rows beside it, aligned, which
     // nothing but the table reaches.
     unsafe { crate::bounded::place_seqs(region, &LINES) };
+    // Reached again once placed: the placing writes through the block's pointer, which ends the
+    // reference made from it before.
+    // SAFETY: the block is the `OneTable` placed just above, which nothing else reaches until it
+    // goes back below.
+    let one = unsafe { &mut *block.cast::<OneTable>() };
     assert_eq!(one.table.capacity(), 3);
     let first = one.table.insert(10).expect("a slot");
     let second = one.table.insert(11).expect("a slot");

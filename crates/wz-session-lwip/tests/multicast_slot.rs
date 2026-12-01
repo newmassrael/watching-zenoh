@@ -103,8 +103,9 @@ fn id_of(item: OwnedSend) -> RequestId {
 }
 
 /// The queue holds exactly the declared `MAX_MULTICAST_REPLIES` replies, drops the
-/// ones past it and counts them, keeps FIFO order, takes replies again once drained,
-/// and allocates nothing for any of it.
+/// ones past it and counts them, keeps FIFO order and takes replies again once drained.
+/// Each reply it holds is boxed while it waits (its table is a pointer a reply), so filling
+/// it allocates one box a reply, and a refused reply and the drain allocate nothing.
 #[test]
 fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     use wz_session_core::caps::MAX_MULTICAST_REPLIES;
@@ -129,7 +130,10 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
             sink.enqueue(items.next().expect("an item"));
         }
     });
-    assert_eq!(n, 0, "filling the queue to its limit costs the heap 0");
+    assert_eq!(
+        n, CAP,
+        "filling the queue to its limit costs the heap one box a reply"
+    );
     assert_eq!(
         (REPLIES.len(), REPLIES.dropped()),
         (CAP, 0),
@@ -167,8 +171,8 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
 }
 
 /// A queue its session holds to two replies drops the third and counts it, keeps the two it
-/// holds in their order, and costs the heap nothing for it: the quota the session states bounds
-/// the queue below the storage the build sized.
+/// holds in their order, and boxes only the two it holds: the quota the session states bounds
+/// the queue below the storage the build sized, and a refused reply costs the heap nothing.
 #[test]
 fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
     use wz_session_core::limit_binding::{LimitSpec, Quota};
@@ -195,7 +199,10 @@ fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
             sink.enqueue(items.next().expect("an item"));
         }
     });
-    assert_eq!(n, 0, "a reply refused by the quota costs the heap nothing");
+    assert_eq!(
+        n, 2,
+        "one box for each reply held, none for the one the quota refused"
+    );
     assert_eq!((REPLIES.len(), REPLIES.dropped()), (2, 1));
     assert_eq!(REPLIES.pop().map(id_of), Some(1));
     assert_eq!(REPLIES.pop().map(id_of), Some(2));

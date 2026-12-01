@@ -2629,8 +2629,12 @@ mod tests {
     #[cfg(feature = "session-unicast-accept")]
     type Pooled = StreamDriver<Pipe, crate::link_storage::PooledRx, Slots>;
 
-    /// A pool of `buffers` receive buffers of 34 bytes, lent from an arena of its own that the test
-    /// process leaks, as a session's arena lends its links' pool.
+    /// The length of each receive buffer of a test's pool (`pool`).
+    #[cfg(feature = "session-unicast-accept")]
+    const POOL_BUFFER_BYTES: usize = 34;
+
+    /// A pool of `buffers` receive buffers of `POOL_BUFFER_BYTES`, lent from an arena of its own
+    /// that the test process leaks, as a session's arena lends its links' pool.
     #[cfg(feature = "session-unicast-accept")]
     fn pool(buffers: usize) -> wz_session_core::byte_cells::CountedByteCells {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
@@ -2639,7 +2643,8 @@ mod tests {
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let bytes = Arena::counted_cells_bytes(34, buffers).expect("a test's pool fits");
+        let bytes =
+            Arena::counted_cells_bytes(POOL_BUFFER_BYTES, buffers).expect("a test's pool fits");
         let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
@@ -2651,7 +2656,7 @@ mod tests {
             )
         };
         arena
-            .lend_counted_cells_of(34, buffers)
+            .lend_counted_cells_of(POOL_BUFFER_BYTES, buffers)
             .expect("the arena holds the pool")
     }
 
@@ -2758,14 +2763,18 @@ mod tests {
     #[test]
     fn a_link_with_no_other_buffer_waits_for_the_share_to_go() {
         use wz_session_core::byte_cells::CountCell;
-        // The first batch and the part of the next fill the buffer of 34 bytes to its end, which
+        // The first batch and the part of the next fill the pool's buffer to its end, which
         // a link otherwise reads on at once.
         let payload = [b'n'; 30];
         let next = batch(&payload);
         let pool = pool(1);
         let link = pooled(pool);
         let filled = [batch(b"first").as_slice(), &next[..27]].concat();
-        assert_eq!(filled.len(), 34, "CONTROL: the buffer is filled to its end");
+        assert_eq!(
+            filled.len(),
+            POOL_BUFFER_BYTES,
+            "CONTROL: the buffer is filled to its end"
+        );
         queue(&link, &filled);
         let (_, kept_at, head) = received_and_shared(&link, pool);
         queue(&link, &next[27..]);

@@ -1473,19 +1473,28 @@ unsafe fn queryable_order(
         *owned = z_owned_closure_query_t::null_value();
         closure
     };
-    let options = options.cast::<z_queryable_options_t>();
     // SAFETY: the caller's: null or a queryable's options.
-    let (complete, allowed_origin) = unsafe {
-        if options.is_null() {
-            (false, crate::locality::default_locality!("local-queryable"))
-        } else {
-            ((*options).complete, (*options).allowed_origin())
-        }
-    };
+    let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
     wz_capi_port::EntityOrder::Queryable {
         complete,
         allowed_origin,
         sink: queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
+    }
+}
+
+/// What a queryable's options ask for: whether it answers completely, and whose queries it
+/// answers. NULL options ask for what `z_queryable_options_default` writes. Typed, so the reads
+/// are of the options type and not of the type-erased order's pointer.
+///
+/// # Safety
+/// `options` null or a queryable's options.
+unsafe fn queryable_asks(
+    options: *const z_queryable_options_t,
+) -> (bool, wz_session_core::locality::Locality) {
+    if options.is_null() {
+        (false, crate::locality::default_locality!("local-queryable"))
+    } else {
+        ((*options).complete, (*options).allowed_origin())
     }
 }
 
@@ -1541,6 +1550,7 @@ impl PlainQueryable {
                 allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
             },
+            wz_session_core::link_restriction::LinkRestriction::Any,
         )?
         .id;
         Ok(Self { row })
@@ -1605,7 +1615,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 }
 
 /// The queryable door's row.
-static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
@@ -2016,6 +2026,43 @@ mod tests {
     use super::*;
     use crate::prelude::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A queryable's options are read for what they ask: NULL asks for the default (incomplete,
+    /// the build's default origin), and a filled struct's `complete` and, with
+    /// `local-queryable`, its `allowed_origin` reach the order. Turned red by a
+    /// `queryable_asks` that answers `false` for `complete` or ignores `allowed_origin`.
+    #[test]
+    fn a_queryables_options_are_read_for_what_they_ask() {
+        use wz_session_core::locality::Locality;
+        // SAFETY: null options.
+        let (complete, origin) = unsafe { queryable_asks(core::ptr::null()) };
+        assert!(!complete);
+        assert_eq!(
+            origin,
+            crate::locality::default_locality!("local-queryable")
+        );
+
+        let options = z_queryable_options_t {
+            complete: true,
+            #[cfg(feature = "local-queryable")]
+            allowed_origin: crate::locality::Z_LOCALITY_SESSION_LOCAL,
+        };
+        // SAFETY: options of this frame.
+        let (complete, origin) = unsafe { queryable_asks(&options) };
+        assert!(complete, "the caller's complete flag is read");
+        #[cfg(feature = "local-queryable")]
+        assert_eq!(
+            origin,
+            Locality::SessionLocal,
+            "the caller's origin is read"
+        );
+        #[cfg(not(feature = "local-queryable"))]
+        assert_eq!(
+            origin,
+            Locality::Remote,
+            "no local queryable without the switch"
+        );
+    }
 
     /// A `QueryView` carrying a value payload + an attachment.
     struct FakeQuery {

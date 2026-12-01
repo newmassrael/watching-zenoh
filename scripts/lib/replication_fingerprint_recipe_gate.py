@@ -129,6 +129,10 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import rust_comments  # noqa: E402  -- after the path insert that finds it
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 #: Where each side's recipe lives, relative to its own root.
@@ -209,9 +213,10 @@ _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 def _balanced_body(src: str, marker: str) -> str | None:
     """The `{ .. }` body of the first `marker` in `src`.
 
-    Brace-counted rather than regexed: these bodies hold string literals with
-    braces in them (`{interval_ms}` inside wz's assert message) and nested
-    blocks, both of which defeat a non-counting match.
+    Brace-counted rather than regexed: these bodies hold nested blocks, which
+    defeat a non-counting match. `src` is CODE only ([`grade`] blanks comments
+    and literals first): a brace counted in prose or in a string is not
+    structure, and one left open there hides every body after it.
     """
     at = src.find(marker)
     if at < 0:
@@ -363,6 +368,15 @@ LABEL = "  replication-fingerprint-recipe:"
 def grade(up_config: str, up_traits: str, wz_src: str) -> tuple[int, list[str]]:
     """`(exit code, report lines)` for one pair of sources."""
     out: list[str] = []
+
+    # Code only, on both sides. A doc comment inside `impl ReplicationConfig`
+    # anchors a citation on an upstream line that opens a block
+    # (`let duration_until_next_interval = {`); counted as code, that brace
+    # never closed and the impl's body, recipe included, read as absent.
+    up_config, up_traits, wz_src = (
+        rust_comments.strip_comments(src, blank_literals=True)
+        for src in (up_config, up_traits, wz_src)
+    )
 
     up_body = recipe_body(up_config, UPSTREAM_IMPL)
     wz_body = recipe_body(wz_src, WZ_IMPL)
@@ -570,6 +584,17 @@ def selftest() -> int:
     )
     rc, _ = grade(FIXTURE_UPSTREAM, FIXTURE_TRAITS, wz_widened)
     rows.append(("a wz WIDENING must FAIL", rc, 1))
+
+    # A brace in prose or in a string is not structure: a doc comment inside the
+    # impl that opens a block it never closes, and a literal that does the same,
+    # must leave the recipe readable.
+    prosed = wz_src.replace(
+        "impl ReplicationConfig {",
+        "impl ReplicationConfig {\n    /// @ `let opened = {`\n    const OPENED: &str = \"{\";\n",
+        1,
+    )
+    rc, _ = grade(FIXTURE_UPSTREAM, FIXTURE_TRAITS, prosed)
+    rows.append(("a brace in a comment or a literal must not hide the recipe", rc, 0))
 
     bad = 0
     for name, got, want in rows:

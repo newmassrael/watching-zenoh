@@ -2209,6 +2209,11 @@ impl<
         self.session.due_ms(&mut self.transport, now_ms)
     }
 
+    /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
+    pub fn now_ms(&self) -> u64 {
+        self.session.now_ms()
+    }
+
     /// Whether something was asked of the session from outside its loop
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
@@ -2447,6 +2452,12 @@ impl<
             (Some(session), Some(runtime)) => Some(session.min(runtime)),
             (due, None) | (None, due) => due,
         }
+    }
+
+    /// The session's clock now, in the milliseconds its timers count: the reading a step of the
+    /// session takes ([`Self::step`]).
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_monotonic_ms()
     }
 
     /// Whether something was asked of the session from outside its loop (a close, an exhausted
@@ -3428,10 +3439,27 @@ where
     D: BoxedLinkDriver + ?Sized + 'static,
     F: EventSink + 'static,
 {
-    // Made in the cell: the task holds the observer, whose registries are kilobytes, and a
-    // future passed by value through the spawn is that size on the stack several times over.
+    spawn_pump_with(local, pump, move || on_event)
+}
+
+/// [`spawn_pump`] for an observer `make` builds once a task cell is taken, as the task's
+/// future is built: an observer made by the caller is a value in the caller's frame and
+/// again in the task's future, two copies of its registries (kilobytes) on one path, and a
+/// task table that refuses has made one for nothing. A refusal drops `make` unrun.
+#[cfg(feature = "session-slot")]
+pub fn spawn_pump_with<C, L, D, F>(
+    local: &CoopLocalSet<C>,
+    pump: PumpRef<C, L, D>,
+    make: impl FnOnce() -> F,
+) -> Result<CoopLocalJoinHandle<DriverOutcome>, SessionSpawnRefused>
+where
+    C: ClockSource + 'static,
+    L: SessionDatagramLink + 'static,
+    D: BoxedLinkDriver + ?Sized + 'static,
+    F: EventSink + 'static,
+{
     local
-        .spawn_local_with(move || pump_task(pump, on_event))
+        .spawn_local_with(move || pump_task(pump, make()))
         .map_err(SessionSpawnRefused::Task)
 }
 
@@ -4479,7 +4507,7 @@ mod wake_budget_tests {
         };
         use wz_session_core::session_timeouts::SessionTimeouts;
 
-        use super::{params, Counting};
+        use super::Counting;
         use crate::session_drive::{
             SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
         };

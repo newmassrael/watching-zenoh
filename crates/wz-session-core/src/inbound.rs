@@ -2319,8 +2319,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     #[cfg(any(
         feature = "codec-init-body",
         feature = "codec-open-body",
-        feature = "codec-close",
-        feature = "codec-keep-alive"
+        feature = "codec-close"
     ))]
     use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
     let header = *bytes.first().ok_or(InboundParseError::Empty)?;
@@ -2416,11 +2415,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-keep-alive")]
             wire_const::T_MID_KEEP_ALIVE => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_KEEP_ALIVE));
-                let mut view = TransportKeepAliveView::default();
-                TransportKeepAliveView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                let (admission, _) = hook.finish()?;
-                (ControlFacts::KeepAlive, none, admission)
+                (ControlFacts::KeepAlive, none, read_keep_alive(&mut cursor)?)
             }
             // A JOIN is refused whatever it says, but it is read to its end with the decoder's
             // refusals, in the decoder's order (the message, its chain, its zid), so the walk of
@@ -2456,6 +2451,32 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
         },
         bytes.len().saturating_sub(cursor.remaining()),
     ))
+}
+
+/// Read the KeepAlive at `cursor` to its end where it lies, its chain judged by the crate's chain
+/// hook and nothing of it kept: the admission of the chain is all [`read_control`] answers of it.
+///
+/// Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place: the
+/// message has no body, and inlined into `read_control` its read leaves no name that exists with
+/// the feature and not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
+/// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
+/// is the one such a build links (`drive::dispatch_control_in_place`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-keep-alive"
+))]
+#[inline(never)]
+fn read_keep_alive(
+    cursor: &mut SceCursor<'_>,
+) -> Result<crate::ext_admit::ExtAdmission, InboundParseError> {
+    use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
+    let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_KEEP_ALIVE));
+    let mut view = TransportKeepAliveView::default();
+    TransportKeepAliveView::decode_with(cursor, &mut view, &mut hook)?;
+    let (admission, _) = hook.finish()?;
+    Ok(admission)
 }
 
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
@@ -2603,20 +2624,15 @@ fn extent_of<'a>(
 ///
 /// # Why this one is a function, and `#[inline(never)]`
 ///
-/// R311y878 — TO GIVE `codec-keep-alive` A NAME THE ELISION GATE CAN SEE.
-/// `measure-codec-footprint.sh` judges a codec two ways: a byte delta between
-/// two 2.7MB binaries, and a by-name witness. This codec had neither that held
-/// — its byte lane has degraded every time `parse_inbound_consuming` grew
-/// (208 -> 128 -> 96 -> floor 64, each re-pin recorded there), because what it
-/// really measures at that magnitude is the CALLER's inline boundary; and a
-/// name-set diff of the two binaries returned ZERO symbols present in the
-/// baseline and absent without the feature, so there was nothing to pin as a
-/// witness either. A bodyless message that is entirely inlined is invisible to
-/// both halves of the gate.
-///
-/// Behind this boundary it is one symbol that exists in the baseline and does
-/// not exist without the feature, which is the claim the catalog actually
-/// makes. `CODEC_ELISION_WITNESS[codec-keep-alive]` names it.
+/// A bodyless message that is entirely inlined leaves no symbol of its own, so
+/// neither half of `measure-codec-footprint.sh` (a byte delta between two
+/// binaries, a by-name witness) can see the codec in a build that reads it
+/// only through `parse_unit_into`: one with no allocator, whose receive
+/// decodes each message into its slot, or the observer's read. Behind this
+/// boundary it is one symbol that exists with `codec-keep-alive` and not
+/// without it. A build whose receive is in place links `read_keep_alive`
+/// instead, which is the witness the footprint gate names, since its
+/// measurement binary (`wz-ap-demo`) is such a build.
 #[cfg(feature = "codec-keep-alive")]
 #[inline(never)]
 fn decode_keep_alive(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {

@@ -49,7 +49,7 @@
 //! `lo` is the only interface name guaranteed on every host, and it is arm A's.
 //! Arm B needs SOME name that is not `lo`; it does not need a working one — a DOWN
 //! device is fine, since `SO_BINDTODEVICE` binds it and loopback traffic still
-//! never arrives there. So the name comes from `/sys/class/net`, which needs no
+//! never arrives there. So the name comes from `/proc/self/net/dev`, which needs no
 //! default route, no `ip` binary and no feature gate. A host with only `lo`
 //! PANICS rather than skipping: a skipped arm is a green test that proved nothing.
 //!
@@ -108,25 +108,32 @@ impl Drop for TempFiles {
 
 /// The name of a host network interface that is NOT `lo`, for arm B.
 ///
-/// Read from `/sys/class/net` rather than from the routing table: arm B needs only
+/// Read from `/proc/self/net/dev` rather than from the routing table: arm B needs only
 /// a device that EXISTS, not one that works, so a default route is not required
 /// and a DOWN device is a perfectly good answer (`SO_BINDTODEVICE` accepts it, and
 /// loopback traffic still never arrives on it). Sorted, so the arm is reproducible
 /// on a host whose directory order is not.
 ///
+/// The names are the devices of this process's network namespace, which is what
+/// `SO_BINDTODEVICE` resolves against. `/sys/class/net` answers for the namespace
+/// that mounted sysfs instead, so in a sandbox with a network of its own over the
+/// machine's `/` it names a device this namespace does not have (ENODEV).
+///
 /// PANICS on a `lo`-only host. That is deliberate: the alternative is skipping arm
 /// B, and a skipped arm reports green while proving nothing.
 fn a_non_loopback_interface_name() -> String {
-    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .expect("read /sys/class/net — this lane needs a Linux host with sysfs")
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    let mut names: Vec<String> = std::fs::read_to_string("/proc/self/net/dev")
+        .expect("read /proc/self/net/dev — this lane needs a Linux host with procfs")
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim().to_owned())
         .filter(|n| n != "lo")
         .collect();
     names.sort();
     let name = names.into_iter().next().unwrap_or_else(|| {
         panic!(
-            "no non-loopback interface in /sys/class/net; arm B of this A/B needs a \
+            "no non-loopback interface in /proc/self/net/dev; arm B of this A/B needs a \
              device name that is not `lo` (it need not be up), and skipping it would \
              report green while proving nothing"
         )

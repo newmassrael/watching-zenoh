@@ -728,7 +728,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// session's own bookkeeping. With no client, the dial role's face is the one a read turns all the
 /// same. The listener is read on the test's thread, the client handed to
 /// the world. Turned red by a read that turns a face at rest beside another (`FaceMarks::rests`
-/// in `CoopEngine::read_faces`, or a dial role that dials nothing not noted at rest by the open),
+/// in `CoopEngine::pump`, or a dial role that dials nothing not noted at rest by the open),
 /// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
@@ -768,8 +768,8 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 /// A listener's read walks its face table up to the last row that holds a face and no further:
 /// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
 /// to come. A second client moves the bound to its row, and the bound comes back as each client's
-/// face goes. Turned red by walks of every row of the table (`DirectFaces::walked`), or a bound
-/// that a face's going leaves where it was (`DirectFaces::hold_face`). Run under each seed of
+/// face goes. Turned red by walks of every row of the table (`PumpRows::walked`), or a bound
+/// that a face's going leaves where it was (`PumpRows::hold_face`). Run under each seed of
 /// `SEEDS`, every session handed to the world.
 #[cfg(not(wz_round))]
 #[test]
@@ -808,6 +808,38 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
         sim.turns_until("the first client's face to go", || {
             listener.walked_rows() == 1
         });
+    });
+}
+
+/// An operation of a listener tries the send places of the rows its reads walk and no further:
+/// with one client, the dial role's row and the client's, whatever rows the table keeps for faces
+/// to come, the client's place held. CONTROL: the table keeps a row past those two. Turned red by
+/// a hold that tries the place of every row the table made (`CoopEngine::hold_faces` walking
+/// `PumpRows::iter`), a critical section a row an operation does not send on. Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[cfg(all(not(wz_round), wz_face_places))]
+#[test]
+fn an_operation_tries_the_places_of_the_walked_rows_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
+        let _client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        assert!(
+            listener.direct_faces().0 > 2,
+            "CONTROL: the table keeps rows past the dial role's and the client's"
+        );
+        assert_eq!(listener.walked_rows(), 2, "CONTROL: two rows walked");
+        assert_eq!(
+            listener.places_tried_by_an_operation(),
+            2,
+            "the dial role's place and the client's"
+        );
+        assert_eq!(
+            listener.places_held_by_an_operation(),
+            (1, 0),
+            "the client's place, which holds its link, is held"
+        );
     });
 }
 
@@ -1019,7 +1051,7 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
 /// next wakes it: the attached dial lies in the face's record, asked only by the face's own look,
 /// so a read that passed the row over would never dial. CONTROL: the row's first face, taken off
 /// the port, comes up and goes. Turned red by a row given a face and left at rest
-/// (`DirectFaces::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
+/// (`PumpRows::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(not(wz_round))]
 #[test]
@@ -1524,7 +1556,7 @@ fn each_faces_record_lies_in_its_row() {
 /// the link go, every row's word holds no due, though the link's halves may still be held, so a
 /// write of the link let go of would show here. CONTROL: an established face's row holds its
 /// link's due before the close. Turned red by a slot that lets its link go and keeps the lend
-/// (`DirectSlot::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
+/// (`DirectFace::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
 /// under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]

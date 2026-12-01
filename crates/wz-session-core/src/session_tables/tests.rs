@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Static, ARENA_ALIGN};
+use crate::bounded::{BoundedVec, Static, ARENA_ALIGN};
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
@@ -8398,4 +8398,34 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
         assert_eq!(tokens(&tables, face_of(1)), std::vec![u64::from(token.id)]);
         assert!(tokens(&tables, face_of(0)).is_empty());
     }
+}
+
+/// A write filter's row keeps every link until its entity's ABI limits it, and the set it is
+/// limited to after; a filter the tables hold no more keeps nothing. Turned red by a row that
+/// starts limited, a limit that is not kept, or one kept by a filter that went.
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
+    use crate::link_restriction::{LinkRestriction, RowLinks};
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/limited", false)
+        .unwrap()
+        .handle;
+    let row = |tables: &Tables| tables.write_filters().get(filter).map(|row| row.links());
+    assert_eq!(
+        row(&tables),
+        Some(RowLinks::ANY),
+        "every link until limited"
+    );
+    let one = RowLinks::of(LinkRestriction::only([0]).expect("one slot"));
+    assert!(tables.limit_write_filter_links(filter, one));
+    assert_eq!(row(&tables), Some(one));
+    tables
+        .undeclare_write_filter(filter, |_, _| unreachable!("no listener on it"))
+        .unwrap();
+    assert!(
+        !tables.limit_write_filter_links(filter, one),
+        "a filter that went keeps nothing"
+    );
 }

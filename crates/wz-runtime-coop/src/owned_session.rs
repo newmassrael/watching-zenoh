@@ -38,6 +38,11 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKind> {
     actions: SessionLinkActions<CoopRuntime<C, D, K>, CoopTime<C>>,
     gate: RowGate<K::Word>,
+    /// The actions hold a place on `gate`, a field of this same value, and resolve it while they
+    /// drop (`LinkTx`'s drop gives back the slots it lent): the value is written in its cell and
+    /// never moved, and a borrow of it as a whole, its drop's, must not take the gate's word from
+    /// that place.
+    _pinned: core::marker::PhantomPinned,
 }
 
 /// The hold of a session's link its owner keeps (`spawn_owned_session`): the link's one owner,
@@ -223,11 +228,13 @@ where
 {
     let claim =
         CellRc::<GatedActions<C, D, K>, K::LinkCount>::claim_of(&HeapCells).ok_or(HeapRefused)?;
-    // SAFETY: on `Ok` both fields are written whole: the gate first, where it stays, then the
-    // actions over a place on it. On `Err` only the gate was written, a word with no drop owed.
+    // SAFETY: on `Ok` every field is written whole: the marker and the gate first, where the gate
+    // stays, then the actions over a place on it. On `Err` only the marker and the gate were
+    // written, neither owed a drop.
     let (whole, row) = unsafe {
         claim.try_made(|place: &mut MaybeUninit<GatedActions<C, D, K>>| {
             let at = place.as_mut_ptr();
+            addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
             let gate = addr_of_mut!((*at).gate);
             gate.write(RowGate::empty());
             // SAFETY: the gate lies in the cell, which stays where it lies longer than the link
@@ -346,6 +353,13 @@ where
     /// ([`SessionPump::rx_path_counts`]).
     pub fn rx_path_counts(&self) -> RxPathCounts {
         self.pump.rx_path_counts()
+    }
+
+    /// The session's reassembly Router ([`SessionPump::reassembly`]), and through it the arena
+    /// and its table: what a caller reads to account the slots a delivered payload was staged in.
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
+    pub fn reassembly(&self) -> &crate::reassembly_rx::InPlaceReassembly {
+        self.pump.reassembly()
     }
 
     /// The link, as its hold owns it: what the caller reads off the link while the session stands

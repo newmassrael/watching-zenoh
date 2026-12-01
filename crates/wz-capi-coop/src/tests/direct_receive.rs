@@ -1261,7 +1261,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// or not the read waited. Each such read reads the clock once, for that look, and none for a
 /// wait. The CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held
 /// input that leaves the look at the life or the pump's due work to the next read that waits
-/// (`CoopEngine::face_turn`), or that still reads the clock for its wait (`link_wait`).
+/// (`CoopEngine::row_turn`), or that still reads the clock for its wait (`link_wait`).
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1896,7 +1896,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// reaching its own face alone: the session open on the dial role's face, and joined to no group,
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
-/// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
+/// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
 /// `CoopEngine::mark_faces_up`).
 #[cfg(not(wz_round))]
@@ -1969,10 +1969,10 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
 /// row that holds none; each turned whole, or stepped with no look where its last look found it
-/// quiet (`CoopEngine::row_step`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
+/// quiet (`CoopEngine::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
-/// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
+/// would (`DirectFace::init_at`, `CoopEngine::pump` over `CoopEngine::turned`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
@@ -2047,7 +2047,7 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
 /// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
 /// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`DirectFaces::lent_in` laying the rows past it alone).
+/// the engine beside the rows past it (`direct::lend_face_rows` laying the rows past it alone).
 #[cfg(not(wz_round))]
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
@@ -2073,7 +2073,7 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
 /// before the wait, lets it go so a read on another thread may turn a row this one does not, and
 /// takes it again to turn it. Turned red by a client read that lets its slot go before its wait
 /// (two tries a read), or by a read of a build that takes faces holding its slot across the wait
-/// (one), the choice `CoopEngine::read_faces` makes by the build (`crate::arena::TAKES_FACES`).
+/// (one), the choice `CoopEngine::pump` makes by the build (`crate::arena::TAKES_FACES`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
@@ -2129,7 +2129,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// group it stepped: a batch of Pushes enters the deliveries once for the read, not once for the
 /// face's turn and again for the drain of the batch's run. Turned red by a drain of a run of
 /// Pushes that delivers itself (`DirectSink::drain_pushes`), or a read that delivers after each
-/// face it turns (`CoopEngine::read_faces`). The CONTROL is the subscriber's count of the batch.
+/// face it turns (`CoopEngine::pump`). The CONTROL is the subscriber's count of the batch.
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_enters_the_deliveries_once() {
@@ -2179,6 +2179,71 @@ fn a_read_enters_the_deliveries_once() {
             engine.takes.delivers.load(Ordering::SeqCst) - delivers,
             reads,
             "one delivery a read"
+        );
+    });
+}
+
+/// A read whose records were all handed in its walk enters no delivery: a batch of Pushes is
+/// handed to the subscriber as the walk reads it, and leaves nothing a delivery hands out, so each
+/// read asks for its delivery and finds nothing owed. The CONTROLs are the subscriber's count of
+/// the batch and one ask a read. Turned red by a delivery entered whatever is owed
+/// (`CoopEngine::deliver` without `CoopEngine::owes_delivery`), which reads the thread's word
+/// and takes the owner's place for nothing at every message.
+#[cfg(not(wz_round))]
+#[test]
+fn a_read_that_handed_its_records_in_its_walk_enters_no_delivery() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: {
+                        let received = received.clone();
+                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                            received.fetch_add(1, Ordering::SeqCst);
+                        })
+                    },
+                },
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.reads_until(&engine, "the declarations to be told", || {
+            engine.declarations_synced()
+        });
+        sim.rest(&engine);
+        let delivers = engine.takes.delivers.load(Ordering::SeqCst);
+        let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+        router.send(Command::PushBatch("demo/in", COUNT));
+        let mut reads = 0usize;
+        sim.reads_until(&engine, "the batch", || {
+            let arrived = received.load(Ordering::SeqCst) >= usize::from(COUNT);
+            reads += usize::from(!arrived);
+            arrived
+        });
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            usize::from(COUNT),
+            "CONTROL: the batch reached the subscriber"
+        );
+        assert_eq!(
+            engine.takes.delivers.load(Ordering::SeqCst) - delivers,
+            reads,
+            "CONTROL: one ask for a delivery a read"
+        );
+        assert_eq!(
+            engine.takes.deliveries_entered.load(Ordering::SeqCst) - entered,
+            0,
+            "no delivery entered for samples handed in the walk"
         );
     });
 }

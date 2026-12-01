@@ -44,5 +44,5 @@ CONFIG_WZ_CAP_HANDSHAKE_REGIONS=n
 CONFIG_WZ_CAP_EXT_BODY_RULES=n
 CONFIG_WZ_CAP_OUTBOUND_KEY_CANON=n
 CONFIG_WZ_CAP_SCOUTING_EXT_READ_PAST=n
-# The limits zenoh-pico bounds by no constant, at what its own build holds.
+# The limits zenoh-pico bounds itself, at its own bound.
 CONFIG_WZ_LIMITS_ZENOH_PICO=y

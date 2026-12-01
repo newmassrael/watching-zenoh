@@ -21,6 +21,11 @@
 #                                one of the two bound variables below to another value is refused
 #   WZ_APP_PLANE_ORACLE_SCRATCH  optional; where the builds and transcripts go (default under the
 #                                artifact root, target/app-plane-oracle)
+#   WZ_APP_PLANE_ORACLE_RELAY    optional; 1 records each run's wire: the dialling side connects
+#                                to a socat relay that forwards to the listener and writes both
+#                                directions, hex dumped and marked by direction, to
+#                                runs/<check>/<direction>/wire.txt (needs socat on PATH); unset,
+#                                empty or 0 records nothing and dials the listener directly
 #
 # The party project is configured OUT OF TREE into the scratch directory, with
 #   -DWZ_ORACLE_PICO_INCLUDE=<pico headers of the wz library's arm>;<wz extension header dir>
@@ -66,6 +71,23 @@ if [ "$#" -ne 0 ]; then
     echo "usage: $0 [--selftest]" >&2
     exit 2
 fi
+
+# The wire record: refused rather than skipped when asked for and impossible, since a run that
+# was to record the wire and recorded nothing has shown less than it claims.
+relay="${WZ_APP_PLANE_ORACLE_RELAY:-}"
+case "$relay" in
+    '' | 0) relay="" ;;
+    1)
+        if ! command -v socat > /dev/null 2>&1; then
+            echo "app-plane-oracle: WZ_APP_PLANE_ORACLE_RELAY=1 needs socat on PATH" >&2
+            exit 2
+        fi
+        ;;
+    *)
+        echo "app-plane-oracle: WZ_APP_PLANE_ORACLE_RELAY is 1, 0 or unset, not '$relay'" >&2
+        exit 2
+        ;;
+esac
 
 # Products of this checkout, under the artifact root (scripts/lib/artifact-root.sh).
 # shellcheck source=scripts/lib/artifact-root.sh
@@ -207,12 +229,56 @@ wait_line() {
     return 1
 }
 
-# party <who> <variant> <args...>: one party, wz's against its variant's library copy.
+# Whether a TCP socket listens on 127.0.0.1:<port>, read off the kernel's table rather than by a
+# connection, which the relay would forward to the listener as a peer of its own.
+listening_on() {
+    "$py" - "$1" << 'EOF'
+import sys
+port = int(sys.argv[1])
+want = "0100007F:%04X" % port
+with open("/proc/net/tcp", encoding="ascii") as table:
+    next(table)
+    sys.exit(0 if any(f[1] == want and f[3] == "0A" for f in (l.split() for l in table)) else 1)
+EOF
+}
+
+# start_relay <run> <listen port>: a relay on a port of its own that forwards every connection to
+# the listener and writes both directions to <run>/wire.txt; sets relay_port and relay_pid. Called in this shell, not in a command
+# substitution, whose subshell would keep the pid from stop_relay and wait on the relay's
+# output. Each connection is relayed by a child of its own (`fork`), so a party that redials is
+# recorded again. Waits up to 5 seconds for the relay to listen.
+relay_port=""
+relay_pid=""
+start_relay() {
+    local run="$1" listen_port="$2" waited=0
+    relay_port="$(free_port)"
+    socat -x -v "TCP-LISTEN:$relay_port,bind=127.0.0.1,reuseaddr,fork" \
+        "TCP:127.0.0.1:$listen_port" < /dev/null > /dev/null 2> "$run/wire.txt" &
+    relay_pid=$!
+    while ! listening_on "$relay_port" && [ "$waited" -lt 50 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+}
+
+# stop_relay: end the relay of the run, once both parties have ended, so its children have
+# no connection left and the dump is whole.
+stop_relay() {
+    if [ -n "${relay_pid:-}" ]; then
+        kill "$relay_pid" 2> /dev/null
+        wait "$relay_pid" 2> /dev/null
+        relay_pid=""
+    fi
+}
+
+# party <who> <variant> <args...>: one party, wz's against its variant's library copy. wz's
+# library writes why an open failed to its standard error, the run's *.err, when WZ_CAPI_LOG is
+# set: a refused open answers the C caller one code, which names no cause.
 party() {
     local who="$1" variant="$2"
     shift 2
     if [ "$who" = wz ]; then
-        LD_LIBRARY_PATH="$scratch/wz-$variant${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        WZ_CAPI_LOG=1 LD_LIBRARY_PATH="$scratch/wz-$variant${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             timeout 120 "$scratch/wz-$variant/wz_party" "$@"
     else
         timeout 120 "$peer_exe" "$@"
@@ -240,18 +306,26 @@ exchange() {
     fi
     mkdir -p "$run/check" || return 1
     cp -R "$scratch/checks/$name/." "$run/check/" || return 1
-    local locator
-    locator="tcp/127.0.0.1:$(free_port)"
+    local listen_port listen_at connect_at
+    listen_port="$(free_port)"
+    listen_at="tcp/127.0.0.1:$listen_port"
+    # The dialling side connects to the listener, or to the relay in front of it, which starts
+    # once the listener is up.
+    connect_at="$listen_at"
 
     local listen_pid connect_pid
     if [ "$kind" = e2e ]; then
         # The receiver listens; the sender dials, probes until the lane has seen the receiver
         # hear a probe, then sends its plan.
-        party "$receiver" "$variant" "$receive_role" "$run/check" listen "$locator" \
+        party "$receiver" "$variant" "$receive_role" "$run/check" listen "$listen_at" \
             > "$run/receive.out" 2> "$run/receive.err" &
         listen_pid=$!
         wait_line "$run/receive.out" ready "$listen_pid" || true
-        party "$sender" "$variant" "$send_role" "$run/check" connect "$locator" "$connect_mode" \
+        if [ -n "$relay" ]; then
+            start_relay "$run" "$listen_port"
+            connect_at="tcp/127.0.0.1:$relay_port"
+        fi
+        party "$sender" "$variant" "$send_role" "$run/check" connect "$connect_at" "$connect_mode" \
             > "$run/send.out" 2> "$run/send.err" &
         connect_pid=$!
         if wait_line "$run/receive.out" probe "$listen_pid"; then
@@ -264,11 +338,15 @@ exchange() {
         echo "$?" > "$run/send.rc"
     else
         # The cache listens and serves; the asker dials and asks as the queryable appears.
-        party "$sender" "$variant" "$send_role" "$run/check" listen "$locator" \
+        party "$sender" "$variant" "$send_role" "$run/check" listen "$listen_at" \
             > "$run/send.out" 2> "$run/send.err" &
         listen_pid=$!
         wait_line "$run/send.out" ready "$listen_pid" || true
-        party "$receiver" "$variant" "$receive_role" "$run/check" connect "$locator" "$connect_mode" \
+        if [ -n "$relay" ]; then
+            start_relay "$run" "$listen_port"
+            connect_at="tcp/127.0.0.1:$relay_port"
+        fi
+        party "$receiver" "$variant" "$receive_role" "$run/check" connect "$connect_at" "$connect_mode" \
             > "$run/receive.out" 2> "$run/receive.err" &
         connect_pid=$!
         wait "$connect_pid"
@@ -277,6 +355,7 @@ exchange() {
         wait "$listen_pid"
         echo "$?" > "$run/send.rc"
     fi
+    stop_relay
     echo "app-plane-oracle: $name $direction exchanged (send rc $(cat "$run/send.rc"), receive rc $(cat "$run/receive.rc"))"
 }
 

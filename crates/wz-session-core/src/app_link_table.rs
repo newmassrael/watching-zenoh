@@ -29,8 +29,17 @@
 //! written, and the caller sends the rest from that offset, as a writer over a socket does. A
 //! would-block parks the writer until the program says the link is writable again. A writable
 //! that the program reports between its would-block answer and the table hearing that answer is
-//! not lost: the table counts writables, and an answer whose send began before the latest one is
-//! retried at once instead of parking.
+//! not lost: the table marks a writable that comes while a send is out, and a would-block heard
+//! after it is retried at once instead of parking.
+//!
+//! # One call at a time
+//!
+//! The table counts the calls of the program's it let through on a link and has not heard the
+//! end of (an open, a send, a close, a drained), lets one through at a time, and frees no row
+//! while one is out, so a call of the program's never overlaps another on its link and never
+//! names a handle the transport no longer holds. A link the session lets go owes the program no
+//! drained. The TLA+ model `docs/formal/app-transport/AppTransport.tla` states these rules and
+//! the configuration that fails without each.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -376,7 +385,7 @@ pub enum SendGate {
     Opening,
     /// The link is closing or closed.
     Closed,
-    /// Another send on this link has not been answered yet.
+    /// Another call of the program's on this link has not been answered yet.
     Busy,
 }
 
@@ -384,7 +393,6 @@ pub enum SendGate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendTicket {
     handle: LinkHandle,
-    writable_seen: u64,
 }
 
 impl SendTicket {
@@ -610,23 +618,29 @@ struct Link {
     reader: Option<Waker>,
     writer: Option<Waker>,
     opener: Option<Waker>,
-    /// How many times the program has said the link is writable.
-    writables: u64,
-    /// A send was let through and not yet answered.
-    sending: bool,
+    /// The program said the link is writable since the send that is out began: a would-block
+    /// that send answers is sent again at once ([`SendStep::Retry`]).
+    writable_since_send: bool,
+    /// Calls of the program's the table let through on the link and has not heard the end of:
+    /// an open from [`AppLinkTable::reserve_open`] to [`AppLinkTable::opened`], a send from
+    /// [`AppLinkTable::begin_send`] to [`AppLinkTable::send_answered`], a close or a drained
+    /// from [`AppLinkTable::next_due`] to [`AppLinkTable::close_done`] or
+    /// [`AppLinkTable::drained_done`]. The table lets one through at a time, and frees no row
+    /// with one out (docs/formal/app-transport, `OneCallPerLink` and `FreeWhenNoCallOut`).
+    calls_out: u8,
     /// The session has let the link go; the row is free again once the link is closed.
     released: bool,
     /// The program's bytes were refused for the bound since the queue last drained: it is told
     /// when the session has read the queue down.
     refused_full: bool,
-    /// Bytes a writer that cannot wait handed over and the program has not taken yet (an engine
-    /// whose stream seam takes every byte or fails; [`AppLinkTable::hold_remainder`]), in
-    /// storage of the bound taken with the link's row.
+    /// Bytes a writer handed over and the program has not taken yet: the send buffer of a stream
+    /// whose engine copies what the program does not take ([`AppLinkTable::hold_remainder`],
+    /// [`AppLinkTable::hold_remainder_within`]), in storage of the bound taken with the link's row.
     remainder: Remainder,
     /// The most bytes the link queues in either direction: what the program handed in and the
-    /// session has not read, and what a writer that cannot wait handed over and the program has
-    /// not taken. The `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the
-    /// listener it was accepted on.
+    /// session has not read, and what a writer handed over and the program has not taken. The
+    /// `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the listener it was
+    /// accepted on.
     queue: Quota,
     /// The program's close is due ([`Due::Close`]).
     close_due: bool,
@@ -652,8 +666,8 @@ impl Link {
             reader: None,
             writer: None,
             opener: None,
-            writables: 0,
-            sending: false,
+            writable_since_send: false,
+            calls_out: 0,
             released: false,
             refused_full: false,
             remainder: Remainder::with_capacity(remainder),
@@ -684,8 +698,8 @@ impl Link {
         self.reader = None;
         self.writer = None;
         self.opener = None;
-        self.writables = 0;
-        self.sending = false;
+        self.writable_since_send = false;
+        self.calls_out = 0;
         self.released = false;
         self.refused_full = false;
         self.remainder.clear();
@@ -724,13 +738,24 @@ impl Link {
         matches!(self.state(), AppLinkState::Closing | AppLinkState::Closed)
     }
 
-    /// Whether the link has gone and its row holds nothing due that names it.
+    /// Whether the link has gone and its row holds nothing due that names it, nor a call of the
+    /// program's out on it.
     fn is_done(&self) -> bool {
         self.released
             && self.state() == AppLinkState::Closed
             && !self.close_due
             && !self.drained_due
+            && self.calls_out == 0
             && !self.remainder.is_lent()
+    }
+
+    /// A call the table let through on the link ended: a close or a drained left due for it is
+    /// the host's to take now.
+    fn call_ended(&mut self) -> Effects {
+        self.calls_out = self.calls_out.saturating_sub(1);
+        Effects {
+            due: self.close_due || self.drained_due,
+        }
     }
 
     /// Keep `waker`, when there is one, to be woken once the host does what is due.
@@ -969,17 +994,25 @@ impl AppLinkTable {
                 .find_map(|row| row.link.wake_due.pop())
                 .map(Due::Wake);
         }
-        if let Some(row) = self.rows.iter_mut().find(|row| row.link.close_due) {
+        // A link with a call out keeps its close or drained due until that call's end is heard,
+        // which hands it to the host then.
+        if let Some(row) = self
+            .rows
+            .iter_mut()
+            .find(|row| row.link.close_due && row.link.calls_out == 0)
+        {
             row.link.close_due = false;
-            let handle = row.handle;
-            self.free_if_done(handle);
-            return Some(Due::Close(handle));
+            row.link.calls_out = 1;
+            return Some(Due::Close(row.handle));
         }
-        if let Some(row) = self.rows.iter_mut().find(|row| row.link.drained_due) {
+        if let Some(row) = self
+            .rows
+            .iter_mut()
+            .find(|row| row.link.drained_due && row.link.calls_out == 0)
+        {
             row.link.drained_due = false;
-            let handle = row.handle;
-            self.free_if_done(handle);
-            return Some(Due::Drained(handle));
+            row.link.calls_out = 1;
+            return Some(Due::Drained(row.handle));
         }
         self.rows
             .iter_mut()
@@ -1070,21 +1103,33 @@ impl AppLinkTable {
         handle
     }
 
+    /// [`Self::reserve`] for a link the host asks the program to open now: the open is a call of
+    /// the program's out on the link until [`Self::opened`] hears what it answered, so nothing
+    /// else is called on the link meanwhile and its row is not freed under the call.
+    pub fn reserve_open(&mut self, kind: AppLinkKind, queue: Quota) -> LinkHandle {
+        let handle = self.reserve(kind, queue);
+        if let Some(link) = self.link_mut(handle) {
+            link.calls_out = 1;
+        }
+        handle
+    }
+
     /// What the program's `open` of `handle` answered.
     pub fn opened(&mut self, handle: LinkHandle, answer: ProgramOpen) -> Effects {
         let Some(link) = self.link_mut(handle) else {
             return Effects::default();
         };
-        if link.state() != AppLinkState::Opening {
-            // The program reported the link up or closed from its own thread before its open
-            // returned; that report stands.
-            return Effects::default();
+        let mut effects = link.call_ended();
+        // A report the program made from its own thread before its open returned stands.
+        if link.state() == AppLinkState::Opening {
+            effects.absorb(match answer {
+                ProgramOpen::Up => link.drive(AppLinkEvent::LinkConnected),
+                ProgramOpen::Pending => Effects::default(),
+                ProgramOpen::Refused => link.drive(AppLinkEvent::LinkClosed),
+            });
         }
-        match answer {
-            ProgramOpen::Up => link.drive(AppLinkEvent::LinkConnected),
-            ProgramOpen::Pending => Effects::default(),
-            ProgramOpen::Refused => link.drive(AppLinkEvent::LinkClosed),
-        }
+        self.free_if_done(handle);
+        effects
     }
 
     /// Where a link the session waits to open stands; `waker` is kept while it is Opening.
@@ -1125,8 +1170,8 @@ impl AppLinkTable {
                 effects
             }
             ProgramEvent::Writable => {
-                // Compared for equality only, so a count that wrapped still tells two apart.
-                link.writables = link.writables.wrapping_add(1);
+                // A send out now hears a would-block as one to send again.
+                link.writable_since_send = true;
                 let mut effects = link.drive(AppLinkEvent::LinkWritable);
                 // An open link that holds a remainder has no transition on a writable, but its
                 // writer waits for the program to take bytes again, to offer it what it holds.
@@ -1471,16 +1516,16 @@ impl AppLinkTable {
                 SendGate::Blocked
             }
             AppLinkState::Closing | AppLinkState::Closed => SendGate::Closed,
-            AppLinkState::Open if link.sending => SendGate::Busy,
+            // Another call of the program's is out on the link: a send, or the open the program
+            // reported up from inside it.
+            AppLinkState::Open if link.calls_out > 0 => SendGate::Busy,
             AppLinkState::Open => {
-                link.sending = true;
+                link.calls_out = 1;
+                link.writable_since_send = false;
                 // Kept now, so a writable that comes while the program's answer is on its way
                 // wakes this writer.
                 keep(&mut link.writer, waker);
-                SendGate::Go(SendTicket {
-                    handle,
-                    writable_seen: link.writables,
-                })
+                SendGate::Go(SendTicket { handle })
             }
         }
     }
@@ -1496,37 +1541,46 @@ impl AppLinkTable {
         let Some(link) = self.link_mut(handle) else {
             return (SendStep::Closed, Effects::default());
         };
-        link.sending = false;
-        if link.is_gone() {
+        let mut effects = link.call_ended();
+        let step = if link.is_gone() {
             // The program closed the link from its own thread while the send was out.
-            return (SendStep::Closed, Effects::default());
-        }
-        match answer {
-            ProgramSend::Wrote(written) if written > offered => {
-                (SendStep::Failed, link.drive(AppLinkEvent::SendFailed))
-            }
-            ProgramSend::Wrote(written) if written > 0 => {
-                (SendStep::Wrote(written), Effects::default())
-            }
-            // Nothing written of something offered is a send that would block.
-            ProgramSend::Wrote(_) | ProgramSend::WouldBlock => {
-                if link.writables != ticket.writable_seen {
-                    (SendStep::Retry, Effects::default())
-                } else {
-                    (SendStep::Blocked, link.drive(AppLinkEvent::SendBlocked))
+            SendStep::Closed
+        } else {
+            match answer {
+                ProgramSend::Wrote(written) if written > offered => {
+                    effects.absorb(link.drive(AppLinkEvent::SendFailed));
+                    SendStep::Failed
+                }
+                ProgramSend::Wrote(written) if written > 0 => SendStep::Wrote(written),
+                // Nothing written of something offered is a send that would block.
+                ProgramSend::Wrote(_) | ProgramSend::WouldBlock => {
+                    if link.writable_since_send {
+                        SendStep::Retry
+                    } else {
+                        effects.absorb(link.drive(AppLinkEvent::SendBlocked));
+                        SendStep::Blocked
+                    }
+                }
+                ProgramSend::Closed => {
+                    effects.absorb(link.drive(AppLinkEvent::SendClosed));
+                    SendStep::Closed
+                }
+                ProgramSend::Failed => {
+                    effects.absorb(link.drive(AppLinkEvent::SendFailed));
+                    SendStep::Failed
                 }
             }
-            ProgramSend::Closed => (SendStep::Closed, link.drive(AppLinkEvent::SendClosed)),
-            ProgramSend::Failed => (SendStep::Failed, link.drive(AppLinkEvent::SendFailed)),
-        }
+        };
+        self.free_if_done(handle);
+        (step, effects)
     }
 
     /// Hold `bytes` a writer sends on `handle` and the program has not taken, behind any held
-    /// before: the remainder of a writer that cannot wait for the program (an engine whose stream
-    /// seam takes every byte or fails), which offers it again (`lend_remainder`) and drops what the
-    /// program took when `give_back_remainder` answers the run it lent. Refused, with nothing held, on a link
-    /// that is closing or closed, and past the bound ([`InboundRefusal::Full`]). The bytes go into
-    /// storage of the bound the link's row holds.
+    /// before, whole or not at all: the remainder of a writer that may not wait for the program (a
+    /// stream on a transport bound to a drive thread), which offers it again (`lend_remainder`)
+    /// and drops what the program took when `give_back_remainder` answers the run it lent.
+    /// Refused, with nothing held, on a link that is closing or closed, and past the bound
+    /// ([`InboundRefusal::Full`]). The bytes go into storage of the bound the link's row holds.
     pub fn hold_remainder(
         &mut self,
         handle: LinkHandle,
@@ -1545,6 +1599,34 @@ impl AppLinkTable {
             return Err(InboundRefusal::Full);
         }
         Ok(())
+    }
+
+    /// Hold as much of the front of `bytes` as the link's bound leaves room for behind what is
+    /// held, as a socket's send takes what its buffer has room for: how many were held, 0 when the
+    /// link holds its bound already. The remainder of a writer that can wait for the program, which
+    /// waits for room ([`Self::poll_stream_room`]) and hands over the rest, where
+    /// [`Self::hold_remainder`] refuses the whole of them past the bound. Refused, with nothing
+    /// held, on a link that is closing or closed.
+    pub fn hold_remainder_within(
+        &mut self,
+        handle: LinkHandle,
+        bytes: &[u8],
+    ) -> Result<usize, InboundRefusal> {
+        let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
+        if link.is_gone() {
+            return Err(InboundRefusal::Closed);
+        }
+        // The room the bound leaves, read as `Link::admits` reads the bound: 0 holds one byte.
+        let room = link.queue.most().map_or(bytes.len(), |most| {
+            most.max(1).saturating_sub(link.remainder.len())
+        });
+        let part = bytes.get(..room.min(bytes.len())).unwrap_or_default();
+        // The storage holds the bound, so a part within it is always pushed; a link of no bound
+        // grows where the build's storage grows.
+        if !part.is_empty() && !link.remainder.push(part, link.queue.most().is_none()) {
+            return Err(InboundRefusal::Full);
+        }
+        Ok(part.len())
     }
 
     /// Whether bytes are held on `handle` for the program.
@@ -1605,8 +1687,12 @@ impl AppLinkTable {
             return Effects::default();
         };
         link.released = true;
-        // A link the session lets go is no longer the listener's to hand out.
+        // A link the session lets go is no longer the listener's to hand out, and owes the
+        // program no drained: the program's next call on it is refused, and a drained told after
+        // its close would name a link the program has let go.
         link.accepted_by = 0;
+        link.drained_due = false;
+        link.refused_full = false;
         let mut effects = link.drive(AppLinkEvent::SessionClose);
         effects.absorb(self.close_accepted_of(handle));
         self.free_if_done(handle);
@@ -1620,7 +1706,18 @@ impl AppLinkTable {
         };
         // The close is done, whoever called it: one still due names a close that happened.
         link.close_due = false;
-        let effects = link.drive(AppLinkEvent::CloseDone);
+        let mut effects = link.call_ended();
+        effects.absorb(link.drive(AppLinkEvent::CloseDone));
+        self.free_if_done(handle);
+        effects
+    }
+
+    /// The program's drained of `handle`, which [`Self::next_due`] handed out, returned.
+    pub fn drained_done(&mut self, handle: LinkHandle) -> Effects {
+        let Some(link) = self.link_mut(handle) else {
+            return Effects::default();
+        };
+        let effects = link.call_ended();
         self.free_if_done(handle);
         effects
     }
@@ -2393,10 +2490,12 @@ mod tests {
         let _ = table.opened(handle, ProgramOpen::Pending);
         let effects = table.release(handle);
         assert_eq!(perform(&mut table, effects).close, [handle]);
-        // The program reporting closed while its close runs finishes it as well.
+        // The program reporting closed while its close runs closes the link; the row holds the
+        // handle until the close returns, so no call of the program's names a freed handle.
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
-        assert_eq!(table.state(handle), None);
+        assert_eq!(table.state(handle), Some(AppLinkState::Closed));
         assert!(table.close_done(handle).is_empty());
+        assert_eq!(table.state(handle), None);
     }
 
     #[test]
@@ -2651,6 +2750,37 @@ mod tests {
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
         assert_eq!(
             table.hold_remainder(handle, b"x").unwrap_err(),
+            InboundRefusal::Closed
+        );
+    }
+
+    /// A hold within the bound takes the front of what it is handed that the bound leaves room
+    /// for, behind what is held and in order, and nothing once the bound is held; the room a
+    /// program's take frees is taken again. The CONTROL is the whole hold, which refuses the same
+    /// bytes. Turned red by a hold that takes past the bound, or refuses what fits.
+    #[test]
+    fn a_hold_within_the_bound_takes_the_front_that_fits() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(8));
+        table.hold_remainder(handle, b"abc").unwrap();
+        assert_eq!(
+            table.hold_remainder(handle, b"defghi").unwrap_err(),
+            InboundRefusal::Full,
+            "CONTROL: the whole hold refuses past the bound"
+        );
+        assert_eq!(table.hold_remainder_within(handle, b"defghi"), Ok(5));
+        assert_eq!(held(&table, handle), b"abcdefgh");
+        assert_eq!(
+            table.hold_remainder_within(handle, b"i"),
+            Ok(0),
+            "nothing past the bound"
+        );
+        let _ = take_front(&mut table, handle, 2);
+        assert_eq!(table.hold_remainder_within(handle, b"ijk"), Ok(2));
+        assert_eq!(held(&table, handle), b"cdefghij");
+        let _ = table.event(handle, ProgramEvent::Closed).unwrap();
+        assert_eq!(
+            table.hold_remainder_within(handle, b"x").unwrap_err(),
             InboundRefusal::Closed
         );
     }
@@ -3139,5 +3269,112 @@ mod tests {
         table.release_drive(7);
         assert!(table.may_call(9), "the last binder let it go");
         assert_eq!(table.bind_drive(9), Ok(()));
+    }
+
+    /// A send is not let through while the open the program reported up from inside it is still
+    /// out: one call of the program's at a time on a link (THREADS). Turned red by a table that
+    /// lets a send through on an open link whatever is out on it
+    /// (docs/formal/app-transport, AppTransport_without_one_call_per_link.cfg).
+    #[test]
+    fn a_send_waits_for_the_open_the_program_reported_up_from_inside() {
+        let mut table = AppLinkTable::new();
+        let handle = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
+        let _ = table.event(handle, ProgramEvent::Connected).unwrap();
+        assert_eq!(table.begin_send(handle, None), SendGate::Busy);
+        let _ = table.opened(handle, ProgramOpen::Pending);
+        assert!(matches!(table.begin_send(handle, None), SendGate::Go(_)));
+    }
+
+    /// A link the session lets go while a call of the program's is out on it keeps its row until
+    /// that call's end is heard, so the call never names a handle the transport no longer holds.
+    /// Turned red by a table that frees the row of a closed, released link with a call out
+    /// (AppTransport_without_free_when_no_call_out.cfg).
+    #[test]
+    fn a_released_link_keeps_its_row_while_a_call_is_out_on_it() {
+        let mut table = AppLinkTable::new();
+        let handle = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
+        // The program says the link is gone from inside its open; the session lets it go.
+        let _ = table.event(handle, ProgramEvent::Closed).unwrap();
+        let _ = table.release(handle);
+        assert_eq!(
+            table.received(handle, b"x", None),
+            Err(InboundRefusal::Closed),
+            "held: refused as closed, not unknown"
+        );
+        let _ = table.opened(handle, ProgramOpen::Refused);
+        assert_eq!(
+            table.state(handle),
+            None,
+            "forgotten once the open's end is heard"
+        );
+    }
+
+    /// A close falls due on a link whose send is out: it is handed out only once the send's
+    /// answer is heard. Turned red by a next_due that hands a close out over a call
+    /// (AppTransport_without_one_call_per_link.cfg).
+    #[test]
+    fn a_close_waits_for_the_send_out_on_its_link() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream(&mut table);
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let effects = table.release(handle);
+        assert!(
+            perform(&mut table, effects).close.is_empty(),
+            "the send is out"
+        );
+        let (_, effects) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
+        assert_eq!(perform(&mut table, effects).close, [handle]);
+    }
+
+    /// A link the session lets go owes the program no drained: a refusal for full read down
+    /// before the release is not told after the link's close. Turned red by a release that leaves
+    /// the drained due (AppTransport_without_release_owes_no_drained.cfg).
+    #[test]
+    fn a_link_let_go_owes_no_drained() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(2));
+        let _ = table.received(handle, b"ab", None).unwrap();
+        assert_eq!(
+            table.received(handle, b"c", None),
+            Err(InboundRefusal::Full)
+        );
+        let mut buf = [0u8; 2];
+        let _ = table.read_stream(handle, &mut buf, None);
+        let effects = table.release(handle);
+        let performed = perform(&mut table, effects);
+        assert_eq!(performed.close, [handle]);
+        assert!(performed.drained.is_empty(), "no drained for a link let go");
+        let done = table.close_done(handle);
+        assert!(perform(&mut table, done).drained.is_empty());
+    }
+
+    /// A writable that comes while a send is out makes its would-block a retry, however many
+    /// writables the program reported before: a mark, not a count that could wrap to equal its
+    /// copy (AppTransport_counter_wraps.cfg).
+    #[test]
+    fn a_writable_during_the_send_is_seen_whatever_came_before() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream(&mut table);
+        for _ in 0..3 {
+            let _ = table.event(handle, ProgramEvent::Writable).unwrap();
+        }
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let (step, _) = table.send_answered(ticket, 2, ProgramSend::WouldBlock);
+        assert_eq!(
+            step,
+            SendStep::Blocked,
+            "the writables came before the send"
+        );
+        let _ = table.event(handle, ProgramEvent::Writable).unwrap();
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("writable again");
+        };
+        let _ = table.event(handle, ProgramEvent::Writable).unwrap();
+        let (step, _) = table.send_answered(ticket, 2, ProgramSend::WouldBlock);
+        assert_eq!(step, SendStep::Retry);
     }
 }

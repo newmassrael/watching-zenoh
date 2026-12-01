@@ -16,6 +16,7 @@ crates/wz-capi-coop/src/tests/decl_watch.rs	pending	clock,socket,thread,random	s
 crates/wz-capi-coop/src/tests/direct_runtime.rs	pending	clock	names the host clock
 crates/wz-capi-coop/src/tests/face_order.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, Router of the test root
 crates/wz-capi-coop/src/tests/face_table.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, until, Engine of the test root
+crates/wz-capi-coop/src/tests/filter_scope.rs	pending	clock,socket,thread,random	starts two router stand-ins on the host and opens its session on the host links, the host clock and the host entropy; waits on or reads the wall clock; its groups' half waits on the wall clock beside the in-memory group of tests::group_stack; takes config, host_links, until, Engine, Router of the test root
 crates/wz-capi-coop/src/tests/group.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_congested.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_stack.rs	pending	clock,random	names the host clock; draws the host entropy
@@ -126,6 +127,7 @@ crates/wz-capi-pico/tests/it/files/get_roundtrip.rs	pending	clock,thread,random	
 crates/wz-capi-pico/tests/it/files/get_to_peer_door.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/key_ids.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/listen_and_connect.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/listener_multipeer.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-pico/tests/it/files/matching_listener_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
@@ -170,6 +172,7 @@ crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: rea
 crates/wz-capture/src/transport_build_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	system	clock,thread	a teardown made on one thread against a get's call or a reply's delivery running on another, met at barriers, and a call that must return run on a thread of its own: the host's threads meeting at the subscriber's machine and its teardown's wait are its subject; the clock is read by the sleeps of its polls for what another thread does (a retraction, a callback let go)
 crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-interop-tests/tests/zenohd_handshake.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-interop-tests/tests/zenohd_link_handshakes.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -196,6 +199,8 @@ crates/wz-integration-tests/tests/it/files/pico_dials_a_wz_listener.rs	system	cl
 crates/wz-integration-tests/tests/it/files/pico_header_arm_layout.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_initial_interest_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_link_harness.rs	system	clock,socket,thread,process	the probe processes of the pico link legs and the relays on loopback that put a fault on the link between them: the host sockets and processes are its subject
+crates/wz-integration-tests/tests/it/files/pico_link_policy_effects.rs	system	clock,socket,thread,process	the measurement of the link policies: probe processes of the library measured and the relays on loopback that stall or cut their link, timed on the host clock, are its subject
 crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_listen_and_connect_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_local_delivery_upstream_tests_on_wz.rs	system	process	census 2026-11-28: reached before the crate joined the gate

@@ -140,7 +140,7 @@ impl PicoSessionExt {
         #[cfg(feature = "connectivity")]
         let watch_id = SessionEngine::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
-            hub_watch(Connectivity::keep_in(engine)?),
+            hub_watch(Connectivity::keep_in(engine, &limits)?),
         );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build.

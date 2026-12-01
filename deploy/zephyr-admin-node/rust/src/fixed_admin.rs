@@ -167,7 +167,10 @@ const RUN: usize = run_bytes_needed(&[
         core::mem::size_of::<RefCell<Factory>>(),
         core::mem::align_of::<RefCell<Factory>>(),
     ),
-    (core::mem::size_of::<NodeCell>(), core::mem::align_of::<NodeCell>()),
+    (
+        core::mem::size_of::<NodeCell>(),
+        core::mem::align_of::<NodeCell>(),
+    ),
 ]);
 
 /// The node as it is built in the arena: made there whole, or the reason it could not be.

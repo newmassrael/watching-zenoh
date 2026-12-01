@@ -467,3 +467,19 @@ derive_message = "docs: File the ledger round of the landed item"
 strategy       = "merge"
 window_floor   = 1
 window_max     = 1
+
+# THE STORE IS MERGED KEY BY KEY (bx RFC 0024, 4.5b). Under `strategy = "merge"` two items that each
+# mutate the atomic store meet in its main file, and the integrator used to settle that conflict by
+# keeping the tip's side whole: item 368 landed without the four inventory entries it added, and no
+# gate refused the smaller store (debt-land-merge-drops-store-entries). bx now refuses such a
+# conflict unless the repository declares a merge for the path. scripts/lib/atomic_store_merge.py
+# merges each map of the store per key, so both sides' additions land, and refuses by name a key
+# both sides changed differently, which returns the item as a conflict; its docstring has the rule
+# for each field. The sealed segments under docs/.atomic/ledger are not listed: a segment is sealed
+# once and rewritten whole, never appended to, and the main file pins its sha256, so git takes a
+# segment one side wrote as it stands and one both sides wrote differently is refused through the
+# main file's row for it. A change to the program merges with the base's copy of it, so such a
+# change lands as an item of its own before an item relies on it.
+[land.merge.atomic-store]
+paths  = ["docs/.atomic/workspace.atomic.json"]
+driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"

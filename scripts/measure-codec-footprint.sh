@@ -582,7 +582,12 @@ declare -A CODEC_ELISION_WITNESS=(
     # `parse_inbound_consuming`). `decode_keep_alive` is that arm behind an
     # `#[inline(never)]` boundary, so the claim the catalog makes is now
     # checkable by name here rather than only by a delta that cannot resolve it.
-    [codec-keep-alive]="wz_session_core::inbound::decode_keep_alive"
+    # The witness is the read the measurement binary links: its receive is in
+    # place, so a KeepAlive is read by `inbound::read_control`
+    # (`drive::dispatch_control_in_place`) and the owned decode that calls
+    # `decode_keep_alive` is not linked at all. `read_keep_alive` is that
+    # read's KeepAlive arm behind the same boundary.
+    [codec-keep-alive]="wz_session_core::inbound::read_keep_alive"
     # The Final's lent length, behind its own #[inline(never)] frame and the codec's cfg
     # (lent_control.rs): present with codec-response-final, absent without it.
     [codec-response-final]="wz_session_core::lent_control::response_final_len"

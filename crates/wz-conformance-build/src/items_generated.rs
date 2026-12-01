@@ -84,7 +84,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("object-pool-region", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("rx-callback-offload", &["core", "c"]),
-    ("switch-doors", &["core", "c"]),
+    ("switch-doors", &["core", "pico", "c"]),
     ("config-policy", &["core", "pico"]),
     ("conformance-digest", &["core", "pico"]),
     ("config-document", &["core", "pico"]),

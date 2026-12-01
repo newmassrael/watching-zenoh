@@ -2948,10 +2948,11 @@ mod tests {
     /// A bound that counts what a session's open reserves (`open_count`: an entity table, the
     /// faces, the pending gets) has the build's value as its capacity where the build's tables are
     /// fixed or its engine lends from an arena, as a parameter lent at the open has: the domain
-    /// stops there, a value past it is refused by the capacity's name, and the pico presets, laid
-    /// out when the build is compiled, hold no value past any capacity. Turned red by such a bound
-    /// sized only where the tables are fixed (`limit_capacity_rust` in `scripts/lib/wz_config.py`),
-    /// which leaves an arena engine's preset past the rows its arena lends.
+    /// stops there, a value past it is refused by the capacity's name, and the snapshot a session
+    /// opens at, the build's own (`SessionLimits::BUILD`), holds no value past any capacity. Turned
+    /// red by such a bound sized only where the tables are fixed (`limit_capacity_rust` in
+    /// `scripts/lib/wz_config.py`), which leaves an arena engine's opening past the rows its arena
+    /// lends.
     #[test]
     fn a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent() {
         let lent = crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN;
@@ -2965,23 +2966,19 @@ mod tests {
                 .unwrap_err();
             assert_eq!(refused.why, Outside::OverCapacity { capacity: tokens });
         }
-        for (preset, limits) in [
-            ("PICO_PRESET", SessionLimits::PICO_PRESET),
-            ("PICO_PRESET_BOUND", SessionLimits::PICO_PRESET_BOUND),
-        ] {
-            for entry in SESSION_LIMITS.iter() {
-                let Some(capacity) = entry.capacity() else {
-                    continue;
-                };
-                match entry.value_in(&limits) {
-                    LimitValue::Integer(value) => assert!(
-                        value <= capacity,
-                        "{preset} {}: {value} past the build's {capacity}",
-                        entry.id()
-                    ),
-                    LimitValue::Unbounded => {
-                        panic!("{preset} {}: unbounded past {capacity}", entry.id())
-                    }
+        let opening = SessionLimits::BUILD;
+        for entry in SESSION_LIMITS.iter() {
+            let Some(capacity) = entry.capacity() else {
+                continue;
+            };
+            match entry.value_in(&opening) {
+                LimitValue::Integer(value) => assert!(
+                    value <= capacity,
+                    "BUILD {}: {value} past the build's {capacity}",
+                    entry.id()
+                ),
+                LimitValue::Unbounded => {
+                    panic!("BUILD {}: unbounded past {capacity}", entry.id())
                 }
             }
         }

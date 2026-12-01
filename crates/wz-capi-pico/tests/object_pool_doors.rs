@@ -146,10 +146,10 @@ unsafe fn declared_querier(
     (querier, code)
 }
 
-/// How many of an entity a session opened under the pico preset holds: the preset's bound, which
-/// the build's own value of the limit holds.
+/// How many of an entity a session that states no limit holds: the build's own value of the limit,
+/// the bound it opens at.
 fn limited(value: wz_session_core::limit_binding::Quota) -> usize {
-    value.most().expect("the pico preset bounds the entity")
+    value.most().expect("the build bounds the entity")
 }
 
 #[test]
@@ -200,8 +200,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         };
         let mut needed = 0usize;
         // The pools read a count left at zero against the limits every session of the ABI opens
-        // under, zenoh-pico's preset, and not the build's defaults.
-        let limits = wz_session_core::limits::SessionLimits::PICO_PRESET;
+        // under, the build's own values.
+        let limits = wz_session_core::limits::SessionLimits::BUILD;
         if limits.max_declared_keyexprs().most().is_none() {
             // A limit with no bound leaves a key expression count left at zero with none.
             assert_eq!(
@@ -280,7 +280,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let held_by_plane = pooled * usize::from(cfg!(feature = "query"));
         // The entities whose counts the program left at 0 take the bound of their limit, each in a
         // pool of its own where the engine pools them; on the cooperative engine none lies here.
-        let preset = wz_session_core::limits::SessionLimits::PICO_PRESET;
+        let preset = wz_session_core::limits::SessionLimits::BUILD;
         let bound = |has: bool, value| if has { limited(value) } else { 0 };
         let held_at_bounds = pooled
             * (bound(cfg!(feature = "query"), preset.max_pending_queries())
@@ -446,7 +446,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             let queriers = if pooled == 1 {
                 1
             } else {
-                limited(wz_session_core::limits::SessionLimits::PICO_PRESET.max_queriers())
+                limited(wz_session_core::limits::SessionLimits::BUILD.max_queriers())
             };
             let mut held: Vec<wz_capi_pico::z_owned_querier_t> = (0..queriers)
                 .map(|_| {

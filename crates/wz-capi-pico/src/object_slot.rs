@@ -611,20 +611,13 @@ impl<T, K> Answering<T, K> {
     #[cfg(all(
         test,
         any(
-            not(feature = "engine-tokio"),
             feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        )
-    ))]
-    #[cfg(any(
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        all(
-            test,
-            not(feature = "engine-tokio"),
-            feature = "peer",
-            feature = "query"
+            feature = "declarations-synced-event",
+            all(
+                not(feature = "engine-tokio"),
+                feature = "peer",
+                any(feature = "query", feature = "advanced")
+            )
         )
     ))]
     pub(crate) fn keeping(value: T, kept: K) -> Self {
@@ -1899,10 +1892,9 @@ mod tests {
 
     /// Every kind of entity the build has, whose door it exports, is laid at least one place in
     /// the arena of a session that opens under the opening limits and states nothing, a client of
-    /// as many endpoints as the build dials; and in a build without the limits key, whose tables
-    /// no config resizes, a querier and a liveliness subscriber are laid two, where the build's
-    /// domain holds two, so a program holds a second of each. Turned red by a kind left out of the
-    /// rows (`entity_rows` in `wz-capi-coop`) or a region laid out under the open values.
+    /// as many endpoints as the build dials; and queriers and liveliness subscribers are laid as
+    /// many as the build's value, what the session opens with, so a program holds a second of each. Turned red by a kind left out of the rows (`entity_rows` in `wz-capi-coop`) or a
+    /// session laid out under counts below the build's bound.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn every_built_kind_is_laid_a_place_by_the_open_of_a_session_that_states_nothing() {
@@ -1933,21 +1925,15 @@ mod tests {
                 "{kind:?} is a kind the build has, and its session is laid no place for one"
             );
         }
-        #[cfg(all(feature = "query", not(feature = "config-limits")))]
-        if wz_session_core::limits::SessionLimits::defaults()
-            .select_max_queriers(wz_session_core::limit_binding::Quota::at_most(2))
-            .is_ok()
-        {
-            assert_eq!(rows.of_kind(wz_capi_port::EntityKind::Querier), 2);
+        #[cfg(feature = "query")]
+        if let Some(queriers) = limits.max_queriers().most() {
+            assert_eq!(rows.of_kind(wz_capi_port::EntityKind::Querier), queriers);
         }
-        #[cfg(all(feature = "liveliness", not(feature = "config-limits")))]
-        if wz_session_core::limits::SessionLimits::defaults()
-            .select_max_liveliness_subscriptions(wz_session_core::limit_binding::Quota::at_most(2))
-            .is_ok()
-        {
+        #[cfg(feature = "liveliness")]
+        if let Some(liveliness) = limits.max_liveliness_subscriptions().most() {
             assert_eq!(
                 rows.of_kind(wz_capi_port::EntityKind::LivelinessSubscriber),
-                2
+                liveliness
             );
         }
     }

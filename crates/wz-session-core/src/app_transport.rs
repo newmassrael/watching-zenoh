@@ -264,7 +264,10 @@ impl AppTransport {
                     // What the report makes due is the table's, and this loop takes it.
                     let _ = self.with(|table| table.close_done(link));
                 }
-                Due::Drained(link) => self.call(|port| port.drained(link)),
+                Due::Drained(link) => {
+                    self.call(|port| port.drained(link));
+                    let _ = self.with(|table| table.drained_done(link));
+                }
                 Due::Wake(waker) => waker.wake(),
             }
         }
@@ -344,7 +347,7 @@ impl AppTransport {
     /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads. On a
     /// thread that may not call the program the open is not asked and the link is refused.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
-        let handle = self.with(|table| table.reserve(kind, queue));
+        let handle = self.with(|table| table.reserve_open(kind, queue));
         let answer = if self.may_call() {
             self.call(|port| port.open(handle, kind, locator))
         } else {

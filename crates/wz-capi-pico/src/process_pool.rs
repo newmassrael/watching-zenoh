@@ -462,18 +462,32 @@ pub(crate) struct Bounds {
 
 #[cfg(any(test, feature = "object-pool"))]
 impl Bounds {
-    /// The bounds `limits` holds.
+    /// The bounds `limits` holds, each within the build's value of its limit ([`each`]), as the
+    /// build's own plan reads them (`counts_of`, `open_plan`): a limit the build's heap leaves
+    /// open is bounded by that value, which a count the door has no field for (the advanced
+    /// entities') takes, so a session that opens at the build's values sizes its pools as the
+    /// build's Kconfig states.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            queriers: limits.max_queriers().most(),
-            keyexprs: limits.max_declared_keyexprs().most(),
-            gets: limits.max_pending_queries().most(),
-            liveliness_gets: limits.max_pending_liveliness_gets().most(),
-            decl_watches: limits.max_decl_watches().most(),
-            transport_events_listeners: limits.max_transport_events_listeners().most(),
-            advanced_publishers: limits.max_advanced_publishers().most(),
-            advanced_subscribers: limits.max_advanced_subscribers().most(),
-            link_events_listeners: limits.max_link_events_listeners().most(),
+            queriers: each::<{ caps::MAX_QUERIERS }>(limits.max_queriers()),
+            keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
+            gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
+            liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
+                limits.max_pending_liveliness_gets(),
+            ),
+            decl_watches: each::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches()),
+            transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
+                limits.max_transport_events_listeners(),
+            ),
+            advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
+                limits.max_advanced_publishers(),
+            ),
+            advanced_subscribers: each::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
+                limits.max_advanced_subscribers(),
+            ),
+            link_events_listeners: each::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
+                limits.max_link_events_listeners(),
+            ),
         }
     }
 }
@@ -2012,7 +2026,7 @@ mod tests {
         } else {
             assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
         }
-        if cfg!(any(feature = "query", feature = "advanced")) {
+        if cfg!(feature = "query") {
             assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
             assert_eq!(objects.gets, 0, "a build that asks nothing holds none");

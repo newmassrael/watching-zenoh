@@ -360,11 +360,14 @@ pub fn oam<R>(
 pub fn with_send<R>(send: &OwnedSend, f: impl FnOnce(OutboundMessage<'_>) -> R) -> Option<R> {
     #[cfg(not(feature = "codec-push"))]
     let _ = send.priority;
+    // A relayed Push exists only where a Push is framed; elsewhere the payload is one message.
+    #[cfg(feature = "codec-push")]
     let message = match &send.payload {
         Payload::Message(message) => message,
-        #[cfg(feature = "codec-push")]
         Payload::Relayed(push) => return Some(relayed(push, send.priority, send.reliable, f)),
     };
+    #[cfg(not(feature = "codec-push"))]
+    let Payload::Message(message) = &send.payload;
     match message {
         #[cfg(feature = "codec-push")]
         NetworkMessage::Push(message) => {

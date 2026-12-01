@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: dc2603876fd24c30082be314fd5f3f4db2f7136ca5510ad22f36de74bf315ed0
+// source-hash: 29974b7c8bdf760c4b9e7152ddb7232be7079ebd65b32a3007ee62cade89bd87
 // source: clock_quality.scxml
 
 
@@ -1254,6 +1254,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-push`, which this 
 compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-application-half", not(feature = "alloc")))]
 compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-application-half", not(feature = "link-sets")))]
+compile_error!("feature `shared-application-half` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
 compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
