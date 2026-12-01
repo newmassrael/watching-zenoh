@@ -633,6 +633,9 @@ impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
 
 impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     /// The row `id` names while it is held, the peer standing or kept for its departure untold.
+    /// Out of line, as the chain's step and the free below: every lookup of a peer by its key
+    /// calls one body.
+    #[inline(never)]
     fn held(&self, id: PeerId) -> Option<&PeerRow> {
         self.rows
             .get(id.row as usize)?
@@ -674,6 +677,7 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     }
 
     /// Take row `id` of face `face` out of the face's chain and free it: whether it was held.
+    #[inline(never)]
     fn free(&mut self, face: usize, id: PeerId) -> bool {
         if self.held(id).is_none_or(|row| row.face != face) {
             return false;
@@ -715,15 +719,20 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     /// Face `face`'s held rows, standing or kept for a departure untold, in the order they came.
     fn held_chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerRow)> + '_ {
         let mut walk = self.chains.get(face).map_or(NO_PEER, |chain| chain.first);
-        core::iter::from_fn(move || {
-            let row = self.rows.get(walk as usize)?.as_ref()?;
-            let id = PeerId {
-                row: walk,
-                arrival: row.arrival,
-            };
-            walk = row.next;
-            Some((id, row))
-        })
+        core::iter::from_fn(move || self.step(&mut walk))
+    }
+
+    /// The held row at `*walk` with its key, and the next row of its chain in `*walk`: one body
+    /// for every walk of a face's peers, so a walk steps through a call rather than a copy.
+    #[inline(never)]
+    fn step(&self, walk: &mut u32) -> Option<(PeerId, &PeerRow)> {
+        let row = self.rows.get(*walk as usize)?.as_ref()?;
+        let id = PeerId {
+            row: *walk,
+            arrival: row.arrival,
+        };
+        *walk = row.next;
+        Some((id, row))
     }
 
     /// Face `face`'s peers that stand, in the order they came.
