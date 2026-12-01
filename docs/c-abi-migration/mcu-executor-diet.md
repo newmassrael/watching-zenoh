@@ -174,6 +174,10 @@ each counted. The image's own check is Layer Q's run (`Q.2`): the echo is read b
 
 ## 4. The image's form, decided
 
+Decided on 2026-12-01 by the main session, under the owner's delegation of structural calls on
+the ultimate-structure basis: the MCU image's runtime is reserved for its one task, as a
+single-task image carries no executor it does not use.
+
 The question this section put (whether the image keeps the growing table it makes with `try_new`,
 for one task of a size known when it is built) is answered: the MCU demo image makes its runtime in
 the form an MCU ships, reserved at its making (`CoopRuntime::try_reserved_for_one` with one cell of
@@ -198,10 +202,17 @@ pico cases unchanged.
 | ace275d1c3 | step 1: one look at the timer entries, wherever they lie |
 | 2c56a07467 | step 2: the growing table and the open's added cells, each its own `TakesMemory` |
 | b310f1f257 | the record of steps 1 and 2 |
-| 37086cd12b | the plan of step 3 and the answer of section 4 |
-| 75be8abd02 | step 3: the image's runtime reserved for its one task; the test; the `qemu-demo` row's note |
+| be0e367fe5 | the plan of step 3 and the answer of section 4 |
+| 1c642fd4d9 | step 3: the image's runtime reserved for its one task; the test; the `qemu-demo` row's note |
+| 9d5ae25c46 | the record of step 3 |
 
-Step 3 was not built, run or measured in the lane. What it changes: `deploy/mcu-qemu-demo/src/main.rs`
+The three are the lane's `37086cd12b`, `75be8abd02` and `c0006fbd0c`, taken onto main's base by
+cherry-pick on branch `mcu-1201`, each keeping its Change-Id.
+
+Step 3 was not built, run or measured in the lane. On `mcu-1201`, `wz-runtime-coop` was checked with
+clippy (default features and `alloc`, all targets) and its table tests run with `alloc`, the new
+test among them; the image itself, its run in QEMU and the footprint gate are the main session's,
+in the landing that moves the `qemu-demo` figures. What it changes: `deploy/mcu-qemu-demo/src/main.rs`
 (the making and the constant `RUNTIME_ROWS`, the async path only), one test in
 `crates/wz-runtime-coop/src/table_tests.rs`, and the note of the `qemu-demo` text rows in
 `scripts/check-footprint.sh` (a comment; the figures are not moved). Its test holds the form the
