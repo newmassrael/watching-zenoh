@@ -825,15 +825,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # reply passes through (`reply_egress_verdict`) exists in every build with the
                 # codec and admits every reply without it.
                 "reply-egress-gate",
-                # `rx-lent-only` selects the in-place receive that delivers only what it can lend.
-                # Its public trace is the record list a delivered batch carries
-                # (`driver_loop::FrameRecords` and `frame_records`): a list of no size where every
-                # record is lent, which needs none of the tables'
-                # readers of owned messages, so each of those items is behind an `all(..)` or
-                # `any(..)` of several features, which rustc's note does not name. The rest it
-                # gates is private (`dispatch_owned_projection` of each in-place receive and the
-                # arms that call it), and `driver_loop::RX_LENT_ONLY` exists in every build.
-                "rx-lent-only",
                 "session-matching",
                 # `session-unicast-open` MOVED HERE from `NO_PUBLIC_PATH` (see the note there).
                 # The handshake-stray-message policy holds the establishment answer a link sent,
