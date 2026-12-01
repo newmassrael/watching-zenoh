@@ -571,6 +571,15 @@ def provision_engine(repo: Path) -> tuple[dict[str, str] | None, str]:
     return got, ""
 
 
+def split_ready(built: dict[Path, set[str]], held: set[str]) -> tuple[list[Path], list[Path]]:
+    """The finished keys' build messages whose test units may be given back now, and those to keep
+    for later: a unit that a key still in flight also lists (built or found current) is that key's
+    too, so no unit of a finished key is evicted while another key may still run it."""
+    now = [log for log, exes in built.items() if not exes & held]
+    later = [log for log, exes in built.items() if exes & held]
+    return now, later
+
+
 def exit_status(code: int) -> int:
     return 128 - code if code < 0 else code
 
@@ -638,6 +647,8 @@ class Slot:
         self.facts = facts
         self.done = {k.id: threading.Event() for k in order}
         self.pending: list[Path] = []
+        # The build messages of the keys built and not yet finished, by key id.
+        self.inflight: dict[str, Path] = {}
         self.ran: set[int] = set()
         self.failed = False
         self.lock = threading.Lock()
@@ -676,24 +687,48 @@ class Slot:
                      round(time.monotonic() - started))
 
     def give_back(self, wait: bool) -> None:
-        """Evict the test units of the keys whose legs have all run."""
+        """Evict the test units of the keys whose legs have all run, except a unit a key in flight
+        lists too.
+
+        Two keys of different spellings can be one unit to cargo: a feature one row names and
+        another row's feature implies resolves to the same set, and the second key's build finds
+        the first's units current. Evicting the first key's units after its last leg then took the
+        executable the second key's legs were about to run (a leg that failed with exit 101 and no
+        test output, its key built in 0 s). A finished key whose units a key in flight lists waits
+        until that key has finished as well."""
         if self.keep:
             return
         with self.lock:
             ready, self.pending = self.pending, []
+            inflight = list(self.inflight.values())
         if not ready or not self.profile.is_dir():
+            with self.lock:
+                self.pending = ready + self.pending
+            return
+        held: set[str] = set()
+        for messages in inflight:
+            with messages.open(encoding="utf-8", errors="replace") as fh:
+                held |= {exe.path for exe in read_manifest(fh)[0]}
+        built: dict[Path, set[str]] = {}
+        for messages in ready:
+            with messages.open(encoding="utf-8", errors="replace") as fh:
+                built[messages] = artifact_filenames.built_executables(fh)
+        now, later = split_ready(built, held)
+        with self.lock:
+            self.pending = later + self.pending
+        if not now:
             return
         sink = io.StringIO()
-        code = artifact_reap.evict(self.profile, ready, wait, out=sink)
+        code = artifact_reap.evict(self.profile, now, wait, out=sink)
         self.say(sink.getvalue())
         if code == artifact_reap.EX_TEMPFAIL:
             with self.lock:
-                self.pending = ready + self.pending
+                self.pending = now + self.pending
             return
         if code != 0:
             self.fail(f"nondefault-tests: FAIL -- the eviction of the legs' test units exited "
                       f"{code}; the units stay whole in the target\n")
-        for messages in ready:
+        for messages in now:
             messages.unlink(missing_ok=True)
 
     def builder(self) -> None:
@@ -705,6 +740,8 @@ class Slot:
                         self.done[earlier.id].wait()
                 self.give_back(wait=True)
                 built = self.compile_key(position, key)
+                with self.lock:
+                    self.inflight[key.id] = built.messages
                 if built.status == 0:
                     self.say(f"  nondefault-tests: build {key.id} -> {built.seconds}s\n")
                 else:
@@ -795,6 +832,7 @@ class Slot:
                 for leg in key.legs:
                     self.leg(leg, built, manifest)
                 with self.lock:
+                    self.inflight.pop(key.id, None)
                     self.pending.append(built.messages)
                 self.done[key.id].set()
         finally:
@@ -984,6 +1022,13 @@ def selftest() -> int:
     assert disagreement(0, two, 0, "test result: ok. 1 passed") == \
         "the drivers disagree: cargo ran 2, exec ran 1"
     assert disagreement(0, two, 101, "") == "the drivers disagree: cargo ran 2, exec failed (exit 101)"
+    # A finished key's units wait while a key in flight lists one of them: two spellings can be one
+    # unit, and the second key's legs run the executable the first key's build made.
+    first, second = Path("/m/0.json"), Path("/m/1.json")
+    built_by = {first: {"/t/debug/deps/a-2", "/t/debug/deps/f-3"}, second: {"/t/debug/deps/b-5"}}
+    assert split_ready(built_by, {"/t/debug/deps/a-2"}) == ([second], [first])
+    assert split_ready(built_by, set()) == ([first, second], [])
+    assert split_ready({}, {"/t/debug/deps/a-2"}) == ([], [])
     # The engine's variables are read from what the script prints, and nothing else.
     assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
         "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
