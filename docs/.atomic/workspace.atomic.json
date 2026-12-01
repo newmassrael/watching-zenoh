@@ -10547,6 +10547,24 @@
       "carry_forward_bullets": [
         "A round wait that sees each link task's deadline (the pump's wake budget, uses_wake_budget) would let the round sleep past idle_wait_ms; not taken here, as it costs a clock read and a deadline walk per pass."
       ]
+    },
+    "Round 4794": {
+      "decision_summary": "Hold the release's newest behaviours apart from the twin in the Windows size ceiling. Two behaviours added to the release list had no ceiling rows, and the scouting read-past capability that host-peer-ext turned on was in neither list, so the Windows package job's ceiling check failed.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: scouting-ext-read-past joins RELEASE_BEHAVIOURS.",
+        "deploy/pico_host_ceiling.json: six unfilled ratchet rows, one per width for advanced-time-grammar, advanced-miss-self-retract and scouting-ext-read-past; the Windows job prints their first reading to commit.",
+        "docs/c-abi-migration/api-size.md: twenty-five behaviours, 50 rows."
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest OK; pico_host_ceiling.py --selftest rc 0; pico_ceiling_gate.py --selftest OK.",
+        "The Windows package job on the landed commit is the proof of the ceiling rows."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "The six new ceiling rows take their first reading from the Windows package job; commit those readings."
+      ]
     }
   },
   "inventory_entries": {
