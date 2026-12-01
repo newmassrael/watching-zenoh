@@ -259,16 +259,6 @@ impl WriteFilter {
         engine.filter_schema(self.id)
     }
 
-    /// The entity's key as the filter's record on `engine` lends it, with the declaration the
-    /// record holds that it begins with; absent once the filter is gone.
-    pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
-        match self.key_loan(engine) {
-            // SAFETY: the words are the standing filter's own, as the engine answered them.
-            Some(words) => unsafe { engine.key_of_loan(words) },
-            None => KeyView::ABSENT,
-        }
-    }
-
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its
     /// listeners first, each closure's `drop(context)` run by the time it returns (unless this is
     /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it
