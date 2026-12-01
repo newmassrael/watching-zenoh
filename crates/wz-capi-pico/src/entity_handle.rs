@@ -52,12 +52,14 @@ impl EntityHandle {
         }
     }
 
-    /// The session's engine.
+    /// The session's engine: read by the entity id door (`unstable-api`) and the tests.
+    #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
     }
 
-    /// The entity's row.
+    /// The entity's row: read by the entity id door (`unstable-api`) and the tests.
+    #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn row(&self) -> EntityRow {
         self.row
     }
