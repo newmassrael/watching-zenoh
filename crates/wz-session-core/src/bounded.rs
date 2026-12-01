@@ -1811,6 +1811,165 @@ pub(crate) unsafe fn drop_row<T>(row: *mut u8) {
     unsafe { core::ptr::drop_in_place(row.cast::<T>()) }
 }
 
+/// Rows whose storage the build sizes where the table that holds them lies, `N` of them, of which
+/// the first are made and the rest hold nothing. How many are made and how many the storage holds
+/// are values the rows keep, so every walk over them, their drop included, is over a slice of a
+/// length read from memory and is one body whatever `N` is: only the memory grows with `N`, as the
+/// rows an [`Arena`] lends a [`Lent`] table do (heapless's `VecView` splits its capacity from its
+/// code the same way).
+///
+/// The rows are made by [`Self::make_with`], as many as the table's maker reads from its snapshot,
+/// at most `N`, and are not moved after: a row may be reached by its address while the rows stand.
+// `repr(C)`: the head lies first, at the same offset for every `N`.
+#[repr(C)]
+pub struct PlacedRows<T, const N: usize> {
+    head: RowsHead,
+    rows: [core::mem::MaybeUninit<T>; N],
+}
+
+/// What [`PlacedRows`] keeps of its rows, read from memory by each walk over them.
+#[repr(C)]
+struct RowsHead {
+    /// The rows made: the first of the storage.
+    made: usize,
+    /// The rows the storage holds: `N`, kept as a value so no walk reads `N`.
+    room: usize,
+}
+
+impl<T, const N: usize> PlacedRows<T, N> {
+    /// No row made.
+    pub const fn new() -> Self {
+        Self {
+            head: RowsHead { made: 0, room: N },
+            rows: [const { core::mem::MaybeUninit::uninit() }; N],
+        }
+    }
+
+    /// [`Self::new`] made at `place`, nothing written to its rows: rows made where the table that
+    /// holds them lies, with no frame of their size on the way.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it, and holds no row whose value
+    /// is still to be dropped.
+    pub unsafe fn init_at(place: NonNull<Self>) {
+        // SAFETY: the caller's; the rows are `MaybeUninit`, so the head alone makes the value whole.
+        unsafe {
+            core::ptr::addr_of_mut!((*place.as_ptr()).head).write(RowsHead { made: 0, room: N });
+        }
+    }
+
+    /// Make the rows anew: those made before are dropped, and then the first `count` of the
+    /// storage, all of it where `count` is past it, are made by `make`, handed each row's index in
+    /// order.
+    pub fn make_with(&mut self, count: usize, mut make: impl FnMut(usize) -> T) {
+        self.drop_made();
+        let first = self.rows.as_mut_ptr().cast::<u8>();
+        let mut write = |at: *mut u8, index: usize| {
+            // SAFETY: `make_rows` hands each row of the storage it makes once, aligned for a `T`
+            // and holding no value.
+            unsafe { at.cast::<T>().write(make(index)) }
+        };
+        // SAFETY: `first` is the first of the storage's `room` rows, `size_of::<T>()` apart, none
+        // of which holds a value now, and `write` makes a `T` at the row it is handed.
+        unsafe {
+            make_rows(
+                &mut self.head,
+                first,
+                core::mem::size_of::<T>(),
+                count,
+                &mut write,
+            );
+        }
+    }
+
+    /// The rows made.
+    pub fn as_slice(&self) -> &[T] {
+        // SAFETY: the first `made` rows hold values, and `made` is at most `room`, which is `N`.
+        unsafe { core::slice::from_raw_parts(self.rows.as_ptr().cast::<T>(), self.head.made) }
+    }
+
+    /// The rows made, to write.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: as `as_slice`, borrowed mutably through `self`.
+        unsafe {
+            core::slice::from_raw_parts_mut(self.rows.as_mut_ptr().cast::<T>(), self.head.made)
+        }
+    }
+
+    /// Drop the rows made, which leaves none.
+    fn drop_made(&mut self) {
+        let made = core::mem::replace(&mut self.head.made, 0);
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: the first `made` rows hold values `size_of::<T>()` apart, and none is read
+            // after: the count made is zero now.
+            unsafe {
+                drop_rows(
+                    self.rows.as_mut_ptr().cast::<u8>(),
+                    made,
+                    core::mem::size_of::<T>(),
+                    drop_row::<T>,
+                );
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> Default for PlacedRows<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> Drop for PlacedRows<T, N> {
+    fn drop(&mut self) {
+        self.drop_made();
+    }
+}
+
+impl<T, const N: usize> Deref for PlacedRows<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T, const N: usize> DerefMut for PlacedRows<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+impl<T: fmt::Debug, const N: usize> fmt::Debug for PlacedRows<T, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+/// Make rows of a [`PlacedRows`] from its first not made, `stride` bytes apart from `first`, by
+/// `make`, until `count` are made or the storage is full: the one walk that makes rows, for every
+/// row type and every storage, its bounds read from `head`.
+///
+/// # Safety
+/// `first` is the first of `head.room` rows `stride` bytes apart, the first `head.made` of which
+/// hold values and the rest none, and `make` makes a value at the row it is handed.
+#[inline(never)]
+unsafe fn make_rows(
+    head: &mut RowsHead,
+    first: *mut u8,
+    stride: usize,
+    count: usize,
+    make: &mut dyn FnMut(*mut u8, usize),
+) {
+    let goal = count.min(head.room);
+    while head.made < goal {
+        let index = head.made;
+        make(first.wrapping_add(index.wrapping_mul(stride)), index);
+        // Counted once the row is made, so rows a panicking `make` left are dropped and no more.
+        head.made = index.wrapping_add(1);
+    }
+}
+
 // SAFETY: `LentSeq` is `repr(C)` of an `Option<NonNull<T>>`, whose null is `None`, two `u32`s and a
 // `PhantomData`: all zero bytes are a table lent no rows and holding no value, which drops nothing.
 unsafe impl<T> ZeroEmpty for LentSeq<T> {}
@@ -4655,6 +4814,77 @@ mod tests {
         fn drop(&mut self) {
             self.1.set(self.1.get() + 1);
         }
+    }
+
+    /// Placed rows make as many rows as they are asked, at most their storage, each handed its index
+    /// in order, and are made anew the next time. Turned red by rows that read the count asked past
+    /// the storage (`make_rows`'s `count.min(head.room)`), or that keep the rows of an earlier make.
+    #[test]
+    fn placed_rows_make_the_rows_asked_at_most_their_storage() {
+        let mut rows: PlacedRows<usize, 3> = PlacedRows::new();
+        assert!(rows.is_empty(), "no row before one is made");
+        rows.make_with(2, |index| index.wrapping_mul(10));
+        assert_eq!(rows.as_slice(), [0, 10]);
+        rows.make_with(usize::MAX, |index| index.wrapping_add(7));
+        assert_eq!(
+            rows.as_slice(),
+            [7, 8, 9],
+            "the storage's rows, and no more"
+        );
+        rows.make_with(0, |index| index);
+        assert!(rows.is_empty(), "rows made anew at no row hold none");
+        rows.make_with(1, |_| 1);
+        if let Some(row) = rows.first_mut() {
+            *row = 5;
+        }
+        assert_eq!(rows.as_slice(), [5], "a made row is written in place");
+    }
+
+    /// Placed rows drop each row they made once, and no row they did not make: those of an earlier
+    /// make when they are made anew, and those they hold when they are dropped. Turned red by a drop
+    /// that walks the storage in place of the rows made (`drop_made`'s `made`), or that forgets the
+    /// rows of an earlier make.
+    #[test]
+    fn placed_rows_drop_each_row_they_made_once() {
+        let drops = core::cell::Cell::new(0);
+        let mut rows: PlacedRows<Counted<'_>, 4> = PlacedRows::new();
+        rows.make_with(2, |index| Counted(index as u32, &drops));
+        assert_eq!(
+            drops.get(),
+            0,
+            "CONTROL: nothing dropped while the rows stand"
+        );
+        rows.make_with(3, |index| Counted(index as u32, &drops));
+        assert_eq!(drops.get(), 2, "the two rows of the earlier make");
+        drop(rows);
+        assert_eq!(
+            drops.get(),
+            5,
+            "the three rows made, and not the fourth, never made"
+        );
+    }
+
+    /// Placed rows made where they lie, whatever the memory held, are the ones `new` makes: no row
+    /// until rows are made, and as many as the storage holds then. Turned red by `init_at` that
+    /// leaves the count of rows made, or of the storage's rows, as the memory held it.
+    #[test]
+    fn placed_rows_made_in_place_are_the_new_ones() {
+        let mut place = alloc::boxed::Box::<PlacedRows<u16, 5>>::new_uninit();
+        // SAFETY: the box's own memory, written as bytes, which a `MaybeUninit` holds as they are.
+        unsafe {
+            place
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xA5, core::mem::size_of::<PlacedRows<u16, 5>>());
+        }
+        // SAFETY: the box's place is valid and aligned for the rows, and holds none to drop.
+        let mut rows = unsafe {
+            PlacedRows::init_at(NonNull::from(&mut *place).cast::<PlacedRows<u16, 5>>());
+            place.assume_init()
+        };
+        assert!(rows.is_empty(), "no row made");
+        rows.make_with(usize::MAX, |index| index as u16);
+        assert_eq!(rows.as_slice(), [0, 1, 2, 3, 4]);
     }
 
     /// A lent table drops each value once: one popped, one removed, those left behind by a scan
