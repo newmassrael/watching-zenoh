@@ -22113,6 +22113,18 @@ layer_s_pico_stability() {
         env WZ_PICO_ENGINE=coop cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --nocapture --test-threads=1 || return 1
 
+    # The link policy measurement (`pico_link_policy_effects.rs`, docs/link-policy-effects.md) once,
+    # on the library the legs above built and on the real zenoh-pico: the control's scenario S0 in
+    # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
+    # holds the control only; the table is the script's.
+    wz_test_args wz-integration-tests pico_link_policy_effects
+    _runci_guarded_test "S link policy measurement, the control and the default build" 1 \
+        env WZ_LINK_POLICY_CDYLIB="$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+        WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
+        WZ_LINK_POLICY_SCENARIOS=S0 \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
+        || return 1
+
     if ! command -v valgrind >/dev/null 2>&1; then
         if (( s_required )); then
             echo "  Layer S FAIL: valgrind is not on PATH, and WZ_S_REQUIRE is set" >&2
