@@ -258,7 +258,7 @@ RELEASE_DOORS = (
     "app-transport", "config-document", "config-policy", "conformance-digest", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "instance-key",
     "message-catalog", "message-payload", "remote-declaration-watch", "replay-cache", "shared-key-ids",
-    "time-base",
+    "switch-doors", "time-base",
 )
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
