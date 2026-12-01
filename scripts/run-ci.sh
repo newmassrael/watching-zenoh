@@ -9539,7 +9539,16 @@ layer_c1ak_cargo_test_transport_stats() {
     # R2930 — 8 -> 9: `a_multicast_congestion_drop_is_observed_and_not_counted_sent`.
     # 9 -> 12: the three `stats/filters` tests (the filter list, a classified payload
     # counted under its keys, a new list dropping the old per-key series).
-    _runci_guarded_test C1ak 12 cargo test -p wz-session-core --lib stats_registry:: --quiet \
+    # 12 -> 18, printed by this command at origin/main ff6827c149: the label-index rework added
+    # three tests each and moved no guard. 8e980b63ef (payload series at their label index):
+    # `a_payload_label_index_runs_in_label_order`,
+    # `the_label_indexed_payload_families_export_what_label_keyed_maps_did`,
+    # `a_per_key_series_past_its_rows_is_counted_and_dropped`; cd5b29e022 (a link's messages at
+    # their label index): `a_link_label_index_runs_in_label_order`,
+    # `the_label_indexed_link_counters_export_what_label_keyed_maps_did`,
+    # `a_dropped_payload_counts_in_the_series_of_its_labels`. fb46cf487d's
+    # `a_slot_kept_in_a_word_reads_back_as_itself` needs `transport-stats` and is not selected here.
+    _runci_guarded_test C1ak 18 cargo test -p wz-session-core --lib stats_registry:: --quiet \
         || return 1
     # R2825 (open-debt item 820) — payload SIZE is upstream's `payload_size()`.
     # The classifier arms compile only with their codecs, so the features are
