@@ -378,6 +378,14 @@ impl RemoteDeclPeer<crate::bounded::Heap> {
 }
 
 impl<P: Storage> RemoteDeclPeer<P> {
+    /// Give this peer a vote no other peer half has: a peer of the static policy, or one laid out
+    /// in zeroed bytes, starts with the voter every such peer shares, and the faces of one shared
+    /// application half must be counted apart.
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    pub(crate) fn vote_apart(&mut self) {
+        self.voter = crate::declare::matching::MatchingVoter::next();
+    }
+
     /// The vote this peer's declarations give a matching watch: its own where the build shares an
     /// application half among several faces, and the one voter every peer shares where it does not.
     #[cfg(feature = "session-matching")]

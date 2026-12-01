@@ -245,6 +245,13 @@ impl RemoteSubscriberPeer<crate::bounded::Heap> {
 }
 
 impl<P: Storage> RemoteSubscriberPeer<P> {
+    /// Give this peer a vote of its own in the matching watches of a shared application half
+    /// ([`RemoteDeclPeer::vote_apart`]).
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    pub(crate) fn vote_apart(&mut self) {
+        self.0.vote_apart();
+    }
+
     /// Whether the peer has ended its initial declarations, which is what makes an absent
     /// subscriber mean no subscriber: before it, a declaration may simply not have arrived.
     #[cfg(feature = "storage-profile")]
