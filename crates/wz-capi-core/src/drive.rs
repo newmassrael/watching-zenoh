@@ -4110,11 +4110,12 @@ struct ResolvedGroup {
 /// The link a group runs over, as its endpoint names it.
 #[cfg(feature = "multicast-transport")]
 enum GroupLinkSpec {
-    /// A UDP multicast group: its address, its port and the socket keys of its metadata.
+    /// A UDP multicast group: its address, its port and the socket keys of its metadata, held
+    /// apart because they are many times the size of the other kinds' handles.
     Udp {
         group: std::net::IpAddr,
         port: u16,
-        opts: wz_runtime_tokio::McastGroupOptions,
+        opts: Box<wz_runtime_tokio::McastGroupOptions>,
     },
     /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it.
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
@@ -4174,10 +4175,10 @@ impl ResolvedGroup {
             Ok(GroupLocator::Udp(group)) => Some(GroupLinkSpec::Udp {
                 group: group.group().ip(),
                 port: group.group().port(),
-                opts: wz_runtime_tokio::McastGroupOptions {
+                opts: Box::new(wz_runtime_tokio::McastGroupOptions {
                     keys: Some(group),
                     ..wz_runtime_tokio::McastGroupOptions::of_policy(policy)
-                },
+                }),
             }),
             #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
             Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(reth)),
