@@ -16064,7 +16064,7 @@ impl FaceForwarder for RouterForwarder {
     // carries one.
     fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {}
 
-    /// A read of face `id`'s link goes through [`FaceRead`], so that the records of a frame are
+    /// A read of face `id`'s link goes through `FaceRead`, so that the records of a frame are
     /// routed under one run of the tables, as a frame handed whole is.
     fn read_unit(
         &self,

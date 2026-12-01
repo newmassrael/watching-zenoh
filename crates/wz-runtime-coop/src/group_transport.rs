@@ -702,7 +702,7 @@ impl GroupTransport for NoGroup {
 }
 
 /// The transport of a group one of two joiners joined: the host's UDP groups and its `reth/`
-/// groups beside them ([`GroupJoiner`] over two kinds), or the groups of one of two stacks chosen
+/// groups beside them (`GroupJoiner` over two kinds), or the groups of one of two stacks chosen
 /// at run time. One type for both, so a group's session holds either by value and each call is
 /// the variant's own, with no table between.
 #[derive(Debug)]

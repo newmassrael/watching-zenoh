@@ -9322,13 +9322,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// The id is the caller's and not this session's counter: the node that owns the half issues
     /// each token id once, so that every link is told a token under the one id the half answers
     /// interests with. It is not `0`, the id a router propagates a token under. Holding an id
-    /// held already changes nothing, as [`LocalTokenRegistry::register`] says, so the caller
-    /// issues each id once.
+    /// held already changes nothing, as the session core's `LocalTokenRegistry::register` says
+    /// (a build with `liveliness-token`), so the caller issues each id once.
     ///
     /// The one refusal is the held-token registry's ([`LivelinessAliasError::Refused`]); a build
     /// without `liveliness-token` refuses with [`LivelinessAliasError::FeatureDisabled`].
-    ///
-    /// [`LocalTokenRegistry::register`]: wz_session_core::declare::local_token::LocalTokenRegistry::register
     pub fn register_token_row(
         &self,
         token_id: wz_session_core::wire_id::EntityId,

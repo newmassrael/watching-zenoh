@@ -1573,15 +1573,15 @@ impl<W, D> Link<W, D> {
 }
 
 /// That a face's dial under way lies in the row of the dials its place of the faces' table holds
-/// ([`Link::Dialing`], [`FacePlaces::face_and_row_mut`]). Only the supervisor makes one, as it
-/// writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one in
-/// its row; the dial's type is the row's.
+/// ([`Link::Dialing`], [`TablePlace`]'s `face_and_row_mut`). Only the supervisor makes one, as
+/// it writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one
+/// in its row; the dial's type is the row's.
 // A dial (its endpoint's text and the addresses its host resolved to) is far larger than a handle
 // on a link's place. Held in the place beside the face and not in its link, it takes the room it
 // took there, in the memory the table reserved, and the link is as large as a handle.
 pub struct DialRow<D>(core::marker::PhantomData<fn() -> D>);
 
-/// The row of the dials at one place of the faces' table ([`FacePlaces::face_and_row`]): the
+/// The row of the dials at one place of the faces' table ([`TablePlace`]'s `face_and_row`): the
 /// dial under way of the face at that place, or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 
