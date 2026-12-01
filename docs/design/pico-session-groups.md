@@ -228,7 +228,9 @@ The check is met on every host by a second test (`a_link_drops_the_datagrams_of_
 its CONTROL `a_link_unjudged_reads_a_group_its_socket_also_joined`; same crate, feature and flag): a
 link whose joined socket also holds the other group's membership, which every host honours, so the
 host hands it the other group's datagram. Its CONTROL reads both groups; judged, the link reads its
-own alone and counts the other as dropped. Beside them, with no multicast route,
+own alone and counts the other as dropped. Measured on Linux (2026-12-01, `127.0.0.1`) and Windows 11
+(2026-12-01, `192.168.130.43`) alike: CONTROL heard both groups, dropped 0; judged heard its own
+alone, dropped 1. Beside them, with no multicast route,
 `a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address, judged
 as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none`.
 
