@@ -5387,6 +5387,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.close_reason()
     }
 
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.actions.end_cause()
+    }
+
     // What a wait found is the round's to know, which steps the links as tasks of one set: a read
     // that steps each face where it lies reads what it waited for at once.
     #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
@@ -8560,7 +8564,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 faces, watchers, ..
             } = &mut self.session;
             if let Some(place) = self.transport.links.place_mut(faces, at) {
-                if let Some(row) = place.face.facts.as_mut().and_then(|facts| facts.row.take()) {
+                // Why the link went: told to the row by the read that saw its session end
+                // (`Self::end_closed_facts`), else read off the link's session as it goes.
+                let ending = place.face.link().wire().map_or(
+                    wz_session_core::link::LinkCause::UNSTATED,
+                    FaceSession::end_cause,
+                );
+                if let Some(mut row) = place.face.facts.as_mut().and_then(|facts| facts.row.take())
+                {
+                    if !row.cause.is_stated() {
+                        row.cause = ending;
+                    }
                     watchers.went(&mut place.told.untold, row);
                 }
             }
@@ -8594,7 +8608,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
     /// Its facts stay until the loss is taken, which is told by them.
     #[cfg(not(wz_round))]
-    fn end_closed_facts(&mut self, at: usize, established: bool) {
+    fn end_closed_facts(
+        &mut self,
+        at: usize,
+        established: bool,
+        cause: wz_session_core::link::LinkCause,
+    ) {
         // Looked at in place first: a face reached to be written counts as a move of the links,
         // which a look that ended no session must not make.
         let stands = self
@@ -8612,6 +8631,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .and_then(|face| face.facts.as_mut())
         {
             facts.ended = true;
+            // The face's departure tells why: what the session was told its link ended for.
+            #[cfg(feature = "connectivity")]
+            if let Some(row) = facts.row.as_mut() {
+                row.cause = cause;
+            }
+            #[cfg(not(feature = "connectivity"))]
+            let _ = cause;
         }
     }
 

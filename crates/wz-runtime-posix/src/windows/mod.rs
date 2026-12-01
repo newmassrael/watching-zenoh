@@ -177,6 +177,31 @@ pub enum WindowsNetError {
     Write(i32),
 }
 
+impl WindowsNetError {
+    /// The Winsock code the call left, for a failure of a call that left one.
+    pub const fn code(&self) -> Option<i32> {
+        match *self {
+            Self::Startup(code)
+            | Self::Socket(code)
+            | Self::ResetReport(code)
+            | Self::Bind(code)
+            | Self::NonBlocking(code)
+            | Self::ReuseAddr(code)
+            | Self::Membership(code)
+            | Self::MulticastOption(code)
+            | Self::Listen(code)
+            | Self::SockName(code)
+            | Self::Send(_, code)
+            | Self::Recv(code)
+            | Self::Connect(code)
+            | Self::NoDelay(code)
+            | Self::PeerName(code)
+            | Self::Write(code) => Some(code),
+            Self::InterfaceFamily | Self::NoPortChosen => None,
+        }
+    }
+}
+
 /// Whether this process has started Winsock. Set once the start succeeded; two threads that
 /// both find it unset both start it, which Winsock counts and which is harmless.
 static STARTED: AtomicBool = AtomicBool::new(false);

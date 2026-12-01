@@ -383,6 +383,10 @@ impl Drop for PosixTcpListener {
 impl StreamSocket for PosixTcpSocket {
     type Error = PosixNetError;
 
+    fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
+    }
+
     type Link<
         B: wz_runtime_coop::link_storage::RxStore + 'static,
         X: wz_runtime_coop::link_storage::TxStore + 'static,

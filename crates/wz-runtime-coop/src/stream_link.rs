@@ -92,6 +92,14 @@ pub trait StreamSocket: Sized {
     /// failure for the deploy to report.
     type Error: Copy + Debug;
 
+    /// What a link ended by `error` lost its link for: the host's own number for it, where the
+    /// stream has one ([`LostCause::OsError`]), or what the stack under it said
+    /// ([`LostCause::Stated`]). The provided form gives no number.
+    fn lost_cause_of(error: &Self::Error) -> LostCause {
+        let _ = error;
+        LostCause::OsError(0)
+    }
+
     /// The link a stack holds over this stream: [`StreamDriver`] over it, for every stream there
     /// is one of, of the type that says who waits for its input (`W`, the stack's). [`NoStream`]
     /// names itself, a link there is none of, so the case a stack keeps for a protocol it does not
@@ -1498,7 +1506,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         Ok(None) => break Behind::Part,
                         Err(e) => {
                             self.error.set(e);
-                            self.end(LostCause::OsError(0));
+                            self.end(S::lost_cause_of(&e));
                             break Behind::Unread;
                         }
                     }
@@ -1647,7 +1655,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
     /// The stream failed a write with `error`: the link ends, REPORTED and not swallowed.
     fn fail(&self, tx: &TxHold<'_, T>, error: S::Error) {
         self.error.set(error);
-        self.end(LostCause::OsError(0));
+        self.end(S::lost_cause_of(&error));
         self.drop_owed(tx);
     }
 
@@ -2299,8 +2307,15 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Broken;
 
+    /// The host's number a failure of the test's stream carries.
+    const BROKEN_NUMBER: i32 = 104;
+
     impl<const TRIES: bool> StreamSocket for Pipe<TRIES> {
         type Error = Broken;
+
+        fn lost_cause_of(_error: &Broken) -> LostCause {
+            LostCause::OsError(BROKEN_NUMBER)
+        }
 
         type Link<
             B: RxStore + 'static,
@@ -3261,12 +3276,14 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
 
+    /// A failed read ends the link with the host's number its stream gave, which is what a face's
+    /// departure tells of why. Turned red by a link that ends a failed stream with no number.
     #[test]
     fn a_failed_read_ends_the_link_and_is_kept() {
         let link = link();
         link.socket.fails.set(true);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::OsError(0)));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
     }
 
@@ -3992,7 +4009,7 @@ mod tests {
         );
         link.socket.write_fails.set(true);
         link.service();
-        assert_eq!(link.lost(), Some(LostCause::OsError(0)));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
         assert!(!link.owes(), "nothing is owed by a link that has ended");
         assert_eq!(
@@ -4344,7 +4361,7 @@ mod tests {
             send_lent(&link, b"lost", None),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
-        assert_eq!(link.lost(), Some(LostCause::OsError(0)));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
         assert!(link.socket.writes.borrow().is_empty(), "nothing written");
         let one = link

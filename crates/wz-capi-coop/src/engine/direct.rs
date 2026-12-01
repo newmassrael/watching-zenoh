@@ -2600,6 +2600,17 @@ fn established_of<L: CoopLinks + 'static, C: ClockSource + 'static>(read: &RowRe
     records_of(read).is_some_and(|records| records.actions.handshake_completed())
 }
 
+/// Why the link's session ended, read off the read's own handle on its actions as
+/// [`established_of`] reads the handshake; unstated while no pump is written or nothing was told.
+#[inline(always)]
+fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    read: &RowRead<L, C>,
+) -> wz_session_core::link::LinkCause {
+    records_of(read).map_or(wz_session_core::link::LinkCause::UNSTATED, |records| {
+        records.actions.end_cause()
+    })
+}
+
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
@@ -5642,7 +5653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The read's last step of the link, made with nothing of the session held, may have ended
         // its session: the face no longer stands from here on. Read off the read's own handle on
         // the link's actions, so the look lends nothing of the face's send place.
-        core.end_closed_facts(face.at(), established_of(slot));
+        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
         if let Some(wait) = wait {
             self.hand_back_wait(core, wait);
         }
