@@ -121,7 +121,7 @@ const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 /// The places of a get's column: each place of the face table and, where the session answers its
 /// own gets, its own queryables ([`LOCAL_PLACE`]).
 #[cfg(feature = "query")]
-const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
+pub(super) const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
 
 /// The place of a get's leg on the session's own queryables in the get's column: one past every
 /// place of the face table, which no face takes, so the leg outlives every link.
@@ -1971,21 +1971,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// A Final of the get `rid` names came from face `face`: the leg the face owes it ends in the
     /// get's column, a group's member taking one from its group's count, the last leg ending the
     /// get answered, which the delivery after the hold hands out. A Final of a face the get does
-    /// not hold owed is stray, and ends nothing.
+    /// not hold owed is stray, and ends nothing. Read by the face's place alone, with no look at
+    /// the face: a face that left holds no bit of any get (`SessionTables::forget_face_legs`).
     #[cfg(feature = "query")]
     fn end_get_leg(&mut self, face: HeldFace, rid: wz_session_core::wire_id::RequestId) {
-        if face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        )
-        .is_none()
-        {
-            return;
-        }
         if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
             // A get already ended or retired has no leg left to end: nothing to say.
             let _ = self.state.app.tables.answer_leg(get, face.at());
@@ -1997,18 +1986,6 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// whose snapshot is no longer pending is a late answer: dropped, and counted.
     #[cfg(feature = "liveliness-get")]
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
-        if face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        )
-        .is_none()
-        {
-            return;
-        }
         let tables = &mut self.state.app.tables;
         match tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id)) {
             Ok(get) => {
@@ -2876,9 +2853,6 @@ pub(super) mod test_faces {
             key_ids: None,
             #[cfg(not(feature = "shared-key-ids"))]
             key_ids: (),
-            #[cfg(feature = "local-queryable")]
-            local_requests: wz_session_core::session_state::LocalRequests::default(),
-            #[cfg(not(feature = "local-queryable"))]
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,

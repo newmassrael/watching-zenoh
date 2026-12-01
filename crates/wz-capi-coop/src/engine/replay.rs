@@ -125,6 +125,13 @@ pub(super) enum TurnEnd {
 pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// Send it over `actions`: whether the link took it.
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool;
+
+    /// The face at place `at` of the face table was told it, `took` whether its link took it:
+    /// `false` too for a leg of a plan written on no link (its face's link went since the
+    /// decision). Told once for each face the operation's legs (`Legs::own`) reach, whether sent
+    /// now or by the plan's write, so an operation that keeps a column of the faces it asked takes
+    /// back each one no link took. Nothing by default.
+    fn told(&self, _at: usize, _took: bool) {}
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -1253,8 +1260,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
             draft.leg(at, index);
             return Some(true);
         }
-        let _ = (at, entry);
-        super::send_through(wire, self.tx, self.own?)
+        let _ = entry;
+        let own = self.own?;
+        let took = super::send_through(wire, self.tx, own)?;
+        own.told(at, took);
+        Some(took)
     }
 
     /// What the caller holds: the groups' rows, and the faces whose sends are made now.
@@ -1583,6 +1593,13 @@ impl Told {
     /// a retraction is told as it is made or not at all, and the Final is owed again by its replay.
     pub(super) fn is_declaration(&self) -> bool {
         !matches!(self, Self::Gone(_) | Self::Own) && !self.is_final()
+    }
+
+    /// Whether it is the operation's own message (`Legs::own`), whose outcome on each face the
+    /// operation is told (`SendTo::told`).
+    #[cfg(wz_plans)]
+    pub(super) fn is_own(&self) -> bool {
+        matches!(self, Self::Own)
     }
 
     /// Whether it is the Final of a replay.
