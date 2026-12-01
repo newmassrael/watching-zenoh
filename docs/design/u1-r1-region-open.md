@@ -204,6 +204,30 @@ head's bytes per place are reported.
   place is written at the open (one word a place would make some 580 pages resident), so the two
   pages are where the touched parts of a head 2.4 MB longer fall on pages.
 
+**The main session's word on the reading** (2026-12-02): 2.4 MB of reservation for 1000 places is
+under the bound it set, so the head is reserved and committed whole; reserving it and committing a
+place's pages as the place is first taken waits for a build whose number is past that bound.
+
+**The open at 1000 places, read page by page** (the probe's `map` lines, `6351ccd950`; the
+reservation's resident pages at the open by page index, the twin's features):
+
+| arm | pages | held |
+|---|---:|---|
+| lent (`1f8b29c56f`) | 36 | 0, 36-37, 39-59, 72, 98-108 |
+| region, 10 places | 35 | 0, 2-3, 44-45, 81, 83-101, 114-123 |
+| region, 1000 places | 38 | 0, 2-3, 617-618, 653-654, 656-676, 689-698 |
+| region, 1000 places, rooms' field cut to 16 places | 36 | 0, 3, 617-618, 653-654, 656-675, 689-698 |
+
+- The places lie between page 4 and page 616 of the region at 1000: none of them is held at the
+  open, so the open writes nothing for each place nor across the head.
+- From 10 to 1000 places every run after the places moves by 572 to 575 pages, and the run of the
+  head's later parts and the arena's start (83-101 at 10 places) covers two more pages at 1000.
+- The same open over a head some 13 KB shorter (the rooms' field cut, a measurement taken back)
+  holds 36 pages, two fewer, and page 2 and page 676 are gone from the runs while no run moves.
+  The writes are the same; where the head ends falls elsewhere on a page, so the head's last
+  writes and the arena's first fall on two more pages or two fewer. The extra pages at 1000 are
+  placement, and the gate's miss at the open at the build's default bound is that placement.
+
 **R1b, recomputed.** What stays for the faces' rows: the lent set source (`SetSource::reserved`,
 `build`, 719 B on the twin at `3c97f5f212`), the pools' lend and the table lender's walk of a set
 (`TableLender` 481, `lend_seqs` 119, the pools' part of `PartsAt::init`). What R1b still deletes:
