@@ -31,7 +31,7 @@ use wz_session_core::WhatAmI;
 use super::get::{count_end, ignore_reply, remote_get};
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
-use super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
+use super::{client_config, config_zid, fixed_keys_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
@@ -997,21 +997,6 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
         }
     });
-}
-
-/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
-/// that names it opens a session with, or `None` in a build whose domain leaves one of them out.
-fn fixed_keys_policy() -> Option<SessionPolicy> {
-    use wz_session_core::policy::POLICIES;
-    use wz_session_core::policy_document::Profile;
-    let mut policy = SessionPolicy::defaults();
-    for statement in Profile::find("fixed-keys")?.statements {
-        let entry = POLICIES
-            .iter()
-            .find(|entry| entry.id() == statement.policy)?;
-        entry.select(&mut policy, statement.value).ok()?;
-    }
-    Some(policy)
 }
 
 /// The node the dialling session of the `fixed-keys` tests runs on, as its config states it.
