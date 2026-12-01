@@ -1291,6 +1291,7 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
+        reply_keys: Default::default(),
     }
 }
 

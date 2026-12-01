@@ -56,7 +56,6 @@ use core::ptr::NonNull;
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
-use wz_session_core::reply_acceptance::ReplyKeyExpr;
 
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
@@ -78,8 +77,7 @@ use crate::qos::{
     z_congestion_control_t, z_priority_t, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT,
 };
 use crate::reply_keyexpr::{
-    parameters_has_anyke, reply_keyexpr_is_covered, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY,
-    Z_REPLY_KEYEXPR_MATCHING_QUERY,
+    parameters_has_anyke, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
 };
 
 // --- opaque loaned query ---------------------------------------------------
@@ -178,14 +176,17 @@ fn emit_held(
     keyexpr: &str,
     reply: PendingReply,
     query_qos: wz_session_core::sample::QosLevel,
-) {
+) -> ZResult {
     let mut reply = Some(reply);
+    // A session gone answers nothing, and the reply is told `Z_OK` as before it was kept.
+    let mut code = Z_OK;
     held.reply(query_key, &mut |out| {
         if let Some(reply) = reply.take() {
             let mut out = out;
-            flush_one(&mut out, keyexpr, reply, query_qos);
+            code = flush_one(&mut out, keyexpr, reply, query_qos);
         }
     });
+    code
 }
 
 /// Route ONE reply into a [`ReplyOut`], a sample under `keyexpr`; an Err names no key, the
@@ -200,7 +201,7 @@ fn flush_one(
     keyexpr: &str,
     reply: PendingReply,
     query_qos: wz_session_core::sample::QosLevel,
-) {
+) -> ZResult {
     match reply {
         // R311y562 — ONE seam carries all four metadata arms now
         // ([`ReplyMeta`]). The previous shape had to pick between
@@ -219,7 +220,7 @@ fn flush_one(
             meta,
         } => {
             let meta = meta.view(attachment.as_ref().map(|a| a.as_slice()), query_qos);
-            admitted_at_the_abi(match payload.as_ref() {
+            reply_code(match payload.as_ref() {
                 Some(payload) => out.reply_keyed_meta(keyexpr, payload, meta),
                 None => out.reply_keyed_del_meta(keyexpr, meta),
             })
@@ -234,42 +235,28 @@ fn flush_one(
                 Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
                 None => (None, None),
             };
-            out.reply_err(id, schema, &payload)
+            out.reply_err(id, schema, &payload);
+            Z_OK
         }
     }
 }
 
-/// The core responder's verdict on a reply this ABI already ADMITTED.
-///
-/// `z_query_reply` / `z_query_reply_del` apply [`reply_keyexpr_is_covered`]
-/// before a reply is handed on and return `_Z_ERR_KEYEXPR_NOT_MATCH` to the C
-/// program there, as pico's `_z_send_reply` does. The core responder applies
-/// the intersection again when it stages the reply, reading `_anyke` in zenoh's dialect where
-/// this ABI reads it in both (`abi_reads_anyke`), so an admission here is an
-/// admission there; a refusal there means the two gates disagree, a wz
-/// defect with no C caller left to tell — so a debug build stops on it rather
-/// than dropping the reply unseen.
-fn admitted_at_the_abi(staged: Result<(), wz_session_core::query_sink::ReplyError>) {
-    debug_assert_eq!(
-        staged,
-        Ok(()),
-        "the core reply gate refused a reply z_query_reply had admitted"
-    );
-}
-
-/// The `_anyke` this ABI answers with: pico's reading, where the core responder
-/// that stages the reply reads the same flag.
-///
-/// The two readings agree on every UTF-8 list
-/// (`the_abi_admits_no_reply_the_core_responder_would_refuse` measures it). They
-/// part on a list that is not UTF-8, where pico's byte scan still finds a
-/// `;`-bounded `_anyke` and the core reads the guarantee
-/// ([`ReplyKeyExpr::from_parameter_bytes`]). Admitting there would hand the C
-/// program `Z_OK` for a reply the responder then refuses, so the ABI reads what both
-/// read.
-fn abi_reads_anyke(parameters: &[u8]) -> bool {
-    parameters_has_anyke(parameters)
-        && ReplyKeyExpr::from_parameter_bytes(Some(parameters)) == ReplyKeyExpr::Any
+/// The code `z_query_reply` / `z_query_reply_del` answer for a reply the session's responder
+/// staged or refused: `_Z_ERR_KEYEXPR_NOT_MATCH` for a reply keyed outside the query, which the
+/// responder judges in the dialect the pico ABI opens its sessions in, zenoh-pico's
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERR_KEYEXPR_NOT_MATCH`), so the door judges no
+/// key itself. The responder's other refusals are a bound it holds the reply to, which pico's
+/// `_z_send_reply` has no answer of its own for: a debug build stops on one rather than
+/// answering `Z_OK` for a reply nobody receives.
+fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZResult {
+    match staged {
+        Ok(()) => Z_OK,
+        Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
+        Err(refused) => {
+            debug_assert!(false, "the session's responder refused a reply: {refused}");
+            Z_OK
+        }
+    }
 }
 
 /// A text a query's marshal reads: where the view holds it, for the one call the marshal is handed
@@ -511,7 +498,7 @@ impl QueryMarshal {
         let parameters = view.parameters().unwrap_or_default();
         Self {
             keyexpr: QueryText::Lent(view.keyexpr() as *const str),
-            anyke: abi_reads_anyke(parameters),
+            anyke: parameters_has_anyke(parameters),
             parameters: QueryText::Lent(parameters as *const [u8]),
             // Absence collapses to EMPTY here, not to a flag: the accessors
             // must hand C a pointer either way (see the field docs).
@@ -806,8 +793,7 @@ impl QueryMarshal {
     /// single-threaded-callback contract), so nothing else uses the responder.
     unsafe fn reply(&self, keyexpr: &str, reply: PendingReply) -> ZResult {
         if let Some(held) = self.deferred.as_ref() {
-            emit_held(held, self.keyexpr.get(), keyexpr, reply, self.qos);
-            return Z_OK;
+            return emit_held(held, self.keyexpr.get(), keyexpr, reply, self.qos);
         }
         let Some(mut lent) = self.responder.get() else {
             return crate::result::Z_ERR_GENERIC;
@@ -815,8 +801,7 @@ impl QueryMarshal {
         // SAFETY: the caller's: the responder is set only while the callback runs, inside its
         // borrow, and nothing else uses it then (`Self::answer_with`).
         let mut out: &mut dyn ReplyOut = unsafe { lent.as_mut() };
-        flush_one(&mut out, keyexpr, reply, self.qos);
-        Z_OK
+        flush_one(&mut out, keyexpr, reply, self.qos)
     }
 }
 
@@ -1754,9 +1739,9 @@ pub unsafe extern "C" fn z_query_attachment(
 /// Reply to a query (pico `z_query_reply`). Consumes the moved payload AND the
 /// moved `options->attachment`.
 ///
-/// Enforces zenoh's `reply ⊆ query` contract exactly as pico does — see
-/// `reply_keyexpr_is_covered`. The reply goes to the query's responder as it is asked
-/// for (see the module doc).
+/// Enforces zenoh's `reply ⊆ query` contract as pico does, by the verdict of the session's
+/// responder, which reads the query's acceptance in zenoh-pico's dialect (`reply_code`). The
+/// reply goes to the query's responder as it is asked for (see the module doc).
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
 /// `source_info` are all honoured now. `congestion_control` / `priority` are
@@ -1940,9 +1925,8 @@ unsafe fn send_reply(
         Ok(key) => key,
         Err(code) => return code,
     };
-    if !reply_keyexpr_is_covered(query_key, key, marshal.anyke) {
-        return Z_ERR_KEYEXPR_NOT_MATCH;
-    }
+    // Whether the key is one the query accepts is the session's responder's to say, in the
+    // dialect the pico ABI opens its sessions in ([`reply_code`]).
     marshal.reply(key.as_str(), reply)
 }
 
@@ -2083,27 +2067,6 @@ mod tests {
         assert!(parameters_has_anyke(b"_anykey=1;_anyke"));
     }
 
-    /// The `reply ⊆ query` gate is an INTERSECTION, so a wildcard query admits
-    /// concrete replies — the ordinary case for a wildcard queryable, and the
-    /// one an earlier string-equality cut of this round rejected.
-    #[test]
-    fn reply_coverage_is_intersection_not_string_equality() {
-        fn canon(text: &str) -> CanonKey<'_> {
-            crate::keyexpr::canon_key(text).expect("canon")
-        }
-        // The case string equality got wrong: query is a PATTERN, reply concrete.
-        assert!(reply_keyexpr_is_covered("a/**", canon("a/b"), false));
-        assert!(reply_keyexpr_is_covered("a/*", canon("a/b"), false));
-        assert!(reply_keyexpr_is_covered("a/b", canon("a/b"), false));
-        // Genuinely disjoint replies are rejected...
-        assert!(!reply_keyexpr_is_covered("a/**", canon("z/b"), false));
-        assert!(!reply_keyexpr_is_covered("a/b", canon("a/c"), false));
-        // ...unless the querier said it accepts any key (`_anyke`), which is
-        // exactly pico's `!query->_anyke && !intersects` short-circuit.
-        assert!(reply_keyexpr_is_covered("a/**", canon("z/b"), true));
-        assert!(reply_keyexpr_is_covered("a/b", canon("a/c"), true));
-    }
-
     /// A query whose only content is its selector parameters.
     struct ParamsQuery {
         parameters: Vec<u8>,
@@ -2130,19 +2093,19 @@ mod tests {
         }
     }
 
-    /// The core responder's gate behind `z_query_reply` is never the one that
-    /// refuses: whatever `_anyke` the ABI reads, the responder built from the
-    /// same parameters reads too, so no reply the ABI answered `Z_OK` for is
-    /// refused when the responder stages it.
+    /// The acceptance `z_query_accepts_replies` answers is the one the session's responder judges
+    /// a reply by, both read as zenoh-pico reads them: whatever `_anyke` the ABI reads, the
+    /// responder in the pico ABI's dialect reads too, so `z_query_reply` answers what the
+    /// responder decided and no reply the program was told `Z_OK` for is refused after.
     ///
-    /// Measured over every list of one to three segments drawn from the shapes
-    /// on which pico's byte scan and zenoh's key split could part (a valued
-    /// flag, a prefix, a suffix, an `&` list, an empty segment), with and
-    /// without a trailing `;`. On those UTF-8 lists the ABI keeps pico's own
-    /// answer. The list that is not UTF-8 is where pico's scan finds the flag
-    /// and the core does not, and there the ABI reads no flag.
+    /// Measured over every list of one to three segments drawn from the shapes on which pico's
+    /// byte scan and zenoh's key split could part (a valued flag, a prefix, a suffix, an `&`
+    /// list, an empty segment), with and without a trailing `;`, and over a list that is not
+    /// UTF-8, where zenoh's reading finds no flag and zenoh-pico's does. Turned red by the ABI or
+    /// the responder reading zenoh's dialect.
     #[test]
     fn the_abi_admits_no_reply_the_core_responder_would_refuse() {
+        use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
         let segments: [&[u8]; 10] = [
             b"_anyke",
             b"_anyke=",
@@ -2170,6 +2133,7 @@ mod tests {
             .map(|l| [l.as_slice(), b";".as_slice()].concat())
             .collect();
         lists.extend(trailing);
+        lists.push(b"\xff;_anyke".to_vec());
 
         let mut flagged = 0usize;
         for list in &lists {
@@ -2179,44 +2143,25 @@ mod tests {
             // SAFETY: the marshal is dropped before `query`.
             let marshal = unsafe { QueryMarshal::new(&query) };
             let shown = String::from_utf8_lossy(list);
+            let responder =
+                ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list.as_slice()));
             assert_eq!(
                 marshal.anyke,
-                parameters_has_anyke(list),
-                "the ABI keeps pico's reading of the UTF-8 list {shown:?}"
+                responder == ReplyKeyExpr::Any,
+                "the ABI and the responder read {shown:?} alike"
             );
-            if marshal.anyke {
-                flagged += 1;
-                assert_eq!(
-                    ReplyKeyExpr::from_parameter_bytes(Some(list.as_slice())),
-                    ReplyKeyExpr::Any,
-                    "the core responder refuses what the ABI admitted under {shown:?}"
-                );
-            }
+            flagged += usize::from(marshal.anyke);
         }
         assert!(
             flagged > 0 && flagged < lists.len(),
             "the corpus holds both answers: {flagged} of {}",
             lists.len()
         );
-
-        let not_text = b"\xff;_anyke".to_vec();
-        assert!(
-            parameters_has_anyke(&not_text),
-            "pico's scan finds the flag"
-        );
+        let valued = b"_anyke=true";
         assert_eq!(
-            ReplyKeyExpr::from_parameter_bytes(Some(not_text.as_slice())),
+            ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(valued.as_slice())),
             ReplyKeyExpr::MatchingQuery,
-            "the core reads the guarantee"
-        );
-        let query = ParamsQuery {
-            parameters: not_text,
-        };
-        // SAFETY: the marshal is dropped before `query`.
-        let marshal = unsafe { QueryMarshal::new(&query) };
-        assert!(
-            !marshal.anyke,
-            "so the ABI reads no flag and refuses the reply itself"
+            "a valued flag is no flag to zenoh-pico, whose responder refuses a reply off the key"
         );
     }
 
@@ -2551,17 +2496,22 @@ mod tests {
             keyexpr: &str,
             _meta: ReplyMeta<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            // The responder's own judgement of the key, as the session's refuses one outside the
+            // query it answers.
+            if keyexpr != "demo/q" {
+                return Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch);
+            }
             self.seen.push(("del", keyexpr.to_owned()));
             Ok(())
         }
     }
 
     /// The three reply doors answer through one body: a Put and a Del under a key the query
-    /// covers are staged as their kinds, a Del under a key it does not cover is refused
+    /// covers are staged as their kinds, a Del the responder refuses for its key is answered
     /// `Z_ERR_KEYEXPR_NOT_MATCH` and a null key `Z_ERR_NULL`, an Err names no key and is staged,
     /// and a null query is `Z_ERR_INVALID` with its moved payload consumed. Turned red by a body
-    /// that judges an Err's key (the Err with a null key refused), one that skips the judgement of
-    /// a Del (`other/k` staged), or a Del staged as a Put (the payload's absence not read).
+    /// that judges an Err's key (the Err with a null key refused), one that answers `Z_OK` for a
+    /// reply the responder refused, or a Del staged as a Put (the payload's absence not read).
     #[test]
     fn each_reply_door_answers_through_one_body() {
         let view = FakeQuery {

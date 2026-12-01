@@ -430,6 +430,7 @@ fn abi_choices(
         // R3073 -- zenoh-c's peer ends what it sends a new peer with the initial interest's
         // Final, and the open of a zenoh peer that dials this one waits for it.
         initial_interest: true,
+        reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
         // zenoh-c's callbacks are concurrent across links (`CClosure` is `Sync`): its receive
         // runtime serves each link on its own, and a callback that blocks holds up its link and
         // no other. A face of this session has a thread of its own.

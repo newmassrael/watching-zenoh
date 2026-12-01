@@ -119,6 +119,7 @@ impl ReplyKeyExpr {
 /// through, stated by that API's open and moved by no configuration, so the session's own gates
 /// judge as the API promises and no door judges again.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[repr(u8)]
 pub enum ReplyKeyDialect {
     /// zenoh's, the zenoh-c ABI's and the Rust API's: `_anyke` present in a list that is text,
     /// with or without a value (`zenoh/src/api/selector.rs` @
@@ -126,7 +127,7 @@ pub enum ReplyKeyDialect {
     /// on with no key judged (`zenoh/src/api/session.rs` @
     /// `if let Some(query) = state.liveliness_queries.get(&interest_id) {`).
     #[default]
-    Zenoh,
+    Zenoh = 0,
     /// zenoh-pico's, the pico ABI's: the bare token alone in the list's bytes
     /// (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`), and each
     /// token a liveliness get receives judged against the get's key
@@ -136,9 +137,13 @@ pub enum ReplyKeyDialect {
 }
 
 impl ReplyKeyDialect {
-    /// Whether a liveliness get's replies are judged against the key it asked under.
-    pub const fn judges_token_keys(self) -> bool {
-        matches!(self, Self::Pico)
+    /// The replies a liveliness get accepts: every token, where zenoh hands each on unjudged, and
+    /// only those under the asked key, where zenoh-pico judges each one.
+    pub const fn snapshot_accepts(self) -> ReplyKeyExpr {
+        match self {
+            Self::Zenoh => ReplyKeyExpr::Any,
+            Self::Pico => ReplyKeyExpr::MatchingQuery,
+        }
     }
 }
 
@@ -243,7 +248,7 @@ impl<P: Storage> ReplyAcceptanceStored<P> {
 
 /// Whether a get whose replies must intersect `gate` admits `reply`, `None` being pico's
 /// `_anyke`: the rule of [`ReplyAcceptanceStored::admits`], over a key however the get keeps it.
-pub(crate) fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
+pub fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
     let Some(keyexpr) = gate else {
         return true;
     };
@@ -411,8 +416,8 @@ mod tests {
             );
         }
         assert_eq!(ReplyKeyDialect::default(), Zenoh);
-        assert!(Pico.judges_token_keys());
-        assert!(!Zenoh.judges_token_keys());
+        assert_eq!(Pico.snapshot_accepts(), ReplyKeyExpr::MatchingQuery);
+        assert_eq!(Zenoh.snapshot_accepts(), ReplyKeyExpr::Any);
     }
 
     #[test]
