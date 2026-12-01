@@ -56,8 +56,8 @@ struct the program sized by its header, which the rule exists to avoid.
 
 Codes: `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for text that is not UTF-8, a locator
 that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an
-id another link name of the config holds (section 2), a port another row states (section 4), or an
-option outside its range (section 3), or an options `size` of 0 or below `sizeof(size_t)`;
+id another link name of the config holds (section 2), or an option outside its range
+(section 3), or an options `size` of 0 or below `sizeof(size_t)`;
 `ZEXT_ERR_UNSUPPORTED` for an options `size` past the library's whose bytes past it are not all
 zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
 (the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
@@ -188,51 +188,102 @@ and is interpreted by the program (section 5), and a row that states `loopback` 
 `"session"` is refused at the open with `ZEXT_ERR_UNSUPPORTED`, a statement the session cannot carry
 out there.
 
-## 4. Two groups on one port: refused
+## 4. Two groups on one port: told apart by destination
 
-Two groups of one session whose locators state the same non-zero port are refused, at the door that
-adds the second and at the open over the composed set, with `Z_EINVAL` and
-`Z_ERR_CONFIG_INVALID_VALUE`, whatever their addresses and families. Port 0 rows are given distinct
-ports by the host and are admitted.
+A group link receives only the datagrams sent to its own group, judged by each datagram's
+destination address (owner decision, 2026-12-01). Two groups of a session may share a port, as may
+one group joined on two interfaces; neither is refused where the receive can tell them apart, and
+each link is handed its own group's traffic alone.
 
-Why refuse, and not share or require a destination: a group's datagram is told apart from another
-group's only by where it was sent. The host's group sockets bind the family's wildcard on the
-group's port (`crates/wz-runtime-posix/src/multicast.rs` @ `bind_link`, `RxBind::Wildcard`), and a
-Linux host delivers to such a socket the datagrams of every group joined on that port
-(`IP_MULTICAST_ALL`, default 1; measured in `crates/wz-runtime-tokio/tests/multicast_pubsub_loopback.rs`
-and `tests/it/files/scouting_socket_move_loopback.rs`); a program's transport hands in a datagram with
-its source alone (`zext_transport_received`). Two group links on one port would each read the
-other's members as their own, which is a wrong session, not a slow one. Sharing (one link, not told
-apart) already has its own explicit form, which this rule leaves open: one locator naming the other
-groups with `#join=` is ONE group link over several groups, as upstream's key means. Requiring a
-transport that reports the destination would need a receive door that names it, which neither
-engine's host sockets nor the program's transport has today; it can lift this rule later without
-changing what a refused config means.
+**The defect this fixes.** A group link's receiver binds its family's wildcard on the group's port
+(`crates/wz-runtime-posix/src/multicast.rs` @ `bind_link`, `RxBind::Wildcard`; the tokio engine's
+`wz_host_net::multicast::bind_joined` the same), because binding the group address is not possible
+on every host (Windows binds no multicast address). A host then hands that socket datagrams of
+groups it never joined: Linux every group any socket of the host joined on that port
+(`IP_MULTICAST_ALL`, on by default). Measured with test 8 on Linux (2026-12-01, `#iface=127.0.0.1`):
+two links on one port, each joined to its own group, each read the other group's datagram. Upstream
+zenoh and zenoh-pico have the same receive and the same defect, for groups of one process and of
+several.
 
-Both engines refuse it too, before any group is joined, by one rule in the port
-(`wz_capi_port::group::first_shared_port`): the cooperative engine with
-`Refusal::GroupPortShared` on the later group's row, the tokio engine with
-`OpenError::GroupPortShared`, so a session the zenoh-c ABI opens from a listen list with two groups
-on one port is refused as well (`Z_EINVAL` there). That last refusal is a deviation from the
-upstream zenoh preset, whose transport manager opens a transport for each group it is given
-whatever their ports; it is kept until the owner of that preset decides whether the preset may
-refuse, and is named here so it is not read as upstream's behaviour.
+**The rule, on the host's sockets.**
+- Each group link's receiver asks the host for the destination of every datagram: `IP_PKTINFO`
+  (Linux, Android, macOS through `IP_RECVPKTINFO`) or `IP_RECVDSTADDR` (QNX) for IPv4,
+  `IPV6_RECVPKTINFO` (RFC 3542) for IPv6; on Windows the same `IP_PKTINFO` / `IPV6_PKTINFO` control
+  message, read through `WSARecvMsg`.
+- It keeps a datagram whose destination is its group or one of its `#join=` groups, and, for a link
+  that names an interface (`#iface=`), that arrived on that interface (the control message's
+  interface index); it drops any other, counted as the link's foreign datagrams.
+- On Linux the receiver also sets `IP_MULTICAST_ALL` to 0 (`IPV6_MULTICAST_ALL` for IPv6), so the
+  kernel does not copy other groups' datagrams to it at all. A second guard, never the basis: the
+  destination check is what makes the link correct on every host.
+- A datagram whose destination the host did not give is dropped and counted; a host whose sockets
+  cannot give it is a host the open refuses same-port groups on (below).
 
-Measured (test 8, `two_group_links_on_one_port_report_whether_they_read_each_others_datagrams`):
+**Why one socket per link, each filtering, and not one socket per port.** Both need the
+destination read. One socket per port, demultiplexed across that port's groups, adds a table of
+shared port sockets with counted memberships that every join, leave, loss and join again of a
+group must keep in step, across links that today have no state in common; and it still needs each
+datagram's destination checked against the port's groups, since other sessions and processes of the
+host join groups on the same port. One socket per link keeps every link as it is, adds one check to
+its receive and a socket option to its bind, and is the same on every host. Its cost is a copy of a
+datagram to each link on the port, which `IP_MULTICAST_ALL` = 0 removes on Linux and which is
+bounded by the session's groups. So: one socket per link.
 
-| host | interface | first link read the second group's datagram | second read the first's |
-|---|---|---|---|
-| Linux (2026-12-01) | `127.0.0.1` | yes | yes |
-| Windows | | to be measured | |
+**The rule, over a program's transport.** The program may hand each group datagram's destination
+(and the interface it arrived on) with a new door, and says so in its transport's table (section 5).
+A datagram handed with a destination goes to every group link of the transport whose group, port
+and (where both name one) interface it was sent to, whichever link handle it was handed on, so a
+program that reads one socket per port need not know which group a datagram is for; a datagram for
+no group link of the transport is dropped and counted, the call answering `Z_OK`. A program that
+does not hand destinations is handed links as today, and must hand each link its own group's
+datagrams alone.
+
+**What the open refuses.** Only a session whose receive cannot tell its groups apart: two groups on
+one non-zero port, or one group and port on two interfaces, over a program's transport that does
+not hand destinations (or, for the second, interfaces), or over host sockets that cannot read them.
+Refused before any group is joined, by the later group's row, with a code that names the reason:
+`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` in the pico ABI (number given with the door, section 5),
+`Z_EINVAL` in the zenoh-c ABI. Port 0 rows are given distinct ports and are never refused. One rule in
+the port (`wz_capi_port::group`) reads both the groups and what the session's receive can read, and
+both engines refuse by it.
+
+**Both presets.** The zenoh-c and zenoh-pico presets accept same-port groups and receive them
+correctly. Recorded in the preset documentation (`docs/upstream-parity.md`, the deviations of each
+preset) as a deviation that fixes upstream's cross-reception defect: upstream's link hands a
+session another group's datagrams, the preset does not.
 
 ## 5. The header (`zext.h`)
 
 - A section "several groups" beside the config doors: section 1 and the rules of 1.3, 2, 3 and 4.
-- THE APP TRANSPORT gains two paragraphs. Each group of the session is a link of its own, opened with
-  `ZEXT_LINK_GROUP` and its own locator: "For each group link the transport must guarantee that the
-  datagrams it hands in on that link are that group's (recommended: a distinct port per group)."
-  And: "A `#iface=` value in a locator on a program's transport is the program's to interpret: the
-  session passes it on unread, and the program maps it to an interface of its own stack."
+- THE APP TRANSPORT: each group of the session is a link of its own, opened with `ZEXT_LINK_GROUP`
+  and its own locator. "A transport that does not hand destinations must hand each group link only
+  its own group's datagrams (recommended: a distinct port per group); one that does may share a port
+  among groups." And: "A `#iface=` value in a locator on a program's transport is the program's to
+  interpret: the session passes it on unread, and the program maps it to an interface of its own
+  stack."
+- The door the destination is handed with, proposed here and to be fixed with the owner of the
+  extensible-struct rule (`docs/design/zext-abi-extensibility.md`), which both structs follow:
+
+  ```c
+  typedef struct zext_datagram_meta_t {
+    size_t size;              /* ZEXT_DATAGRAM_META_INIT */
+    const char *source;       /* "udp/<address>:<port>"; required on a group link */
+    const char *destination;  /* "udp/<group>:<port>" it was sent to, or NULL */
+    const char *interface;    /* the interface it arrived on, named as the program
+                                 reads #iface=, or NULL */
+  } zext_datagram_meta_t;
+
+  z_result_t zext_transport_received_meta(const zext_loaned_transport_t *transport,
+                                          zext_link_t link, const uint8_t *data,
+                                          size_t len, const zext_datagram_meta_t *meta);
+  ```
+
+  `zext_transport_t` gains an optional member after its calls, `uint32_t datagram_facts`, the facts
+  every group datagram the program hands carries: `ZEXT_DATAGRAM_FACT_DESTINATION` (1),
+  `ZEXT_DATAGRAM_FACT_INTERFACE` (2). Zero, what a program built before it passes, is today's
+  transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`;
+  `zext_transport_received` stays as it is, the door with no meta. The refusal code
+  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` is added beside the other `ZEXT_ERR_` codes.
 
 ## 6. The two engines
 
@@ -246,10 +297,20 @@ Measured (test 8, `two_group_links_on_one_port_report_whether_they_read_each_oth
 - **Tokio engine** (`crates/wz-capi-core`): each `GroupJoin` is a group face as now; `McastLeg` carries
   the slot, and the five places that say "a multicast group is a link no slot names"
   (`faces.rs`) read `links.allows(Some(slot))` instead, so a restricted entity reaches the groups its
-  set names. The group socket's loopback comes from the row when it states one.
+  set names. The group socket's loopback comes from the row when it states one. Its group driver
+  (`UdpDriver`'s multicast receive) reads each datagram's destination through the same per-OS read
+  the cooperative host uses, on the socket tokio holds, and keeps its group's alone.
+- **Shared.** Whether a destination is a link's is one function of the group locator
+  (`wz_session_core::group_locator::UdpGroup`: its group, its `#join=` groups, its interface), and
+  the routing of a program's datagram by destination is the transport's table
+  (`wz_session_core::app_link_table`), so both engines judge a datagram alike. The read of the
+  control message is written once per OS and called by both engines' sockets.
 - **Cooperative engine** (`crates/wz-capi-coop`, the release DLL's): `CoopConfig::groups` holds the
   rows; the arena is laid out for their count, as it is for one; `HostGroups::join` takes the row's
-  loopback over the session's; over a program's transport each row is a `ZEXT_LINK_GROUP` link. The
+  loopback over the session's; over a program's transport each row is a `ZEXT_LINK_GROUP` link.
+  The host's group receive (`HostGroupReceive`, `wz-runtime-posix`) reads each datagram's
+  destination through the socket (`MulticastSocket`, both hosts' implementations) and keeps its
+  group's alone. The
   engine refuses any entity link set today (`crates/wz-capi-coop/src/tests/link_sets.rs`); the slot
   each group face holds is what the per-entity lane reads once it lifts that.
 
@@ -274,11 +335,12 @@ host.
    A's put on each key reaches B and C; B's and C's puts reach A.
 2. **The control.** In the same run, C's put on G2 never reaches B, and B's on G1 never reaches C,
    over a window in which A received both (A does not forward between groups).
-3. **Same port.** Two rows on one port and two addresses: the door refuses the second with
-   `Z_EINVAL`; the same pair stated by the listen key and a row: `z_open` answers
-   `Z_ERR_CONFIG_INVALID_VALUE` and joins nothing (a session opened next on that port joins it).
-   Over a program's transport: the same refusals, no `open` call made. The refusal does not depend on
-   the host, so the test asserts the same on every host.
+3. **Same port.** A joins G1 and G2 on one port P, B joins G1, C joins G2 (P too): tests 1 and 2 hold
+   unchanged, so cross-reception is 0, on the host's sockets (Linux and the Windows host) and over a
+   program's transport that hands destinations and reads one socket per port (the in-memory network
+   hands every datagram of P to every link on P, with its destination). Over a transport that hands
+   no destination the same open is refused with `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` before the
+   program is asked to join anything; distinct ports there still open. Port 0 for both never refuses.
 4. **Program's transport.** Two rows open two `ZEXT_LINK_GROUP` links, each `open` handed its own
    locator; a datagram handed in on the first link is dispatched to the first group's session alone.
 5. **Names and slots** (unit, `wz-session-core`): the rule's accepted and refused ids (empty, 32
@@ -294,19 +356,24 @@ host.
 7. **Options:** a row with `members: 1` refuses a second member's Join and counts it; a row with
    `loopback: "off"` beside one with `"on"`: only the second hears the session's own send at
    the socket.
-8. **The basis of section 4, measured** (host sockets, no session): two sockets made as a group
-   link's receiver is (wildcard bound, the group's port shared), one joined to G1 and one to G2 on one
-   port; a datagram sent to G2 is looked for on the G1 socket. The test reports, as one line, whether
-   the host delivered it (expected on Linux, by `IP_MULTICAST_ALL`; to be measured on Windows), and
-   asserts only that a datagram sent to G1 reaches the G1 socket, so it passes on either answer. Run
-   by name; its answer on each host is written into section 4 when it is known.
+8. **Cross-reception, measured** (host sockets, no session): two group links on one port, each
+   joined to its own group, each sent one datagram. With the destination check on (the build), each
+   link reads its own and never the other's: asserted, on Linux and the Windows host. The CONTROL is
+   the same links made with the check off (a constructor of the receive that tests alone reach, and
+   `IP_MULTICAST_ALL` left on): it reproduces the crossing where the host delivers it, reported as one
+   line (Linux: both ways), so a control that does not cross on a host says the host does not have
+   the defect, not that the check works. Run by name; the answers go into section 4.
+9. **Adapters.** A transport stating `ZEXT_DATAGRAM_FACT_DESTINATION`: a datagram handed on G1's link
+   with G2's destination reaches G2's link alone; one with no destination is refused (`Z_EINVAL`);
+   one for no group of the transport is dropped, `Z_OK`, counted. A transport stating none: handed as
+   today. The struct as the extensible-struct rule's tests take it (current size, the size ending after
+   `source`, 0, short, a zero and a non-zero tail).
 
 ## 8. Left out
 
-- A destination-reporting receive door, which would lift section 4.
-- The same group address and port joined on two interfaces (redundant network interfaces, one group
-  link each). Section 4 refuses it too: the two links share a port, and a wildcard-bound socket on
-  one interface may read the other's datagrams. Refusing is right for now; a later design that
-  binds each link to its interface's own receive path, or reads the arrival interface, can admit it.
+- The group receives of the MCU stacks (lwIP, Zephyr): each states what it can read of a datagram's
+  destination and interface as the host's sockets do, and the open refuses what it cannot tell apart
+  by the rule of section 4, until each reads them (lwIP's receive callback has the destination,
+  Zephyr's sockets the same control message).
 - A group's lease and Join period per row.
 - Naming the links of the zenoh-c ABI's config, which has a listen list of its own.
