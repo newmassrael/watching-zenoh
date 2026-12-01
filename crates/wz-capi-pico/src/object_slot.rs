@@ -576,6 +576,12 @@ impl<T, K> Answering<T, K> {
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for it and holds none, and the place is not
     /// moved while it holds one.
+    // Its one caller is `Slot::fill_answering`, which the declaration watch's place is filled by.
+    #[cfg(any(
+        test,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     unsafe fn write_parts(at: *mut Self, value: T, kept: K) {
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // `at` is valid.
@@ -630,6 +636,12 @@ pub(crate) trait KeptPast {
 
 impl KeptPast for () {}
 
+// Filled whole by value only where a declaration watch's place is, whose state holds no lock.
+#[cfg(any(
+    test,
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 impl<T, K> Slot<Answering<T, K>> {
     /// The place filled with `value`, keeping `kept` for its closures, with none counted yet:
     /// each part written where it stays, the count's lock made there.
