@@ -64,11 +64,11 @@ pub type StackHandle = &'static LwipLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type LwipPump = OwnedLink<dyn SessionDatagramLink, OneTask>;
 
-/// What the task of a session over a link of [`LwipLinks`] keeps of it: the pump that reads it and
-/// the hold that owns it, which lets it go after the pump
-/// (`wz_runtime_coop::owned_session::OwnedLinkParts`).
+/// What the task of a session over a link of [`LwipLinks`] on the clock `C` keeps of it: the pump
+/// that reads it, the session's handle on its actions, and the hold that owns the link and the
+/// actions, which lets them go after the pump (`wz_runtime_coop::owned_session::OwnedLinkParts`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type LwipLinkParts = OwnedLinkParts<dyn BoxedLinkDriver, Shared, LwipPump>;
+pub type LwipLinkParts<C> = OwnedLinkParts<C, dyn BoxedLinkDriver, Shared, LwipPump>;
 
 /// The links of a node whose network stack is lwIP.
 ///

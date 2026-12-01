@@ -523,7 +523,7 @@ mod tests {
             panic!("a link bound just now has one handle");
         };
         // The session owns the node's end; its parts keep the link while the answers leave.
-        let (actions, _link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (_key, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             opened,
             SessionInitParams {
                 whatami: WhatAmI::Peer,
@@ -548,6 +548,8 @@ mod tests {
             clock,
         )
         .expect("the heap has room");
+        // The session's own handle on the actions, as its pump and its event sink hold it.
+        let actions = link.actions().clone();
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
@@ -666,7 +668,7 @@ mod tests {
             panic!("a link bound just now has one handle");
         };
         // The session owns the node's end; its parts keep the link while the answers leave.
-        let (actions, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (_key, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             opened,
             SessionInitParams {
                 whatami: WhatAmI::Peer,
@@ -691,6 +693,8 @@ mod tests {
             clock,
         )
         .expect("the heap has room");
+        // The session's own handle on the actions, as its pump and its event sink hold it.
+        let actions = link.actions().clone();
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));

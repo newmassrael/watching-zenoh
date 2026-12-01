@@ -696,12 +696,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
-        let (actions, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
+        let (_key, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
             opened,
             params(node.whatami, node.zid),
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        // The session's own handle on its actions, which the stand-in reads while its task, which
+        // keeps them, runs: the stand-in's local set holds the task as long as it does.
+        let actions = link.actions().clone();
         let observer = std::rc::Rc::new(std::cell::RefCell::new(ApplicationLayerObserver::new()));
         if node.catch_all == CatchAll::Held {
             let samples = seen.clone();
@@ -763,7 +766,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let task = spawn_owned_session(
             &local,
             link,
-            actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
             CoopTime::new(&runtime),

@@ -165,6 +165,14 @@ pub(crate) struct RuntimeInner<C: ClockSource> {
     pub(crate) executor: ExecutorState,
     pub(crate) timers: TimerQueue,
     pub(crate) clock: C,
+    /// The gates of the sessions held over links one owner holds, which a program reads them
+    /// through (`crate::held_gates`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) gates: crate::held_gates::HeldGates,
 }
 
 /// The link driver a [`CoopRuntime`] is made over when it is not told one: the trait object, where
@@ -224,7 +232,12 @@ impl<C: ClockSource> CoopRuntime<C> {
     /// allocates the runtime's state.
     #[cfg(not(feature = "session-slot"))]
     pub fn try_new(clock: C) -> Option<Self> {
-        Self::try_over(clock, ExecutorState::try_growing()?, TimerQueue::growing())
+        Self::try_over(
+            clock,
+            ExecutorState::try_growing()?,
+            TimerQueue::growing(),
+            usize::MAX,
+        )
     }
 
     /// A runtime whose task table and timer table are reserved now, as `rows` says, and never
@@ -246,6 +259,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_reserved(rows.tasks, rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -263,6 +277,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_reserved_one(rows.tasks, rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -276,6 +291,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_taskless(rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -318,17 +334,42 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_opening(rows.tasks, rows.task_bytes, added)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks.saturating_add(added),
         )
     }
 
-    /// The runtime over `executor` and `timers`, its state on the heap; `None`, the tables let
-    /// go of, when the heap has no room for the state.
+    /// The runtime over `executor` and `timers`, its state on the heap, holding `sessions` held
+    /// sessions' gates at most; `None`, the tables let go of, when the heap has no room for the
+    /// state.
     #[cfg(not(feature = "session-slot"))]
-    fn try_over(clock: C, executor: ExecutorState, timers: TimerQueue) -> Option<Self> {
+    fn try_over(
+        clock: C,
+        executor: ExecutorState,
+        timers: TimerQueue,
+        sessions: usize,
+    ) -> Option<Self> {
+        #[cfg(all(
+            feature = "session-unicast",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        let gates = crate::held_gates::HeldGates::new(sessions);
+        #[cfg(not(all(
+            feature = "session-unicast",
+            feature = "alloc",
+            not(feature = "session-slot")
+        )))]
+        let _ = sessions;
         let inner = kept::Shared::try_boxed(RuntimeInner {
             executor,
             timers,
             clock,
+            #[cfg(all(
+                feature = "session-unicast",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            gates,
         })
         .ok()?;
         Some(Self {
@@ -532,6 +573,17 @@ impl<C: ClockSource> CoopRuntime<C> {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);
             ptr::addr_of_mut!((*state).clock).write(clock);
+            #[cfg(all(
+                feature = "session-unicast",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            ptr::addr_of_mut!((*state).gates).write(crate::held_gates::HeldGates::new(
+                match form {
+                    RuntimeForm::Opening { added } => rows.tasks.saturating_add(added),
+                    _ => rows.tasks,
+                },
+            ));
             claim.written()
         };
         let runtime = Self {
@@ -581,6 +633,23 @@ impl RuntimeRows {
             .timers
             .saturating_mul(core::mem::size_of::<crate::timer::TimerSlot>());
         tasks.saturating_add(timers)
+    }
+}
+
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
+    /// The held session `key` names, read through this runtime's table of gates: the borrow of the
+    /// runtime outlives every read, so a key kept past its session reads nothing
+    /// (`crate::held_gates`).
+    pub fn held<T>(
+        &self,
+        key: crate::held_gates::SessionKey<T>,
+    ) -> crate::held_gates::SessionRead<'_, T> {
+        crate::held_gates::SessionRead::new(&self.inner.gates, key)
     }
 }
 
