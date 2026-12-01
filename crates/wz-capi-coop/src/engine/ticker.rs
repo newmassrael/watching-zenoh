@@ -190,6 +190,7 @@ impl Tickers {
     }
 
     /// Whether job `id` still holds its row: waiting, running, or stopped and not yet let go of.
+    #[cfg(any(test, feature = "threads"))]
     pub(super) fn holds(&self, id: TickerId) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
     }

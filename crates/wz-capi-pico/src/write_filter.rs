@@ -46,9 +46,14 @@
 //! (`keyexpr::retraction_names_key`).
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, KeyView, MatchId,
-    MatchingSink, Refusal, WireKey,
+    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchId, MatchingSink,
+    Refusal,
 };
+// What a write filter's entity key is lent as (`advanced`) and a querier keeps (`query`).
+#[cfg(any(feature = "query", feature = "advanced"))]
+use wz_capi_port::KeyView;
+#[cfg(feature = "query")]
+use wz_capi_port::WireKey;
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
@@ -267,7 +272,9 @@ impl WriteFilter {
     }
 
     /// The entity's key as the filter's record on `engine` lends it, with the declaration the
-    /// record holds that it begins with; absent once the filter is gone.
+    /// record holds that it begins with; absent once the filter is gone. Read by an advanced
+    /// publisher's key.
+    #[cfg(feature = "advanced")]
     pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
         match self.key_loan(engine) {
             // SAFETY: the words are the standing filter's own, as the engine answered them.
@@ -308,6 +315,7 @@ impl FilterOn<'_> {
 /// is undeclared, which retracts the filter's Interest before it lets the declaration go
 /// (upstream's `_z_undeclare_publisher` clears the filter, then the key): the entity keeps no
 /// copy of its key.
+#[cfg(feature = "query")]
 pub(crate) struct FilteredKey {
     pub(crate) filter: WriteFilter,
     /// The key as the record lent it ([`wz_capi_port::SessionEngine::declare_write_filter`]).
@@ -318,6 +326,7 @@ pub(crate) struct FilteredKey {
     pub(crate) eid: wz_session_core::wire_id::EntityId,
 }
 
+#[cfg(feature = "query")]
 impl FilteredKey {
     /// Declare the entity's key `keyexpr` (`existing` when the caller's key is that declaration
     /// already), its id and its write filter on `plane`, by one request to the engine
@@ -387,6 +396,7 @@ impl FilteredKey {
     }
 }
 
+#[cfg(feature = "query")]
 impl FilteredKey {
     /// The entity's key, where the session's record of its filter keeps it.
     pub(crate) fn keyexpr(&self) -> &str {
@@ -490,6 +500,7 @@ mod tests {
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off
     /// the session's counter, and the filter it gets holds back what it sends while nothing on a
     /// session with no peer matches.
+    #[cfg(feature = "query")]
     #[test]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();

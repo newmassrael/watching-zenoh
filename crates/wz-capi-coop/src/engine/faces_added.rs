@@ -14,7 +14,8 @@ use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::locator_directory::LocatorText;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
-    /// Give a link taken off a port a face, and run its session as the acceptor. A link that
+    /// Give a link taken off the port in row `port` of the list the session listens on a face,
+    /// numbered by that row (`link_sets::taken`), and run its session as the acceptor. A link that
     /// arrives when the session holds as many faces as `max_faces`, or has as many handshakes
     /// under way as `accept_pending`, is closed unread: its peer learns the node is full from the
     /// close, where one left queued would wait for a handshake that never starts.
@@ -23,6 +24,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         opened: OpenedLink<L::Pump, LinkCount>,
         endpoint: Option<DialEndpoint>,
+        port: usize,
     ) {
         if !self.takes_a_face() {
             return;
@@ -34,7 +36,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Some(held) = self.place_for(id) else {
             return;
         };
-        if !self.push_face(held, Link::Idle, 0) {
+        if !self.push_face(held, Link::Idle, 0, super::link_sets::taken(port)) {
             return;
         }
         let at = held.at();
@@ -63,10 +65,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// link closed unread as a build whose links are tasks closes it, when the session holds as
     /// many faces as `max_faces` admits, as many handshakes as `accept_pending`, or no set of
     /// tables or place left. `make_row` makes the read's row of the place the face is given, and
-    /// answers whether it did (`CoopEngine::make_row`).
+    /// answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
+    /// the port that took the link in the list the session listens on (`link_sets::taken`).
     #[cfg(not(wz_round))]
     pub(super) fn take_face(
         &mut self,
+        port: usize,
         make_row: impl FnOnce(&Self, usize) -> bool,
     ) -> Option<usize> {
         if !self.takes_a_face() {
@@ -81,7 +85,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport.links.advance_face_id();
         let at = held.at();
-        self.push_face(held, Link::Idle, 0).then_some(at)
+        self.push_face(held, Link::Idle, 0, super::link_sets::taken(port))
+            .then_some(at)
     }
 
     /// Whether a link taken off a port may take a face now: fewer handshakes of taken links under
@@ -128,15 +133,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Add a face whose link is `link` at the free place `held` names: a dial under way or a
     /// handshake, or none yet. It is told the session's declarations at the session's pace, as
-    /// every face is. Its life is one taken beside the dial role's, over `endpoints` endpoints of
-    /// its own, not opened yet, and its tables are built in its record. A place the table has no
-    /// room at, which the callers refuse before they make the face, lets the link go: whether the
-    /// face was placed.
+    /// every face is, those of an entity limited to a set when `slot` is of the set. Its life is
+    /// one taken beside the dial role's, over `endpoints` endpoints of its own, not opened yet, and
+    /// its tables are built in its record. A place the table has no room at, which the callers
+    /// refuse before they make the face, lets the link go: whether the face was placed.
     fn push_face(
         &mut self,
         held: HeldFace,
         link: Link<FaceLink<C, L>, L::Dial>,
         endpoints: usize,
+        slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
         let times = self.link_times();
         let Self {
@@ -152,6 +158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     row,
                     held.id(),
                     (times, LinkRole::Taken, endpoints),
+                    slot,
                     |set| sets.make_set(at, set),
                     // The face's record is built as its link is placed in it.
                     |record| {
@@ -235,7 +242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let at = held.at();
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
-        if core.push_face(held, Link::Idle, 1) {
+        if core.push_face(held, Link::Idle, 1, super::link_sets::attached()) {
             core.transport.links.put_dial(
                 &mut core.session.faces,
                 at,

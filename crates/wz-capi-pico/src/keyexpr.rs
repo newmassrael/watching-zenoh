@@ -243,6 +243,7 @@ pub(crate) struct RecordKey {
 
 impl RecordKey {
     /// No key lent yet.
+    #[cfg(feature = "query")]
     pub(crate) const UNLENT: Self = Self {
         session: core::ptr::null(),
         own: None,
@@ -250,6 +251,10 @@ impl RecordKey {
 
     /// The key `session`'s record lends with `own`, `session` named where it lies in the
     /// entity's state.
+    #[cfg(any(
+        feature = "query",
+        all(test, not(feature = "engine-tokio"), feature = "peer")
+    ))]
     pub(crate) fn lent(session: &crate::session::EngineHold, own: Option<OwnKey>) -> Self {
         Self { session, own }
     }
@@ -378,6 +383,10 @@ unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
 /// keeps it, the address of the count of the declaration it names in slot 2, and `record`,
 /// tagged, in slot 3, which names the session and the declaration a key made of the loan holds.
 /// Valid while `record` stays at its address and the entity stands.
+#[cfg(any(
+    feature = "query",
+    all(test, not(feature = "engine-tokio"), feature = "peer")
+))]
 pub(crate) fn record_loan(view: KeyView, record: &RecordKey) -> z_loaned_keyexpr_t {
     z_loaned_keyexpr_t {
         _start: view.start,

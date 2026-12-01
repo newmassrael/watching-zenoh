@@ -130,14 +130,16 @@ impl Owed {
         true
     }
 
-    /// Whether nothing is owed.
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
+    /// Whether nothing is owed: read by the registry's tests too (`registry::tests`, which need
+    /// no `std`).
+    #[cfg(any(not(wz_round), test))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// The faces' tables owed: read by the registry's test of the tokens a gone face owes.
-    #[cfg(all(test, feature = "std"))]
+    /// The faces' tables owed: read by the registry's test of the tokens a gone face owes
+    /// (`registry::tests`, which need no `std`).
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

@@ -740,10 +740,13 @@ mod cookie_nonce_draw_tests {
             panic!("a cell made just now has one handle");
         };
         // The link lies in a row of its own, as every link of a cooperative build does.
-        let (place, _hold) = crate::owned_session::row_placed::<
-            dyn BoxedLinkDriver,
-            crate::sync::Shared,
-        >(<NullDriver as DynSink>::owner_into_dyn_sink(owner))
+        // SAFETY: the place's one reader is the actions, declared after the hold and so let go of
+        // before it.
+        let (place, _hold) = unsafe {
+            crate::owned_session::row_placed::<dyn BoxedLinkDriver, crate::sync::Shared>(
+                <NullDriver as DynSink>::owner_into_dyn_sink(owner),
+            )
+        }
         .expect("the heap has room");
         let actions = SessionLinkActions::<Rt, CoopTime<StoppedClock>>::build_placed(
             place,

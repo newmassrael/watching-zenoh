@@ -251,7 +251,12 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// the group's batch (a raw Ethernet frame) has the group's frames and the driver's slots cut
     /// to it, while the group's JOIN still states its batch. `None` when `hold` found no cell for
     /// the driver or its row.
-    pub fn joined<T, P>(
+    ///
+    /// # Safety
+    ///
+    /// The driver `hold` answers keeps the gate the place beside it names where it lies until the
+    /// driver is dropped ([`GroupTxCore::placed`]), as `place_held`'s pair does.
+    pub unsafe fn joined<T, P>(
         link: GroupLink<T>,
         params: &MulticastParams,
         limits: &SessionLimits,
@@ -270,7 +275,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             usize::from(framing.batch_size),
         );
         let (place, driver) = hold(driver)?;
-        Some(Self::placed(place, driver, params, framing, limits))
+        // SAFETY: the pair `hold` answers keeps the place's gate as long as its driver (this
+        // function's contract).
+        Some(unsafe { Self::placed(place, driver, params, framing, limits) })
     }
 }
 
@@ -702,22 +709,30 @@ mod tests {
         let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
         // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
         let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
-        let core = GroupTxCore::<Rt, _>::joined(
-            link,
-            &params(),
-            limits,
-            |link| Host {
-                wire: Rc::clone(wire),
-                link,
-            },
-            |driver| {
+        let hold = |driver| {
+            // SAFETY: the pair goes whole to the transmit state, which lets the place go before the
+            // hold (`GroupTxCore::placed`).
+            unsafe {
                 wz_runtime_coop::owned_session::place_held::<
                     _,
                     dyn BoxedLinkDriver,
                     wz_runtime_coop::sync::Shared,
                 >(<dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(driver)?)
-            },
-        )
+            }
+        };
+        // SAFETY: `hold` answers `place_held`'s pair, whose typed hold keeps the place's gate.
+        let core = unsafe {
+            GroupTxCore::<Rt, _>::joined(
+                link,
+                &params(),
+                limits,
+                |link| Host {
+                    wire: Rc::clone(wire),
+                    link,
+                },
+                hold,
+            )
+        }
         .expect("the heap takes the driver");
         assert!(link.open());
         Joined { core, cell }

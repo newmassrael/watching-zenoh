@@ -10332,6 +10332,167 @@
       "carry_forward_bullets": [
         "debt-pico-config-file-e2e-member goes to the config-file lane (cfg-file-1201) and closes in the round that pays it."
       ]
+    },
+    "Round 4783": {
+      "decision_summary": "Repay the Layer Vtsan reds on main (hosted run 46476344114 and the reds behind them): row_placed and place_held become unsafe fns, since a Copy RowPlace whose gate cell only the hold keeps is sound only while the hold stands; GroupTxCore keeps its transmit half in ManuallyDrop and lets it go in its own Drop before the driver, so the order no longer rests on field order. A pooled gate cell was rejected: a place outliving the pool repeats the defect. The declaration watches walk the session's face table, which a remote-declaration-watch build needs since the supervisor holds no face; take_on, Owed::len and seven test accessors are built where their std readers are; the refused-declaration test is gated on outbound-key-canon. Closes debt-rowplace-outlives-gate-use-after-free and debt-coop-arena-take-on-dead-in-tsan-build.",
+      "changes_bullets": [
+        "wz-runtime-coop owned_session.rs: row_placed and place_held are unsafe fns with a # Safety contract; row_placed_on takes a gate cell handle the caller may also keep.",
+        "wz-session-mcu tx_state.rs: GroupTxCore.tx is ManuallyDrop and its Drop lets it go before the driver hold; placed and joined are unsafe fns carrying the pairing contract; lent_tx, stage and driver callers state it.",
+        "wz-capi-coop group.rs place_group unsafe; engine.rs tell_decl_watches_owed and next_decl_watch_call walk self.session.faces.placed() instead of the removed LinkSupervisor::placed().",
+        "wz-capi-coop arena.rs take_on cfg(all(test, std, runtime-plan)); registry/owed.rs lent Owed::len and is_empty built under test; face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told gated on std as their readers in crate::tests are.",
+        "wz-capi-pico entity_handle.rs: a_refused_declaration_leaves_the_block_null requires outbound-key-canon, whose gate makes the refusal.",
+        "docs/.atomic: debt-rowplace-outlives-gate-use-after-free and debt-coop-arena-take-on-dead-in-tsan-build set deprecated with CLOSED reasons."
+      ],
+      "verification_bullets": [
+        "bash scripts/run-ci.sh --layer Vtsan through bx on pc2 after the rebase onto origin/main: Layer Vtsan pass; library pico 731, coop 131, runtime-coop 513; coop-threads pico 584; host-lock coop 379, runtime-coop 406; 13 of 13 C programs.",
+        "Per crate test and clippy -D warnings: wz-runtime-coop (alloc,session-unicast) 386 passed, the four owned_session hold tests among them; wz-session-mcu (group,multicast-send-hold) 121; wz-capi-coop default 380 and group 423 to 424; wz-capi-pico default 620 and remote-declaration-watch 629.",
+        "The new hold tests count the gate cell handles (2 while the hold stands, 1 after) and resolve the retired place through the test's own handle, in a plain build; the old tests were red only under TSan, on the hosted run.",
+        "validate-workspace before and after the inventory writes: T1 orphan total 14 (new +0), T3 warn 4, T4 info 15, entries 4775 unchanged."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "debt-vtsan-soft-step-hides-reds stays open: promote the Vtsan step out of deploy/soft_jobs.json after two consecutive green main runs (docs/verification.md), closing the row in that commit.",
+        "Outside this round, red in combinations no lane builds: wz-session-mcu group clippy large_enum_variant on PumpTx; wz-capi-coop no-default std,group unused slot in direct.rs."
+      ]
+    },
+    "Round 4784": {
+      "decision_summary": "Main stopped compiling it_zenoh_pico_sys once the SCE pin c195a42bf6a gave the SceBytes alias a storage parameter; the serial byte-parity test names Inline storage for its two buffers, as wz-codecs' twin serial test already does.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_serial_framing.rs: SceBytes<N, Inline> for the stuffer and destuffer buffers."
+      ],
+      "verification_bullets": [
+        "it_zenoh_pico_sys layer3_serial: 6 passed on bx (the target did not compile on main before; hosted run 46551940768 C1, B and E failed on E0107 there)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Run 46551940768 has other reds with other causes (C1bzr no-alloc docs, C1bf clippy, C1cn unused imports, Z8 AsyncFd, C1cs rows, Windows checkout of a long ADR name); this item pays only the E0107 build break."
+      ]
+    },
+    "Round 4785": {
+      "decision_summary": "Build part A of docs/design/entity-link-sets.md for unicast faces: the cooperative engine numbers each face's link (the dial role slot 0, a port 1 + its configured row, a port past 31 none) and honours an entity's set of links on every send, declaration, replay, retraction, get and receive, in each of its build forms; groups and attached faces name no slot yet.",
+      "changes_bullets": [
+        "wz-session-core: cargo feature link-sets (shared-application-half includes it) gives FaceLink and RowLinks their bytes; rows of the session tables keep an entity's RowLinks and the receive, the interest answer and liveliness check them against the face's link.",
+        "wz-runtime-coop: a port carries its configured row from listen through the accepted link.",
+        "wz-capi-coop: cargo feature link-sets; engine/link_sets.rs numbers faces and tests sets; puts (put_on_faces, send_on_links, alone_run, fan_out_leg), declarations (announce_on), replay (emit), retraction (retract_at), gets (next_face_on) and group sends follow the set; declare_entity_on_link_set and get_on_link_set are the engine's own; a set is refused by name without the feature or while entity-link-restriction is off.",
+        "deploy/wz-config.toml: the policy's help no longer says only the tokio engine reads it. docs/design/entity-link-sets.md names its rows under zext/. The two debts of this lane say what is paid and what is owed."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check; cargo fmt --check.",
+        "wz-capi-coop tests and clippy -D warnings in each build form: face places (link-sets,listen,query,queryable,liveliness,liveliness-get,threads,std: 575 passed), one send place (--no-default-features std,link-sets,listen,query,queryable: link_sets 12 passed), dial only (link-sets: link_sets 7 passed), round (WZ_COOP_VALUE_LOCKS=off with the first set: link_sets 17 passed), default features (379 passed).",
+        "wz-session-core session_tables and link_restriction 170 passed, clippy with and without link-sets; wz-runtime-coop 3 passed and clippy; wz-capi-pico 620 passed and clippy; wz-capi-c and wz-capi-core check."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "A group's slot (32 + k) once the multicast group work lands its link names; the pico doors zext_*_on_links, zext_link_set_from_ids, zext_config_link_name and zext/entity-links; link-sets in the release DLL's build; the cooperative engine's reading of write-filter-scope."
+      ]
+    },
+    "Round 4786": {
+      "decision_summary": "The effect of the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) is measured on the release pico library (cooperative engine) as a table of policy rows against scenarios S0-S5 in client and peer mode, with the standard row and the real zenoh-pico 1.10.2 as controls; until it lands the register owes it, and owes the release library a door and an engine reading for the retry and a reopen after a gap.",
+      "changes_bullets": [
+        "docs/link-policy-effects.md: the measurement design (rows, scenarios, what each run records, how it runs).",
+        "Register: debt-congestion-reliability-policies-unmeasured and debt-coop-reads-no-retry-or-gap-reconnect, both OPEN, RELEASE-BLOCKING."
+      ],
+      "verification_bullets": [
+        "validate-workspace rc=0 after the two inventory entries (two entries added, nothing else moved).",
+        "The engine reach column cites what the code shows: the retry refusal and the missing pico door, drive.rs refuse_by_sn for the gap; the two deadline policies are left to S1 and S2 because the cooperative send path is not settled by reading."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The harness (pico_link_policy_effects.rs, the shared probe and relays, scripts/measure-link-policies.sh) and the table follow in the next item; its round closes debt-congestion-reliability-policies-unmeasured."
+      ]
+    },
+    "Round 4787": {
+      "decision_summary": "Land the application-driven session mode (docs/design/app-driven-session.md) from branch app-step-1130, by cherry-pick with its Change-Ids, over the face table engine main now has: a session opened with zext_config_drive(ZEXT_DRIVE_APPLICATION) is driven on its opener's thread, every program transport call is made on that drive thread inside an application call, no call waits on a program event, a step re-entered from a transport call is refused, writes made before a link is up are refused and counted, and zext_session_step_report tells the next due, the links up and what was not sent. Conflicts rewritten for the face table: OpenUntil::DialBegun returns before direct.rs's handshake turns, and Core::dues and left_ms take the faces' due as idle_wait now does. Closes debt-app-driven-session-mode-unlanded.",
+      "changes_bullets": [
+        "docs/design/app-driven-session.md: the mode's design, its properties P and 5.5 to 5.8, and the tests that hold them; the pico result code cited as path @ needle.",
+        "wz-session-core app_transport.rs, app_link_table.rs: a program transport bound to one drive thread; off it closes stay due, opens are refused, datagram sends not made are counted, waits are looks.",
+        "wz-runtime-coop app_link.rs: a write off the drive thread holds its bytes for the drive thread's next read; a datagram off it is counted; a bound transport's waits are looks.",
+        "wz-capi-coop engine.rs, engine/direct.rs: OpenUntil, open_assembled_until, unlinked writes refused and counted, step_reported with Core::dues and left_ms over the faces' due; tests/step.rs, tests/sim.rs.",
+        "wz-capi-pico drive_mode.rs (zext_config_drive), session_step.rs (zext_session_step_report), session.rs, pubsub.rs, get.rs; zext.h, periodic-run-api.md, release-proof-pico-windows.md, coverage_floor.json, capability_cost_gate exports 816.",
+        "docs/.atomic: debt-app-driven-session-mode-unlanded set deprecated with a CLOSED reason."
+      ],
+      "verification_bullets": [
+        "Per crate test and clippy -D warnings on main 3870e5a84 plus the branch: wz-session-core app-link 2132; wz-runtime-coop app-link,alloc 411 (the three drive-thread tests) and alloc,session-unicast 386; wz-capi-coop default 382 and group 426 (step tests 9).",
+        "wz-capi-pico default 624 and app-transport 640 (drive_mode tests 6, step tests 3).",
+        "bash scripts/run-ci.sh --layer Vtsan through bx with the mode in: pass; library pico 738, coop 131, runtime-coop 516; coop-threads pico 591; host-lock coop 382, runtime-coop 406; 13 of 13 C programs.",
+        "upstream_citation_anchor_gate --resolve-if-pinned passes (pico bare 125 of budget 125); validate-workspace before and after the inventory write: T1 14 (new +0), T3 warn 4, entries unchanged.",
+        "After rebasing onto main 56cba40a2b (entity link sets in): wz-capi-coop default 382 and group 426, wz-capi-pico default 624 and app-transport 640, clippy -D warnings clean for each."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "The entity link sets lane (b2) and the config file and multicast group lanes (0e) rebase onto this round: engine.rs accept_links, direct.rs, app_link.rs attach, pico session.rs and zext.h moved here.",
+        "The release DLL's app-transport door now carries two more exports; its Windows size row is read on the next Windows reading."
+      ]
+    },
+    "Round 4788": {
+      "decision_summary": "Owner ruling 2026-12-01 registers three release-blocking debts so a product repository can pin wz and ship the C library under its own name without copying wz's build: reusable build entry points for a pinning repository, a package build that takes the library and header names as inputs, and a shipped library free of source paths and internal names.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: active rows debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths, source open-debt register, OPEN, RELEASE-BLOCKING."
+      ],
+      "verification_bullets": [
+        "validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both; T3 warn 4, T4 info 15 unchanged; inventory 383 to 386.",
+        "Read on origin/main: crates/wz-capi-pico-lib sets [lib] name wz_capi_pico; scripts/lib/pico_windows_package.py names wz_capi_pico 15 times; crates/.cargo/capi-nostd.toml and the C library build configure no --remap-path-prefix.",
+        "Not measured: whether the current release DLL carries source path strings; the third row says so."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"
+      ],
+      "carry_forward_bullets": [
+        "The three rows go to one session as a lane; the product repository and its name are outside wz."
+      ]
+    },
+    "Round 4789": {
+      "decision_summary": "Main's own reds after the structural landings are repaid at their causes: the pico client image (os-host,link-udp) and every single-feature pico form build again, each entity-place item gated by the kinds that read it once a publisher keeps no place (advanced among them); the shared-key-ids coop leg builds on the three-argument filtered put; a job's row check and the liveliness token door are built where they are read; and the Windows package selftest holds again, the two advanced behaviours and scouting-ext-read-past having their ceiling rows of each width. It rebases over 684f791a29, which gated part of the same items, keeping the narrower test gates.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: object_slot, door, write_filter, keyexpr, ffi, entity_handle items gated by their readers (take_entity and lend_into by advanced too; the filtered key's test by query); liveliness declare_token by advanced or its test.",
+        "crates/wz-capi-coop: Tickers::holds under threads or test; group and shared_key_ids tests on the three-argument publish_filtered / put_plain_filtered.",
+        "deploy/pico_host_ceiling.json, scripts/lib/pico_windows_package.py: scouting-ext-read-past joins RELEASE_BEHAVIOURS; six unfilled ratchet rows.",
+        "docs/api-size.md: the behaviour count the tables hold."
+      ],
+      "verification_bullets": [
+        "Through bx on land-fixes2 (over 9dd2869cfb): pico clippy -D warnings in default, the tokio list, and the single-feature forms os-host,link-udp (+advanced / +query / +connectivity / +liveliness,queryable); pico lib 620; coop shared-key-ids leg 586 passed; coop clippy advanced,ticker; pico_windows_package selftest, census and feature_gate_diagnostic green; pico-client-coop-nostd built and read by the size ledger."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "The six new ceiling rows hold no reading; the Windows package job prints their ratchet rows to commit on its first reading.",
+        "pico-api-coop-nostd and pico-client-coop-nostd sessions areas are over their rows: the size debt of the 12-01 structural landing, being repaid lane by lane."
+      ]
+    },
+    "Round 4790": {
+      "decision_summary": "Repay two clippy reds of wz-session-mcu in feature sets no lane lints: under group (the slot profile) and any build without a heap, PumpTx keeps its own transmit state by value, so its Own variant is the large one beside an empty Unmade; the pump holds Own for its whole life and boxing needs a heap those builds lack, so large_enum_variant is allowed in exactly that cfg, as ip_stack.rs allows it for the slot profile's driver. Under transport-multicast,codec-push the stage test's hold closure nested its unsafe block inside the joined call's (Round 4783 added both), which unused_unsafe refused; the closure is now made outside, each unsafe covering its own contract. The capi-coop no-default std,group red seen in Round 4783 was already repaid on main by 6583974671.",
+      "changes_bullets": [
+        "crates/wz-session-mcu/src/group_drive.rs: PumpTx carries cfg_attr(not(all(alloc, not(session-slot))), allow(clippy::large_enum_variant)) with the reason.",
+        "crates/wz-session-mcu/src/group_drive/stage.rs: the joined test helper makes its hold closure before the unsafe block of GroupTxCore::joined."
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings --all-targets of wz-session-mcu through bx, rc 0 each: transport-multicast,codec-push; with multicast-send-hold; group; group,multicast-send-hold; default.",
+        "cargo test wz-session-mcu transport-multicast,codec-push,multicast-send-hold --lib: 62 passed, 22 of them group_drive stage and driver tests; group --lib 121 passed.",
+        "cargo fmt --check of wz-session-mcu, wz-capi-coop, wz-runtime-coop: clean; wz-capi-coop no-default std,group clippy rc 0 on main."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "debt-vtsan-soft-step-hides-reds stays open until two consecutive green main runs after 3870e5a84; no main run had completed when this round was written."
+      ]
     }
   },
   "inventory_entries": {
@@ -10594,9 +10755,9 @@
       "reason": "CLOSED R4618 (owner decision 2026-11-23: repay the debt and keep transport-fragmentation COMPLETE; the atom is not re-graded PARTIAL and deploy/completeness_ratchet.json c.partial-atoms stays at 2). WAS: the AP (tokio) host could neither send nor rejoin a message above 1 MiB, because the AP Router type was built with the reassembly pool's slot (out/wz-runtime-tokio/reassembly_pool_ap.rs SLOT_SIZE 1048576) as its per-chain cap and the sender refused by the same value, against upstream's default transport/link/rx/max_message_size of 1 GiB. NOW: crates/wz-runtime-tokio/src/reassembly.rs builds the Router with REASSEMBLY_CHAIN_CAP, which is no bound of the build's, so the session's configured max_message_size (upstream's 1 GiB by default) is the only bound, as upstream's defragmentation buffer has; session_glue.rs hands the same constant to the sender, which therefore refuses nothing for size. The default arena (HeapStaging) stages each chain on the heap as before (idle cost 0); the reserved arena (runtime-zero-copy, crate::zero_copy::PooledStaging, 32 x 1 MiB reserved once) stages a chain in its slot while it fits and moves it to a heap buffer as it outgrows the slot, sending the slot home. The shared reassembly_dispatch.rs dispatcher is unchanged. The C ABI door wz_capi_c_session_max_message_bytes reports SIZE_MAX. MEASURED: scripts/pico-compare.sh fanin on pc2 (1 publisher x 4,000,000 B at 20 Hz for 3 s, block): delivered 1.0 on PP, WW, PW and WP; wz-capi-c fragmentation_roundtrip delivers 1 MiB + 1024 and 4,000,000 B."
     },
     "debt-app-driven-session-mode-unlanded": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the application-driven session mode (design docs/design/app-driven-session.md, commits 458f464b57..09d06ffcdb on branch app-step-1130: zext_config_drive, one drive thread, no call waits on a program event, step report) is not on main; its base is 819 commits behind and conflicts in wz-capi-coop engine.rs and engine/direct.rs, wz-capi-pico pubsub.rs, wz-runtime-coop app_link.rs. Without it a host that delivers transport events on its own thread and forbids calls from others cannot run the release DLL. Paid when it lands with its property tests (transport calls only on the drive thread, a sim transport that delivers events only between steps)."
+      "reason": "CLOSED in the round that lands the application-driven session mode (commits 'Design the application-driven session mode' through 'Report what a step left to the program that steps it', taken from app-step-1130 by cherry-pick with their Change-Ids): zext_config_drive and zext_session_step_report export (capability_cost_gate 816), transport calls only on the drive thread (app_link drive-thread tests), no call waits on a program event, re-entry refused, writes before the link counted, open returns once the dial is begun (step tests), the sim transport hands events only between steps. Rewritten over the face table engine: OpenUntil::DialBegun returns before the handshake turns in direct.rs, and the step report's due reads the faces' due (Core::dues, left_ms) as idle_wait does. Layer Vtsan pass with the mode in (pico library 738)."
     },
     "debt-app-transport-error-cause-not-carried": {
       "status": "active",
@@ -10645,10 +10806,25 @@
       "status": "active",
       "reason": "The wz C ABI crates (wz-capi-pico, and wz-capi-c with the neutral wz-capi-core under both) are not built on macOS or Windows, and the zenoh-pico and zenoh-c programs they replace run on both. MEASURED at the first hosted attempts. macOS: wz-capi-pico does not compile, four errors: the libc functions getrandom and pthread_condattr_setclock are absent, one type mismatches, and a compile-time assertion that the task attribute type is 56 bytes fails because that is its Linux size. Windows: the runtime's POSIX shared-memory module, which the C ABI path switches on, has no Windows spelling, and zenoh-pico-sys's CMake build is handed a verbatim extended-length path that MSBuild cannot open. wz-capi-c was measured on neither host. SCOPE: platform-macos and platform-windows do NOT claim these crates, in their reasons, so this row is where the gap is kept. CLOSED WHEN each crate builds on each host and its ABI-layout gate runs there, with the layout constants chosen per host (macOS's pthread attribute is larger than the 56 bytes the Linux layout asserts; Windows' pico platform types differ again), and the interop tests that spawn zenoh-pico programs have an owner on a host that can build them. Not owned by any lane yet.\n\nCORRECTION (R3024) -- the row above overstated Windows and understated macOS. MEASURED, source only, against each target from a Linux machine with the C build steps stubbed. macOS: wz-capi-pico had four errors and has none now (fixed as pico's own macOS layer does it; clippy clean; the per-host layout constants are read off Darwin and not measured against pico's headers yet); wz-capi-c and wz-capi-core compile unchanged. Windows: wz-capi-c and wz-capi-core compile; wz-capi-pico has 42 errors in two files, all POSIX names called through libc, and the shared-memory module named above is the corpus crate's dev-dependency problem and not on the C ABI's path. WHAT REMAINS: (1) a hosted macOS run that builds the three crates, runs their unit tests, and measures the pthread-typed members against the host's C compiler; (2) the Windows implementation of wz-capi-pico's platform and sync exports over pico's Windows types (SRWLOCK, CRITICAL_SECTION, CONDITION_VARIABLE, LARGE_INTEGER, the C runtime's timeb, RtlGenRandom), with layouts read from pico's Windows header and measured on a hosted Windows run; (3) the pico C build on Windows, whose CMake step hands MSBuild a verbatim extended-length path; (4) an owner for the interop tests that spawn zenoh-pico programs, on a host that can build them.\n\nUPDATE (R3025) -- FIRST HOSTED EVIDENCE. The Platform workflow's capi job built the three crates and ran their unit tests on hosted runners. macOS: wz-capi-core builds and passes 46 tests, wz-capi-pico 83, wz-capi-c 158. Windows: wz-capi-core and wz-capi-c build and pass; wz-capi-pico fails to compile with 42 errors, the count the source-only check gave. So item (1) of the paragraph above is half done on macOS: the build and the tests are measured on a host, and the layout is measured against the host C compiler by a unit test added in R3025 that has run on Linux only; the macOS constants the earlier size test compared against were read, not measured. Item (2) is the whole of the Windows gap in the C ABI. Items (3) and (4) are unchanged. The capi job is an observation: it prints one verdict line per crate and never fails the run.\n\nUPDATE (R3026) -- ITEM (2) IS DONE AT THE UNIT AND LOOPBACK LEVEL AND ITEM (1) IS HALF CLOSED. Hosted evidence: macOS measured the pthread layouts against the host C compiler and passes the three crates' unit and integration tests; Windows built the pico crate for the first time (a host layer in src/os, unix and windows backends, the Windows rules as pure arithmetic tested on every host) and passes its unit and integration tests, and the zenoh-c crate's integration control was made to wait out a refusal that took 2.0 seconds there against a bound, never-listening port. WHAT REMAINS: (a) a pico C program built and run against the cdylib on each host, which is the claim the platform tags would need; (b) the Windows layouts measured against pico's MSVC header instead of asserted as pointer sizes; (c) the pico C build on Windows, whose CMake step hands MSBuild a verbatim extended-length path, which also blocks the corpus crate; (d) a second consecutive green run of the capi job on each host before it is promoted from an observation; (e) an owner for the interop tests that spawn zenoh-pico programs, on a host that can build them.\n\nUPDATE (R3027) -- ITEM (d) IS DONE. The capi job read every verdict line green on both hosts in two consecutive hosted runs, read from the job logs, and its step is a gate: a C ABI crate that stops building or passing on a host it had passed on now fails the Platform run. The corrected refusal probe printed 2.0167 seconds on Windows and 104 microseconds on macOS, which is what the zenoh-c control leg's delay now follows. WHAT REMAINS is items (a), (b), (c) and (e) of the paragraph above, unchanged: a pico C program built and run against the cdylib on each host, the Windows layouts measured against pico's MSVC header, the pico C build on Windows, and an owner for the interop tests that spawn zenoh-pico programs.\n\nUPDATE (R3028) -- ITEMS (a), (b) AND (c) ARE DONE FOR THE HOST LAYER. (a) A pico C program built on pico's own headers and linked to the cdylib runs on both hosts and passes forty checks (macOS with cc, Windows with cl), one run each so far; it opens no session. (b) The Windows layouts are measured: clang's sizeof over the SDK types equals the Rust types' in two consecutive runs and the step is a gate, and the C program's guard bands hold under pico's own Windows header. (c) The vendored pico C library builds on Windows after a path fix, a platform macro and a rename of a header function clang reads as a keyword; the corpus crate is still blocked there by the shared-memory module, not by this. WHAT REMAINS: (f) a session driven from a pico C program on each host, which is what the SESSION surface of the C ABI needs before a tag can claim it; (d') a second consecutive green of the pico C program and of the pico library build on Windows before those steps are promoted; (e) an owner for the interop tests that spawn zenoh-pico programs. The OWNER QUESTION is whether the host layer alone may be claimed on this evidence.\n\nUPDATE (R3029) -- ITEM (d') IS DONE. The pico C program (macOS with cc, Windows with cl) and the vendored pico library build (both hosts) read green in two consecutive hosted runs, from the job logs, and both steps are gates. WHAT REMAINS is item (f), a session driven from a pico C program on each host, which is what the session surface of the C ABI needs before a tag can claim it; item (e), an owner for the interop tests that spawn zenoh-pico programs; and the OWNER QUESTION, whether the host layer alone may be claimed on this evidence.\n\nUPDATE (R3030) -- ITEM (f) HAS ITS FIRST GREEN. A session driven from a pico C program, two sessions over loopback, passed on both hosts in one hosted run, read from the job logs; the second consecutive green is what makes the step a gate and what the session surface needs before a tag can claim it. The data plane of each link in the host interop crate is built (a publisher over the link, a subscriber behind the same stock router) and observed. WHAT REMAINS is the second green of the session program; the two greens of each data row; item (e), an owner for the interop tests that spawn zenoh-pico programs; and the OWNER QUESTION, whether the host layer alone may be claimed on this evidence.\n\nUPDATE (R3031) -- ITEM (f) IS DONE. The pico C program that opens two sessions over loopback read green in two consecutive hosted runs on both hosts, from the job logs, and is a gate. WHAT REMAINS is the OWNER QUESTION, whether the platform tags may claim the C ABI's host layer and its session surface on this evidence; item (e), an owner for the interop tests that spawn zenoh-pico programs; and the data rows of the interop crate, whose Windows reading must be repeated after the demo's stack change and whose two greens per host are still to come.\n\nUPDATE (R3032) -- THE DATA ROWS ARE GATES ON MACOS AND OBSERVED ON WINDOWS. The data plane of each link in the host interop crate read green twice on macOS and is gated there; on Windows it read green once, after a stack fault in the demo that the first reading found and the demo no longer has, and needs one more. WHAT REMAINS is the second Windows green, item (e), an owner for the interop tests that spawn zenoh-pico programs, and the OWNER QUESTION, whether the host layer and the session surface may be claimed on this evidence.\n\nUPDATE (R3033) -- THE DATA ROWS ARE GATES ON BOTH HOSTS. The data plane of each link in the host interop crate read green twice in a row on macOS and, after the stack fault the first reading found, twice in a row on Windows, and both hosts' gating steps run them. WHAT REMAINS is item (e), an owner for the interop tests that spawn zenoh-pico programs, and the OWNER QUESTION, whether the host layer and the session surface may be claimed on this evidence."
     },
+    "debt-capi-library-build-not-reusable-by-pinning-repo": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a product repository that pins wz and builds its own thin cdylib over wz-capi-pico (to give the library its own file name) cannot reuse what builds the shipped C library: the capi-nostd profile is defined in the wz workspace root (a dependency workspace profile does not apply), the linker and flag tables are in crates/.cargo/capi-nostd.toml, the system import libraries are written by crates/wz-capi-pico-lib/build.rs through wz-cdylib-build, the link scripts are named by a path relative to that crate, and the preset build inputs (features, WZ_LIMIT_*, WZ_POLICY_*) come from scripts/lib/wz_config.py. Copying them makes a second definition that drifts. Paid when a pinning repository builds a byte-equivalent library (same exports, imports and size check) from documented, reusable entry points (a profile and config it includes, a build helper its build.rs calls, a command that prints the resolved build), proved by a test repository or fixture that pins wz."
+    },
+    "debt-capi-package-library-name-fixed": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the Windows package (scripts/lib/pico_windows_package.py) names the library wz_capi_pico in 15 places, and the package carries the header wz_capi_pico.h and a README in wz terms, so a product cannot ship the same checked package under its own library and header names. Renaming the built file afterwards is not a fix: the import library records the DLL name the loader looks for. Paid when the package build and its checks (imports, exports, layout, size ceilings, examples) take the library name and the header set as inputs, a non-default name builds and passes them, and the default stays wz_capi_pico."
+    },
     "debt-capi-pointer-tables-pay-relocations": {
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, CHOSEN GROWTH NOT YET COMPACTED: the C ABI images count static pointer tables twice in the size gate -- a cdylib pays one 24-byte relative relocation per pointer, so the default and lean images grew 17,232 bytes of .rela.dyn plus 12,000 bytes of .data.rel.ro (718 relocations) with no named symbol growing (Round 4444: nm -S of both builds identical, size -A showed the sections). The tables are the document history and row-facts key sets of the capture crate reached by the sender frame writer. A table of offsets into one string block would pay no relocations. Not worth doing at today's budgets (capic-default 11,183,300, lean 9,605,800); do it when the document history grows again and a C1cs budget would have to move for it. SECOND INSTANCE (Round 4551, runtime configuration step 5): the generated policy and profile tables (`POLICIES`, `PROFILES`: policy ids, value ids, profile statements) that `policy_document::compose` and `resolve_under` read cost every pico case more in relocations than in code -- on pico-client-coop, pc2, `.rela.dyn` +5,712 and `.data.rel.ro` +3,536 against `.text` +6,864 -- and the C1cs budgets moved for it. The same remedy applies to the generator (`scripts/lib/wz_config.py` `emit_rust_policies`): names as offsets into one string, entries holding indices. Closes when both table families are emitted without pointers and the pico and zenoh-c images, measured on one host, show the relocations gone by `size -A`, with the budgets moved down by what was measured."
+    },
+    "debt-capi-shipped-library-carries-source-paths": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
     },
     "debt-capic-default-acl-verdict-door-cost": {
       "status": "active",
@@ -11027,20 +11203,28 @@
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (docs/upstream-parity.md D11, deploy/completeness_ratchet.json a.pico-api.shortfall = 2). Two of zenoh-pico's own API tests pass against the original and not against wz: z_api_source_info_test and z_api_admin_space_test, which call internal `_z_*` functions wz does not export. Closed when both pass on wz (the export or the equivalent public path) and the row is locked at 0."
     },
+    "debt-congestion-reliability-policies-unmeasured": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) have no measured effect on the release pico library, so a deployment cannot choose their values from evidence. Paid when docs/link-policy-effects.md carries the table of each policy row against each of its scenarios (control, stall within and beyond the deadline, cut and re-dial, two faces, lossy group), in client and peer mode, at least three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls and the command that reproduced it."
+    },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: in the D12 form `Core::_admission` (wz-capi-coop engine.rs) is a field held only for its drop under an underscore name, the shape the on-use rooms had until 7f05e7df93 gave them one owner (`OwnPlaced` in engine/state_places.rs) that drops the value in place and frees its allocation. A value held for its drop states its owner by type, not by a name the compiler is told to ignore. Closes when the admission has one owner whose type frees it and no field of Core is held for its drop alone."
     },
     "debt-coop-arena-take-on-dead-in-tsan-build": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the same Vtsan job failed to build wz-capi-coop: method take_on in src/arena.rs is never used under -D warnings in the feature set that job builds (its cfg admits builds without std that have no caller). Paid when the cfg matches its callers and that build compiles."
+      "reason": "CLOSED in the round that lands 'fix(capi-coop): Build the test form the Vtsan library unit runs': take_on is cfg(all(test, std, runtime-plan)) as its callers (lay_region_plan, tests::arena) are; the same commit matches Owed::len/is_empty and seven test accessors (face_marks, not_quiet_named, due_readings, replies_queued, quiet_due_word, reads_waiting_behind, owe_bookkeeping, groups_told) to their std readers. Layer Vtsan pass (library wz-capi-coop 131, host-lock 380)."
     },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) is read by the tokio engine alone (\"Only the tokio engine reads this policy\", deploy/wz-config.toml); the release DLL runs the cooperative engine, so a deployment that assigns each stream to chosen links or groups cannot be served. Paid when the cooperative engine honours link sets on every fan-out and the pico doors and zext/entity-links land (design docs/design/entity-link-sets.md, c23e694d3f)."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) was read by the tokio engine alone; the release DLL runs the cooperative engine. PARTLY PAID by the landing of branch link-sets (2026-12-01): the cooperative engine honours a set on the unicast faces in every build form (crates/wz-capi-coop/src/engine/link_sets.rs, cargo feature link-sets: dial role slot 0, a port 1 + its configured row). Still owed: a group's slot (32 + k, from the multicast group work's link names), the pico doors (zext_*_on_links) and zext/entity-links, and link-sets in the release DLL's build (design docs/design/entity-link-sets.md)."
+    },
+    "debt-coop-reads-no-retry-or-gap-reconnect": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
@@ -11220,9 +11404,9 @@
       "reason": "OPEN, CONDITIONAL: publisher timestamp defaults OFF, so the one-way case is conditional; the round-trip half is closed."
     },
     "debt-rowplace-outlives-gate-use-after-free": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): Layer Vtsan FAIL on hosted run 46476344114 (head 59ffdd1271): heap-use-after-free in wz_runtime_coop owned_session test a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes (and a_row_placed_link_resolves_until_its_hold_lets_it_go): row_placed and place_held are safe fns that hand out a Copy RowPlace while the RowGate cell is freed when the hold goes, so RowPlace::resolve reads freed memory. The tests pass in a plain build by reading freed memory. Paid when a stale place cannot reach freed memory by construction (or the contract is unsafe and confined to one owning type), and the tests count the gate cell handles in a plain build, red on the old code first."
+      "reason": "CLOSED in the round that lands 'fix(runtime-coop): Make a place apart from its hold an unsafe contract': row_placed and place_held are unsafe fns whose contract is that no copy of the place is read after the hold; GroupTxCore holds its transmit half in ManuallyDrop and drops it before the driver hold in its own Drop, so its safety no longer rests on field order, and its constructors (placed, joined) carry the pairing contract. Tests count the gate cell's handles (2 while the hold stands, 1 after) and resolve the retired place through a handle the test keeps, in a plain build; Layer Vtsan pass. Differs from the prescription: the counting tests use row_placed_on, which the old code lacks, so their red-first control is the old tests' TSan red on hosted run 46476344114; a pooled gate cell was not taken, as a place outliving the pool repeats the defect."
     },
     "debt-rp-5": {
       "status": "active",
@@ -11301,7 +11485,7 @@
     "debt-write-filter-per-link-scope": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decides per session whether a matching subscriber exists (as zenoh-pico does), not per link or group, so a put is sent on every link once any peer anywhere declared a match, and a deployment with no declarations needs the filter off explicitly. Paid when the write-filter-scope policy (session, link, off) lands in both engines with tests that a put reaches only the links whose peers declared a match and that off sends without asking interest."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decided per session whether a matching subscriber exists (as zenoh-pico does), not per link or group. PARTLY PAID by cec0822970 (item 337): the policy write-filter-scope (session, link, off) and the tokio engine's reading of it, with tests that a put and a querier's get reach only the faces whose peers declared a match, that a group declaring nothing takes every put without opening the unicast faces, and that off sends without asking interest (crates/wz-capi-core/src/faces.rs write_filter_scope_tests). Still owed: the cooperative engine's reading (its link fan-out, groups and gets) with the same tests, and a Mapped group whose member declared."
     },
     "debt-writer-queue-permit-in-link-driver-trait": {
       "status": "active",

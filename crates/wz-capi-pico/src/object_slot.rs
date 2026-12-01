@@ -131,6 +131,13 @@ impl<T> Slot<T> {
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
     #[cfg(not(feature = "engine-tokio"))]
+    #[cfg(any(
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let place = Lender::lend_into(
             engine,
@@ -147,6 +154,13 @@ impl<T> Slot<T> {
     /// A place for the object of one of `engine`'s entities of `kind`: on the tokio engine, a
     /// place of the kind's pool ([`Self::take`]).
     #[cfg(feature = "engine-tokio")]
+    #[cfg(any(
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let _ = engine;
         Self::take(kind)
@@ -229,6 +243,13 @@ impl Lender {
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
+    #[cfg(any(
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     fn lend_into(
         engine: &crate::session::EngineHold,
         kind: Kind,
@@ -289,6 +310,15 @@ struct InSession<T> {
 #[cfg(not(feature = "engine-tokio"))]
 impl<T> InSession<T> {
     /// The layout a place of the session's arena is laid out by for a `T`.
+    #[cfg(any(
+        feature = "query",
+        feature = "liveliness-get",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        test
+    ))]
     const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<Self>();
     /// How many bytes past the start of the place its lender lies.
     const LENDER_AT: usize = core::mem::offset_of!(InSession<T>, lender);
@@ -326,6 +356,7 @@ unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
 /// `object` is the object of a place [`Slot::take_entity`] lent for a `T` and filled, read through
 /// the pointer the place was filled at, and the place stands for `'a`.
 #[cfg(not(feature = "engine-tokio"))]
+#[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
 unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold {
     // SAFETY: the caller's: the object is the start of an `InSession<T>` (`repr(C)`, its value
     // first), whose lender the take wrote `LENDER_AT` bytes in, where it stays until the place goes
@@ -343,6 +374,7 @@ unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold
 /// ([`entity_engine`]): on the cooperative engine through the one count its place's lender keeps,
 /// so the object keeps none beside it; on the tokio engine, whose places are its pools' and hold
 /// none, through the count the object keeps.
+#[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
 pub(crate) trait SessionEntity {
     /// What the entity's place was taken for: the object itself, or the [`Answering`] the object
     /// begins.
@@ -362,6 +394,7 @@ pub(crate) trait SessionEntity {
 /// object first), read through the pointer the place was filled at, and the place stands for
 /// `'a`.
 #[cfg(not(feature = "engine-tokio"))]
+#[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
 pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
     object: *const T,
 ) -> &'a crate::session::EngineHold {
@@ -375,6 +408,7 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
 /// # Safety
 /// `object` is a live object, which stands for `'a`.
 #[cfg(feature = "engine-tokio")]
+#[cfg(any(feature = "query", feature = "connectivity", feature = "advanced"))]
 pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
     object: *const T,
 ) -> &'a crate::session::EngineHold {
@@ -387,6 +421,14 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
 #[cfg(not(feature = "engine-tokio"))]
 const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
+    #[cfg(any(
+        feature = "query",
+        feature = "liveliness-get",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     use wz_capi_port::EntityKind;
     match kind {
         #[cfg(feature = "query")]
@@ -543,12 +585,26 @@ pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::ar
 /// (an undeclare made from inside its own callback) finds both standing, and no closure takes
 /// memory of its own.
 #[repr(C)]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) struct Answering<T, K = ()> {
     value: core::mem::ManuallyDrop<T>,
     open: crate::ffi::OpenClosures,
     kept: core::mem::ManuallyDrop<K>,
 }
 
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 impl<T, K> Answering<T, K> {
     /// `value`, keeping `kept` for its closures, with none counted yet, made by value: a test's
     /// place, whose count's lock is the host's and is not taken before the place is filled.
@@ -558,6 +614,17 @@ impl<T, K> Answering<T, K> {
             not(feature = "engine-tokio"),
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
+        )
+    ))]
+    #[cfg(any(
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        all(
+            test,
+            not(feature = "engine-tokio"),
+            feature = "peer",
+            feature = "query"
         )
     ))]
     pub(crate) fn keeping(value: T, kept: K) -> Self {
@@ -631,12 +698,26 @@ impl<T, K> Answering<T, K> {
 /// one holder takes out whole, or piece by piece, leaves the place nothing to end; a part several
 /// holders reach apart (an advanced subscriber's miss listeners, which its owner, its host and
 /// each listener's handle reach) is ended by the place, as none of them knows it goes last.
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) trait KeptPast {
     /// What ends what is left of the part where it lies, run once as its place goes back: none
     /// for a part its holders take out.
     const END: Option<unsafe fn(*mut Self)> = None;
 }
 
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 impl KeptPast for () {}
 
 // Filled whole by value only where a declaration watch's place is, whose state holds no lock.
@@ -665,6 +746,12 @@ impl<T, K> Slot<Answering<T, K>> {
 ///
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`].
+#[cfg(any(
+    feature = "query",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn closures_of<'a, T, K>(object: *const T) -> &'a crate::ffi::OpenClosures {
     // SAFETY: the caller's: the count stands while the place does.
     unsafe { &(*object.cast::<Answering<T, K>>()).open }
@@ -674,7 +761,14 @@ pub(crate) unsafe fn closures_of<'a, T, K>(object: *const T) -> &'a crate::ffi::
 ///
 /// # Safety
 /// As [`closures_of`]; what is kept there is read and taken out only as the entity's closures
-/// say.
+/// say. Read by the kinds that keep something there: the advanced entities, a listener
+/// (`connectivity`) and the declaration watch.
+#[cfg(any(
+    feature = "advanced",
+    feature = "connectivity",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
     let at = object.cast::<Answering<T, K>>().cast_mut();
     // SAFETY: the caller's: the place holds an `Answering<T, K>`; a `ManuallyDrop<K>` is a `K`.
@@ -687,6 +781,13 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// whose owner has not let go of it.
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
     object: *const T,
     closure: &mut crate::ffi::CClosure<C>,
@@ -701,7 +802,16 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 /// went first.
 ///
 /// # Safety
-/// As [`count_in_entity`].
+/// As [`count_in_entity`]. Taken by a listener (`connectivity`) and the tests.
+#[cfg(any(
+    feature = "connectivity",
+    all(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "query"
+    )
+))]
 pub(crate) unsafe fn hold_entity<T, K: KeptPast>(object: *const T) -> crate::ffi::HeldIn {
     // SAFETY: the caller's.
     unsafe { count_of::<T, K>(object) }.hold()
@@ -768,6 +878,13 @@ pub(crate) unsafe fn count_in_place<T, K: KeptPast>(object: *const T) -> crate::
 ///
 /// # Safety
 /// As [`count_in_entity`].
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn count_of<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
     let at = object.cast::<Answering<T, K>>();
     // SAFETY: the caller's: the place holds an `Answering<T, K>`, whose count stands until the
@@ -790,6 +907,13 @@ unsafe fn count_of<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// let go of once, here, and not used again.
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn retire_entity<T, K: KeptPast>(object: *mut T) {
     let at = object.cast::<Answering<T, K>>();
     // SAFETY: the caller's: the place holds an `Answering<T, K>` its owner lets go of once, here,
@@ -808,6 +932,13 @@ pub(crate) unsafe fn retire_entity<T, K: KeptPast>(object: *mut T) {
 /// # Safety
 /// As [`retire_entity`], its object dropped.
 #[cfg(not(feature = "engine-tokio"))]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
@@ -825,6 +956,13 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
 /// # Safety
 /// As [`retire_entity`], its object dropped.
 #[cfg(feature = "engine-tokio")]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
@@ -840,6 +978,13 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
 /// # Safety
 /// `at` is an `Answering<T, K>` [`Slot::take_entity`] placed and filled.
 #[cfg(not(feature = "engine-tokio"))]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn lent_count<T, K>(
     at: *mut Answering<T, K>,
 ) -> (
@@ -864,6 +1009,13 @@ unsafe fn lent_count<T, K>(
 /// As [`lent_count`]'s two, of a place whose object is dropped; called once.
 #[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn retire_lent(
     open: *mut crate::ffi::OpenClosures,
     lender: *const core::mem::ManuallyDrop<Lender>,
@@ -882,6 +1034,13 @@ unsafe fn retire_lent(
 /// As [`lent_count`]'s two, of a place nothing holds any more; called once.
 #[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn give_back_lent(
     open: *mut crate::ffi::OpenClosures,
     lender: *const core::mem::ManuallyDrop<Lender>,
@@ -901,6 +1060,13 @@ unsafe fn give_back_lent(
 /// `place` is an [`Answering<T, K>`]'s place whose object was dropped by [`retire_entity`], what
 /// it kept taken out by its closures but what `K` ends, and in which nothing is counted; called
 /// once.
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>) {
     let at = place.cast::<Answering<T, K>>().as_ptr();
     // SAFETY: the caller's: nothing reads what is kept any more, so what is left of it is ended
@@ -919,6 +1085,13 @@ unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>)
 /// # Safety
 /// As [`give_back_answering`].
 #[cfg(not(feature = "engine-tokio"))]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
@@ -932,6 +1105,13 @@ unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
 /// # Safety
 /// As [`give_back_answering`].
 #[cfg(feature = "engine-tokio")]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe { release_entity(at) };
@@ -972,6 +1152,13 @@ const fn drop_of<T>() -> DropObject {
 /// # Safety
 /// `object` is a live object of the type `drop_value` drops, dropped once, here.
 #[inline(never)]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 unsafe fn drop_by(object: *mut u8, drop_value: DropObject) {
     // SAFETY: the caller's.
     unsafe { drop_value(object) }
@@ -1001,6 +1188,8 @@ unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::al
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for a `T`, and is not used
 /// again.
 #[cfg(not(feature = "engine-tokio"))]
+// A pending get's place is the one entity place let go of here rather than through its owner.
+#[cfg(feature = "query")]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
     unsafe { release_lent(object.cast(), drop_of::<T>(), InSession::<T>::LENDER_AT) }
@@ -1014,6 +1203,7 @@ pub(crate) unsafe fn release_entity<T>(object: *mut T) {
 /// lent with its lender at `lender_at`; it is dropped and its place given back once, here.
 #[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
+#[cfg(feature = "query")]
 unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
     // SAFETY: the caller's: the object is dropped once, then its place, which is not null and
     // holds no live object, goes back once.
@@ -1028,6 +1218,13 @@ unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize
 /// # Safety
 /// As [`release`].
 #[cfg(feature = "engine-tokio")]
+#[cfg(any(
+    feature = "query",
+    feature = "connectivity",
+    feature = "advanced",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
     // SAFETY: the caller's.
     unsafe { release(object) }
@@ -1616,18 +1813,29 @@ mod tests {
         #[cfg(feature = "connectivity")]
         let walked = crate::session_ext::held_hub(walked);
         assert_eq!(HELD, walked);
-        assert_ne!(
-            HELD,
-            HeldPlaces::handle(HANDLE),
-            "every build has publishers, so some place is held"
+        // A publisher's and a subscriber's handles are their rows: a build of pub/sub alone holds
+        // no entity place, and one with a kind that keeps a place holds it.
+        let keeps_a_place = cfg!(any(
+            feature = "query",
+            feature = "liveliness-get",
+            feature = "connectivity",
+            feature = "advanced",
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ));
+        assert_eq!(
+            HELD != HeldPlaces::handle(HANDLE),
+            keeps_a_place,
+            "a place is held exactly where a kind that keeps one is built"
         );
     }
 
     /// A subscriber, a queryable, a liveliness token, a liveliness subscriber and a matching
     /// listener keep no place of the session's arena: their handles are their engine and their
     /// row ([`crate::entity_handle::EntityHandle`], [`crate::matching::MatchingHandle`]), so the
-    /// open lays none out for them and no kind of the build names their entity kinds. The CONTROL
-    /// is the publisher, which keeps one. Turned red by a place laid out for any of the five.
+    /// open lays none out for them and no kind of the build names their entity kinds; nor does a
+    /// publisher, whose handle names its filter's row. The CONTROL is a querier, which keeps one.
+    /// Turned red by a place laid out for any of the six.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {

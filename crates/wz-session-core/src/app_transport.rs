@@ -19,6 +19,17 @@
 //! on the session: it copies its bytes into the table, collects what the host must do, and does it
 //! after the lock is let go. The lock is the ABI's because only the ABI knows the platform: a
 //! host's mutex, or an image's critical section.
+//!
+//! # The drive thread
+//!
+//! A program whose stack must be called from one thread it owns opens its sessions driven by the
+//! application, and the transport is then bound to that thread ([`AppTransport::bind_drive`]):
+//! every call into the program is made on it. A call that would reach the program from another
+//! thread is not made there. A send answers that the program took nothing, so the link holds the
+//! bytes (the cooperative link's remainder); a close and a drained stay due in the table, which
+//! [`AppTransport::settle`] performs on the drive thread at the next step; an open is refused. The
+//! binding needs the ABI's reader of the calling thread ([`AppTransport::with_thread_reader`]), so
+//! a transport made without one is never bound and calls the program from any thread, as before.
 
 use alloc::boxed::Box;
 // The links of a session share the transport, and `Arc` needs atomic pointers.
@@ -27,6 +38,7 @@ use alloc::sync::Arc;
 
 use core::task::Waker;
 
+pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, Due, Effects, InboundRefusal, LinkHandle, LinkInterest,
     ProgramEvent, ProgramOpen, ProgramSend,
@@ -36,7 +48,8 @@ use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
-/// the transport held, from a thread of the session's.
+/// the transport held, from a thread of the session's: the drive thread alone while the transport
+/// is bound to one.
 pub trait AppPort: Send + Sync {
     /// Open `link`, a link of `kind`, for `locator`.
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
@@ -68,6 +81,20 @@ impl Drop for LentRemainder<'_> {
     }
 }
 
+/// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
+/// dropped, so a call that unwinds leaves no mark.
+struct CallMark<'t> {
+    transport: &'t AppTransport,
+    before: usize,
+}
+
+impl Drop for CallMark<'_> {
+    fn drop(&mut self) {
+        let before = self.before;
+        self.transport.with(|table| table.leave_call(before));
+    }
+}
+
 /// That a [`TableLock`] ran the call it was given: made by the call alone (the field is private
 /// to this module), so a lock can hand one back only by having run the call at least once.
 pub struct LockedCall(());
@@ -83,12 +110,109 @@ pub trait TableLock: Send + Sync {
 pub struct AppTransport {
     table: Box<dyn TableLock>,
     port: Box<dyn AppPort>,
+    /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
+    /// transport that is never bound.
+    thread: Option<fn() -> usize>,
 }
 
 impl AppTransport {
     /// A transport over `port`, whose table (empty) is held under `table`.
     pub fn new(table: Box<dyn TableLock>, port: Box<dyn AppPort>) -> Self {
-        Self { table, port }
+        Self {
+            table,
+            port,
+            thread: None,
+        }
+    }
+
+    /// The transport, able to be bound to a drive thread, which `thread` names: the ABI's word
+    /// for the calling thread, never 0, that no other thread has while this one runs.
+    pub fn with_thread_reader(mut self, thread: fn() -> usize) -> Self {
+        self.thread = Some(thread);
+        self
+    }
+
+    /// The word of the calling thread, 0 for a transport given no reader.
+    pub fn caller(&self) -> usize {
+        self.thread.map_or(0, |thread| thread())
+    }
+
+    /// Bind the transport to the calling thread for one more session driven by the application:
+    /// the word it is bound by, which the session hands back to [`Self::release_drive`].
+    /// Refused for a transport given no reader, and while another thread holds the binding.
+    pub fn bind_drive(&self) -> Result<usize, DriveRefused> {
+        let word = self.caller();
+        self.with(|table| table.bind_drive(word)).map(|()| word)
+    }
+
+    /// One session bound by `word` lets its binding go. Once the last has, the calls the other
+    /// threads left due are performed on this one, any thread now being allowed to make them.
+    pub fn release_drive(&self, word: usize) {
+        self.with(|table| table.release_drive(word));
+        self.settle();
+    }
+
+    /// Make `f`'s call into the program. On a transport that can be bound the call is marked as
+    /// under way for its length ([`Self::in_program_call`]), the mark put back however `f` ends.
+    pub fn call<R>(&self, f: impl FnOnce(&dyn AppPort) -> R) -> R {
+        if self.thread.is_none() {
+            return f(self.port.as_ref());
+        }
+        let word = self.caller();
+        let _mark = CallMark {
+            transport: self,
+            before: self.with(|table| table.enter_call(word)),
+        };
+        f(self.port.as_ref())
+    }
+
+    /// Whether the calling thread is inside a call into the program of a bound transport: a
+    /// call back into the session from there would re-enter what made the call.
+    pub fn in_program_call(&self) -> bool {
+        if self.thread.is_none() {
+            return false;
+        }
+        let word = self.caller();
+        self.with(|table| table.in_call(word))
+    }
+
+    /// Whether a wait for a program event must be a look of no time: on a bound transport the
+    /// program may hand its events in on the drive thread alone, after the call that would wait.
+    pub fn waits_are_looks(&self) -> bool {
+        self.thread.is_some() && self.with(|table| table.is_bound())
+    }
+
+    /// Count a datagram send not made because the calling thread may not call the program.
+    pub fn count_send_not_made(&self) {
+        self.with(AppLinkTable::count_send_not_made);
+    }
+
+    /// The datagram sends not made since the last take.
+    pub fn take_sends_not_made(&self) -> u32 {
+        self.with(AppLinkTable::take_sends_not_made)
+    }
+
+    /// Whether the calling thread may call the program now: any thread for a transport that is
+    /// not bound, else the drive thread alone.
+    pub fn may_call(&self) -> bool {
+        if self.thread.is_none() {
+            return true;
+        }
+        let word = self.caller();
+        self.with(|table| table.may_call(word))
+    }
+
+    /// Perform, on a thread that may call the program, the closes and drained that a thread that
+    /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
+    /// thread, and on a transport that is never bound, this does nothing.
+    pub fn settle(&self) {
+        if self.thread.is_none() {
+            return;
+        }
+        let word = self.caller();
+        if self.with(|table| table.may_call(word) && table.owes_calls()) {
+            self.perform_due(word);
+        }
     }
 
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
@@ -109,7 +233,7 @@ impl AppTransport {
         unsafe { out.assume_init() }
     }
 
-    /// The program's calls.
+    /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
     pub fn port(&self) -> &dyn AppPort {
         self.port.as_ref()
     }
@@ -118,18 +242,29 @@ impl AppTransport {
     /// due, the drained links told to the program, then the wakes, each taken from the table in
     /// turn ([`AppLinkTable::next_due`]), so nothing is collected to do it. What a close's report
     /// makes due is done in the same turn.
+    ///
+    /// On a thread that may not call the program ([`Self::may_call`]) only the wakes are
+    /// performed: the closes and drained stay due for the drive thread ([`Self::settle`]).
     pub fn perform(&self, effects: Effects) {
         if effects.is_empty() {
             return;
         }
-        while let Some(due) = self.with(AppLinkTable::next_due) {
+        self.perform_due(self.caller());
+    }
+
+    /// [`Self::perform`] for the thread whose word is `word`.
+    fn perform_due(&self, word: usize) {
+        while let Some(due) = self.with(|table| {
+            let calls = table.may_call(word);
+            table.next_due_where(calls)
+        }) {
             match due {
                 Due::Close(link) => {
-                    self.port.close(link);
+                    self.call(|port| port.close(link));
                     // What the report makes due is the table's, and this loop takes it.
                     let _ = self.with(|table| table.close_done(link));
                 }
-                Due::Drained(link) => self.port.drained(link),
+                Due::Drained(link) => self.call(|port| port.drained(link)),
                 Due::Wake(waker) => waker.wake(),
             }
         }
@@ -206,10 +341,15 @@ impl AppTransport {
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
     /// direction ([`AppLinkTable::reserve`]), and ask the program to open it, the lock let go
-    /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads.
+    /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads. On a
+    /// thread that may not call the program the open is not asked and the link is refused.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
         let handle = self.with(|table| table.reserve(kind, queue));
-        let answer = self.port.open(handle, kind, locator);
+        let answer = if self.may_call() {
+            self.call(|port| port.open(handle, kind, locator))
+        } else {
+            ProgramOpen::Refused
+        };
         let effects = self.with(|table| table.opened(handle, answer));
         self.perform(effects);
         handle
@@ -275,6 +415,7 @@ mod tests {
 
     #[derive(Default)]
     struct Calls {
+        opens: Mutex<Vec<LinkHandle>>,
         closes: Mutex<Vec<LinkHandle>>,
         drained: Mutex<Vec<LinkHandle>>,
     }
@@ -282,7 +423,8 @@ mod tests {
     struct Port(Arc<Calls>);
 
     impl AppPort for Port {
-        fn open(&self, _link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+        fn open(&self, link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            self.0.opens.lock().unwrap().push(link);
             ProgramOpen::Up
         }
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
@@ -303,6 +445,208 @@ mod tests {
             Box::new(Port(Arc::clone(&calls))),
         );
         (calls, transport)
+    }
+
+    std::thread_local! {
+        static MARK: u8 = const { 0 };
+    }
+
+    /// The calling thread's word: the address of its own mark, which no other running thread
+    /// shares, and never 0.
+    fn this_thread() -> usize {
+        MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+    }
+
+    /// A transport over `Port` that can be bound to a drive thread.
+    fn bindable() -> (Arc<Calls>, AppTransport) {
+        let (calls, transport) = transport();
+        (calls, transport.with_thread_reader(this_thread))
+    }
+
+    /// A stream link of `transport`, opened from the calling thread.
+    fn open(transport: &AppTransport) -> LinkHandle {
+        transport.begin_open(
+            AppLinkKind::StreamDial,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        )
+    }
+
+    /// On a bound transport a close another thread makes due is not made there: it waits for the
+    /// drive thread, whose settle makes it once; another thread's settle makes nothing. The CONTROL
+    /// is the transport before it is bound, whose release on another thread closes at once. Turned
+    /// red by a close made off the drive thread, and by one never made.
+    #[test]
+    fn a_close_made_due_off_the_drive_thread_is_made_by_the_drive_threads_settle() {
+        let (calls, transport) = bindable();
+        let unbound = open(&transport);
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(unbound));
+        });
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [unbound],
+            "CONTROL: not bound, closed where released"
+        );
+        let link = open(&transport);
+        let word = transport
+            .bind_drive()
+            .expect("the opener binds the transport");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                transport.release(link);
+                transport.settle();
+            });
+        });
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [unbound],
+            "nothing closed off the drive thread"
+        );
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [unbound, link]);
+        transport.settle();
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [unbound, link],
+            "made once"
+        );
+        transport.release_drive(word);
+    }
+
+    /// The last binder's release makes what other threads left due, any thread being allowed to
+    /// make it from then on. Turned red by a release that leaves a close due with no binder left.
+    #[test]
+    fn the_last_release_of_the_binding_makes_what_was_left_due() {
+        let (calls, transport) = bindable();
+        let link = open(&transport);
+        let word = transport.bind_drive().expect("binds");
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(link));
+        });
+        assert!(calls.closes.lock().unwrap().is_empty(), "CONTROL: left due");
+        transport.release_drive(word);
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+    }
+
+    /// On a bound transport an open asked off the drive thread asks the program nothing and is
+    /// refused; the drive thread's open is asked. Turned red by a program asked to open from
+    /// another thread.
+    #[test]
+    fn an_open_off_the_drive_thread_asks_the_program_nothing_and_is_refused() {
+        let (calls, transport) = bindable();
+        let word = transport.bind_drive().expect("binds");
+        let link = std::thread::scope(|scope| {
+            scope
+                .spawn(|| open(&transport))
+                .join()
+                .expect("the other thread")
+        });
+        assert!(
+            calls.opens.lock().unwrap().is_empty(),
+            "the program was asked to open nothing"
+        );
+        assert_ne!(
+            transport.with(|table| table.state(link)),
+            Some(crate::app_link::AppLinkState::Open)
+        );
+        let own = open(&transport);
+        assert_eq!(
+            calls.opens.lock().unwrap().as_slice(),
+            [own],
+            "CONTROL: the drive thread's open is asked"
+        );
+        transport.release_drive(word);
+    }
+
+    /// A transport given no reader of the calling thread is never bound; one that has a reader is
+    /// bound by one thread, which another cannot take over, until its binder lets it go. While
+    /// bound, its waits are looks. Turned red by a binding a second thread takes, or a bound
+    /// transport whose waits are waits.
+    #[test]
+    fn only_the_binding_thread_may_call_a_bound_transport() {
+        let (_, plain) = transport();
+        assert_eq!(plain.bind_drive(), Err(DriveRefused::NoThread));
+        assert!(plain.may_call());
+        assert!(!plain.waits_are_looks());
+        let (_, transport) = bindable();
+        assert!(!transport.waits_are_looks(), "CONTROL: not bound yet");
+        let word = transport.bind_drive().expect("binds");
+        assert!(transport.waits_are_looks());
+        let other = std::thread::scope(|scope| {
+            scope
+                .spawn(|| (transport.bind_drive(), transport.may_call()))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(other, (Err(DriveRefused::OtherThread), false));
+        assert!(transport.may_call());
+        transport.release_drive(word);
+        assert!(!transport.waits_are_looks(), "the binder let it go");
+        let freed = std::thread::scope(|scope| {
+            scope
+                .spawn(|| transport.may_call())
+                .join()
+                .expect("the other thread")
+        });
+        assert!(freed);
+    }
+
+    /// A call into the program of a bound transport is marked for its length on the calling thread
+    /// alone, nested calls included, and the mark is gone once the call returns or unwinds. The
+    /// CONTROL is the transport before it is bound, which reads no mark. Turned red by a mark left
+    /// after a call, and by one another thread reads.
+    #[test]
+    fn a_call_into_the_program_is_marked_for_its_length() {
+        let (_, transport) = bindable();
+        assert!(
+            !transport.call(|_| transport.in_program_call()),
+            "CONTROL: not bound, no mark read"
+        );
+        let word = transport.bind_drive().expect("binds");
+        assert!(transport.call(|_| transport.in_program_call()));
+        assert!(
+            transport.call(|_| transport.call(|_| transport.in_program_call())),
+            "nested"
+        );
+        assert!(
+            transport.call(|_| {
+                let _ = transport.call(|_| 0u8);
+                transport.in_program_call()
+            }),
+            "a nested call's return leaves the outer one marked"
+        );
+        assert!(!transport.in_program_call(), "the mark goes with the call");
+        let elsewhere = transport.call(|_| {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| transport.in_program_call())
+                    .join()
+                    .expect("the other thread")
+            })
+        });
+        assert!(!elsewhere, "another thread is not inside the call");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            transport.call(|_| -> u8 { panic!("the program's call unwinds") })
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !transport.in_program_call(),
+            "an unwound call leaves no mark"
+        );
+        transport.release_drive(word);
+    }
+
+    /// Datagram sends not made are counted until taken, then counted anew. Turned red by a count
+    /// that is lost or not reset.
+    #[test]
+    fn sends_not_made_are_counted_until_taken() {
+        let (_, transport) = bindable();
+        assert_eq!(transport.take_sends_not_made(), 0);
+        transport.count_send_not_made();
+        transport.count_send_not_made();
+        assert_eq!(transport.take_sends_not_made(), 2);
+        assert_eq!(transport.take_sends_not_made(), 0);
     }
 
     /// An open stream link of `transport` holding `held` for the program.

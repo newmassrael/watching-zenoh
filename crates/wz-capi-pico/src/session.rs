@@ -1009,6 +1009,11 @@ pub(crate) struct PicoSessionHandle {
     /// What the session's report of its memory is computed from, as its open decided it.
     #[cfg(feature = "session-memory")]
     pub(crate) memory: crate::session_memory::MemoryBasis,
+    /// The drive thread of a session the application drives (`zext_config_drive`); `None` for
+    /// one the library drives. After `drive`, so the session is closed before the transport's
+    /// binding goes.
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
 }
 
 impl PicoSessionHandle {
@@ -1021,7 +1026,17 @@ impl PicoSessionHandle {
             ext,
             #[cfg(feature = "session-memory")]
             memory: crate::session_memory::MemoryBasis::default(),
+            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            drive_thread: None,
         }
+    }
+
+    /// The handle of a session the application drives on `drive_thread`, or the library when
+    /// `None`.
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    fn with_drive_thread(mut self, drive_thread: Option<crate::drive_mode::DriveThread>) -> Self {
+        self.drive_thread = drive_thread;
+        self
     }
 
     /// The handle, its memory reported from `memory`.
@@ -1622,6 +1637,12 @@ unsafe fn open_request(
     // `z_open_options_default`, whose read task starts.
     #[cfg(feature = "multi-thread")]
     let start_read_task = options.is_null() || (*options).auto_start_read_task;
+    // A session the application drives starts no read task, whatever the options say: the
+    // default options, which start it, are the ones a NULL hands the open.
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    let drive = cfg.drive;
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    let start_read_task = start_read_task && drive == crate::drive_mode::Drive::Library;
     #[cfg(not(feature = "multi-thread"))]
     let start_read_task = {
         // Read only for the admin-space flag, which a build may not have.
@@ -1643,6 +1664,15 @@ unsafe fn open_request(
         #[cfg(feature = "shared-key-ids")]
         key_ids,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
+    // A config that names no locator is opened on what a scout finds, and a scout waits for its
+    // answers, which a session the application drives may not: nothing of its open waits.
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    if drive == crate::drive_mode::Drive::Application
+        && open.connect.is_none()
+        && open.listen.is_none()
+    {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
     // The process pools are one region the open reserves nothing of; an open that states more of
@@ -1723,6 +1753,8 @@ unsafe fn open_request(
         zid,
         owned_address,
         start_read_task,
+        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        drive,
         #[cfg(feature = "admin-space")]
         start_admin_space,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
@@ -2271,6 +2303,9 @@ struct OpenRequest {
         allow(dead_code)
     )]
     start_read_task: bool,
+    /// How the session is driven (`zext_config_drive`).
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    drive: crate::drive_mode::Drive,
     #[cfg(feature = "admin-space")]
     start_admin_space: bool,
     /// The TLS material the config's keys name, resolved to PEM bytes: the tokio engine builds
@@ -3457,6 +3492,36 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         any(target_os = "linux", target_os = "android")
     ))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
+    // A session the application drives binds the program's transport to the opening thread, its
+    // drive thread, before anything is dialled; one the library drives is refused a transport an
+    // application-driven session holds bound, whose read task would call it from its own thread.
+    #[cfg(feature = "multi-thread")]
+    let app_driven = request.drive == crate::drive_mode::Drive::Application;
+    #[cfg(all(feature = "multi-thread", feature = "app-transport"))]
+    let drive_thread = if app_driven {
+        match crate::drive_mode::DriveThread::bind(request.app_transport.as_ref()) {
+            Ok(drive_thread) => Some(drive_thread),
+            Err(code) => return code,
+        }
+    } else {
+        if let Some(code) = request
+            .app_transport
+            .as_deref()
+            .and_then(crate::drive_mode::refuses_library_drive)
+        {
+            return code;
+        }
+        None
+    };
+    #[cfg(all(feature = "multi-thread", not(feature = "app-transport")))]
+    let drive_thread = if app_driven {
+        match crate::drive_mode::DriveThread::bind() {
+            Ok(drive_thread) => Some(drive_thread),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
     #[cfg(feature = "app-transport")]
     let links = match request.app_transport {
         Some(transport) => match app_links_on(
@@ -3486,6 +3551,16 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // group: the engine reads and writes each into its row as it assembles the session.
     let stated_texts = [stated, listen].map(|text| text.filter(|_| !joins_a_group));
     let found: &[&str] = if joins_a_group { &[] } else { found };
+    // A read waits on the link as long as pico's socket receive times out; a step of a session the
+    // application drives waits for nothing, the application waiting on its own host instead.
+    #[cfg(feature = "multi-thread")]
+    let idle_wait_ms = if app_driven {
+        0
+    } else {
+        pico_socket_timeout(&limits)
+    };
+    #[cfg(not(feature = "multi-thread"))]
+    let idle_wait_ms = pico_socket_timeout(&limits);
     let assembled = wz_capi_coop::CoopEngine::assemble(
         links,
         clock,
@@ -3518,7 +3593,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 redial_ms: Some(1000),
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
-                idle_wait_ms: pico_socket_timeout(&limits),
+                idle_wait_ms,
                 // The bounds of an accept are the session's limits: the faces it holds besides
                 // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
                 // the pico preset pico's own, ten peers and one handshake at a time.
@@ -3545,8 +3620,17 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // The config's place and the scout's answers go back once the texts are in the session's
     // rows, before the first link is opened.
     drop((config, scouted));
+    // A session the application drives only begins its dial: its steps complete the handshake.
+    #[cfg(feature = "multi-thread")]
+    let until = if app_driven {
+        wz_capi_coop::OpenUntil::DialBegun
+    } else {
+        wz_capi_coop::OpenUntil::LinkUp
+    };
+    #[cfg(not(feature = "multi-thread"))]
+    let until = wz_capi_coop::OpenUntil::LinkUp;
     let opened = assembled
-        .and_then(wz_capi_coop::CoopEngine::open_assembled)
+        .and_then(|engine| wz_capi_coop::CoopEngine::open_assembled_until(engine, until))
         .map(wz_capi_coop::CoopEngine::into_drive);
     let drive = match opened {
         Ok(drive) => drive,
@@ -3592,6 +3676,8 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(feature = "admin-space")]
     let ext = ext.with_transport_endpoint(transport_endpoint);
     let handle = PicoSessionHandle::new(drive, ext);
+    #[cfg(feature = "multi-thread")]
+    let handle = handle.with_drive_thread(drive_thread);
     #[cfg(feature = "session-memory")]
     let handle = handle.with_memory(memory);
     debug_assert!(place.bytes() >= SessionPlace::LAYOUT.size());
@@ -3805,6 +3891,16 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
+        // A session the application drives is closed on its drive thread alone, where its links
+        // are called.
+        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        if let Some(code) = handle
+            .drive_thread
+            .as_ref()
+            .and_then(crate::drive_mode::DriveThread::refuses_call)
+        {
+            return code;
+        }
         handle.drive.close();
         handle.ext.close_listeners();
         // The close let go of every closure the session held; a callback still running on a
@@ -3895,6 +3991,9 @@ pub unsafe extern "C" fn zp_start_read_task(
     _options: *const c_void,
 ) -> ZResult {
     guarded(|| match session_handle(zs) {
+        // No thread of the library drives a session the application drives.
+        #[cfg(not(feature = "engine-tokio"))]
+        Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
         Some(handle) => read_task_start_code(handle.drive.start_read_task()),
         None => Z_ERR_NULL,
     })

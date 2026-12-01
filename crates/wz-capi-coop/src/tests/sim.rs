@@ -1834,6 +1834,35 @@ impl Sim {
         engine
     }
 
+    /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
+    /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
+    pub(super) fn open_begun(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+        use crate::open_source::OpenSource;
+        let policy = crate::engine::resolve_policy(&config);
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+        };
+        let engine = (move || config)
+            .open_with(|input| {
+                CoopEngine::assemble(
+                    self.links(),
+                    self.clock(),
+                    self.entropy(),
+                    input,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .and_then(|engine| {
+                CoopEngine::open_assembled_until(engine, crate::OpenUntil::DialBegun)
+            })
+            .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
     /// the open's own dial meets the plan as it stands when the open is made.
     pub(super) fn open_dialling(
