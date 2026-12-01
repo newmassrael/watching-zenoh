@@ -1284,8 +1284,7 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
     /// ```compile_fail,E0133
     /// use wz_runtime_coop::link_cells::{CellOwner, CellRc};
     /// let owner = CellOwner::of_only(CellRc::try_on_heap(7u32).unwrap()).ok().unwrap();
-    // SAFETY: the reference is read while its owner lives, and past it only by `try_get`, which reads the table's head alone.
-    /// let reference = unsafe { owner.reference() };
+    /// let reference = owner.reference();
     /// drop(owner);
     /// let _ = *reference;
     /// ```
