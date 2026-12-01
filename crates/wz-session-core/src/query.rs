@@ -2644,6 +2644,9 @@ pub struct QueryPeer {
     /// does one of zero bytes. Held in a `ZeroOption` because the generated value's zero is not
     /// promised to be a valid value until the generator gives its enums a stated representation.
     unanswerable_final: crate::bounded::ZeroOption<UnanswerableFinalHeld>,
+    /// How the face's session reads which reply keys a query of its peer accepts
+    /// ([`Self::set_reply_keys`]): zenoh's reading until the session states another.
+    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
     /// transport-shm -- the receive side of shared memory for the VALUE of a
     /// query: the same state a push and a reply have (the negotiated capability,
     /// the resolver, the means of acknowledging the peer's slices, the drop
@@ -2656,7 +2659,8 @@ pub struct QueryPeer {
 
 // SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
 // nothing until the session states them); no refusal is a zero count; the policy value is a
-// `ZeroOption` of none, read as the build's default; the shared-memory state is `ZeroEmpty`.
+// `ZeroOption` of none, read as the build's default; the reply-key dialect's zero is `Zenoh`
+// (`ReplyKeyDialect` is `repr(u8)` with `Zenoh = 0`); the shared-memory state is `ZeroEmpty`.
 unsafe impl crate::bounded::ZeroEmpty for QueryPeer {}
 
 impl Default for QueryPeer {
@@ -2697,6 +2701,7 @@ impl QueryPeer {
             max_attachment,
             oversize_refused: 0,
             unanswerable_final: crate::bounded::ZeroOption::NONE,
+            reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             #[cfg(feature = "transport-shm")]
             shm: crate::extshm::ShmReceiveState::new(),
         }
@@ -2770,6 +2775,18 @@ impl QueryPeer {
         if let Ok(held) = UnanswerableFinalHeld::select(value) {
             self.unanswerable_final.set(Some(held));
         }
+    }
+
+    /// State how the face's session reads which reply keys a query of its peer accepts: the
+    /// dialect of the API the session was opened through.
+    pub fn set_reply_keys(&mut self, dialect: crate::reply_acceptance::ReplyKeyDialect) {
+        self.reply_keys = dialect;
+    }
+
+    /// How the face's session reads which reply keys a query of its peer accepts
+    /// ([`Self::set_reply_keys`]).
+    pub const fn reply_keys(&self) -> crate::reply_acceptance::ReplyKeyDialect {
+        self.reply_keys
     }
 
     /// Whether a query whose key does not resolve is owed a Final
@@ -3226,6 +3243,9 @@ pub struct QueryEnvelope {
     pub target: Option<QueryTarget>,
     /// The requester's QoS, which every reply inherits.
     pub qos: QosLevel,
+    /// How the session that answers reads which reply keys the query accepts: the dialect of
+    /// the API the session was opened through.
+    pub reply_keys: crate::reply_acceptance::ReplyKeyDialect,
 }
 
 /// What a queryable is shown of one inbound query beside its keyexpr: each
@@ -3411,7 +3431,12 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
         // A loopback query is built in this process, so its value is never a list
         // of slices after a marker: there is nothing to un-swap.
         self.local_query_with_value(
-            QueryEnvelope { rid, target, qos },
+            QueryEnvelope {
+                rid,
+                target,
+                qos,
+                reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
+            },
             keyexpr,
             query,
             None,
@@ -3665,6 +3690,7 @@ impl QueryPeer {
             rid: request.rid,
             target,
             qos,
+            reply_keys: self.reply_keys,
         };
         // The timestamp stack the Request carries: the nodes it crossed recorded on it.
         #[cfg(feature = "pubsub-ts-stack")]
@@ -4068,7 +4094,12 @@ where
     L::Sink: QueryDelivered<X, L::RowId>,
 {
     let Asker { heard, requester } = asker;
-    let QueryEnvelope { rid, target, qos } = envelope;
+    let QueryEnvelope {
+        rid,
+        target,
+        qos,
+        reply_keys,
+    } = envelope;
     let QueryProjection {
         parameters: parameters_view,
         attachment: attachment_view,
@@ -4110,7 +4141,7 @@ where
     // R311y834 — resolved ONCE per inbound query beside the other
     // projections, because it is a property of the query rather than of any
     // matched queryable.
-    let accept_mode = ReplyKeyExpr::from_parameter_bytes(parameters_view);
+    let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, parameters_view);
     // The query's key is read once for every queryable it is matched against.
     let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
     queryables.fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, |id, row| {
@@ -5910,6 +5941,7 @@ mod tests {
                 rid: 44,
                 target: None,
                 qos: QosLevel::DEFAULT,
+                reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "home/temp",
             &query,
@@ -7085,6 +7117,7 @@ mod tests {
                 rid: 7,
                 target: None,
                 qos: QosLevel::DEFAULT,
+                reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             },
             "demo/a",
             &query,
@@ -7241,6 +7274,49 @@ mod tests {
             })
             .collect();
         assert_eq!(staged, vec!["demo/inside", "other/outside"]);
+    }
+
+    /// A query whose `_anyke` carries a value is any key to the responder of a session that
+    /// reads zenoh's dialect and the matching keys to one that reads zenoh-pico's, the dialect the
+    /// envelope states. Turned red by `fire_query` reading the parameters in one dialect alone.
+    #[test]
+    fn a_valued_anyke_is_read_in_the_dialect_the_envelope_states() {
+        use crate::reply_acceptance::ReplyKeyDialect;
+        let outcomes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = outcomes.clone();
+        let mut reg = QueryableRegistry::new();
+        reg.register("demo/**", move |_q, responder| {
+            seen.lock()
+                .unwrap()
+                .push(responder.reply_keyed("other/outside", b"out"));
+        })
+        .expect("no quota is stated on this table");
+        let query = Query {
+            parameters_len: Some(b"_anyke=1".len() as u64),
+            parameters: Some(wz_codecs::Bounded::new(&b"_anyke=1"[..]).unwrap()),
+            ..Query::default()
+        }
+        .try_into_owned_in::<crate::wire::WireStorage>()
+        .unwrap();
+        for reply_keys in [ReplyKeyDialect::Zenoh, ReplyKeyDialect::Pico] {
+            let mut replies = ReplyStage::new();
+            reg.local_query_with_value(
+                QueryEnvelope {
+                    rid: 7,
+                    target: None,
+                    qos: QosLevel::DEFAULT,
+                    reply_keys,
+                },
+                "demo/**",
+                &query,
+                None,
+                &mut replies,
+            );
+        }
+        assert_eq!(
+            *outcomes.lock().unwrap(),
+            vec![Ok(()), Err(ReplyError::KeyExprNotMatch)]
+        );
     }
 
     // ── R238 Self-query loopback (local_query) ──

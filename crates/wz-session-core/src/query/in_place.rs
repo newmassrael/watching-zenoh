@@ -262,6 +262,7 @@ impl QueryPeer {
             rid: request.rid,
             target,
             qos,
+            reply_keys: self.reply_keys,
         };
         match self.dispatch_lent(queryables, cx, lent, spaces, envelope, pending_replies) {
             Ok(outcome) => {

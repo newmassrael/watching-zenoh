@@ -950,6 +950,10 @@ where
     /// `Copy`, and copied rather than shared on `clone()`: it is fixed at
     /// construction by the host and a clone is the same host.
     local_delivery: LocalDeliveryDrain,
+    /// How this session reads which reply keys a query accepts, on its gets, its liveliness
+    /// snapshots and its queryables' replies alike: the dialect of the API it was opened through
+    /// ([`Session::with_reply_keys`]). `Copy`, fixed at construction as the drain is.
+    reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
     /// R2932 — what a [`LocalDeliveryDrain::DriveTask`] host is woken on when a
     /// loopback publish stages a fire, if it handed one over
     /// ([`Session::with_local_stage_wake`]).
@@ -1652,6 +1656,7 @@ where
     fn clone(&self) -> Self {
         Self {
             local_delivery: self.local_delivery,
+            reply_keys: self.reply_keys,
             local_stage_wake: self.local_stage_wake.clone(),
             transport: self.transport.clone(),
             observer: self.observer.clone(),
@@ -3008,6 +3013,27 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         self.local_delivery
     }
 
+    /// Read which reply keys a query accepts in `dialect`, the one of the API this session is
+    /// opened through: its gets, its liveliness snapshots and its queryables' replies alike. A
+    /// construction-time property of the host, as [`Self::with_local_delivery_drain`] is; zenoh's
+    /// reading until one is stated.
+    #[must_use]
+    pub fn with_reply_keys(
+        mut self,
+        dialect: wz_session_core::reply_acceptance::ReplyKeyDialect,
+    ) -> Self
+    where
+        <Tp as TransportState<R, T>>::Payload: Clone,
+    {
+        Arc::make_mut(&mut self.0).reply_keys = dialect;
+        self
+    }
+
+    /// How this session reads which reply keys a query accepts ([`Self::with_reply_keys`]).
+    pub fn reply_keys(&self) -> wz_session_core::reply_acceptance::ReplyKeyDialect {
+        self.reply_keys
+    }
+
     /// R2932 — hand a [`LocalDeliveryDrain::DriveTask`] session the `Notify`
     /// its drive loop waits on, so every loopback publish that stages a fire
     /// wakes it — including publishes the host did not make itself. See the
@@ -3706,6 +3732,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         }
         Self::from_inner(SessionInner {
             local_delivery: LocalDeliveryDrain::default(),
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
             local_stage_wake: None,
             transport: transport::MulticastPayload {
                 #[cfg(feature = "codec-push")]
@@ -4260,6 +4287,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 // The group's own answer to a query it cannot resolve, as the unicast dispatch
                 // states its session's: the observer may serve more than this session.
                 obs.set_unanswerable_final(self.policy.query_unanswerable_final());
+                obs.set_reply_keys(self.reply_keys);
                 #[cfg(not(all(
                     feature = "query-queryable",
                     feature = "codec-push",
@@ -4489,6 +4517,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // needs the drive-task hand-off opts in with
             // [`Self::with_local_delivery_drain`].
             local_delivery: LocalDeliveryDrain::default(),
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
             local_stage_wake: None,
             // R311nf — on `Session<R, T, Unicast>` the `transport` field IS the
             // `Arc<SessionLinkActions<R, T>>` payload (`<Unicast as
@@ -5314,6 +5343,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // `query-unanswerable-final` value, from the snapshot it was handed, before each
             // dispatch, as it states its negotiated SHM capability above.
             obs.set_unanswerable_final(self.actions().params.policy.query_unanswerable_final());
+            obs.set_reply_keys(self.reply_keys);
             // `declarations-synced-event` — the peer's `DeclareFinal` of the initial interest
             // turns the subscriber plane's flag on; read before and after, the dispatch that
             // turns it on is the one that tells the listeners, and one that finds it on already
@@ -6592,7 +6622,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             // getter used to carry its own copy of this gate.
             let accept = wz_session_core::reply_acceptance::ReplyAcceptance::for_query(
                 selector.loopback_keyexpr,
-                opts.effective_accept_replies(),
+                opts.effective_accept_replies_in(self.reply_keys),
             );
 
             // A query the registry refuses is registered nowhere and sent to no one.
@@ -6782,6 +6812,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         qos: opts
                             .qos
                             .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        reply_keys: self.reply_keys,
                     };
                     // The stack of the loopback leg is the query's own, not the wire's:
                     // the session's own queryables are not reached through a route.
@@ -10415,6 +10446,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // the host sweep task's trailing `drain_deferred_fires`. The
             // sink is built before the lock (a pure construction over the
             // cloned `fires` handle; it never touches the observer).
+            // The tokens the snapshot hands on: every one where the session reads reply keys as
+            // zenoh does, only those under the asked key where it reads them as zenoh-pico does.
+            let gate = (self.reply_keys.snapshot_accepts()
+                == wz_session_core::reply_acceptance::ReplyKeyExpr::MatchingQuery)
+                .then(|| keyexpr_string.clone());
+            let mut on_reply = on_reply;
+            let on_reply = move |reply: &dyn ReplyView| {
+                if wz_session_core::reply_acceptance::admits_reply(gate.as_deref(), reply) {
+                    on_reply(reply);
+                }
+            };
             let sink = self.deferred_reply_sink(on_reply, on_final, options.deadline_told);
             // A get the registry refuses is registered nowhere and its Interest is not emitted.
             R::with_mutex_mut(&self.observer, |observer| {

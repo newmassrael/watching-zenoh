@@ -56,7 +56,7 @@ use wz_session_core::query::QueryResponder;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::{QueryView, ReplyError, ReplyOut};
-use wz_session_core::reply_acceptance::ReplyKeyExpr;
+use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::sample::QosLevel;
@@ -162,9 +162,10 @@ pub(super) fn responder_for<'a>(
     keyexpr: &'a str,
     parameters: Option<&[u8]>,
     qos: QosLevel,
+    reply_keys: ReplyKeyDialect,
     replies: &'a mut dyn StagesReplies,
 ) -> QueryResponder<'a> {
-    let accept = ReplyKeyExpr::from_parameter_bytes(parameters);
+    let accept = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, parameters);
     // The key is borrowed where the query lies for as long as its callback runs: nothing of it is
     // copied to answer.
     QueryResponder::borrowing(rid, keyexpr, accept, qos, replies)
@@ -503,7 +504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             rid: view.rid(),
         };
         let answer = (
-            ReplyKeyExpr::from_parameter_bytes(view.parameters()),
+            ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
             view.qos(),
         );
         self.plane

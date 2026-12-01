@@ -80,6 +80,7 @@ fn config() -> CoopConfig {
         clock_moves: None,
         limits,
         initial_interest: false,
+        reply_keys: Default::default(),
     }
 }
 

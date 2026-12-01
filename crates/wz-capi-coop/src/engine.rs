@@ -112,6 +112,7 @@ use wz_session_core::reassembly_dispatch::ManyPeers;
     all(not(wz_round), feature = "group")
 )))]
 use wz_session_core::reassembly_dispatch::OnePeer;
+use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{RowCallback, ThreadForm};
 #[cfg(feature = "local-queryable")]
@@ -637,6 +638,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// zenoh-pico's peer ends its push to a new peer with it; a build that does neither, a client
     /// that only dials, sends it to no face whatever this says.
     pub initial_interest: bool,
+    /// How the session reads which reply keys a query accepts, on its gets, its liveliness
+    /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
+    /// through, which the ABI states and no configuration moves.
+    pub reply_keys: ReplyKeyDialect,
 }
 
 impl CoopConfig {
@@ -664,6 +669,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -687,6 +693,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         };
         (config, endpoints, listen)
     }
@@ -1907,6 +1914,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
+    /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    reply_keys: ReplyKeyDialect,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -7635,8 +7645,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// node shares, which its tables read from then on. Before the link carries anything.
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
+        let reply_keys = self.config.reply_keys;
         if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
+            set.read_reply_keys_in(reply_keys);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -8366,6 +8378,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // answer a query whose key they cannot resolve by the session's policy.
             {
                 let times = link_times(&self.config);
+                let reply_keys = self.config.reply_keys;
                 let Core {
                     transport,
                     session,
@@ -8410,6 +8423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 };
                 let set = &mut *place.row;
                 set.answer_unresolved_with(policy.query_unanswerable_final());
+                set.read_reply_keys_in(reply_keys);
                 // Each member's keyexprs are its own, and the face holds them all.
                 #[cfg(feature = "multicast-declarations")]
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -10695,6 +10709,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.rooms.share() };
         let wait_before_drop_us = core.config.tx_queue.wait_before_drop_us;
         let held_drop = core.config.tx_queue.held_drop;
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        let reply_keys = core.config.reply_keys;
         #[cfg(all(not(wz_round), feature = "group"))]
         let joins_groups = !core.config.groups.is_empty();
         #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10750,6 +10766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             os::mutex_in(
@@ -10841,6 +10859,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(any(feature = "query", feature = "queryable"))]
+                    reply_keys: _,
                 sending_on: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed: _,
@@ -12339,6 +12359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 query.keyexpr(),
                 query.parameters(),
                 query.qos(),
+                self.reply_keys,
                 &mut onward,
             );
             // The queries the callback keeps are held through the session, as the face's holder.
@@ -14677,7 +14698,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut started = false;
         // What every link is asked by a query, read from the options once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
-        // come, under no key gate.
+        // come, under the key gate of the session's dialect alone
+        // (`ReplyKeyDialect::snapshot_accepts`).
         let request = asked_for.opts.map(|opts| opts.query_parts());
         // What every leg of this get is held with, its one callback among it until its row holds
         // it; whether that callback shows a reply's timestamp is read under the first hold.
@@ -14688,10 +14710,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wz_session_core::query_mode::ConsolidationMode::None,
                 |request| request.sink_consolidation(),
             ),
-            accept: asked_for.opts.map_or(
-                wz_session_core::reply_acceptance::ReplyKeyExpr::Any,
-                |opts| opts.effective_accept_replies(),
-            ),
+            accept: asked_for
+                .opts
+                .map_or(self.reply_keys.snapshot_accepts(), |opts| {
+                    opts.effective_accept_replies_in(self.reply_keys)
+                }),
             expose: false,
             callback: Some(callback),
             get,
@@ -15865,6 +15888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             rid,
             target: opts.effective_target(),
             qos,
+            reply_keys: self.reply_keys,
         };
         // A body the codec refuses is one no link could carry either: no queryable is asked, and
         // the Final is owed as one that matched none.

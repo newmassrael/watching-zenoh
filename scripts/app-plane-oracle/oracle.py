@@ -40,6 +40,8 @@ MAX_FRAMES = 256
 DIRECTIONS = ("wz-sends", "peer-sends")
 # The policy a replay check's shape is: the lane states it per build, never the lane file.
 SHAPE_POLICY = "WZ_POLICY_REPLAY_REPLY_SHAPE"
+# The policy that says how wz's build derives a zid the configuration states none of.
+ZID_POLICY = "WZ_POLICY_ZID_DERIVATION"
 # The policy that names the session's key-wire form in wz's build.
 KEY_WIRE_POLICY = "WZ_POLICY_KEY_WIRE_FORM"
 # The deployment's party's cache variables the lane binds to the lane file: the key-wire form
@@ -196,6 +198,12 @@ def read_lane(text: str) -> dict:
         raise Refused(f"session.connect_mode {mode!r} is neither client nor peer")
     if "owned_address" in session:
         read_owned_address(session["owned_address"], features)
+    # wz's party dials in one direction of every check, and a node that only dials has no
+    # listener to derive its zid from: under address-ports it opens only with its own address.
+    if env.get(ZID_POLICY) == "address-ports" and "owned_address" not in session:
+        raise Refused(f"wz.build_env {ZID_POLICY} = address-ports derives each zid from the "
+                      "node's own address, and wz's party dials in one direction of every check "
+                      "with no listener to take one from: state session.owned_address")
     if "key_ids" in lane:
         read_key_ids(lane["key_ids"], features)
     return lane
@@ -856,6 +864,11 @@ def selftest() -> int:
         for bad in ("127.0.0", "127.0.0.256", "127.000.0.1", "0.0.0.0", "239.1.2.3",
                     "255.255.255.255", 2130706433):
             refused(_lane(wz=documented, session={"owned_address": bad}), f"the own address {bad!r}")
+        refused(_lane(wz={"build_env": {ZID_POLICY: "address-ports"}}),
+                "a zid derived from an address the dialling party does not state")
+        lane_file.write_text(json.dumps(_lane(wz=dict(documented, build_env={ZID_POLICY: "address-ports"}),
+                                              session={"owned_address": "127.0.0.1"})))
+        prepare(lane_file, root / "derived")
         lane_file.write_text(json.dumps(_lane(wz=documented, session={"owned_address": "127.0.0.1"})))
         prepare(lane_file, root / "owned")
         expect("the own address reaches every check's params", all(

@@ -74,6 +74,7 @@ fn abi_choices_offering(offer_shm: bool) -> AbiChoices {
         local_delivery: LocalDeliveryDrain::Caller,
         liveliness_to_self: true,
         initial_interest: true,
+        reply_keys: Default::default(),
         face_drive: FaceDrive::PerFace,
         shm_clients: no_shm_clients(),
         offer_shm,

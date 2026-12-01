@@ -918,6 +918,14 @@ impl ApplicationLayerObserver {
         self.peers.queries.set_unanswerable_final(value);
     }
 
+    /// State how the session about to be dispatched reads which reply keys a query of its peer
+    /// accepts, the dialect of the API it was opened through, into the observer's one face
+    /// ([`crate::query::QueryPeer::set_reply_keys`]), as [`Self::set_unanswerable_final`] states
+    /// its policy.
+    pub fn set_reply_keys(&mut self, dialect: crate::reply_acceptance::ReplyKeyDialect) {
+        self.peers.queries.set_reply_keys(dialect);
+    }
+
     /// Phase 1 — fan an [`IterationEvent`] into every table, through the slot observer's fan
     /// ([`SlotObserverOf::dispatch_event`](crate::slot_observer::SlotObserverOf::dispatch_event)) over this session's peer tables and requesters: the
     /// subscriber side first, so a `DeclKexpr` binds before the planes that resolve through it.

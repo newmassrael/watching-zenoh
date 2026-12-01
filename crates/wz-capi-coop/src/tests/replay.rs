@@ -620,6 +620,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
             zid: config_zid(0xa4),
             listen: vec!["tcp/127.0.0.1:0".to_owned()],
             initial_interest: true,
+            reply_keys: Default::default(),
             ..client_config()
         });
         subscribe(&engine, "j/1");

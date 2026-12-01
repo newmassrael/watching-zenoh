@@ -79,7 +79,7 @@ where
             // The same derivation the in-dispatch responder makes, from the
             // same parameters, so a held reply is admitted exactly as an
             // immediate one would be.
-            accept: ReplyKeyExpr::from_parameter_bytes(view.parameters()),
+            accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
             qos: view.qos(),
         }
     }
