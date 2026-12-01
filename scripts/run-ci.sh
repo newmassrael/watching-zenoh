@@ -3720,6 +3720,10 @@ layer_c0_test_discipline() {
     # The reader of scripts/kit-size-delta.sh, which builds a kit image in a base tree and this one
     # in one run: the ceiling gate's cells and the symbol diff, held here by its selftest.
     _runci_leg kit_size_delta.selftest -- python3 scripts/lib/kit_size_delta.py --selftest
+    # The table of scripts/measure-link-policies.sh (docs/link-policy-effects.md): the median and
+    # range of the repeats, a run that carries no value and one that recorded an error, held here
+    # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
+    _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's
     # `pico-upstream-windows`, scripts/pico-upstream-programs.sh on Linux): its program table held to
@@ -20369,13 +20373,16 @@ layer_e_ap_demo_round_trip() {
         # stalled, lossy or cut link does to the real zenoh-pico and to the drop-in, read the timing
         # of a stall and join multicast groups, so they run one at a time in Layer S and not in this
         # parallel sweep.
+        # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
+        # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
+        # it once per policy row, with the library of that row.
         (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos) || return 1
+            --skip link_qos --skip link_policy) || return 1
     }
     # The same upstream C programs against the cooperative engine's library
     # (`docs/capi-pico-on-coop-engine.md`, the open item of step L4): one file, linked to a
@@ -22105,6 +22112,18 @@ layer_s_pico_stability() {
     _runci_guarded_test "S link qos against the real zenoh-pico" 4 \
         env WZ_PICO_ENGINE=coop cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --nocapture --test-threads=1 || return 1
+
+    # The link policy measurement (`pico_link_policy_effects.rs`, docs/link-policy-effects.md) once,
+    # on the library the legs above built and on the real zenoh-pico: the control's scenario S0 in
+    # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
+    # holds the control only; the table is the script's.
+    wz_test_args wz-integration-tests pico_link_policy_effects
+    _runci_guarded_test "S link policy measurement, the control and the default build" 1 \
+        env WZ_LINK_POLICY_CDYLIB="$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+        WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
+        WZ_LINK_POLICY_SCENARIOS=S0 \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
+        || return 1
 
     if ! command -v valgrind >/dev/null 2>&1; then
         if (( s_required )); then

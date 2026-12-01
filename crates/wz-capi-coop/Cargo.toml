@@ -294,11 +294,12 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 link-admission = ["listen", "wz-runtime-coop/link-admission"]
 # `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
 # engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,
-# a port's faces 1 and the port's row in the list the session listens on), the session's rows keep
-# their entity's set (`wz-session-core`'s `link-sets`), and a put, a declaration, its retraction, the
-# replay to a face that comes up later and a get go to the faces of the set alone, and to no group,
-# which no slot names yet. A publish states its set in its options (`wz-session-core`'s
-# `publish-statements`). A session whose policy is off refuses a set by name. Without it the engine
+# a port's faces 1 and the port's row in the list the session listens on, a group's face 32 and the
+# group's row in the list of groups), the session's rows keep their entity's set (`wz-session-core`'s
+# `link-sets`), and a put, a declaration, its retraction, the replay to a face that comes up later
+# and a get go to the faces and groups of the set alone. A publish states its set in its options
+# (`wz-session-core`'s `publish-statements`). A session whose policy is off refuses a set by
+# name. Without it the engine
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]

@@ -1,7 +1,8 @@
 # Entity link sets on the cooperative engine, and a write filter per link
 
 Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
-engine, behind its `link-sets`; the group slots (3), the doors (4.4) and part B are not. The order of
+engine, behind its `link-sets`, and so are the group slots of that engine (3), the pico doors of
+4.4 but the configuration rows, and part B on that engine (`write-filter-scope`). The order of
 the work is section 7.
 
 ## 1. What is asked
@@ -56,9 +57,13 @@ so that a set means the same on either.
 - **Unicast.** The dialling role and each listener keep the tokio numbering: slot 0 and slot n+1.
   The listener's slot is fixed when the listener is configured (its row in the listen list), not
   by its index among the ports open now, which shifts when a port breaks.
-- **Groups.** The slot of a group comes from the configuration's name of the group. That name,
-  its range and whether `LINK_SLOTS` grows are decided by the work on several multicast groups
-  per session (branch `mgroup-1201`), which owns the mapping from a configured id to a
+- **Groups.** Slots 32 to 63 are the groups': the group in row `k` of the session's configured
+  list of groups is slot `32 + k`, and a group past row 31 names no slot, so only an entity that
+  states no set reaches it. The cooperative engine keeps it in the group face's link
+  (`link_sets::group`), which a fan-out's `Reach` tests a group by as it tests a face, before
+  the write filter's match of that group under `write-filter-scope = link`. The name of a group in the configuration,
+  and whether `LINK_SLOTS` grows, are decided by the work on several multicast groups per
+  session (branch `mgroup-1201`), which owns the mapping from a configured id to a
   `LinkSlot`. This design takes the mapping from there and does not restate it.
 - **A link the program attaches** (the application-driven transport, `docs/design/app-driven-session.md` on branch
   `app-step-1130`)
@@ -105,13 +110,23 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
 ### 4.4 Where a set is stated
 
 - **Pico ABI.** One options value for every declaring call, so a new kind of entity does not need
-  a new door: `zext_link_set_t` (a set of slots), built from configured ids by
-  `zext_link_set_from_ids(session, ids, count, out)`, and passed to `zext_declare_publisher_on_links`,
-  `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`,
+  a new door: `zext_link_set_t` (a set of slots), built from slots by
+  `zext_link_set_from_slots(slots, count, out)` and, once the configuration names its links, from
+  configured ids by `zext_link_set_from_ids(session, ids, count, out)`, and passed to
+  `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`,
   `zext_declare_querier_on_links`, `zext_liveliness_declare_token_on_links`,
-  `zext_liveliness_declare_subscriber_on_links` and `zext_get_on_links`. Each is the upstream call
-  with one more argument and refuses a set while `entity-link-restriction` is off, as the C ABI
-  doors do. They are admitted by the capability `switch-doors`, whose ABIs then include pico.
+  `zext_liveliness_declare_subscriber_on_links`, `zext_get_on_links` and `zext_put_on_links`
+  (`crates/wz-capi-pico/src/link_sets.rs`). Each is the upstream call with one more argument and
+  refuses a set while `entity-link-restriction` is off, as the C ABI doors do. They are admitted
+  by the capability `switch-doors`, whose ABIs include pico, and the release library
+  (`configs/profiles/host-peer-ext.conf`) carries it. A querier keeps its set in its place; an
+  entity hands its set to the engine in the one declaration request every kind is declared by
+  (`wz_capi_port::DeclareRequest::links`).
+  A publisher's handle is pico's block of four words, full on a 32-bit target, so its set is kept
+  by the engine's record of its write filter (`FilteredRequest::links`,
+  `SessionEngine::limit_write_filter_links`), and every put and delete of it that states no set
+  of its own goes by that set into its `Reach`. Such a publisher is not planned: a plan sends to
+  every face.
 - **Configuration document.** A deployment that fixes its sets at design time states them by key
   expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
   first row whose key expression includes the entity's key gives its set; an entity no row names

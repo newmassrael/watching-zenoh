@@ -104,7 +104,9 @@ impl<'a> PicoSession<'a> {
 /// schema of the entity's encoding: the filter, and what the engine answered of the entity (its id,
 /// its key as the record keeps it and as the wire names it). An engine whose record lends no key
 /// refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`; a refusal of the engine is
-/// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier.
+/// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier;
+/// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
+/// and an engine that cannot honour a set refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
 pub(crate) fn declare_filtered(
     session: PicoSession<'_>,
     plane: FilterPlane,
@@ -112,6 +114,7 @@ pub(crate) fn declare_filtered(
     existing: Option<&DeclaredKeyexpr>,
     count_local: bool,
     schema: Option<&[u8]>,
+    links: wz_session_core::link_restriction::LinkRestriction,
 ) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
     let engine = session.engine;
     let declared = engine
@@ -122,6 +125,7 @@ pub(crate) fn declare_filtered(
             interest: interest_rule(session.mode),
             count_local,
             schema,
+            links,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     let filter = WriteFilter {
@@ -368,8 +372,15 @@ impl FilteredKey {
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
     ) -> Result<(), ZResult> {
-        let (filter, declared) =
-            declare_filtered(session, plane, keyexpr, existing, count_local, None)?;
+        let (filter, declared) = declare_filtered(
+            session,
+            plane,
+            keyexpr,
+            existing,
+            count_local,
+            None,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        )?;
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {
             core::ptr::addr_of_mut!((*at).filter).write(filter);

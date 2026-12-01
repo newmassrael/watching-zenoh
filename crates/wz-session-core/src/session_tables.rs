@@ -1390,6 +1390,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     matching: Cell<bool>,
     /// What the peers answered, with the count of [`PeerDeclarations::written`] it was read at.
     verdict: Cell<Option<(u64, bool)>>,
+    /// The links a write of its entity that states no set of its own is sent on (a publisher's
+    /// set, `entity-link-restriction`): every link until its entity's ABI limits it
+    /// ([`SessionTables::limit_write_filter_links`]).
+    links: Cell<RowLinks>,
     /// How a write of the filter's entity that brings nothing of its own is sent the plain way,
     /// stated by that entity ([`SessionTables::keep_write_filter_plain`]); `None` sends it the
     /// general way.
@@ -1547,6 +1551,12 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// program asking for the entity's key is lent beside the key's text.
     pub fn own(&self) -> Option<KeyexprHandle> {
         self.own
+    }
+
+    /// The links a write of its entity that states no set of its own is sent on: every link for an
+    /// entity its ABI limited to none.
+    pub fn links(&self) -> RowLinks {
+        self.links.get()
     }
 
     /// How a write that brings nothing of its own is sent the plain way, when its entity said.
@@ -4456,6 +4466,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             schema,
             matching: Cell::new(false),
             verdict: Cell::new(None),
+            links: Cell::new(RowLinks::ANY),
             #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -4766,6 +4777,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 verdict
             }
         }
+    }
+
+    /// Limit every write of write filter `filter`'s entity that states no set of its own to
+    /// `links` (a publisher's set): stated once, when the entity is declared, before any of its
+    /// writes. Whether the tables hold the filter; one they do not keeps nothing.
+    pub fn limit_write_filter_links(&self, filter: WriteFilterHandle, links: RowLinks) -> bool {
+        let Some(row) = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter))
+        else {
+            return false;
+        };
+        row.links.set(links);
+        true
     }
 
     /// Keep how a write of write filter `filter`'s entity that brings nothing of its own is sent

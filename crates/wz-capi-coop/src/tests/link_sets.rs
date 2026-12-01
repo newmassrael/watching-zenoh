@@ -28,14 +28,14 @@ fn one_link() -> LinkRestriction {
 
 /// The set of the slots `slots` names.
 #[cfg(feature = "link-sets")]
-fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
+pub(super) fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
     LinkRestriction::only(slots).expect("slots in range")
 }
 
 /// The policies of a build's defaults, with `entity-link-restriction` on: what a session that
 /// honours a set is opened under.
 #[cfg(feature = "link-sets")]
-fn sets_policy() -> wz_session_core::policy::SessionPolicy {
+pub(super) fn sets_policy() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
         .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
@@ -149,6 +149,130 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
     }
     #[cfg(wz_round)]
     let _ = (away, every_row);
+}
+
+/// A declaration request that states a set reaches the engine's declaration on that set: on a
+/// session whose policy admits a set, the subscriber on slot 1 is not declared to the dial role's
+/// face and the one on slot 0 is, after it; on a session whose policy is off the request is refused
+/// by name, as the entity's refusal. Turned red by a request whose set is dropped on the way
+/// (`wz_capi_port`'s `declare_request::declare` making the declaration that states no set).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_declaration_request_carries_its_set_to_the_engine() {
+    use wz_capi_port::{DeclareRefusal, DeclareRequest, OwnPrefix};
+
+    let request = |keyexpr: &'static str, links: LinkRestriction| DeclareRequest {
+        keyexpr,
+        own: OwnPrefix::Whole,
+        held: None,
+        announced_on: Some(WireKey::literal()),
+        retracts_naming_key: true,
+        links,
+        order: wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+        },
+    };
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    engine
+        .declare_entity(request("demo/req/away", slots([1])))
+        .expect("declared on its set");
+    let here = engine
+        .declare_entity(request("demo/req/here", slots([0])))
+        .expect("declared on its set");
+    let here = u64::from(
+        engine
+            .entity_id_of(here.id)
+            .expect("a declared subscriber has an id"),
+    );
+    until(
+        &engine,
+        "the router to see the subscriber on slot 0",
+        || router.seen(|s| s.subscribers.contains(&here)),
+    );
+    assert_eq!(
+        router.seen(|s| s.subscribers.clone()),
+        vec![here],
+        "the subscriber on slot 1 is not declared to the dial role's face"
+    );
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert!(
+        matches!(
+            refusing.declare_entity(request("demo/req/off", slots([0]))),
+            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            )))
+        ),
+        "a session whose policy is off refuses the set by name"
+    );
+}
+
+/// A publisher's set is kept by its write filter's record and every write of it goes by it: once the
+/// router declares a subscriber, which opens both filters, the publisher limited to slot 1 sends
+/// the dial role's face nothing and the one limited to slot 0, which writes after it, reaches the
+/// router; on a session whose policy is off the request is refused by name and nothing is left
+/// declared. Each write states options, which a publisher whose filter keeps no plain way needs to
+/// be sent at all. Turned red by a request whose set is dropped on
+/// the way (`declare_request::declare_filtered`), a record that keeps none
+/// (`limit_write_filter_links`) or a write that does not read it (`link_sets::of_put`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
+    use super::Command;
+    use wz_capi_port::{DeclareRefusal, FilterPlane, FilteredRequest, InterestRule};
+
+    let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
+        keyexpr,
+        held: None,
+        plane: FilterPlane::Subscribers,
+        interest: InterestRule::Aggregated,
+        count_local: false,
+        schema: None,
+        links,
+    };
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let away = engine
+        .declare_filtered(request("demo/pub/away", slots([1])))
+        .expect("declared on its set")
+        .filter;
+    let here = engine
+        .declare_filtered(request("demo/pub/here", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
+    until(
+        &engine,
+        "the router's subscriber to open both filters",
+        || !engine.write_filter_active(away) && !engine.write_filter_active(here),
+    );
+    let options = PublishOptions::put();
+    let _ = engine.publish_filtered(away, b"away", Some(&options));
+    let _ = engine.publish_filtered(here, b"here", Some(&options));
+    until(
+        &engine,
+        "the publisher on slot 0 to reach the router",
+        || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here")),
+    );
+    assert!(
+        router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
+        "the publisher on slot 1 sends the dial role's face nothing"
+    );
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert!(
+        matches!(
+            refusing.declare_filtered(request("demo/pub/off", slots([0]))),
+            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            )))
+        ),
+        "a session whose policy is off refuses the set by name"
+    );
 }
 
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
