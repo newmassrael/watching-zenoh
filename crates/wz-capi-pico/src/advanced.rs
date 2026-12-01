@@ -64,10 +64,7 @@ use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{
-    declared_of, joined_wire_key_of, keyexpr_str, retraction_names_key, wire_key_of,
-    DeclaredKeyexpr,
-};
+use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure,
@@ -1196,71 +1193,50 @@ impl Declarer<EngineHold> for PlainEntities {
         role: EntityRole,
         order: EntityOrder,
     ) -> Result<EntityRow, HostError> {
-        let session = EngineHold::as_ref(engine);
-        // Each as this crate's own door declares it: a subscription with its key's non-wild prefix
-        // declared first, announced on the caller's key (the heartbeat's joined to it) and named by
-        // its retraction; the late publishers' liveliness subscription on its whole key, its
-        // Interest ended by its id alone; the token by the token door.
-        let (own, announced_on, retracts_naming_key) = match role {
-            EntityRole::Token => {
-                return crate::liveliness::declare_token(
-                    PicoSession {
-                        engine,
-                        mode: self.mode,
-                    },
-                    keyexpr,
-                    self.existing(),
-                )
-                .map_err(entity_refused);
-            }
-            EntityRole::LatePublishers => (wz_capi_port::OwnPrefix::Whole, None, false),
-            EntityRole::Subscriber => (
-                wz_capi_port::OwnPrefix::NonWild,
+        let facts = facts_of(role);
+        // The facts say whether the entity is announced on the caller's key; the role says which
+        // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
+        let announced_on = facts.on_callers_key.then(|| {
+            let session = EngineHold::as_ref(engine);
+            match role {
                 // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
-                Some(unsafe { wire_key_of(self.caller, session) }),
-                retraction_names_key(self.mode),
-            ),
-            EntityRole::Heartbeat => (
-                wz_capi_port::OwnPrefix::NonWild,
-                // SAFETY: as the subscriber's.
-                Some(unsafe { joined_wire_key_of(self.caller, keyexpr, session) }),
-                retraction_names_key(self.mode),
-            ),
-        };
-        let request = wz_capi_port::DeclareRequest {
+                EntityRole::Heartbeat => unsafe {
+                    joined_wire_key_of(self.caller, keyexpr, session)
+                },
+                // SAFETY: as the heartbeat's.
+                _ => unsafe { wire_key_of(self.caller, session) },
+            }
+        });
+        crate::door::declare_by(
+            facts,
+            engine,
+            Some(self.mode),
             keyexpr,
-            own,
-            held: self
-                .existing()
-                .and_then(|existing| existing.held_on(engine)),
+            self.existing(),
             announced_on,
-            retracts_naming_key,
             order,
-        };
-        engine
-            .declare_entity(request)
-            .map(|declared| declared.id)
-            .map_err(|refused| declare_refused(refused, role.plane()))
+        )
+        .map(|declared| declared.id)
+        .map_err(entity_refused)
     }
 }
 
-/// What the subscriber's declaration answers when a plain door refused one of its entities: the
-/// subscriber refused as a whole, as zenoh-pico's is when a plain declaration it is made of fails.
+/// The facts of the plain kind each entity of an advanced subscriber is: its subscription and its
+/// heartbeat subscription are subscribers, its late-publisher subscription a liveliness
+/// subscriber, and its token a token, each declared as that kind's own door declares it.
+fn facts_of(role: EntityRole) -> &'static crate::door::EntityFacts {
+    match role {
+        EntityRole::Subscriber | EntityRole::Heartbeat => &crate::pubsub::SUBSCRIBER_FACTS,
+        EntityRole::LatePublishers => &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+        EntityRole::Token => &crate::liveliness::TOKEN_FACTS,
+    }
+}
+
+/// What the subscriber's declaration answers when a plain declaration it is made of was refused:
+/// the subscriber refused as a whole, as zenoh-pico's is when a plain declaration it is made of
+/// fails.
 fn entity_refused(_code: ZResult) -> HostError {
     HostError::Refused("the session refused a declaration the subscriber is made of")
-}
-
-/// What the subscriber's declaration answers when the engine refused one of its entities by one
-/// request: a refused key as a refused plain door, the entity as the engine refused it, `what`
-/// naming the plane an engine that builds none lacks.
-fn declare_refused(refused: wz_capi_port::DeclareRefusal, what: &'static str) -> HostError {
-    match refused {
-        wz_capi_port::DeclareRefusal::Key(_) => {
-            HostError::Refused("the session refused a declaration the subscriber is made of")
-        }
-        wz_capi_port::DeclareRefusal::Entity(why) => HostError::of(what)(why),
-        wz_capi_port::DeclareRefusal::Id => HostError::IdsExhausted,
-    }
 }
 
 /// The owner lets go of an advanced subscriber's state, its subscriber dropped or run in the
@@ -2629,6 +2605,127 @@ mod tests {
         );
         engine.undeclare_entity(token);
         assert!(declared().is_empty(), "nothing is held past the entities");
+    }
+
+    /// Each entity of an advanced subscriber is declared by the facts of the plain kind it is, as
+    /// zenoh-pico builds its advanced subscriber from its plain subscriber, liveliness subscriber
+    /// and token. Turned red by a role mapped to another kind's facts in `facts_of`.
+    #[test]
+    fn each_entity_is_declared_by_its_plain_kinds_facts() {
+        for (role, facts) in [
+            (EntityRole::Subscriber, &crate::pubsub::SUBSCRIBER_FACTS),
+            (EntityRole::Heartbeat, &crate::pubsub::SUBSCRIBER_FACTS),
+            (
+                EntityRole::LatePublishers,
+                &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+            ),
+            (EntityRole::Token, &crate::liveliness::TOKEN_FACTS),
+        ] {
+            assert!(
+                core::ptr::eq(facts_of(role), facts),
+                "{role:?} is declared by another kind's facts"
+            );
+        }
+    }
+
+    /// How many times the closed-session test's callbacks were let go of.
+    #[cfg(feature = "engine-tokio")]
+    static REFUSED_LET_GO: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(feature = "engine-tokio")]
+    unsafe fn count_refused_let_go(_context: *mut c_void) {
+        REFUSED_LET_GO.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A closed session refuses every entity of an advanced subscriber as a refusal of the
+    /// subscriber as a whole, lets go of the callback each order carried, once, and holds no key
+    /// for any of them. Turned red by an `entity_refused` that answers another error, or by a
+    /// refused declaration that keeps its order's callback or a key declaration.
+    #[cfg(feature = "engine-tokio")]
+    #[test]
+    fn a_closed_session_refuses_each_entity_and_lets_its_callback_go() {
+        const BASE: &str = "demo/kd/closed/**";
+        let publishers = wz_ext_pubsub::advanced_ke::publisher_detection_ke(BASE);
+        let shared = Arc::new(
+            wz_capi_core::faces::SharedSession::new(
+                wz_capi_core::runtime::runtime_impl::TokioTime::new(),
+                [0x12; 16].into(),
+                wz_session_core::policy::SessionPolicy::defaults(),
+            )
+            .expect("test host entropy"),
+        );
+        shared
+            .closed_latch()
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        let engine = shared.as_engine();
+        // SAFETY: a null caller's key is a view, which lends nothing.
+        let entities =
+            unsafe { PlainEntities::new(core::ptr::null(), wz_session_core::WhatAmI::Peer) };
+        // SAFETY: the callbacks hold no context; their let-go only counts.
+        let (samples, more_samples, changes) = unsafe {
+            (
+                SubscriberSink::raw(
+                    ignore_sample,
+                    core::ptr::null_mut(),
+                    Some(count_refused_let_go),
+                ),
+                SubscriberSink::raw(
+                    ignore_sample,
+                    core::ptr::null_mut(),
+                    Some(count_refused_let_go),
+                ),
+                LivelinessSink::raw(
+                    ignore_change,
+                    core::ptr::null_mut(),
+                    Some(count_refused_let_go),
+                ),
+            )
+        };
+        let refused =
+            || HostError::Refused("the session refused a declaration the subscriber is made of");
+        let answers = [
+            entities.entity(
+                &engine,
+                BASE,
+                EntityRole::Subscriber,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: samples,
+                },
+            ),
+            entities.entity(
+                &engine,
+                &publishers,
+                EntityRole::LatePublishers,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink: changes,
+                },
+            ),
+            entities.entity(
+                &engine,
+                &publishers,
+                EntityRole::Heartbeat,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: more_samples,
+                },
+            ),
+            entities.entity(&engine, &publishers, EntityRole::Token, EntityOrder::Token),
+        ];
+        for answer in answers {
+            assert_eq!(answer.err(), Some(refused()));
+        }
+        assert_eq!(
+            REFUSED_LET_GO.load(core::sync::atomic::Ordering::SeqCst),
+            3,
+            "each refused order's callback is let go of, once"
+        );
+        assert!(
+            shared.keyexpr_declarations().is_empty(),
+            "a refused entity holds no key"
+        );
     }
 
     /// The key a loaned advanced subscriber shows is read where its subscriber keeps it: the state
