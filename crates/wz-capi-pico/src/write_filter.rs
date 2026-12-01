@@ -176,6 +176,13 @@ pub(crate) struct WriteFilter {
 }
 
 impl WriteFilter {
+    /// The engine's name of this filter, through which a get of the querier holding it is asked
+    /// ([`wz_capi_port::SessionEngine::get_through_filter`]).
+    #[cfg(feature = "query")]
+    pub(crate) fn id(&self) -> FilterId {
+        self.id
+    }
+
     /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
     /// the entity's filter): `sink` is told whether what the filter counts matches, now and
     /// each time that changes. The engine retires it with the filter ([`Self::retract`]).
