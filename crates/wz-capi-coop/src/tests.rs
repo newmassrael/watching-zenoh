@@ -3680,8 +3680,14 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     use wz_capi_port::PlaceLender;
     use wz_session_core::policy::SessionPolicy;
 
+    // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
+    let kind = EntityKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .expect("every build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Publisher, layout);
+    let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3696,9 +3702,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         },
     )
     .expect("the session opens");
-    let place = engine
-        .claim_place(EntityKind::Publisher)
-        .expect("a place for a publisher");
+    let place = engine.claim_place(kind).expect("a place of the kind");
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
@@ -4876,8 +4880,8 @@ mod listen_host;
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
 mod local;
-// A subscriber's machine held as a column of its row, in a build that keeps the round.
-#[cfg(all(feature = "advanced", wz_round))]
+// A subscriber's machine held as a column of its row, and the life of its place.
+#[cfg(feature = "advanced")]
 mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;

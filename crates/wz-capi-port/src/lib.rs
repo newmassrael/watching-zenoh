@@ -505,6 +505,8 @@ pub struct RawTick {
     call: unsafe fn(context: *mut core::ffi::c_void) -> bool,
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    /// Whether the context is the job's owner ([`Tick::of_owner`]).
+    owned: bool,
 }
 
 // SAFETY: a raw job is made only by `Tick::raw`, whose caller promises that its function may be
@@ -531,7 +533,35 @@ impl Tick {
             call,
             context,
             drop,
+            owned: false,
         })
+    }
+
+    /// A job of `owner`'s: `call` with `owner` each time it is due, and nothing as it is let go
+    /// of. An engine that holds a column at `owner` ([`crate::SessionEngine::attach_column`])
+    /// holds the column's place for the job until it lets the job go.
+    ///
+    /// # Safety
+    /// `call` may be called with `owner` from any thread, one call at a time, while the job
+    /// stands.
+    pub unsafe fn of_owner(
+        call: unsafe fn(owner: *mut core::ffi::c_void) -> bool,
+        owner: *mut core::ffi::c_void,
+    ) -> Self {
+        Self::Raw(RawTick {
+            call,
+            context: owner,
+            drop: None,
+            owned: true,
+        })
+    }
+
+    /// The owner a job was made for ([`Self::of_owner`]); none for any other job.
+    pub fn owner(&self) -> Option<*const core::ffi::c_void> {
+        match self {
+            Self::Raw(raw) if raw.owned => Some(raw.context.cast_const()),
+            _ => None,
+        }
     }
 
     /// A Rust program's closure, shared.

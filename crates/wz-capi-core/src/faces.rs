@@ -256,22 +256,33 @@ pub(crate) fn face_sink(
 /// [`SinkRelease`] that reads it set reads a drop that is over, not one under way.
 pub(crate) struct Released<S> {
     sink: core::mem::ManuallyDrop<S>,
-    done: Arc<std::sync::atomic::AtomicBool>,
+    state: Arc<ReleaseState>,
+}
+
+/// What a callback and what tells its release share: whether it has been let go of, and what is
+/// let go of with it ([`SinkRelease::keep_until_let_go`]).
+struct ReleaseState {
+    done: std::sync::atomic::AtomicBool,
+    /// Whether the callback's drop took what is kept, which nothing is kept past, and that.
+    kept: std::sync::Mutex<(bool, Option<Arc<dyn Send + Sync>>)>,
 }
 
 impl<S> Released<S> {
     /// `sink`, and what tells when it has been let go of, waited for outside a delivery of the
     /// session of `deliveries`.
     pub(crate) fn new(sink: S, deliveries: Deliveries) -> (Self, SinkRelease) {
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = Arc::new(ReleaseState {
+            done: std::sync::atomic::AtomicBool::new(false),
+            kept: std::sync::Mutex::new((false, None)),
+        });
         let release = SinkRelease {
-            done: Arc::clone(&done),
+            state: Arc::clone(&state),
             deliveries,
         };
         (
             Self {
                 sink: core::mem::ManuallyDrop::new(sink),
-                done,
+                state,
             },
             release,
         )
@@ -290,7 +301,21 @@ impl<S> Drop for Released<S> {
     fn drop(&mut self) {
         // SAFETY: the sink is dropped once, here, and nothing reads it after.
         unsafe { core::mem::ManuallyDrop::drop(&mut self.sink) };
-        self.done.store(true, std::sync::atomic::Ordering::Release);
+        // Taken under the lock that a keep asks under, so nothing is kept past this; dropped after
+        // it, and before the release reads done, so a wait reads what went with it gone too.
+        let kept = {
+            let mut kept = self
+                .state
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.0 = true;
+            kept.1.take()
+        };
+        drop(kept);
+        self.state
+            .done
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -298,7 +323,7 @@ impl<S> Drop for Released<S> {
 /// the port's contract that an undeclare returns after it
 /// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
 pub struct SinkRelease {
-    done: Arc<std::sync::atomic::AtomicBool>,
+    state: Arc<ReleaseState>,
     /// The deliveries of the session the callback was declared on.
     deliveries: Deliveries,
 }
@@ -311,9 +336,25 @@ impl SinkRelease {
         if self.deliveries.delivers_here() {
             return;
         }
-        while !self.done.load(std::sync::atomic::Ordering::Acquire) {
+        while !self.state.done.load(std::sync::atomic::Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// Let `value` go with the callback, after its last call: `false`, keeping nothing, for a
+    /// callback already let go of. One value is kept; a second replaces none and is refused.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn keep_until_let_go(&self, value: Arc<dyn Send + Sync>) -> bool {
+        let mut kept = self
+            .state
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.0 || kept.1.is_some() {
+            return false;
+        }
+        kept.1 = Some(value);
+        true
     }
 }
 
@@ -2917,7 +2958,7 @@ pub struct SharedSession {
             u64,
             (
                 wz_runtime_tokio::periodic::PeriodicTask,
-                Arc<wz_capi_port::HeldTick>,
+                Arc<crate::held_job::HeldJob>,
             ),
         >,
     >,
@@ -6893,7 +6934,7 @@ impl SharedSession {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The task runs the job through its hold, which the stop waits on, and holds nothing of
         // the job itself.
-        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let held = crate::held_job::HeldJob::of(tick);
         let runs = Arc::clone(&held);
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
@@ -7985,6 +8026,19 @@ impl SharedSession {
     /// wait on ([`Self::undeclare_entity`]).
     pub(crate) fn keep_sink_release(&self, id: SubId, release: SinkRelease) {
         self.lock().sink_releases.push((id, release));
+    }
+
+    /// Let `value` go with subscriber `id`'s callback, after its last call
+    /// ([`SinkRelease::keep_until_let_go`]): `false`, keeping nothing, for an id no subscriber
+    /// stands under.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn keep_until_let_go(&self, id: SubId, value: Arc<dyn Send + Sync>) -> bool {
+        let guard = self.lock();
+        guard
+            .sink_releases
+            .iter()
+            .find(|(held, _)| *held == id)
+            .is_some_and(|(_, release)| release.keep_until_let_go(value))
     }
 }
 

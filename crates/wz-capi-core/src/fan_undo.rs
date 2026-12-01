@@ -102,26 +102,54 @@ impl Drop for HeldFan {
 
 /// The get `callback` is asked under `fan`: an owner's get asked with no fan of its own is given
 /// one, kept under its owner ([`cancel_owned`]) and held by the get's callback, so it goes with the
-/// get, its undos forgotten. The fan the legs are recorded under, which the caller holds for the
+/// get, its undos forgotten; and an owner's get a subscriber's column owns holds that column until
+/// its callback is let go of ([`crate::column::held_by`]). The fan the legs are recorded under, which the caller holds for the
 /// issue, and the callback to hand them.
 pub fn owned_get(
     fan: Option<&CancellableFan>,
     callback: ReplyCallback,
 ) -> (Option<Arc<CancellableFan>>, ReplyCallback) {
-    let (None, Some(owner)) = (fan, callback.owner()) else {
+    let Some(owner) = callback.owner() else {
         return (None, callback);
     };
-    let own = Arc::new(CancellableFan::new());
-    OWNED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((owner as usize, Arc::downgrade(&own)));
-    let held = HeldFan(Some(Arc::clone(&own)));
-    let callback = ReplyCallback::shared(move |reply| {
-        let _held = &held;
-        callback.call(reply);
+    // The subscriber's column that owns the get, if one stands at the owner: held until the get's
+    // callback is let go of, after its end, so the end reaches a standing place.
+    #[cfg(feature = "advanced")]
+    let column = crate::column::held_by(owner);
+    #[cfg(not(feature = "advanced"))]
+    let column: Option<Arc<dyn Send + Sync>> = None;
+    let own = fan.is_none().then(|| {
+        let own = Arc::new(CancellableFan::new());
+        OWNED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((owner as usize, Arc::downgrade(&own)));
+        own
     });
-    (Some(own), callback)
+    if own.is_none() && column.is_none() {
+        return (None, callback);
+    }
+    let held = OwnedGet {
+        callback,
+        _fan: own.as_ref().map(|own| HeldFan(Some(Arc::clone(own)))),
+        _column: column,
+    };
+    // The whole of `held` is moved into the callback, and goes with it: a closure that named the
+    // field alone would capture the field alone, and the fan and the column would go here.
+    let callback = ReplyCallback::shared(move |reply| {
+        let held = &held;
+        held.callback.call(reply);
+    });
+    (own, callback)
+}
+
+/// An owner's get as its callback holds it, let go of in its fields' order: the callback, whose
+/// drop is the get's end, then its fan, which tells a cancellation waiting for it, then the column
+/// that owns it.
+struct OwnedGet {
+    callback: ReplyCallback,
+    _fan: Option<HeldFan>,
+    _column: Option<Arc<dyn Send + Sync>>,
 }
 
 /// End every get `owner` asked with no fan of its own and that still stands, by its fan: each leg
@@ -139,6 +167,10 @@ pub fn cancel_owned(owner: *const core::ffi::c_void, wait: bool) {
     for fan in fans {
         fan.cancel();
     }
+    // From inside a hand-out of one of the owner's columns, a call of its get waits for the
+    // column this thread holds: the call ends the get as it ends.
+    #[cfg(feature = "advanced")]
+    let wait = wait && !crate::column::handing_here();
     if !wait {
         return;
     }

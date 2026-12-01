@@ -42,10 +42,6 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-// The engine's operations, which a build of the cooperative engine reaches as its own type; a
-// build that reaches it as the port's object calls them on that object.
-#[cfg(all(not(feature = "engine-tokio"), feature = "liveliness-get"))]
-use crate::prelude::*;
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -109,7 +105,7 @@ unsafe fn token_order(
 /// `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`). The session's record of
 /// the token holds that declaration until the token is retracted; the door keeps no copy of the
 /// key, and no door asks a token for it.
-static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::Whole,
     on_callers_key: false,
     retraction: crate::door::Retraction::NamingKey,
@@ -346,14 +342,15 @@ unsafe fn liveliness_subscriber_order(
 /// and the `_z_make_interest(&wireexpr, ...)` on `sp_s->_key` below it); the key it is announced on
 /// holds that declaration for as long as the engine's entry stands, and its Interest ends by its id
 /// alone.
-static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
-    own: wz_capi_port::OwnPrefix::Whole,
-    on_callers_key: false,
-    retraction: crate::door::Retraction::ById,
-    lends_key: true,
-    door: Door::Entity,
-    order: liveliness_subscriber_order,
-};
+pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
+    crate::door::EntityFacts {
+        own: wz_capi_port::OwnPrefix::Whole,
+        on_callers_key: false,
+        retraction: crate::door::Retraction::ById,
+        lends_key: true,
+        door: Door::Entity,
+        order: liveliness_subscriber_order,
+    };
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` as its door does
 /// ([`LIVELINESS_SUBSCRIBER_FACTS`]), its row holding `closure`, with `session`, the hold a

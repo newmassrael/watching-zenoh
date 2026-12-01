@@ -189,7 +189,7 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{registry_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES};
+use crate::engine::{registry_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -284,7 +284,6 @@ pub enum ArenaPart {
     GroupRows,
     GroupReplyHeads,
     GroupReplyBodies,
-    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -382,7 +381,6 @@ impl ArenaPart {
             Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
             Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
-            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -498,11 +496,6 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
-/// The places of the face table where the links are tasks of the session (`wz_round`) and the
-/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
-/// row it has there, so the table keeps its places in rows of its own. None where the tables take
-/// their memory on use, whose table takes its rows of the allocator at its making.
-const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -546,6 +539,9 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+/// The session's table of its faces, a place's row, told column and the engine's record of its face
+/// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
+const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -565,23 +561,54 @@ const CELL_ROWS: usize = 6;
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The flags and the places the ABI keeps its objects of the session's entities in, of each kind
-/// the session keeps rows of and that keeps a place of its own ([`ArenaPlan::holding`],
-/// [`EntityKind::keeps_place`]): queriers, pending gets (`query`), pending liveliness gets
-/// (`liveliness-get`), declaration watches (`remote-declaration-watch` or
-/// `declarations-synced-event`), transport and link events listeners (`connectivity`) and
-/// advanced publishers and subscribers (`advanced`), as many as the
-/// ABI asks places of, at most these. None where the tables take their memory on use, whose
-/// places are each an allocation of their own, taken as the ABI claims it (`EntityPlaces`).
-const ENTITY_PLACE_ROWS: usize = 2
-    * !cfg!(wz_on_use) as usize
-    * (1 + cfg!(feature = "query") as usize
-        + cfg!(feature = "liveliness-get") as usize
-        + cfg!(any(
+/// the build keeps rows of ([`build_keeps`]) and that keeps a place of its own
+/// ([`ArenaPlan::holding`], [`EntityKind::keeps_place`]), as many as the ABI asks places of, at
+/// most these. Read off the two rules the plan lays the places by, so the count and the plan name
+/// the same kinds. None where the tables take their memory on use, whose places are each an
+/// allocation of their own, taken as the ABI claims it (`EntityPlaces`).
+const ENTITY_PLACE_ROWS: usize = if cfg!(wz_on_use) {
+    0
+} else {
+    kinds_with_places().saturating_mul(2)
+};
+
+/// How many kinds the build keeps rows of that keep a place of their own.
+const fn kinds_with_places() -> usize {
+    let mut kinds: &[EntityKind] = &EntityKind::ALL;
+    let mut count = 0usize;
+    while let Some((kind, rest)) = kinds.split_first() {
+        if kind.keeps_place() && build_keeps(*kind) {
+            count = count.saturating_add(1);
+        }
+        kinds = rest;
+    }
+    count
+}
+
+/// Whether the build keeps rows of `kind` at all: a kind whose feature the build leaves out keeps
+/// none, whatever the session's limits say ([`entity_rows`]).
+pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
+    match kind {
+        EntityKind::Publisher
+        | EntityKind::Subscriber
+        | EntityKind::Querier
+        | EntityKind::MatchingListener => true,
+        EntityKind::Queryable => cfg!(feature = "queryable"),
+        EntityKind::Token | EntityKind::LivelinessSubscriber => cfg!(feature = "liveliness"),
+        EntityKind::PendingGet => cfg!(feature = "query"),
+        EntityKind::PendingLivelinessGet => cfg!(feature = "liveliness-get"),
+        EntityKind::DeclWatch => cfg!(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
-        )) as usize
-        + 2 * cfg!(feature = "connectivity") as usize
-        + 2 * cfg!(feature = "advanced") as usize);
+        )),
+        EntityKind::TransportEventsListener | EntityKind::LinkEventsListener => {
+            cfg!(feature = "connectivity")
+        }
+        EntityKind::AdvancedPublisher | EntityKind::AdvancedSubscriber => {
+            cfg!(feature = "advanced")
+        }
+    }
+}
 
 /// The most rows a plan holds: every row of the build, the cells', the ABI's handle's and its
 /// entities' places among them, the sum of the groups' counts.
@@ -591,7 +618,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
-    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
     + GROUP_REPLY_ROWS
@@ -601,6 +627,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GET_ROWS
     + ROOM_ROWS
     + PEER_ROWS
+    + FACE_TABLE_ROWS
     + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
@@ -2640,10 +2667,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
-            // The session's table of its faces: a span of one place's row and told column for each
-            // place, the dial role's first (`engine::registry::FaceTable`).
-            let place_bytes = self.sized(Arena::span(FACE_ROW_PLACE_BYTES));
-            self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
         }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a build of the region's form does.
@@ -3192,13 +3215,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         (self.transport.group_replies, self.transport.group_rx.1)
     }
 
-    /// Lay out the places of the face table where the links are tasks of the session, a row of
-    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
-    /// only row it has, so the table keeps its places in rows of its own, which the open lends
-    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
-    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
-        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
+    /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
+    /// dial role's first (`engine::registry::FaceTable`): a place holds the face's row, its told
+    /// column and the engine's record of the face, whose bytes the engine names, so the open lays
+    /// the places out with its holds. Laid out once, at the open, the plan not settled.
+    #[cfg(wz_lent)]
+    pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
+        let place_bytes = self.sized(Arena::span(bytes));
+        self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
@@ -3390,7 +3414,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
         ArenaLimit::MaxSubscriptions,
         limits.max_subscriptions(),
     ));
-    let queryables = if cfg!(feature = "queryable") {
+    let queryables = if build_keeps(EntityKind::Queryable) {
         tried!(lent::<{ caps::MAX_QUERYABLES }>(
             ArenaLimit::MaxQueryables,
             limits.max_queryables()
@@ -3398,7 +3422,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let tokens = if cfg!(feature = "liveliness") {
+    let tokens = if build_keeps(EntityKind::Token) {
         tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
             ArenaLimit::MaxLocalTokens,
             limits.max_local_tokens()
@@ -3406,7 +3430,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let liveliness_subscribers = if cfg!(feature = "liveliness") {
+    let liveliness_subscribers = if build_keeps(EntityKind::LivelinessSubscriber) {
         tried!(lent::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
             ArenaLimit::MaxLivelinessSubscriptions,
             limits.max_liveliness_subscriptions(),
@@ -3432,7 +3456,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     ));
     // As many as the session's table of pending gets holds rows of each (`GetTables`): a get the
     // ABI holds pending takes one row of it, so no more are pending at once.
-    let pending_gets = if cfg!(feature = "query") {
+    let pending_gets = if build_keeps(EntityKind::PendingGet) {
         tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
             ArenaLimit::MaxPendingQueries,
             limits.max_pending_queries(),
@@ -3440,7 +3464,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let pending_liveliness_gets = if cfg!(feature = "liveliness-get") {
+    let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
         tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             ArenaLimit::MaxPendingLivelinessGets,
             limits.max_pending_liveliness_gets(),
@@ -3448,10 +3472,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let decl_watches = if cfg!(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )) {
+    let decl_watches = if build_keeps(EntityKind::DeclWatch) {
         tried!(lent::<{ caps::MAX_DECL_WATCHES }>(
             ArenaLimit::MaxDeclWatches,
             limits.max_decl_watches()
@@ -3459,7 +3480,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let transport_events_listeners = if cfg!(feature = "connectivity") {
+    let transport_events_listeners = if build_keeps(EntityKind::TransportEventsListener) {
         tried!(lent::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
             ArenaLimit::MaxTransportEventsListeners,
             limits.max_transport_events_listeners(),
@@ -3467,7 +3488,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let advanced_publishers = if cfg!(feature = "advanced") {
+    let advanced_publishers = if build_keeps(EntityKind::AdvancedPublisher) {
         tried!(lent::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             ArenaLimit::MaxAdvancedPublishers,
             limits.max_advanced_publishers(),
@@ -3475,7 +3496,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let advanced_subscribers = if cfg!(feature = "advanced") {
+    let advanced_subscribers = if build_keeps(EntityKind::AdvancedSubscriber) {
         tried!(lent::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
             ArenaLimit::MaxAdvancedSubscribers,
             limits.max_advanced_subscribers(),
@@ -3483,7 +3504,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
-    let link_events_listeners = if cfg!(feature = "connectivity") {
+    let link_events_listeners = if build_keeps(EntityKind::LinkEventsListener) {
         tried!(lent::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
             ArenaLimit::MaxLinkEventsListeners,
             limits.max_link_events_listeners(),
@@ -3844,7 +3865,7 @@ pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
 /// The groups a session's plan counts at most: as many as its task cells hold in a build that
 /// joins groups, none in one that does not.
-const GROUP_FACES: usize = if cfg!(feature = "group") {
+pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
     caps::MAX_TASKS
 } else {
     0

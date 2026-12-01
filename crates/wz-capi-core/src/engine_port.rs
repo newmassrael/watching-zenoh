@@ -811,14 +811,41 @@ impl SessionEngine for SharedSession {
         Ok(issued)
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side row's callback too, let go of with it after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            SharedSession::keep_until_let_go(self, id, held)
+        });
+        if tied {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)
@@ -827,7 +854,9 @@ impl SessionEngine for SharedSession {
 
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SharedSession::now_ms(self)
+        });
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.

@@ -147,7 +147,7 @@ pub(super) struct EngineState {
     tokens: Mutex<HashMap<TokenId, u64>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
     /// which a stop waits on ([`wz_capi_port::HeldTick`]).
-    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<wz_capi_port::HeldTick>)>>,
+    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
@@ -356,7 +356,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let held = crate::held_job::HeldJob::of(tick);
         let runs = Arc::clone(&held);
         let job = PeriodicJob::start(
             Duration::from_millis(period_ms.max(1)),
@@ -866,14 +866,61 @@ impl SessionEngine for RouterState {
         }
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscription's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| {
+                    self.engine
+                        .subscriptions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&id)
+                        .is_some_and(|subscribed| match &subscribed.held {
+                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Liveliness(..) => false,
+                        })
+                },
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side subscription's callback too, of either kind, let go of with it
+    // after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            self.engine
+                .subscriptions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .is_some_and(|subscribed| match &subscribed.held {
+                    Held::Plain(_, release) | Held::Liveliness(_, release) => {
+                        release.keep_until_let_go(held)
+                    }
+                })
+        });
+        if tied {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)
@@ -882,7 +929,9 @@ impl SessionEngine for RouterState {
 
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SessionEngine::now_ms(self)
+        });
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.

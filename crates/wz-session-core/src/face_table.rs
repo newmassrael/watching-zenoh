@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 
 use crate::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use crate::face_plane::{FaceReports, Untold, UntoldChange};
+use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
 use crate::WhatAmI;
 
@@ -42,13 +42,17 @@ pub enum FaceKind {
     Group,
 }
 
-/// The value one place of the face table holds: the face's row of the session core `R` and what
-/// the face's watchers are still to be told of it `T`.
-pub struct FacePlace<R, T> {
+/// The value one place of the face table holds: the face's row of the session core `R`, what
+/// the face's watchers are still to be told of it `T`, and the record its engine keeps of the
+/// face's link `Rec` (none where the table keeps no record).
+pub struct FacePlace<R, T, Rec = ()> {
     /// The face's row.
     pub row: R,
     /// The face's arrival and departure its watchers are not told yet.
     pub told: T,
+    /// The engine's record of the face's link and its dial: the place's own, so a reach of the
+    /// place borrows the record and the row apart.
+    pub record: Rec,
 }
 
 /// Where the places of a face table lie, each valid for a value `Pl` and aligned for it.
@@ -359,6 +363,25 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         Some((unsafe { &mut *place.as_ptr() }, beside))
     }
 
+    /// The values of every held place, to write, in place order, each with its place: what a walk
+    /// that changes each face writes.
+    pub fn held_mut(&mut self) -> impl Iterator<Item = (usize, &mut Pl)> + '_ {
+        let Self { kinds, store, .. } = self;
+        let store: &S = store;
+        kinds
+            .iter()
+            .take(store.places())
+            .enumerate()
+            .filter(|(_, kind)| kind.is_some())
+            .filter_map(move |(at, _)| {
+                let place = store.made(at)?;
+                // SAFETY: a held place holds a whole value (`Self::take`); no two places overlap
+                // (the store's contract) and the walk hands each place out once, so each value is
+                // borrowed alone, for as long as the table is borrowed to write.
+                Some((at, unsafe { &mut *place.as_ptr() }))
+            })
+    }
+
     /// The held places, in place order, each with its kind.
     pub fn taken(&self) -> impl Iterator<Item = (usize, FaceKind)> + '_ {
         self.kinds
@@ -626,20 +649,25 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
         false
     }
 
-    /// Face `face`'s peers that stand, in the order they came.
-    fn chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerFacts)> + '_ {
+    /// Face `face`'s held rows, standing or kept for a departure untold, in the order they came.
+    fn held_chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerRow)> + '_ {
         let mut walk = self.chains.get(face).map_or(NO_PEER, |chain| chain.first);
-        core::iter::from_fn(move || loop {
+        core::iter::from_fn(move || {
             let row = self.rows.get(walk as usize)?.as_ref()?;
             let id = PeerId {
                 row: walk,
                 arrival: row.arrival,
             };
             walk = row.next;
-            if !row.gone() {
-                return Some((id, &row.facts));
-            }
+            Some((id, row))
         })
+    }
+
+    /// Face `face`'s peers that stand, in the order they came.
+    fn chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerFacts)> + '_ {
+        self.held_chain(face)
+            .filter(|(_, row)| !row.gone())
+            .map(|(id, row)| (id, &row.facts))
     }
 }
 
@@ -671,6 +699,12 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
     /// What the peer `id` said of itself, while it stands.
     pub fn peer(&self, id: PeerId) -> Option<&PeerFacts> {
         self.peers.row(id).map(|row| &row.facts)
+    }
+
+    /// The face place the peer `id` is a peer of, while its row is held: while it stands, and
+    /// after it went while its departure is untold, so a change of it is told with its face's.
+    pub fn peer_place(&self, id: PeerId) -> Option<usize> {
+        self.peers.held(id).map(|row| row.face)
     }
 
     /// The peers of the face place `at` holds that stand, in the order they came.
@@ -753,6 +787,21 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
             self.peers.free(face, id);
         }
         Some((change, facts))
+    }
+
+    /// The peers of the face place `at` holds as the changes taken out of their rows announced
+    /// them, in the order they came ([`Untold::announced`]): a peer whose arrival is untold is not
+    /// one yet, a peer that went whose departure alone is untold still is, and a peer with nothing
+    /// untold is one while it stands. What a history of the faces walks.
+    pub fn announced_peers_of(&self, at: usize) -> impl Iterator<Item = (PeerId, &PeerFacts)> + '_ {
+        self.peers
+            .held_chain(at)
+            .filter(|(_, row)| match row.told.untold.announced() {
+                Announced::Absent => false,
+                Announced::As(_) => true,
+                Announced::AsItStands => !row.told.gone,
+            })
+            .map(|(id, row)| (id, &row.facts))
     }
 
     /// The row `id` names while it is held, to write.

@@ -2500,7 +2500,7 @@ mod held_table_tests {
                 if let IterationEvent::MulticastPeerArrived(arrived) = event {
                     // SAFETY: read while the walk hands the arrival out, the table held shared.
                     let table = unsafe { place.read() }.expect("built");
-                    let members: Vec<_> = table.members_in_arrival().map(|m| m.peer).collect();
+                    let members: Vec<_> = table.members().map(|m| m.peer).collect();
                     seen.push((arrived.peer, members));
                 }
             },
@@ -2541,8 +2541,8 @@ mod held_table_tests {
                 while asked.recv().is_ok() {
                     let _held = shared_lock.lock().expect("the lock is whole");
                     // SAFETY: read under the lock the walk changes the table under.
-                    let count = unsafe { reader.0.read() }
-                        .map_or(0, |table| table.members_in_arrival().count());
+                    let count =
+                        unsafe { reader.0.read() }.map_or(0, |table| table.members().count());
                     tell.send(count).expect("the walk listens");
                 }
             });

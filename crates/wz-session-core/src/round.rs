@@ -627,7 +627,9 @@ enum Held<C: RoundCalls> {
 }
 
 /// What a subscriber's machine staged, as a record of the round holds it: packed, since what it
-/// stages carries words aligned wider than the spans every record is aligned as.
+/// stages carries words aligned wider than the spans every record is aligned as. Read only by a
+/// copy of its field (`ColumnOut` is `Copy`): a reference to a field of a packed struct may be
+/// unaligned, so none is ever taken.
 #[derive(Clone, Copy)]
 #[repr(C, packed)]
 struct HeldColumn(ColumnOut);

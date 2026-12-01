@@ -1240,7 +1240,7 @@ mod engine_tests {
         let (_shared, engine, state) = declared_over(&hlc, &time);
         // SAFETY: the state stands until its undeclare below.
         let (publisher, block) = unsafe { (*state).parts() };
-        assert_eq!(put(&block, &publisher, &engine, SampleKind::Put), Ok(()));
+        assert_eq!(put(block, publisher, &engine, SampleKind::Put), Ok(()));
         let next = time.give(0).expect("time left");
         assert!(
             next >> 32 > 1_700_000_000,
@@ -1261,11 +1261,11 @@ mod engine_tests {
         // SAFETY: the state stands until its undeclare below.
         let (publisher, block) = unsafe { (*state).parts() };
         assert_eq!(
-            put(&block, &publisher, &engine, SampleKind::Put),
+            put(block, publisher, &engine, SampleKind::Put),
             Err(PublishError::TimestampExhausted)
         );
         assert_eq!(
-            put(&block, &publisher, &engine, SampleKind::Del),
+            put(block, publisher, &engine, SampleKind::Del),
             Err(PublishError::TimestampExhausted)
         );
         undeclared(state);
@@ -1282,16 +1282,16 @@ mod engine_tests {
         // SAFETY: the state stands until its undeclare below.
         let (publisher, block) = unsafe { (*state).parts() };
         assert_eq!(
-            put(&block, &publisher, &engine, SampleKind::Put),
+            put(block, publisher, &engine, SampleKind::Put),
             Err(PublishError::ClockUntrusted)
         );
         assert_eq!(
-            put(&block, &publisher, &engine, SampleKind::Del),
+            put(block, publisher, &engine, SampleKind::Del),
             Err(PublishError::ClockUntrusted)
         );
         assert_eq!(time.give(0), Some(1), "the refused samples took no time");
         assert!(hlc.report_sync_acquired());
-        assert_eq!(put(&block, &publisher, &engine, SampleKind::Put), Ok(()));
+        assert_eq!(put(block, publisher, &engine, SampleKind::Put), Ok(()));
         assert!(
             time.give(0).expect("time left") > 2,
             "the sample took a time"

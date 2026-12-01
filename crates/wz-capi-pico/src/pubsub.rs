@@ -3826,7 +3826,7 @@ unsafe fn subscriber_order(
 /// (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on). A peer or router-hat session
 /// retracts the subscription naming ITS key (`_z_undeclare_subscriber`), the prefix's declaration
 /// and not the caller's key, which the record holds as long as it can retract.
-static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: true,
     retraction: crate::door::Retraction::ByRole,

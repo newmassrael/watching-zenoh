@@ -274,8 +274,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
             group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
-            #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-            face_place: CoopEngine::<L, C>::FACE_PLACE_BYTES,
+            #[cfg(wz_lent)]
+            face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
         },
     )?;
     Ok(plan)
@@ -303,14 +303,12 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         #[cfg(wz_on_use)]
         let bytes = {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
-            core::mem::size_of::<crate::engine::OwnState>()
+            SimEngine::STATE_BYTES
         };
         #[cfg(not(any(wz_lent, wz_on_use)))]
         let bytes = bytes
-            + wz_session_core::bounded::Arena::span(
-                core::mem::size_of::<crate::region::StateRegion>(),
-            )
-            .expect("a region within the address space");
+            + wz_session_core::bounded::Arena::span(SimEngine::STATE_BYTES)
+                .expect("a region within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -3008,7 +3006,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "peer tables" {
             ours.count * faces
-        } else if theirs.part() == "room places" {
+        } else if ["room places", "face rows"].contains(&theirs.part()) {
             // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)
         } else if FACE_PARTS.contains(&theirs.part()) {
@@ -3349,8 +3347,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_group_rows(64);
     #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
     plan.lay_group_replies(64);
-    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-    plan.lay_face_places(64);
+    #[cfg(wz_lent)]
+    plan.lay_face_rows(64);
     plan.settled()
         .expect("the build's limits lay the planes' and the admission's places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
@@ -4401,28 +4399,26 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
     );
 }
 
-/// Where the links are tasks of the session (`wz_round`), the session's record of a face is the
-/// only row the face has, so the face table keeps its places in rows of its own, lent from the
-/// arena: a row of one face's place for each place of the table, the dial role's among them, and
-/// no table of read slots. Turned red by a plan that lays out no such row (`lay_out_open` without
-/// `ArenaPlan::lay_face_places`), or one of another count than the places or of another place's
-/// bytes (`ArenaPlan::lay_face_places`, `CoopEngine::FACE_PLACE_BYTES`).
-#[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
+/// Where the arena lends the tables, the session's table of faces is lent a place for each place of
+/// the table, the dial role's among them, each of the bytes of the engine's place: the face's row,
+/// its told column and the engine's record of the face beside them. Where the links are tasks of
+/// the session (`wz_round`) no table of read slots is laid out beside it. Turned red by a plan
+/// that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
+/// another count than the places or of other bytes than the engine's place.
+#[cfg(wz_lent)]
 #[test]
-fn the_round_forms_face_table_is_lent_a_row_for_each_place() {
+fn the_face_table_is_lent_the_engines_place_for_each_place() {
     let config = CoopConfig {
         max_faces: BESIDE_DIAL,
         ..client_config()
     };
     let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.peers().sets();
-    assert!(
-        sets > 1,
-        "CONTROL: the face table has places past the dial role's"
-    );
-    let places = row(&plan, "face places");
+    let places = row(&plan, "face rows");
     assert_eq!(places.count, sets, "a row for each place");
-    assert_eq!(places.entry_bytes, SimEngine::FACE_PLACE_BYTES);
+    let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
+    assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
+    #[cfg(wz_round)]
     assert!(
         plan.rows().all(|laid| laid.part() != "direct faces"),
         "no table of read slots where the links are tasks"

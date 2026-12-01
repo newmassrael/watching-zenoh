@@ -488,7 +488,6 @@ connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
-    "wz-session-mcu/face-departures",
 ]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's

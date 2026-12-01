@@ -335,11 +335,6 @@ struct Open {
     held: usize,
     kept: usize,
     retired: bool,
-    /// The counts of the part the place lends a lodged value ([`PART_COUNTS`]), each also one of
-    /// `held`: the part stands while one is held, and the last let go of leaves its one hold in
-    /// `held` until the part has been dropped.
-    #[cfg(feature = "advanced")]
-    part: usize,
 }
 
 impl Open {
@@ -405,48 +400,10 @@ impl OpenClosures {
         state.unheld() && state.retired
     }
 
-    /// One more count of the place's lent part, also a hold of the place, which the owner's close
-    /// waits for as for a closure: the part's first count, or one made from a count held.
-    #[cfg(feature = "advanced")]
-    fn hold_part(&self) {
-        let mut state = self.state.lock();
-        state.part = state.part.saturating_add(1);
-        state.held = state.held.saturating_add(1);
-    }
-
-    /// [`Self::hold_part`] while the part stands: `false`, counting nothing, once its last count
-    /// was let go of.
-    #[cfg(feature = "advanced")]
-    fn hold_part_if_standing(&self) -> bool {
-        let mut state = self.state.lock();
-        if state.part == 0 {
-            return false;
-        }
-        state.part = state.part.saturating_add(1);
-        state.held = state.held.saturating_add(1);
-        true
-    }
-
     /// Whether the owner still holds its place: `false` once it let go of it ([`Self::retire`]).
     #[cfg(feature = "advanced")]
     fn owner_holds(&self) -> bool {
         !self.state.lock().retired
-    }
-
-    /// One count of the lent part let go of: `true` when it was the last, its hold left in
-    /// `held`, so the place stands while the caller drops the part and then lets that hold go
-    /// (`CountIn::let_go`); otherwise its hold goes with it.
-    #[cfg(feature = "advanced")]
-    fn let_go_part(&self) -> bool {
-        let mut state = self.state.lock();
-        state.part = state.part.saturating_sub(1);
-        if state.part == 0 {
-            return true;
-        }
-        // Another count of the part holds the place, so this hold is not its last.
-        state.held = state.held.saturating_sub(1);
-        self.none_open.notify_all();
-        false
     }
 
     /// The owner lets go of its place: `true` when no closure counted here is held and no keep
@@ -478,68 +435,6 @@ impl OpenClosures {
             state = self.none_open.wait(state);
         }
     }
-}
-
-/// How a value lodged in an owner's place is counted when the place lends it ([`CountIn`] as the
-/// lodging's `counted` word, `wz_capi_port::lodge::Strong::lodge_counted_in`): a count of the
-/// value is a hold of the place, which the owner's close waits for, and a keep of the value is a
-/// keep of the place. The place's count is the one count of the part: the part is dropped with its
-/// last count, and the place goes back with the last of its holds and keeps after its owner.
-#[cfg(feature = "advanced")]
-pub(crate) static PART_COUNTS: wz_capi_port::lodge::CountFns = wz_capi_port::lodge::CountFns {
-    hold: part_hold,
-    hold_if_standing: part_hold_if_standing,
-    let_go: part_let_go,
-    value_gone: part_value_gone,
-    keep: part_keep,
-    let_go_keep: part_let_go_keep,
-};
-
-/// The count a lodging's `counted` word names.
-///
-/// # Safety
-/// `counted` is a [`CountIn`] that stands while the caller holds a count or a keep counted in it.
-#[cfg(feature = "advanced")]
-unsafe fn count_at<'a>(counted: *mut core::ffi::c_void) -> &'a CountIn {
-    // SAFETY: the caller's.
-    unsafe { &*counted.cast::<CountIn>() }
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_hold(counted: *mut core::ffi::c_void) {
-    // SAFETY: `PART_COUNTS`' contract, `count_at`'s.
-    unsafe { count_at(counted) }.open().hold_part();
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_hold_if_standing(counted: *mut core::ffi::c_void) -> bool {
-    // SAFETY: as `part_hold`.
-    unsafe { count_at(counted) }.open().hold_part_if_standing()
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_let_go(counted: *mut core::ffi::c_void) -> bool {
-    // SAFETY: as `part_hold`.
-    unsafe { count_at(counted) }.open().let_go_part()
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_value_gone(counted: *mut core::ffi::c_void) {
-    // SAFETY: as `part_hold`; the part's last hold, left by `let_go_part`, is let go of once, here,
-    // and may give the place back.
-    unsafe { count_at(counted) }.let_go(false);
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_keep(counted: *mut core::ffi::c_void) {
-    // SAFETY: as `part_hold`.
-    unsafe { count_at(counted) }.open().count_one(true);
-}
-
-#[cfg(feature = "advanced")]
-unsafe fn part_let_go_keep(counted: *mut core::ffi::c_void) {
-    // SAFETY: as `part_hold`; this keep is let go of once, here, and may give the place back.
-    unsafe { count_at(counted) }.let_go(true);
 }
 
 /// Marks the thread as running one of the program's callbacks until it is dropped; held across
@@ -1243,123 +1138,5 @@ mod closure_tests {
         // SAFETY: the context is the counter's address, which outlives the call.
         unsafe { program_drop(context) };
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    }
-}
-
-#[cfg(all(test, feature = "advanced"))]
-mod part_count_tests {
-    use core::ffi::c_void;
-    use core::ptr::NonNull;
-    use core::sync::atomic::{AtomicUsize, Ordering};
-
-    use wz_capi_port::lodge::{ByFns, Lodging, Strong};
-
-    use super::{CountIn, OpenClosures, PART_COUNTS};
-
-    /// A part that counts its drops.
-    struct Part<'a>(&'a AtomicUsize);
-
-    impl Drop for Part<'_> {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// The test's place given back: one more on the counter it is.
-    unsafe fn given_back(place: NonNull<c_void>) {
-        // SAFETY: the test's counter, which outlives every count.
-        unsafe { place.cast::<AtomicUsize>().as_ref() }.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// A part lodged in a place the place's count counts: the place's holds are the part's counts
-    /// and its keeps the part's keeps. The part is dropped exactly once, with its last count, while
-    /// a keep stands; an upgrade after that refuses; and the place, its owner gone, goes back once,
-    /// with the last keep. Turned red by a part counted apart from its place (dropped at the owner's
-    /// retire, or never), an upgrade that revives a dropped part, or a place given back while a keep
-    /// or a count stands.
-    #[test]
-    fn a_part_its_place_counts_drops_with_the_last_hold_and_the_place_goes_with_the_last_keep() {
-        let (dropped, given) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let open = OpenClosures::default();
-        // SAFETY: the count lies in this frame with the counter it gives back to, and both outlive
-        // every count and keep below; the owner retires once.
-        let count =
-            unsafe { CountIn::new(&open, NonNull::from(&given).cast::<c_void>(), given_back) };
-        let counted = core::ptr::from_ref(&count).cast_mut().cast::<c_void>();
-        let mut place = Lodging::<Part<'_>, ByFns>::vacant();
-        // SAFETY: the place and the count are this frame's and outlive every count and keep; the
-        // part is written whole.
-        let first = unsafe {
-            Strong::lodge_counted_in(
-                NonNull::from(&mut place),
-                |at| at.as_ptr().write(Part(&dropped)),
-                &PART_COUNTS,
-                counted,
-            )
-        };
-        assert!(
-            !open.retire(),
-            "CONTROL: a count of the part holds the place past its owner"
-        );
-        let second = first.clone();
-        let keep = Strong::downgrade(&first);
-        drop(first);
-        let upgraded = keep
-            .upgrade()
-            .expect("a count stands, so the upgrade holds");
-        drop(second);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            0,
-            "the upgrade still counts the part"
-        );
-        drop(upgraded);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "dropped once, with the last count"
-        );
-        assert!(
-            keep.upgrade().is_none(),
-            "an upgrade after the part went refuses"
-        );
-        assert_eq!(given.load(Ordering::SeqCst), 0, "the keep holds the place");
-        drop(keep);
-        assert_eq!(
-            given.load(Ordering::SeqCst),
-            1,
-            "given back once, with the last keep"
-        );
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    }
-
-    /// With no keep left when the part's last count goes, the place goes back right after the part
-    /// is dropped, once. Turned red by a place given back before its part is dropped.
-    #[test]
-    fn a_part_with_no_keep_left_gives_its_place_back_after_it_drops() {
-        let (dropped, given) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let open = OpenClosures::default();
-        // SAFETY: as above.
-        let count =
-            unsafe { CountIn::new(&open, NonNull::from(&given).cast::<c_void>(), given_back) };
-        let counted = core::ptr::from_ref(&count).cast_mut().cast::<c_void>();
-        let mut place = Lodging::<Part<'_>, ByFns>::vacant();
-        // SAFETY: as above.
-        let only = unsafe {
-            Strong::lodge_counted_in(
-                NonNull::from(&mut place),
-                |at| at.as_ptr().write(Part(&dropped)),
-                &PART_COUNTS,
-                counted,
-            )
-        };
-        assert!(!open.retire());
-        drop(only);
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            given.load(Ordering::SeqCst),
-            1,
-            "given back once, after the drop"
-        );
     }
 }

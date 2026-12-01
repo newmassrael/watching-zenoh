@@ -55,11 +55,47 @@ fn put<S: PlaceStore<Place>, const N: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                record: (),
             });
         })
     }
     .is_some();
     (taken, ran)
+}
+
+/// Every held place is walked to write, in place order and each once, a free place passed over;
+/// what the walk writes is what the place holds after. Turned red by a walk that hands out a free
+/// place, one place twice, or the places out of order.
+#[test]
+fn every_held_place_is_walked_to_write_in_place_order() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 4>::over(store);
+    for (at, tag) in [(0, 10), (1, 11), (3, 13)] {
+        assert_eq!(
+            put(&mut table, at, FaceKind::Taken, tag, &dropped),
+            (true, true)
+        );
+    }
+    let walked: std::vec::Vec<(usize, u32)> = table
+        .held_mut()
+        .map(|(at, place)| {
+            place.told += 1;
+            (at, place.row.tag)
+        })
+        .collect();
+    assert_eq!(
+        walked,
+        [(0, 10), (1, 11), (3, 13)],
+        "the free place passed over"
+    );
+    assert_eq!(
+        table.get(3).map(|place| place.told),
+        Some(1),
+        "the walk wrote it"
+    );
+    assert!(table.get(2).is_none(), "CONTROL: place 2 holds nothing");
 }
 
 /// A place is held once, read by its place while held, and its value dropped where it lies as
@@ -240,6 +276,7 @@ fn a_take_is_handed_the_tables_maker() {
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
+                    record: (),
                 });
             })
         };
@@ -276,6 +313,7 @@ fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                record: (),
             });
         })
     };
@@ -399,6 +437,90 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
         !table.depart_peer(1, a, &*plane),
         "a key of a peer that went names nothing"
     );
+}
+
+/// A peer's row answers the face place it is a peer of while the row is held, and nothing once it
+/// went; another face's peer answers its own place. Turned red by a place read off another row, or
+/// answered for a peer whose row is freed.
+#[test]
+fn a_peer_answers_the_place_of_its_face_while_its_row_is_held() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(2, facts(2)).expect("a free row");
+    assert_eq!(table.peer_place(a), Some(1));
+    assert_eq!(table.peer_place(b), Some(2), "each peer its own face's");
+    assert!(table.drop_peer(1, a));
+    assert_eq!(table.peer_place(a), None, "a peer whose row is freed");
+    let c = table.add_peer(2, facts(3)).expect("the row the peer left");
+    assert_eq!(
+        table.peer_place(a),
+        None,
+        "a key of a peer that went names nothing, though another peer took its row"
+    );
+    assert_eq!(table.peer_place(c), Some(2));
+}
+
+/// A face's peers as the changes taken out of their rows announced them, in the order they came:
+/// a peer whose arrival is untold is not one yet, a peer that went whose departure alone is untold
+/// still is and still answers its face's place, and a standing peer with nothing untold is one;
+/// once the departure is told the peer is none. Turned red by a walk that reads the peers as they
+/// stand rather than as announced, one that drops a gone peer before its departure is told, or one
+/// in another order.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[test]
+fn a_faces_peers_are_walked_as_their_changes_announced_them() {
+    use crate::face_plane::FacePlane;
+    use crate::plane_lock::StdLocks;
+    // SAFETY: the box's place is valid for writes of the plane, which stays there.
+    let plane: alloc::boxed::Box<FacePlane<StdLocks>> =
+        crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(1, facts(2)).expect("a free row");
+    let c = table.add_peer(1, facts(3)).expect("a free row");
+    assert!(
+        table.peer_came(a, &*plane) && table.peer_came(b, &*plane) && table.peer_came(c, &*plane)
+    );
+    assert!(table.take_peer_untold(a).is_some(), "a's arrival told");
+    assert!(table.take_peer_untold(c).is_some(), "c's arrival told");
+    assert!(table.depart_peer(1, c, &*plane));
+    let announced = |table: &FaceTable<Place, _, 3, (), PeerRows<4, 3>>| {
+        table
+            .announced_peers_of(1)
+            .map(|(_, facts)| facts.addr.port())
+            .collect::<std::vec::Vec<_>>()
+    };
+    let standing: std::vec::Vec<u16> = table
+        .peers_of(1)
+        .map(|(_, facts)| facts.addr.port())
+        .collect();
+    assert_eq!(standing, [1, 2], "CONTROL: as they stand, b and not c");
+    assert_eq!(
+        announced(&table),
+        [1, 3],
+        "as announced: a, c gone untold, not b whose arrival is untold"
+    );
+    assert_eq!(
+        table.peer_place(c),
+        Some(1),
+        "a gone peer's departure is untold"
+    );
+    assert!(table.take_peer_untold(b).is_some(), "b's arrival told");
+    assert!(matches!(
+        table.take_peer_untold(c),
+        Some((UntoldChange::Went(()), _))
+    ));
+    assert_eq!(announced(&table), [1, 2], "b announced, c's departure told");
+    assert_eq!(table.peer_place(c), None, "its row went with its departure");
 }
 
 /// A face's standing peer is found by the address it speaks from, on that face alone: another

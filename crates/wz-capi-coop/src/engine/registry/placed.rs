@@ -35,35 +35,36 @@ use wz_session_core::face_row::FACE_ROW_LINES;
 // SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
 unsafe impl ZeroEmpty for FaceRowRows {}
 
-/// The rows of the registry: the application's watchers' and tables', the one set's and its
-/// tables', and the legs of the session's gets.
-struct RegistryRows {
+/// The rows of the registry: the application's watchers' and tables', the places of the table of
+/// faces, each holding the engine's record `Rec` of its face beside the face's row, the one set's
+/// tables' rows, and the legs of the session's gets.
+struct RegistryRows<Rec> {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
     /// The places of the session's table of faces, each row's set columns written where it lies
     /// before the region is placed; the table writes the rest as a face takes the place
     /// (`Self::faces`).
-    sets: [MaybeUninit<FacePlace>; FACE_SETS],
+    sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
     set_rows: [FaceRowRows; FACE_SETS],
     #[cfg(feature = "query")]
     legs: LegRows,
 }
 
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
-unsafe impl ZeroEmpty for RegistryRows {}
+unsafe impl<Rec> ZeroEmpty for RegistryRows<Rec> {}
 
 /// The application's half and the legs of the session's gets of a session of the build's shape
 /// and their rows, a field of the session's region. The legs are the state's gets'
 /// part (`SessionParts::Gets`), which the state holds by its handle here.
-pub(crate) struct RegistryRegion {
+pub(crate) struct RegistryRegion<Rec> {
     app: MaybeUninit<AppHold>,
     #[cfg(feature = "query")]
     gets: MaybeUninit<Legs>,
-    rows: RegistryRows,
+    rows: RegistryRows<Rec>,
 }
 
 // SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
-unsafe impl ZeroEmpty for RegistryRegion {}
+unsafe impl<Rec> ZeroEmpty for RegistryRegion<Rec> {}
 
 /// The lines of the legs of the session's gets, none in a build that asks nothing.
 #[cfg(feature = "query")]
@@ -75,21 +76,21 @@ const GETS_LINES: usize = 0;
 /// and each set's.
 pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES + GETS_LINES + FACE_SETS * FACE_ROW_LINES;
 
-impl RegistryRegion {
+impl<Rec> RegistryRegion<Rec> {
     /// The description of a registry region at `at` in a region: the application's half's and the
     /// legs' descriptions over the rows laid out beside them, and each set's over its
     /// rows, the lines that place each of their tables over its rows and hand each its handle to
     /// the region's key arena.
     pub(crate) const fn places(at: usize) -> RegionLines<REGISTRY_REGION_LINES> {
         let rows = at.wrapping_add(offset_of!(Self, rows));
-        let sets = rows.wrapping_add(offset_of!(RegistryRows, sets));
-        let set_rows = rows.wrapping_add(offset_of!(RegistryRows, set_rows));
+        let sets = rows.wrapping_add(offset_of!(RegistryRows<Rec>, sets));
+        let set_rows = rows.wrapping_add(offset_of!(RegistryRows<Rec>, set_rows));
         let lines = RegionLines::EMPTY.with(
             &AppHold::places(
                 at.wrapping_add(offset_of!(Self, app)),
                 AppRowsAt {
-                    app: rows.wrapping_add(offset_of!(RegistryRows, app)),
-                    tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
+                    app: rows.wrapping_add(offset_of!(RegistryRows<Rec>, app)),
+                    tables: rows.wrapping_add(offset_of!(RegistryRows<Rec>, tables)),
                 },
             ),
             0,
@@ -98,7 +99,7 @@ impl RegistryRegion {
         let lines = lines.with(
             &legs_places(
                 at.wrapping_add(offset_of!(Self, gets)),
-                rows.wrapping_add(offset_of!(RegistryRows, legs)),
+                rows.wrapping_add(offset_of!(RegistryRows<Rec>, legs)),
             ),
             0,
         );
@@ -107,8 +108,8 @@ impl RegistryRegion {
         while set < FACE_SETS {
             lines = lines.with(
                 &row_places(
-                    sets.wrapping_add(set.wrapping_mul(size_of::<FacePlace>()))
-                        .wrapping_add(offset_of!(FacePlace, row)),
+                    sets.wrapping_add(set.wrapping_mul(size_of::<FacePlace<Rec>>()))
+                        .wrapping_add(offset_of!(FacePlace<Rec>, row)),
                     set_rows.wrapping_add(set.wrapping_mul(size_of::<FaceRowRows>())),
                 ),
                 0,
@@ -135,7 +136,9 @@ impl RegistryRegion {
             // bytes and reached by nothing else, whose set columns `write_set_over_zero` writes,
             // its peer's tables left as those bytes.
             unsafe {
-                let place = addr_of_mut!((*at).rows.sets).cast::<FacePlace>().add(set);
+                let place = addr_of_mut!((*at).rows.sets)
+                    .cast::<FacePlace<Rec>>()
+                    .add(set);
                 FaceRow::write_set_over_zero(addr_of_mut!((*place).row).cast::<FaceRow>(), limits);
             }
             set = set.wrapping_add(1);
@@ -173,7 +176,7 @@ impl RegistryRegion {
     }
 }
 
-impl RegistryRegion {
+impl<Rec: 'static> RegistryRegion<Rec> {
     /// The handle of the legs of the session's gets in the placed registry region at `at`, which
     /// [`Self::write_parts`] wrote and the region's walk lent their rows: the state's gets' part.
     ///
@@ -197,7 +200,7 @@ impl RegistryRegion {
     /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
     /// then placed, whose places nothing else reaches and which neither moves nor is given back
     /// before the table is dropped.
-    pub(in crate::engine) unsafe fn faces(at: NonNull<Self>) -> FaceTable {
+    pub(in crate::engine) unsafe fn faces(at: NonNull<Self>) -> FaceTable<Rec> {
         // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
         // aligned for one and a place's size apart, inside the region.
         unsafe {
@@ -206,7 +209,7 @@ impl RegistryRegion {
             FaceTable::made_by(
                 wz_session_core::face_table::Strided::over(
                     places,
-                    size_of::<FacePlace>(),
+                    size_of::<FacePlace<Rec>>(),
                     FACE_SETS,
                 ),
                 super::Sets::none(),
@@ -224,7 +227,7 @@ impl RegistryRegion {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
         // null either, and the row is a column of the first of the places.
         unsafe {
-            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace>();
+            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace<Rec>>();
             NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
         }
     }
@@ -238,15 +241,19 @@ mod tests {
     use core::ptr::addr_of;
     use wz_session_core::reply_stage::FinalStaging;
 
-    /// A zeroed `StateRegion`, given back when dropped.
-    struct Block(NonNull<StateRegion>);
+    /// A region whose engine keeps a record of some bytes beside each face's row, so the dial
+    /// role's set lies past a record as an engine's does.
+    type Region = StateRegion<[usize; 3]>;
+
+    /// A zeroed `Region`, given back when dropped.
+    struct Block(NonNull<Region>);
 
     impl Block {
         fn zeroed() -> Self {
-            let layout = std::alloc::Layout::new::<StateRegion>();
+            let layout = std::alloc::Layout::new::<Region>();
             // SAFETY: the layout is of a type of some bytes.
             let block = unsafe { std::alloc::alloc_zeroed(layout) };
-            Self(NonNull::new(block.cast::<StateRegion>()).expect("the test allocator answers"))
+            Self(NonNull::new(block.cast::<Region>()).expect("the test allocator answers"))
         }
     }
 
@@ -260,7 +267,7 @@ mod tests {
                 core::ptr::drop_in_place(self.0.as_ptr());
                 std::alloc::dealloc(
                     self.0.as_ptr().cast::<u8>(),
-                    std::alloc::Layout::new::<StateRegion>(),
+                    std::alloc::Layout::new::<Region>(),
                 );
             }
         }
@@ -335,12 +342,11 @@ mod tests {
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.tables();
         let block = Block::zeroed();
-        // SAFETY: the block is a zeroed `StateRegion` this test alone reaches, freed after.
-        unsafe { StateRegion::place(block.0, &SessionLimits::BUILD) };
+        // SAFETY: the block is a zeroed `Region` this test alone reaches, freed after.
+        unsafe { Region::place(block.0, &SessionLimits::BUILD) };
         // SAFETY: the application's half's field of the region, read through its pointer alone.
-        let app = unsafe {
-            addr_of!((*StateRegion::registry_at(block.0).as_ptr()).app).cast::<AppHold>()
-        };
+        let app =
+            unsafe { addr_of!((*Region::registry_at(block.0).as_ptr()).app).cast::<AppHold>() };
         // SAFETY: the application's half, a value at its placed state, referenced alone and not
         // written.
         let app = unsafe { &*app };
@@ -357,7 +363,7 @@ mod tests {
         // SAFETY: the row's set columns, written by `write_parts` and placed, read through the
         // row's place and not written; no record wrote its face, so nothing else of it is read.
         let peer = unsafe {
-            FaceRow::peer_at(RegistryRegion::dial_set(StateRegion::registry_at(block.0)).as_ptr())
+            FaceRow::peer_at(RegistryRegion::dial_set(Region::registry_at(block.0)).as_ptr())
         };
         assert_eq!(peer.finals.owed(), 0);
         assert_eq!(
