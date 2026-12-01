@@ -638,7 +638,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
         // A verdict that ends the link, or an outcome of its loop that is no side effect, named
         // for a test that loses a link.
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(all(
+            test,
+            feature = "std",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ))]
         if matches!(
             event,
             IterationEvent::Lease(
@@ -648,7 +655,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         ) || matches!(event, IterationEvent::Poll(outcome)
                 if !matches!(outcome, DriverLoopOutcome::SideEffectOnly))
         {
-            self.engine.takes.note_link_end(std::format!("{event:?}"));
+            self.engine.takes.note_link_end(format_args!("{event:?}"));
         }
         #[cfg(test)]
         if matches!(
