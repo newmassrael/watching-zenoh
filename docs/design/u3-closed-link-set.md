@@ -614,6 +614,10 @@ configured bound on its sessions, and an open past it is refused naming that bou
 closure that outlives a call (an event sink) takes its handle from the runtime it lives under.
 A gate in its own counted cell, and a process-wide table of its own bound, were the choices not
 taken.
+Each runtime form keeps its own sizing rule (ruling r1): a reserved runtime
+(`CoopRuntime::try_reserved`) lays out `rows.tasks` slots and refuses an open past them naming
+that bound; a growing one (`CoopRuntime::try_new`) grows its table in chunks that never move, as
+its task table grows with no bound; the slot profile's static runtime holds a fixed table.
 
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
