@@ -856,6 +856,55 @@ fn a_plain_subscriber_orders_reports_a_miss_and_is_named_by_the_trimmed_zid() {
     assert_eq!(script.get_count(), 0, "no recovery was asked for");
 }
 
+/// How many times the scope of [`the_miss_listeners_are_called_in_their_hosts_scope`] was entered,
+/// and how deep in it the calling thread is.
+static SCOPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SCOPE_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A host's scope that counts its entries and marks the depth for the calls inside it.
+fn counting_scope(tell: &mut dyn FnMut()) {
+    use std::sync::atomic::Ordering::SeqCst;
+    SCOPES.fetch_add(1, SeqCst);
+    SCOPE_DEPTH.fetch_add(1, SeqCst);
+    tell();
+    SCOPE_DEPTH.fetch_sub(1, SeqCst);
+}
+
+/// A host's scope is entered once for each hole a hand-out tells, and every listener row of the
+/// subscription is called inside it. Turned red by a hand-out that calls the rows outside the
+/// scope, or enters it for no hole.
+#[test]
+fn the_miss_listeners_are_called_in_their_hosts_scope() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let script = Script::new(1);
+    let subscriber = EngineSubscriber::declare_with(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new(),
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            scope: Some(counting_scope),
+        },
+    )
+    .expect("the subscriber declares on the scripted engine");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = Arc::clone(&told);
+    subscriber
+        .sample_miss_listener(move |miss| {
+            t.lock()
+                .unwrap()
+                .push((miss.nb(), SCOPE_DEPTH.load(SeqCst)))
+        })
+        .background();
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    assert_eq!(SCOPES.load(SeqCst), 0, "no hole, no scope");
+    callback(&sample(4, 14)); // a forward gap of three
+    assert_eq!(*told.lock().unwrap(), [(3, 1)], "told inside the scope");
+    assert_eq!(SCOPES.load(SeqCst), 1);
+    drop(subscriber);
+}
+
 /// A recovering subscriber that sees a gap asks the publisher's cache for the range, buffers what
 /// arrived past the hole, and delivers it in order when the get is over.
 #[test]
@@ -1795,7 +1844,7 @@ fn a_background_subscriber_retracts_nothing() {
         &Aliased,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -1875,7 +1924,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
         &named,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -1948,7 +1997,7 @@ fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
         &declarer,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2119,7 +2168,7 @@ fn shared_on_key(
             // bound on the samples held back for it.
             |cell, span| State::write_in(cell, span, true, 1, usize::MAX),
             on_sample,
-            MissHandlers::default(),
+            None,
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
@@ -2674,7 +2723,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2715,7 +2764,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     );
@@ -2752,7 +2801,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2802,7 +2851,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
