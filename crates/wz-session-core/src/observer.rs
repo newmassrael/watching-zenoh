@@ -925,7 +925,7 @@ impl ApplicationLayerObserver {
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
-        self.fan(event, None, |_peers| ());
+        self.fan::<NoKeeper>(event, None);
     }
 
     /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
@@ -933,23 +933,22 @@ impl ApplicationLayerObserver {
     /// query the event carries arrives at `finals`, and nothing of it is staged in the peer's own
     /// Finals. A build that dispatches no lent record, or answers no query, dispatches no query
     /// here, and tells `finals` nothing.
-    pub fn dispatch_event_with_finals(
+    pub fn dispatch_event_with_finals<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
-        finals: &mut dyn crate::reply_stage::RequestFinals,
+        finals: &mut F,
     ) {
-        self.fan(event, Some(finals), |_peers| ());
+        self.fan(event, Some(finals));
     }
 
-    /// The fan of [`Self::dispatch_event`], with `then` run over the peer's tables in the same
-    /// hold of the application half. With `finals`, the event's queries are taken ahead of the
-    /// planes and arrive at `finals` ([`Self::dispatch_event_with_finals`]).
-    fn fan<Rt>(
+    /// The fan of [`Self::dispatch_event`] in one hold of the application half. With `finals`,
+    /// the event's queries are taken ahead of the planes and arrive at `finals`
+    /// ([`Self::dispatch_event_with_finals`]).
+    fn fan<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
-        finals: Option<&mut dyn crate::reply_stage::RequestFinals>,
-        then: impl FnOnce(&mut PeerTables) -> Rt,
-    ) -> Rt {
+        finals: Option<&mut F>,
+    ) {
         #[cfg(all(
             feature = "shared-application-half",
             feature = "interest-future",
@@ -957,7 +956,7 @@ impl ApplicationLayerObserver {
         ))]
         let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
-        let out = self.app.with(|app| {
+        self.app.with(|app| {
             // The subscriptions another face registered in a shared half since this face last
             // looked owe its peer the FUTURE half of its interests: a registration stages them
             // for the registering face's peer alone. A half of one face is reconciled as it is
@@ -984,11 +983,10 @@ impl ApplicationLayerObserver {
             );
             #[cfg(all(wz_lent_records, feature = "query-queryable"))]
             if let (Some(finals), IterationEvent::InPlace(record)) = (finals, event) {
-                app.dispatch_query_record(&mut (), &mut *peers, &record, &mut DynFinals(finals));
+                app.dispatch_query_record(&mut (), &mut *peers, &record, finals);
             }
             #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
             let _ = finals;
-            then(peers)
         });
         // A peer's QUERYABLE Interest is answered from the queryables this session holds (see
         // `QueryableRegistry::respond_to_queryable_interest`), staged here and drained with the
@@ -1019,7 +1017,6 @@ impl ApplicationLayerObserver {
                 });
             }
         }
-        out
     }
 
     /// R311y521 — the LINK-LOSS hook: flush every remote liveliness token,
@@ -1380,27 +1377,24 @@ impl ApplicationLayerObserver {
     }
 }
 
-/// A keeper of Finals the observer is lent as a trait object, handed to a dispatch that names its
-/// keeper's type.
-#[cfg(all(wz_lent_records, feature = "query-queryable"))]
-struct DynFinals<'a>(&'a mut dyn crate::reply_stage::RequestFinals);
+/// The keeper of a fan that hands its queries to the planes and keeps none itself: never made.
+enum NoKeeper {}
 
-#[cfg(all(wz_lent_records, feature = "query-queryable"))]
-impl crate::reply_stage::RequestFinals for DynFinals<'_> {
-    fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
-        self.0.arrive(rid)
+impl crate::reply_stage::RequestFinals for NoKeeper {
+    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
+        match *self {}
     }
 
-    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: crate::sample::QosLevel) {
-        self.0.owe_final(rid, qos);
+    fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+        match *self {}
     }
 
-    fn close(&mut self, rid: crate::wire_id::RequestId) {
-        self.0.close(rid);
+    fn close(&mut self, _rid: crate::wire_id::RequestId) {
+        match *self {}
     }
 
-    fn forget(&mut self, rid: crate::wire_id::RequestId) {
-        self.0.forget(rid);
+    fn forget(&mut self, _rid: crate::wire_id::RequestId) {
+        match *self {}
     }
 }
 
