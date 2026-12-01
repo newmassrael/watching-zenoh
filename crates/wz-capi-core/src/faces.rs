@@ -14925,6 +14925,36 @@ mod face_reception_tests {
     /// The key every put of these tests is on.
     const KEY: &str = "wz/rx/face";
 
+    /// Whose space the id a peer names a key by is of: its own (`M=1`), or the receiver's (`M=0`),
+    /// the form a node of fixed key ids may name a dictionary's id in.
+    #[derive(Clone, Copy)]
+    enum Mapping {
+        #[cfg(feature = "shared-key-ids")]
+        Sender,
+        #[cfg(feature = "shared-key-ids")]
+        Receiver,
+    }
+
+    /// A put the peer of `pair` sends naming its key by `id` in the receiver's space (`M=0`).
+    #[cfg(feature = "shared-key-ids")]
+    fn send_receiver_mapped(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        id: wz_session_core::wire_id::ExprId,
+        put: &[u8],
+    ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
+        let mut push = wz_session_core::push_build::build_push_aliased(id, None, put)
+            .expect("a put that encodes");
+        // The mapping bit of the Push header: clear names the receiver's space.
+        push.header &= !0x40;
+        push.keyexpr = wz_session_core::wireexpr_build::aliased_wireexpr(id, None, false)
+            .expect("an id with no suffix");
+        pair.init_actions.send_network_message(
+            wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
+            true,
+            false,
+        )
+    }
+
     /// A link whose receive is the frames the test hands it, and whose send goes nowhere.
     struct FedLink(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
 
@@ -14991,7 +15021,7 @@ mod face_reception_tests {
         face: u64,
         dialled: bool,
         before: bool,
-        by_id: Option<wz_session_core::wire_id::ExprId>,
+        by_id: Option<(wz_session_core::wire_id::ExprId, Mapping)>,
     ) -> usize {
         let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
         let shared =
@@ -15053,7 +15083,15 @@ mod face_reception_tests {
         let script = async {
             for put in [b"one".as_slice(), b"two".as_slice()] {
                 match by_id {
-                    Some(id) => pair.init_actions.send_push_aliased(id, None, put, true),
+                    #[cfg(feature = "shared-key-ids")]
+                    Some((id, Mapping::Sender)) => {
+                        pair.init_actions.send_push_aliased(id, None, put, true)
+                    }
+                    #[cfg(feature = "shared-key-ids")]
+                    Some((id, Mapping::Receiver)) => send_receiver_mapped(&pair, id, put),
+                    // A build without the dictionary names every put literally.
+                    #[cfg(not(feature = "shared-key-ids"))]
+                    Some((_, never)) => match never {},
                     None => pair.init_actions.send_push_literal(KEY, put, true),
                 }
                 .expect("the peer sends a put");
@@ -15151,7 +15189,33 @@ mod face_reception_tests {
     async fn a_node_with_a_dictionary_hears_a_put_by_id_on_an_accepted_face() {
         let face = LISTENER_FACE_STRIDE + 1;
         assert_eq!(
-            heard_under(with_dictionary(), face, false, true, Some(1)).await,
+            heard_under(
+                with_dictionary(),
+                face,
+                false,
+                true,
+                Some((1, Mapping::Sender))
+            )
+            .await,
+            2
+        );
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names by the
+    /// dictionary's id in the receiver's space, as a node of fixed key ids may.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_receiver_mapped_id_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(
+                with_dictionary(),
+                face,
+                false,
+                true,
+                Some((1, Mapping::Receiver))
+            )
+            .await,
             2
         );
     }
