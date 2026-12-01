@@ -2654,15 +2654,16 @@ mod tests {
     }
 
     /// A document nested `CONFIG_DOCUMENT_DEPTH` deep is read, and one a level deeper is refused
-    /// with the config kept as it was, though the nesting is in a member the door does not read.
-    /// Turned red by a reader that steps over a member with no bound, or with another.
+    /// with the config kept as it was, though the nesting is in a member of zenoh's the door steps
+    /// over (`plugins`, whose content zenoh leaves to each plugin). Turned red by a reader that
+    /// steps over a member with no bound, or with another.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_document_past_its_depth_is_refused() {
         // The outermost object is 1, and each `{ a: .. }` in the member's value one more.
         let nested = |depth: usize| {
             format!(
-                "{{ mode: \"peer\", deep: {}{{}}{} }}",
+                "{{ mode: \"peer\", plugins: {}{{}}{} }}",
                 "{ a: ".repeat(depth - 2),
                 " }".repeat(depth - 2)
             )
