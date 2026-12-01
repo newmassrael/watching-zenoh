@@ -326,7 +326,9 @@ def read_decl_toml(text: str) -> dict:
     small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
     `[array.table]`, a table of the last element of an array of tables opened before it (a
     profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`); a header's key bare, or quoted with no
+    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
+    key before the last a table it defines when nothing has (a cargo configuration's
+    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
     integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); a `'''`
@@ -367,16 +369,21 @@ def read_decl_toml(text: str) -> dict:
                     raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
                                      "no table")
             continue
-        sub = re.fullmatch(rf"\[({TOML_HEADER_KEY})\.({TOML_HEADER_KEY})\]", line)
+        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
         if sub:
-            name, child = _header_key(sub.group(1)), _header_key(sub.group(2))
-            parent = root.setdefault(name, {})
-            owner = parent[-1] if isinstance(parent, list) and parent else parent
-            if not isinstance(owner, dict):
-                raise ValueError(f"line {number}: `[{name}.{child}]` names a value, not a table "
-                                 f"or an array of tables")
+            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
+            owner = root
+            for depth, key in enumerate(keys[:-1]):
+                node = owner.setdefault(key, {})
+                if isinstance(node, list):
+                    node = node[-1] if node else None
+                if not isinstance(node, dict):
+                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
+                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
+                owner = node
+            child = keys[-1]
             if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{name}` is set twice")
+                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
             table = owner[child] = {}
             continue
         pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
@@ -7028,6 +7035,10 @@ def cmd_selftest() -> int:
            read_decl_toml("[t.'cfg(a.b = \"c\")']\nk = 1\n[\"u\"]\n")
            == {"t": {'cfg(a.b = "c")': {"k": 1}}, "u": {}}
            and _refuses_toml("[t.'x]\n") and _refuses_toml('[t."a\\"b"]\n'))
+    expect("a header of more keys defines each table before its last, as TOML does",
+           read_decl_toml('[a.b]\nk = 1\n[a.b.c.d]\nm = "s"\n[a.b.c.e]\n[a.\'x.y\'.z]\n')
+           == {"a": {"b": {"k": 1, "c": {"d": {"m": "s"}, "e": {}}}, "x.y": {"z": {}}}}
+           and _refuses_toml('[a.b.c]\n[a.b.c]\n') and _refuses_toml('[a]\nb = 1\n[a.b.c]\n'))
     expect("a `[a.b]` table set twice on one element is refused",
            _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[p.q]\n')
            and not _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[[p]]\n[p.q]\nk = "w"\n'))
