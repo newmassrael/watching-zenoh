@@ -1689,7 +1689,13 @@ impl PlainPublisher {
         keyexpr: &str,
         declared: PublisherQos,
     ) -> Result<Self, ZResult> {
-        Self::declare_on(session, keyexpr, None, declared)
+        Self::declare_on(
+            session,
+            keyexpr,
+            None,
+            declared,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        )
     }
 
     /// Declare a publisher on `keyexpr`: its key's declaration, then the write filter that names
@@ -1706,6 +1712,7 @@ impl PlainPublisher {
         keyexpr: &str,
         existing: Option<&DeclaredKeyexpr>,
         declared: PublisherQos,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         let engine = session.engine;
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
@@ -1718,6 +1725,7 @@ impl PlainPublisher {
             existing,
             declared.counts_local(),
             encoding.and_then(|encoding| encoding.schema),
+            links,
         )?;
         if let Some(words) = filter.key_loan(engine) {
             // SAFETY: the words lie in the filter's row, which stands until the publisher is
@@ -3687,9 +3695,62 @@ unsafe fn declare_publisher_into(
     options: *const c_void,
     out: *mut c_void,
 ) -> Result<(), ZResult> {
+    // SAFETY: the caller's.
+    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE) }
+}
+
+/// [`z_declare_publisher`], every put and delete of the publisher limited to the set of links a
+/// `zext_declare_publisher_on_links` door admitted, which the publisher's write filter keeps, or
+/// refused with the code that admission answered once the options' moved encoding is taken:
+/// `publisher` left null and nothing declared.
+///
+/// # Safety
+/// As [`z_declare_publisher`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn declare_publisher_on(
+    zs: *const z_loaned_session_t,
+    publisher: *mut z_owned_publisher_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_publisher_options_t,
+    links: DoorLinks,
+) -> ZResult {
+    if publisher.is_null() {
+        return Z_ERR_NULL;
+    }
+    // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
+    // nulls its block before it declares.
+    unsafe {
+        core::ptr::write_bytes(
+            publisher.cast::<u8>(),
+            0,
+            core::mem::size_of::<z_owned_publisher_t>(),
+        );
+    }
+    // SAFETY: the caller's.
+    match unsafe { declare_publisher_with(zs, keyexpr, options.cast(), publisher.cast(), links) } {
+        Ok(()) => Z_OK,
+        Err(code) => code,
+    }
+}
+
+/// The publisher's declaration on the set of links `links` (`DoorLinks::NONE` for none): the
+/// options' moved encoding taken first, then the set's admission, then the publisher declared
+/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set,
+/// and its handle written whole into `out`; refused, nothing is declared or written.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
+unsafe fn declare_publisher_with(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const c_void,
+    out: *mut c_void,
+    links: DoorLinks,
+) -> Result<(), ZResult> {
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
     let declared = unsafe { PublisherQos::declared_by(options.cast()) };
+    let links = links.admitted()?;
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
     let (handle, ke) = unsafe {
@@ -3698,7 +3759,7 @@ unsafe fn declare_publisher_into(
     let session = PicoSession::of(handle);
     // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
     let existing = unsafe { declared_of(keyexpr) };
-    let publisher = PlainPublisher::declare_on(session, ke, existing, declared)?;
+    let publisher = PlainPublisher::declare_on(session, ke, existing, declared, links)?;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {

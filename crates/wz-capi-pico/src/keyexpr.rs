@@ -4381,6 +4381,7 @@ mod arena_key_tests {
             interest: wz_capi_port::InterestRule::WhileRouterPeer,
             count_local: false,
             schema: None,
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared

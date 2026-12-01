@@ -210,6 +210,63 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
     );
 }
 
+/// A publisher's set is kept by its write filter's record and every write of it goes by it: the
+/// publisher limited to slot 1 sends the dial role's face nothing and the one limited to slot 0,
+/// which writes after it, reaches the router; on a session whose policy is off the request is
+/// refused by name and nothing is left declared. Turned red by a request whose set is dropped on
+/// the way (`declare_request::declare_filtered`), a record that keeps none
+/// (`limit_write_filter_links`) or a write that does not read it (`link_sets::of_put`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
+    use wz_capi_port::{DeclareRefusal, FilterPlane, FilteredRequest, InterestRule};
+
+    let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
+        keyexpr,
+        held: None,
+        plane: FilterPlane::Subscribers,
+        interest: InterestRule::Aggregated,
+        count_local: false,
+        schema: None,
+        links,
+    };
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let away = engine
+        .declare_filtered(request("demo/pub/away", slots([1])))
+        .expect("declared on its set")
+        .filter;
+    let here = engine
+        .declare_filtered(request("demo/pub/here", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    until(
+        &engine,
+        "the publisher on slot 0 to reach the router",
+        || {
+            let _ = engine.publish_filtered(away, b"away", None);
+            let _ = engine.publish_filtered(here, b"here", None);
+            router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here"))
+        },
+    );
+    assert!(
+        router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
+        "the publisher on slot 1 sends the dial role's face nothing"
+    );
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert!(
+        matches!(
+            refusing.declare_filtered(request("demo/pub/off", slots([0]))),
+            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            )))
+        ),
+        "a session whose policy is off refuses the set by name"
+    );
+}
+
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set

@@ -1325,12 +1325,16 @@ z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
  * nothing. Z_ERR_INVALID for a set that names no slot; Z_ERR_NULL for a NULL
  * session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is off;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to some
- * of its links. Otherwise what the upstream call answers.
- *
- * A publisher has no such door: a put names its set with zext_put_on_links. */
+ * of its links. Otherwise what the upstream call answers. A publisher's set is
+ * kept by the session with the publisher, and every put and delete of it that
+ * states no set of its own goes by it. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_declare_publisher_on_links(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_link_set_t *links);
 z_result_t zext_declare_subscriber_on_links(
     const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,

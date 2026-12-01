@@ -20,9 +20,10 @@
 //! Each refusal declares and sends nothing, and what the call moved in (a closure, a payload, the
 //! options' moved values) is consumed on every path, as the upstream call consumes it.
 //!
-//! A publisher has no door here: its handle is pico's block of four words, which its engine, its
-//! write filter and its bits fill, so its set has no place but the engine's record of its write
-//! filter, which every put through it is sent by. A put names its set with `zext_put_on_links`.
+//! A publisher's set is kept where the engine keeps what every write of it is sent by, its write
+//! filter's record (`SessionEngine::limit_write_filter_links`), not in its handle, which is pico's
+//! block of four words, full on a 32-bit target: each put and delete of it that states no set of its
+//! own goes by that set.
 
 use core::ffi::c_char;
 
@@ -34,7 +35,10 @@ use crate::get::{z_get_options_t, z_moved_closure_reply_t, GetFrom};
 use crate::liveliness::{
     z_liveliness_subscriber_options_t, z_liveliness_token_options_t, z_owned_liveliness_token_t,
 };
-use crate::pubsub::{z_moved_closure_sample_t, z_owned_subscriber_t, z_put_options_t};
+use crate::pubsub::{
+    z_moved_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_options_t,
+    z_put_options_t,
+};
 use crate::querier::{z_owned_querier_t, z_querier_options_t};
 use crate::query::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_options_t};
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
@@ -113,6 +117,26 @@ unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set
             None => Err(Z_ERR_NULL),
         }
     }))
+}
+
+/// `z_declare_publisher`, every put and delete of the publisher sent on the links `links` names
+/// only (null for no limit): the publisher's write filter keeps the set. The options' moved
+/// encoding is consumed on every path and a refused declaration leaves `publisher` null.
+///
+/// # Safety
+/// As `z_declare_publisher`; `links` must be null or a readable set.
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_publisher_on_links(
+    zs: *const z_loaned_session_t,
+    publisher: *mut z_owned_publisher_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_publisher_options_t,
+    links: *const zext_link_set_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe {
+        crate::pubsub::declare_publisher_on(zs, publisher, keyexpr, options, admitted_on(zs, links))
+    }
 }
 
 /// `z_declare_subscriber`, limited to the links `links` names (null for no limit): declared to
@@ -401,9 +425,9 @@ mod tests {
             z_config_default, z_config_drop, z_config_loan_mut, z_config_move,
             z_declare_subscriber, z_open, z_owned_bytes_t, z_owned_closure_query_t,
             z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
-            z_put, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-            z_subscriber_drop, z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-            Z_CONFIG_LISTEN_KEY,
+            z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
+            z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
+            z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
         };
 
         /// A session opened from a config that names `locator` under `key`, its
@@ -628,6 +652,19 @@ mod tests {
                     ZEXT_ERR_POLICY_OFF
                 );
 
+                let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_declare_publisher_on_links(
+                        zs,
+                        &mut publisher,
+                        &key,
+                        core::ptr::null(),
+                        &one,
+                    ),
+                    ZEXT_ERR_POLICY_OFF
+                );
+                assert!(is_null(&publisher), "a refused publisher is left null");
+
                 // CONTROL: no set is the upstream call.
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
                 assert_eq!(
@@ -668,7 +705,9 @@ mod tests {
         /// is the put on slot 0, sent after the one on slot 1 on the one link the two share, so
         /// the one on slot 1 would have arrived first. Turned red by a door whose set does not
         /// reach the engine (`DeclareRequest::links`, `session_write`'s `opts.links`), or by a
-        /// dialled link numbered other than slot 0.
+        /// dialled link numbered other than slot 0. A publisher on each slot does the same for every
+        /// put of it, turned red by a set its write filter does not keep
+        /// (`limit_write_filter_links`) or a put that does not read it (`link_sets::of_put`).
         #[test]
         fn a_set_on_the_dialled_slot_reaches_the_peer_and_one_on_another_slot_does_not() {
             let locator = listen_locator();
@@ -792,6 +831,67 @@ mod tests {
                     0,
                     "the put on slot 1 went nowhere"
                 );
+
+                // A publisher keeps its set for every put of it: the one on slot 1 reaches no
+                // subscriber of the listener, the one on slot 0, which puts after it, does.
+                let (from_dialled, from_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let mut listening = [
+                    subscribe(
+                        z_session_loan(&listener),
+                        &key("demo/links/pub-dialled"),
+                        counter(&from_dialled),
+                        None,
+                    ),
+                    subscribe(
+                        z_session_loan(&listener),
+                        &key("demo/links/pub-other"),
+                        counter(&from_other),
+                        None,
+                    ),
+                ];
+                let publish_on = |target: &'static str, links: &zext_link_set_t| {
+                    let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                    assert_eq!(
+                        zext_declare_publisher_on_links(
+                            z_session_loan(&dialler),
+                            &mut publisher,
+                            &key(target),
+                            core::ptr::null(),
+                            links,
+                        ),
+                        Z_OK
+                    );
+                    publisher
+                };
+                let mut publishers = [
+                    publish_on("demo/links/pub-other", &slot_1),
+                    publish_on("demo/links/pub-dialled", &slot_0),
+                ];
+                until("the publisher on slot 0 to reach the listener", || {
+                    for publisher in &publishers {
+                        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                        assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+                        // A put whose publisher's set names no link of the session reaches
+                        // nobody, whatever it answers.
+                        let _ = z_publisher_put(
+                            z_publisher_loan(publisher),
+                            z_bytes_move(&mut payload),
+                            core::ptr::null(),
+                        );
+                    }
+                    from_dialled.load(Ordering::SeqCst) > 0
+                });
+                assert_eq!(
+                    from_other.load(Ordering::SeqCst),
+                    0,
+                    "the publisher on slot 1 reached nobody"
+                );
+                for publisher in &mut publishers {
+                    z_publisher_drop(z_publisher_move(publisher));
+                }
+                for subscriber in &mut listening {
+                    z_subscriber_drop(z_subscriber_move(subscriber));
+                }
                 for subscriber in &mut subscribers {
                     z_subscriber_drop(z_subscriber_move(subscriber));
                 }

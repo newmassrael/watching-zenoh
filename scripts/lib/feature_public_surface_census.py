@@ -718,7 +718,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_session_memory` and `zext_session_memory_row` and the two structs they write,
         # declared in `zext.h`; off by default, as upstream has no such doors.
         # `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
-        # `zext_link_set_from_slots` and the seven `zext_*_on_links` doors, and the
+        # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
         # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
         # such doors.
         frozenset(

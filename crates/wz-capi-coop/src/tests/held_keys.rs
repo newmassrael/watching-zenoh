@@ -1364,5 +1364,6 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         interest: InterestRule::Aggregated,
         count_local: false,
         schema: None,
+        links: wz_session_core::link_restriction::LinkRestriction::Any,
     }
 }

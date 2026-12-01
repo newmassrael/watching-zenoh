@@ -124,11 +124,19 @@ pub(super) fn reaches_group(links: RowLinks, row: usize) -> bool {
     links.admits(group(row))
 }
 
-/// Whether `links` reaches every group, one past the slots too: no set, the one that admits a link
-/// no slot names.
-#[cfg(feature = "group")]
-pub(super) fn reaches_every_group(links: RowLinks) -> bool {
+/// Whether `links` states no set: every link and every group, one no slot names among them.
+pub(super) fn states_no_set(links: RowLinks) -> bool {
     links.admits(FaceLink::UNNAMED)
+}
+
+/// The links a put goes to: the set it states itself, else the set its publisher's write filter
+/// keeps (`WriteFilterRow::links`), every link for a publisher limited to none.
+pub(super) fn of_put(stated: RowLinks, publisher: RowLinks) -> RowLinks {
+    if states_no_set(stated) {
+        publisher
+    } else {
+        stated
+    }
 }
 
 /// Whether `links` may reach any group at all: every link, or a set that names a group's slot. A
@@ -292,6 +300,21 @@ mod tests {
         for row in [0, 1, 31, 32, usize::MAX] {
             assert!(reaches_group(any, row), "row {row}");
         }
+    }
+
+    /// A put that states a set goes by it, and one that states none by its publisher's set; no set
+    /// on either side is every link. Turned red by a publisher's set that overrides the put's own,
+    /// or one dropped for a put that states none.
+    #[test]
+    fn a_put_goes_by_its_own_set_else_by_its_publishers() {
+        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
+        let port = of_set(LinkRestriction::only([1]).expect("one slot"));
+        let any = of_set(LinkRestriction::Any);
+        assert_eq!(of_put(any, port), port, "the publisher's set");
+        assert_eq!(of_put(dial, port), dial, "the put's own set");
+        assert_eq!(of_put(dial, any), dial);
+        assert!(states_no_set(of_put(any, any)));
+        assert!(!states_no_set(dial));
     }
 
     /// A get walks the groups only where its set may reach one: every link, or a set that names a

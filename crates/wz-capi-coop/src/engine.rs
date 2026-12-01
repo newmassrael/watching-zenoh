@@ -3270,6 +3270,10 @@ struct PutKey<'p> {
     /// (`filter_scope`): the faces and groups it is sent to are those whose peers declared it.
     /// `None` for a put no filter names, and under the other scopes.
     matching: Option<FilterMatch<'p>>,
+    /// The links its publisher is limited to, as the filter's row keeps them
+    /// (`SessionEngine::limit_write_filter_links`), which a put that states no set of its own goes
+    /// by (`link_sets::of_put`): every link for a put no filter names.
+    links: RowLinks,
 }
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
@@ -12497,8 +12501,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // write only to the faces whose peers declared a match, no put is planned and none is sent
         // from a plan.
         let scope = core.policy.write_filter_scope();
+        // A plan sends to every face, too, so a publisher limited to a set is not planned either.
         let plan_at = match (put.by, row) {
-            (PutBy::Plain(None), Some(row)) if scope != WriteFilterScope::Link => {
+            (PutBy::Plain(None), Some(row))
+                if scope != WriteFilterScope::Link && link_sets::states_no_set(row.links()) =>
+            {
                 #[cfg(feature = "group")]
                 let groups_left = !core.transport.joins_groups();
                 #[cfg(not(feature = "group"))]
@@ -12585,6 +12592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 keyexpr,
                 wire: PutWire::Given(wire),
                 matching: None,
+                links: RowLinks::ANY,
             }),
             // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
             // retracts it, cannot while the put runs (`Self::row_key`).
@@ -12623,6 +12631,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             keyexpr,
             wire: PutWire::Row(wire),
             matching: FilterMatch::under(core.policy.write_filter_scope(), row.plane(), keyexpr),
+            links: row.links(),
         }
     }
 
@@ -12830,7 +12839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
-            reach: Reach::new(put.links(), key.matching),
+            reach: Reach::new(link_sets::of_put(put.links(), key.links), key.matching),
         };
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
@@ -13056,7 +13065,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's.
         // The faces and groups the put reaches: those of its set, and under
         // `write-filter-scope = link` those its filter sends it to, read under this take.
-        let reach = Reach::new(links, key.as_ref().and_then(|key| key.matching));
+        let reach = Reach::new(
+            link_sets::of_put(links, key.as_ref().map_or(RowLinks::ANY, |key| key.links)),
+            key.as_ref().and_then(|key| key.matching),
+        );
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
         // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
@@ -13766,6 +13778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     keyexpr: leg.keyexpr(),
                     wire: PutWire::Given(&whole),
                     matching: None,
+                    links: RowLinks::ANY,
                 }),
             };
             if let Some(named) = named {
@@ -13787,7 +13800,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         },
                         head: None,
                         reach: Reach::new(
-                            link_sets::of_set(link_sets::of_publish(&opts)),
+                            link_sets::of_put(
+                                link_sets::of_set(link_sets::of_publish(&opts)),
+                                named.links,
+                            ),
                             named.matching,
                         ),
                     },
@@ -16922,6 +16938,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         };
         if let Some(handle) = row_of(filter) {
             tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
+        }
+    }
+
+    // A publisher's set, which every write of it that states none of its own is sent by
+    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        if !links.is_restricted() {
+            return Ok(());
+        }
+        if self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter).is_some_and(|handle| {
+            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
+        });
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
         }
     }
 

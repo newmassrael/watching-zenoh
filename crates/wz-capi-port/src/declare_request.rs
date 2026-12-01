@@ -230,6 +230,10 @@ pub struct FilteredRequest<'a> {
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
     /// ([`SessionEngine::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
+    /// The links every write of the entity is limited to (policy `entity-link-restriction`),
+    /// which the door admitted by the session's policy and the filter's record keeps
+    /// ([`SessionEngine::limit_write_filter_links`]): `Any` for a door that states none.
+    pub links: LinkRestriction,
 }
 
 /// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
@@ -402,6 +406,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         interest,
         count_local,
         schema,
+        links,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
         .map_err(DeclareRefusal::Key)?;
@@ -425,7 +430,16 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         None => Err(DeclareRefusal::Id),
     };
     own.settle(engine, declared.is_ok());
-    declared
+    let declared = declared?;
+    // A set the engine cannot honour refuses the entity, its filter, which took over the key's
+    // hold, undeclared: nothing is left declared.
+    if links.is_restricted() {
+        if let Err(refused) = engine.limit_write_filter_links(declared.filter, links) {
+            engine.undeclare_write_filter(declared.filter);
+            return Err(DeclareRefusal::Entity(refused));
+        }
+    }
+    Ok(declared)
 }
 
 #[cfg(test)]

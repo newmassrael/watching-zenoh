@@ -1,8 +1,8 @@
 # Entity link sets on the cooperative engine, and a write filter per link
 
 Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
-engine, behind its `link-sets`, and so are the group slots of that engine (3) and the pico doors
-of 4.4 but the publisher's and the configuration rows; part B is not. The order of
+engine, behind its `link-sets`, and so are the group slots of that engine (3), the pico doors of
+4.4 but the configuration rows, and part B on that engine (`write-filter-scope`). The order of
 the work is section 7.
 
 ## 1. What is asked
@@ -113,7 +113,7 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   a new door: `zext_link_set_t` (a set of slots), built from slots by
   `zext_link_set_from_slots(slots, count, out)` and, once the configuration names its links, from
   configured ids by `zext_link_set_from_ids(session, ids, count, out)`, and passed to
-  `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`,
+  `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`,
   `zext_declare_querier_on_links`, `zext_liveliness_declare_token_on_links`,
   `zext_liveliness_declare_subscriber_on_links`, `zext_get_on_links` and `zext_put_on_links`
   (`crates/wz-capi-pico/src/link_sets.rs`). Each is the upstream call with one more argument and
@@ -122,9 +122,11 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   (`configs/profiles/host-peer-ext.conf`) carries it. A querier keeps its set in its place; an
   entity hands its set to the engine in the one declaration request every kind is declared by
   (`wz_capi_port::DeclareRequest::links`).
-  `zext_declare_publisher_on_links` waits on part B: a publisher's handle is pico's block of four
-  words, full on a 32-bit target, so its set is kept by the engine's record of its write filter,
-  which every put through it is sent by.
+  A publisher's handle is pico's block of four words, full on a 32-bit target, so its set is kept
+  by the engine's record of its write filter (`FilteredRequest::links`,
+  `SessionEngine::limit_write_filter_links`), and every put and delete of it that states no set
+  of its own goes by that set into its `Reach`. Such a publisher is not planned: a plan sends to
+  every face.
 - **Configuration document.** A deployment that fixes its sets at design time states them by key
   expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
   first row whose key expression includes the entity's key gives its set; an entity no row names

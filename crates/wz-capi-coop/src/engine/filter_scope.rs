@@ -126,7 +126,7 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        if self.matching.is_none() && link_sets::reaches_every_group(self.links) {
+        if self.matching.is_none() && link_sets::states_no_set(self.links) {
             return None;
         }
         let mut reached = GroupPlaces::none(0);
