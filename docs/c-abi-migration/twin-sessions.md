@@ -899,12 +899,12 @@ MC4b; the fold goes largest first by an explain of this lane's tree. Asked of ma
   (the round's join keeps its `policy`); `cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico --features multicast-transport`.
   Layer C1cs: the twin lower by MC5b''s range, no Router instance over four slots of 4,096 bytes
   in its library (`nm -C`); the client unchanged in code.
-- MC5c seam 1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,codec-frame,rx-lent-control,rx-control,session-unicast,storage-profile multicast_member_scope::tests`
+- MC5c seam 1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,codec-frame,rx-control,session-unicast,storage-profile multicast_member_scope::tests`
   (the new test runs only where its gate holds: count `ran=`), `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`,
   `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,reassembly group_drive`;
   clippy of `wz-session-core` with `--features reassembly` and with `session-multicast,alloc,codec-declare`, of `wz-capi-coop` with `--features group`.
   Layer C1cs: the twin within seam 1's range, no `MemberRecords` symbol in its library (`nm -C`).
-- MC5c dead-code and seam 2: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-multicast,alloc,codec-declare,session-unicast,rx-lent-control,codec-frame -- -D warnings`
+- MC5c dead-code and seam 2: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-multicast,alloc,codec-declare,session-unicast,codec-frame -- -D warnings`
   (the arm without the group's receive) and with `codec-join,codec-close,storage-profile` added;
   `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features alloc round::tests::the_gates_words` (two tests);
   `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features std tests::round` and
@@ -931,25 +931,26 @@ MC4b; the fold goes largest first by an explain of this lane's tree. Asked of ma
   link's kept datagram at the close). Layer C1cs: both cases lower than `8985169f4d`'s by step 2's range.
 - `5aabaedaac`, `051ca2fb94`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
   (count `ran=`: 1). Layer C1cs: the client 182,526.
-- `ac5f3aead4`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control,rx-in-place multicast_member_scope::tests`
+- `ac5f3aead4`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-control,rx-in-place multicast_member_scope::tests`
   (count `ran=`: the new test and `a_walk_handed_a_members_column_...` among them); step 2's
   `a_read_stops_where_the_sessions_sink_takes_no_further_record` as in its row; `wz-capi-coop` tests with
-  `std` and with `group,app-transport,threads`; clippy of `wz-session-core` with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`
+  `std` and with `group,app-transport,threads`; clippy of `wz-session-core` with `--features session-unicast,storage-profile,codec-frame`
   (a link-only build that lends every record, where `walk_lent` has no group), with the feature set above,
   and with `--features alloc,session-unicast,storage-profile,codec-frame` (the old walk); clippy of `wz-capi-coop`
   with and without `group`. Layer C1cs: both cases; the twin's explain should show `walk_lent` once and no
   `walk_records_in_place`.
 - `53a0a62a0c`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join`
   (count `ran=`: 1), repeated a few times.
-- `d97af4315d`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control,transport-stats multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload`
+- `d97af4315d`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-control,transport-stats multicast_member_scope::tests::a_step_that_reads_nothing_lends_no_record_of_a_payload`
   (count `ran=`: 1); `wz-capi-coop` tests with `group,app-transport,threads` (`tests::group`, `place_tests`);
-  clippy of `wz-session-core` with that feature set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame`;
+  clippy of `wz-session-core` with that feature set and with `--features session-unicast,storage-profile,codec-frame`;
   clippy of `wz-capi-coop` with `group`. Layer C1cs: the client unchanged; the twin below `657f71f7e1`'s 656,576.
-- `e9c65c2ebc`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control`
-  and the same without `rx-lent-control` (the old walk); clippy of `wz-session-core` with both sets and with
+- `e9c65c2ebc`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-control`
+  and the same without the lent records (the old walk, which no build has since every build lends them);
+  clippy of `wz-session-core` with both sets and with
   `transport-stats` added. Layer C1cs: both cases unchanged.
-- `1a2d074644`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-lent-control,rx-control multicast_member_scope::tests::one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed`
+- `1a2d074644`: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,reassembly,codec-frame,codec-close,storage-profile,codec-join,session-unicast,rx-control multicast_member_scope::tests::one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed`
   (count `ran=`: 1; the test's cfg wants neither `routing-namespace`, `multicast-declarations` nor
   `multicast-ingress-gate`); `wz-capi-coop` tests with `group,app-transport,threads`; clippy of
-  `wz-session-core` with that set and with `--features rx-lent-control,session-unicast,storage-profile,codec-frame,reassembly`.
+  `wz-session-core` with that set and with `--features session-unicast,storage-profile,codec-frame,reassembly`.
   Layer C1cs: the client unchanged; the twin below `d97af4315d`'s reading.

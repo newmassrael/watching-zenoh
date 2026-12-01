@@ -472,17 +472,17 @@ Listed per step with the commit, in section 5.
   (default features, `handshake-regions` among them), the same with `session-slot` added, and with
   `--no-default-features --features alloc,codec-frame,session-unicast,codec-init-body,codec-keep-alive`
   (no regions); clippy of `wz-session-core` with each of those `--all-targets`.
-- RD1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-response-final,rx-response,rx-lent-control,session-unicast ext_admit::tests::the_chain_hook`
+- RD1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-response-final,rx-response,session-unicast ext_admit::tests::the_chain_hook`
   (1 test) and `... declare::lent_tests::a_lent_response_final` (1); clippy of `wz-session-core` with
-  those features `--all-targets`, and with `--no-default-features --features session-slot,session-multicast,codec-frame,codec-response-final,rx-response,rx-lent-control`
+  those features `--all-targets`, and with `--no-default-features --features session-slot,session-multicast,codec-frame,codec-response-final,rx-response`
   (the hook without a handshake reader).
-- RD2 (Oam): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,rx-control,rx-lent-control,session-unicast ext_admit::tests::the_chain_hook`
+- RD2 (Oam): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,rx-control,session-unicast ext_admit::tests::the_chain_hook`
   (1 test without `codec-response-final`, 2 with it); clippy of `wz-session-core` with those features
-  `--all-targets`, and `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`.
-- RD2 (Interest): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-declare,declare-final,codec-response-final,rx-control,rx-response,rx-lent-control,session-unicast record_walk_tests::control::`
+  `--all-targets`, and `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control`.
+- RD2 (Interest): `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,codec-declare,declare-final,codec-response-final,rx-control,rx-response,session-unicast record_walk_tests::control::`
   (the module's tests, one more than before), `... declare::lent_tests` with the features the module
   already needs, and `... observer::`; clippy of `wz-session-core` with those features
-  `--all-targets`, `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control,rx-lent-control`,
+  `--all-targets`, `--no-default-features --features session-slot,session-multicast,codec-frame,rx-control`,
   and the pico client and API twin images (`wz-capi-coop`), which read Interests lent.
 - RD6: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast,session-unicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile,codec-init-body,codec-open-body control_extent_tests::`
   (8 tests: the reader's family), and `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`
