@@ -2755,9 +2755,6 @@ where
     type Runtime = super::LinkRuntime<C, K>;
     type Driver = GroupDriverHold<K, G>;
 
-    // Out of line: the step's own sends (its beacon, its Close, the flush ahead of it, what the
-    // socket refused) each reach the stage through this one body, not a copy of it in the step.
-    #[inline(never)]
     fn lend(&mut self, f: &mut dyn FnMut(&GroupStage<K, C, G>)) -> bool {
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
