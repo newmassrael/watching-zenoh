@@ -427,6 +427,19 @@
               "x-wz-binding": "open",
               "x-wz-mutability": "fixed",
               "x-wz-wire": "visible"
+            },
+            "write-filter-scope": {
+              "description": "Where a publisher's or a querier's write filter sends a put, a delete or a get.",
+              "enum": [
+                "session",
+                "link",
+                "off"
+              ],
+              "default": "session",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
             }
           },
           "additionalProperties": false

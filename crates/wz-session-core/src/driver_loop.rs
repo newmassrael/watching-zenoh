@@ -53,21 +53,15 @@ pub enum DriverLoopOutcome {
     /// stamp was updated inside `handle_inbound` (R72b); the engine
     /// state is unchanged.
     SideEffectOnly,
-    /// R74 — the inbound frame parsed to a `Frame` transport envelope
-    /// whose tail payload decoded into a batch of `NetworkMessage`
-    /// records. The session FSM is unchanged (Frame receipt is not a
-    /// session-state trigger); the application layer dispatches
-    /// `messages` against its per-MID handler set.
-    ///
-    /// The heap profile's outcome: it owns the decoded batch. The per-session slot
-    /// profile delivers each record where its frame lies (`InPlaceRecord`), and a
-    /// frame with none to deliver is `Self::EmptyFrame` where no allocator exists.
+    /// R74 — an inbound `Frame` transport envelope that handed none of its records, which are
+    /// lent where the frame lies (`InPlaceRecord`) as the walk reads them. The session FSM is
+    /// unchanged (Frame receipt is not a session-state trigger). A frame with nothing to deliver is
+    /// `Self::EmptyFrame` where no allocator exists.
     #[cfg(feature = "alloc")]
     FramePayload {
         reliable: bool,
         sn: u64,
-        /// The frame's records, owned; a list of no size that is always empty in the build that
-        /// lends every record ([`FrameRecords`]).
+        /// The frame's records, owned: none, every record being lent ([`FrameRecords`]).
         messages: FrameRecords,
         has_ext: bool,
         extensions: Vec<ExtEntryOwned>,
@@ -626,32 +620,6 @@ impl<'a> InPlaceFragment<'a> {
 /// instrumented messages take the projection) refuses a build graph that unified the selector in.
 pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 
-/// Whether a record decoded into its owned message can reach the session's tables in this build.
-/// `false` in a build that lends only (`rx-lent-only`), whose links and groups lend every record
-/// they read. That build is the cooperative C library's, whose receive is in place: a
-/// `Poll(FramePayload)` it raises carries no message, and each table reads a batch through
-/// `owned_records`, so the tables' readers of owned messages are left out of its text.
-pub const OWNED_RECORDS: bool = !cfg!(feature = "rx-lent-only");
-
-/// The owned messages of a delivered batch, for a table that reads them: `messages` in a build
-/// whose tables take owned records ([`OWNED_RECORDS`]), and `None` in one that lends them all,
-/// whose batches are lists of no size ([`FrameRecords`]).
-#[cfg(feature = "alloc")]
-#[inline(always)]
-pub fn owned_records(
-    messages: &[crate::network_message::NetworkMessage],
-) -> Option<&[crate::network_message::NetworkMessage]> {
-    if OWNED_RECORDS {
-        Some(messages)
-    } else {
-        debug_assert!(
-            messages.is_empty(),
-            "a build that lends every record delivers no owned one"
-        );
-        None
-    }
-}
-
 /// The test stand-in for this build's receive: `outcome`, a frame a test wrote as owned messages
 /// (a `FramePayload`), is walked where its batch lies and each record handed to `on_event` lent
 /// (`report_lent_record`), as every receive hands a frame's records; an outcome that carries no
@@ -846,33 +814,21 @@ pub(crate) fn test_batch(
         .collect()
 }
 
-/// The records a [`DriverLoopOutcome::FramePayload`] carries: the owned messages where the tables
-/// read them ([`OWNED_RECORDS`]), and, in the build that lends every record, a list of no size that
-/// is always empty, so an outcome dropped there (a handshake's, a refusal, an empty frame) links no
-/// drop of an owned message. A test build of this crate keeps the list, which its fixtures fill.
-/// `FrameRecords::new()` and [`frame_records`] are the spellings both forms share.
-#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"))))]
+/// The records a [`DriverLoopOutcome::FramePayload`] carries: none, since every receive lends a
+/// frame's records where they lie (`IterationEvent::InPlace`), so an outcome dropped anywhere (a
+/// handshake's, a refusal, an empty frame) links no drop of an owned message. A test build of this
+/// crate keeps a list, which its fixtures fill and `deliver_frame` lends.
+#[cfg(all(feature = "alloc", test))]
 pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
 
-#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only")))))]
-pub use no_records::{frame_records, FrameRecords};
+#[cfg(all(feature = "alloc", not(test)))]
+pub use no_records::FrameRecords;
 
-/// [`FrameRecords`] of a batch a copying decode made: the batch itself, where the tables read owned
-/// records.
-#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"))))]
-#[inline(always)]
-pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> FrameRecords {
-    messages
-}
-
-#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only")))))]
+#[cfg(all(feature = "alloc", not(test)))]
 mod no_records {
-    use alloc::vec::Vec;
-
     use crate::network_message::NetworkMessage;
 
-    /// The records of a batch in the build that lends every record: none. See the list form of
-    /// [`super::FrameRecords`].
+    /// The records of a frame's outcome: none. See [`super::FrameRecords`].
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct FrameRecords;
 
@@ -883,18 +839,11 @@ mod no_records {
         }
     }
 
-    // A table reads the list as a slice (`owned_records`, `iter`, `is_empty`) in either form;
-    // this one is always empty.
+    // A reader of an outcome reads the list as a slice (`iter`, `is_empty`), always empty.
     impl core::ops::Deref for FrameRecords {
         type Target = [NetworkMessage];
 
         fn deref(&self) -> &[NetworkMessage] {
-            Default::default()
-        }
-    }
-
-    impl core::ops::DerefMut for FrameRecords {
-        fn deref_mut(&mut self) -> &mut [NetworkMessage] {
             Default::default()
         }
     }
@@ -907,38 +856,7 @@ mod no_records {
             self.iter()
         }
     }
-
-    impl<'a> IntoIterator for &'a mut FrameRecords {
-        type Item = &'a mut NetworkMessage;
-        type IntoIter = core::slice::IterMut<'a, NetworkMessage>;
-
-        fn into_iter(self) -> Self::IntoIter {
-            self.iter_mut()
-        }
-    }
-
-    /// [`FrameRecords`] of a batch a copying decode made. The receive of this build is in place and
-    /// lends every record, so only a decode that is not (the copying receive of a `Frame`, a
-    /// reassembled chain handed up as an owned `Fragment`, a group member's retractions taken as one
-    /// batch) makes one; its records go where the tables would leave them, unread, and a debug build
-    /// stops at one, as [`super::owned_records`] does.
-    #[inline(always)]
-    pub fn frame_records(messages: Vec<NetworkMessage>) -> FrameRecords {
-        debug_assert!(
-            messages.is_empty(),
-            "a build that lends every record decodes no owned one"
-        );
-        FrameRecords
-    }
 }
-
-// The list is the owned one exactly where the tables read owned records: a selector that drifts
-// from `OWNED_RECORDS` does not build.
-#[cfg(all(feature = "alloc", not(test)))]
-const _: () = assert!(
-    OWNED_RECORDS == (core::mem::size_of::<FrameRecords>() != 0),
-    "an outcome holds owned records exactly where the tables read them"
-);
 
 /// A record the in-place receive path lent whose lent form does not represent it (a sliced
 /// payload, a key past the room it is composed in, a timestamp stack): the caller delivers its
@@ -1913,7 +1831,7 @@ pub(crate) struct RecordPlace<'c, 'f> {
 impl RecordPlace<'_, '_> {
     /// A record of a frame of `reliable`, `sn` and `priority`, lying in no shared frame, of no
     /// group member: a batch's record a host lends of its own bytes (`lend_batch`).
-    #[cfg(any(test, feature = "session-unicast"))]
+    #[cfg(any(test, feature = "session-unicast", wz_group_frames))]
     pub(crate) fn of_frame(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
         Self {
             reliable,
@@ -2085,8 +2003,20 @@ fn member_literal(
 /// a frame a test writes), where they lie, and hand each to `sink` as a link's receive hands a
 /// frame's records ([`report_lent_record`]), `reliable`, `sn` and `priority` being the frame's own.
 /// A batch with no record is reported as a link's walk reports an empty frame. Answers how far
-/// the walk read, or the error of the record it stopped at, the records before it handed.
-#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+/// the walk read, or the error of the record it stopped at, the records before it handed. A build
+/// that reads a link's Frame or a group's has it.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        )
+    )
+))]
 pub fn lend_batch<S: EventSink + ?Sized>(
     batch: &[u8],
     reliable: bool,

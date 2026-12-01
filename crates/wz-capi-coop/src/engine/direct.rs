@@ -5331,7 +5331,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let now_us = core.now_us();
         let now_ms = core.session_time.ms_at(now_us);
-        let input = self.look_input(face, core, slot, now_us);
+        let input = self.look_input(
+            face,
+            core,
+            #[cfg(feature = "threads")]
+            slot,
+            now_us,
+        );
         let chains_due = now_ms >= slot.router().due_ms();
         // The life moves on only by what the link brings or at its own time: a link that is up
         // and brings nothing is not looked at for the rest of the bookkeeping.
@@ -5681,15 +5687,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.note_ended_gets(&held.0);
     }
 
-    /// What a look at the life of `face`, its read slot held as `slot`, reads at `now_us`
-    /// (`DirectSlot::next_input`); where a placement owed the made link its handshake and the
-    /// last link's actions went since, the handshake begun now, and what it came to, which the
-    /// life waits for with its dial made (`LinkInput::HandshakeBegun` or `HandshakeRefused`).
+    /// What a look at the life of `face` reads at `now_us` (`DirectSlot::next_input`); where a
+    /// placement owed the made link its handshake and the last link's actions went since, the
+    /// handshake begun now through the face's read slot held as `slot`, and what it came to,
+    /// which the life waits for with its dial made (`LinkInput::HandshakeBegun` or
+    /// `HandshakeRefused`). A handshake is owed only where a send on another thread may hold the
+    /// face's place (`threads`), so a build of one thread hands no slot.
     fn look_input(
         &self,
         face: &DirectFace<L, C>,
         core: &mut Core<L, C>,
-        slot: &mut DirectSlot<L, C>,
+        #[cfg(feature = "threads")] slot: &mut DirectSlot<L, C>,
         now_us: u64,
     ) -> LinkInput {
         #[cfg(feature = "threads")]

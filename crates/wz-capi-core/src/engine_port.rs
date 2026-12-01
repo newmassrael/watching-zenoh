@@ -702,19 +702,9 @@ impl SessionEngine for SharedSession {
                 }
             }
             None => SharedSession::put_kept_plain(self, filter, payload),
-            Some(opts) => {
-                if SharedSession::write_filter_holds_back(self, filter) {
-                    return FilteredPut::Suppressed;
-                }
-                // On the key the filter's entry keeps, named as it names it; a filter gone has no
-                // entity to write for.
-                let Some((keyexpr, wire)) = SharedSession::filter_wire(self, filter) else {
-                    return FilteredPut::Suppressed;
-                };
-                FilteredPut::Sent(SharedSession::publish_on_wire_all(
-                    self, &keyexpr, &wire, payload, opts,
-                ))
-            }
+            // On the key the filter's entry keeps, named as it names it, to the links the session's
+            // `write-filter-scope` sends it to.
+            Some(opts) => SharedSession::publish_through_filter(self, filter, payload, opts),
         }
     }
 
@@ -762,53 +752,24 @@ impl SessionEngine for SharedSession {
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
-        let opts = match of {
-            wz_capi_port::GetOf::Query(opts) => opts,
-            #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                return self.liveliness_get_on_port(
-                    keyexpr,
-                    (timeout_ms, told),
-                    LinkRestriction::Any,
-                    fan,
-                    callback,
-                );
-            }
-            #[cfg(not(feature = "liveliness-get"))]
-            wz_capi_port::GetOf::Tokens { .. } => return Err(Refusal::NotBuilt),
-        };
-        // A closed session asks nothing; one that is open but reaches nobody issues no leg.
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let fan = fan.or(own.as_deref());
-        // Each leg keeps its options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // The registry's fan: one leg per face (and group), and the local plane where the
-        // options admit it, each a query of its own holding a count of the get's one callback,
-        // as does this issue until it returns, so the callback goes with the last of them and
-        // stands while the fan is read. A leg whose issue fails (a face mid-teardown, an alias the
-        // face was never told) drops its count with its rolled-back pending entry, so it cannot
-        // hold the get open; it is not counted.
-        let callback = Arc::new(callback);
-        let mut issued = 0;
-        self.fan_query(
-            opts.allowed_destination,
-            crate::faces::QueryReach::of(opts),
-            fan,
-            |query_leg| {
-                let rid = query_leg
-                    .query_on_wire(keyexpr, wire, opts.clone(), self.face_leg(&callback))
-                    .ok()
-                    .map(|handle| handle.rid());
-                issued += usize::from(rid.is_some());
-                rid
-            },
-        );
-        Ok(issued)
+        self.get_reaching(ask, None, fan, callback)
+    }
+
+    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
+    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
+    #[cfg(feature = "query")]
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        fan: Option<&crate::cancellation::CancellableFan>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        let reach = SharedSession::filter_reach(self, filter);
+        let matching = reach
+            .as_ref()
+            .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
+        self.get_reaching(ask, matching, fan, callback)
     }
 
     // A column of the process's table, walked under its own lock and let go of with the
@@ -1019,6 +980,69 @@ impl SessionEngine for SharedSession {
 }
 
 impl SharedSession {
+    /// The body of the port's `get` and `get_through_filter`: the get `ask` names, a query asked
+    /// of the faces and groups `matching` leaves (a querier's under `write-filter-scope = link`),
+    /// or of every one for `None`.
+    #[cfg(feature = "query")]
+    fn get_reaching(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        matching: Option<crate::faces::FilterMatch<'_>>,
+        fan: Option<&crate::cancellation::CancellableFan>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
+        let opts = match of {
+            wz_capi_port::GetOf::Query(opts) => opts,
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                return self.liveliness_get_on_port(
+                    keyexpr,
+                    (timeout_ms, told),
+                    LinkRestriction::Any,
+                    fan,
+                    callback,
+                );
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => return Err(Refusal::NotBuilt),
+        };
+        // A closed session asks nothing; one that is open but reaches nobody issues no leg.
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = fan.or(own.as_deref());
+        // Each leg keeps its options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // The registry's fan: one leg per face (and group), and the local plane where the
+        // options admit it, each a query of its own holding a count of the get's one callback,
+        // as does this issue until it returns, so the callback goes with the last of them and
+        // stands while the fan is read. A leg whose issue fails (a face mid-teardown, an alias the
+        // face was never told) drops its count with its rolled-back pending entry, so it cannot
+        // hold the get open; it is not counted.
+        let callback = Arc::new(callback);
+        let mut issued = 0;
+        self.fan_query(
+            opts.allowed_destination,
+            crate::faces::QueryReach {
+                matching,
+                ..crate::faces::QueryReach::of(opts)
+            },
+            fan,
+            |query_leg| {
+                let rid = query_leg
+                    .query_on_wire(keyexpr, wire, opts.clone(), self.face_leg(&callback))
+                    .ok()
+                    .map(|handle| handle.rid());
+                issued += usize::from(rid.is_some());
+                rid
+            },
+        );
+        Ok(issued)
+    }
+
     /// A declaration the registry makes, as the port answers it: refused on a closed session,
     /// which declares nothing (`made` is not run, so the sink it holds is let go of), and
     /// refused for want of an id when the registry made none, which on a registry whose tables

@@ -324,11 +324,9 @@ fn allocations_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
 
 /// Test 3 — runtime-zero-copy B3: a lean lowlatency unit is read WHERE IT LIES
 /// by the in-place receive path (`wz_session_core::drive::dispatch_datagram`,
-/// the MCU loop's under `rx-in-place`), as a `Frame`'s payload is: a Push is
-/// lent as an `IterationEvent::InPlace`, any other record arrives as a
-/// `Poll(FramePayload)` of the one message, and nothing about the unit is
-/// copied. Before, a lean unit took the copying path whole (copied onto the
-/// heap, decoded into a list of owned messages).
+/// the MCU loop's under `rx-in-place`), as a `Frame`'s payload is: each record
+/// is lent as an `IterationEvent::InPlace`, and nothing about the unit is
+/// copied.
 ///
 /// Measured on the established acceptor of a lowlatency pair, under a counting
 /// allocator. And byte for byte: each record handed over in place is the record
@@ -346,7 +344,7 @@ fn allocations_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads_it() {
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
     let pair = establish_capability_pair(true, true, |a: &Arc<SessionLinkActions>| {
@@ -440,16 +438,6 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
                     (None, Some(oam)) => oam.encode_to_vec(),
                     _ => panic!("only Puts and an OAM were encoded"),
                 }),
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                    messages,
-                    reliable,
-                    sn,
-                    has_ext,
-                    ..
-                }) => {
-                    assert_eq!((*reliable, *sn, *has_ext), (true, 0, false));
-                    got.extend(messages.iter().map(record_bytes));
-                }
                 other => panic!("only records are reported: {other:?}"),
             },
         );

@@ -82,9 +82,9 @@ extern crate std;
 #[cfg(all(test, not(feature = "session-slot")))]
 mod test_heap;
 
-/// Hand `outcome`, a frame a test wrote as owned messages, to `on_event` as the session's receive
-/// hands a frame: each record lent where the frame lies (`driver_loop::lend_batch`). An outcome
-/// that carries no frame is handed as it is.
+/// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
+/// the session's receive hands a frame: encoded, and each record lent where the frame lies
+/// (`driver_loop::lend_batch`).
 #[cfg(all(
     test,
     not(feature = "session-slot"),
@@ -100,37 +100,26 @@ mod test_heap;
     )
 ))]
 pub(crate) fn lend_frame(
-    outcome: &wz_session_core::driver_loop::DriverLoopOutcome,
+    messages: &[wz_session_core::network_message::NetworkMessage],
     mut on_event: impl FnMut(wz_session_core::driver_loop::IterationEvent<'_, '_>),
 ) {
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-    if let DriverLoopOutcome::FramePayload {
-        messages,
-        reliable,
-        sn,
-        priority,
-        ..
-    } = outcome
-    {
-        let batch: alloc::vec::Vec<u8> = messages
-            .iter()
-            .flat_map(|message| {
-                message
-                    .encode_to_vec()
-                    .expect("a message a test writes encodes")
-            })
-            .collect();
-        wz_session_core::driver_loop::lend_batch(
-            &batch,
-            *reliable,
-            *sn,
-            *priority,
-            &mut |event: IterationEvent<'_, '_>| on_event(event),
-        )
-        .expect("the frame walks");
-        return;
-    }
-    on_event(IterationEvent::Poll(outcome));
+    use wz_session_core::driver_loop::IterationEvent;
+    let batch: alloc::vec::Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    wz_session_core::driver_loop::lend_batch(
+        &batch,
+        true,
+        0,
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| on_event(event),
+    )
+    .expect("the frame walks");
 }
 
 // R2827 — the application layer attached to the session drive.

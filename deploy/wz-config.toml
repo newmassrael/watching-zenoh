@@ -6810,6 +6810,36 @@ once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
 '''
 
+[[policy]]
+id = "write-filter-scope"
+kind = "choice"
+kconfig = "WZ_POLICY_WRITE_FILTER_SCOPE"
+choices = ["session", "link", "off"]
+default = "session"
+upstream = "Decides a publisher's or a querier's write filter once for the whole session, open when a peer behind any of its transports declared a match, and then sends the put or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: which links are sent a write, and whether a peer is asked an Interest at all.
+wire = "visible"
+since = 2
+help = '''
+Where a publisher's or a querier's write filter sends a put, a delete or a
+get. `session` is zenoh-pico's: one answer for the whole session, so once a
+peer of any link or group declared a match the write goes to every link and
+every group, and a multicast group whose members declare nothing to the
+session sends every write to every link. `link` adds an answer per link: a
+unicast link is sent the write only when its peer declared a matching
+subscriber (for a querier, a matching queryable), and a group whose members
+are told the session's declarations only when a member of that group did; a
+group whose members declare nothing is always sent the write, and it alone.
+The filter's answer for the whole session, which a matching status reports,
+is the same under every value. `off` asks no peer what it declared and holds
+no write back: every write goes to every link its entity may use, for a
+deployment whose peers declare nothing. Only the tokio engine reads this
+policy.
+'''
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -6864,6 +6894,7 @@ handshake-stray-message = "fail"
 handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
+write-filter-scope = "session"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

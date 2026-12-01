@@ -121,7 +121,7 @@ use core::net::SocketAddr;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz::session_lwip::multicast_drive::{GroupTransmit, GroupTransport};
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::IterationEvent;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
@@ -134,8 +134,6 @@ use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_tx::multicast_put_literal;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
 use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
-#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
-use wz_session_core::network_message::NetworkMessage;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz_session_core::owned_send::OwnedSend;
 #[cfg(any(feature = "heap", feature = "fixed-memory"))]
@@ -360,14 +358,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         link,
         &mut driver,
         |event| match event {
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if messages
-                    .iter()
-                    .any(|m| matches!(m, NetworkMessage::Push(_)))
-                {
-                    saw_push = true;
-                }
-            }
+            IterationEvent::InPlace(record) if record.push().is_some() => saw_push = true,
             IterationEvent::ReassemblyDropped(_) => saw_drop = true,
             _ => {}
         },
