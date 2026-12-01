@@ -2000,33 +2000,15 @@ where
 {
     let actions = rejoin.actions;
     match in_place_unit(unit, actions) {
-        Ok(InPlaceUnit::Fragment(head, payload_at)) => {
-            // A reliable message is not lost for want of a reassembly buffer: where the link keeps
-            // the datagram, a reliable fragment that would open a chain the session's pool has no
-            // buffer for is left unread, its SN not yet judged, and the link is read on from it
-            // once a chain gives its buffer back. Its link's input stays where it lies meanwhile,
-            // so the peer is held back by the transport and not answered with a loss.
-            if head.reliable && reliable_start_waits(&head, rejoin) {
-                if step.may_stop {
-                    return (DatagramPath::FragmentHeld, 0, true);
-                }
-                // A link that keeps no datagram (or a build with no allocator, which keeps none)
-                // has no place to leave the fragment unread in, and reading on past it would lose
-                // the reliable message while the link goes on. The session is closed instead,
-                // before the fragment's SN is judged, as zenoh-pico closes one whose buffer it
-                // cannot allocate: the peer sees the link end, not a gap in a reliable channel.
-                step_session(
-                    engine,
-                    crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
-                );
-                return (DatagramPath::FragmentClosed, unit.len(), false);
-            }
-            (
-                fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
-                unit.len(),
-                false,
-            )
-        }
+        Ok(InPlaceUnit::Fragment(head, payload_at)) => fragment_in_place(
+            unit,
+            head,
+            payload_at,
+            step.may_stop,
+            engine,
+            rejoin,
+            on_event,
+        ),
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
@@ -2093,35 +2075,6 @@ where
         0
     };
     (peer, peer_len)
-}
-
-/// Whether the reliable fragment `head` would open a chain the Router of `rejoin` has no buffer
-/// for (`ReassemblyDispatcher::start_waits_for_buffer`), under the markers rule the handshake
-/// settled. A staging with a buffer to give answers at once, with no read of the peer.
-#[cfg(feature = "reassembly")]
-fn reliable_start_waits<R, T, const SLOTS: usize, const CAP: usize, S, P>(
-    head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-    rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
-) -> bool
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    if rejoin.reasm.staging_available() > 0 {
-        return false;
-    }
-    let (peer, peer_len) = chain_peer::<R, T, P>(rejoin.actions);
-    rejoin
-        .reasm
-        .set_fragmentation_markers(rejoin.actions.rx_fragment_markers());
-    rejoin.reasm.start_waits_for_buffer(
-        peer.get(..peer_len).unwrap_or_default(),
-        true,
-        head.priority(),
-        head.markers().first,
-    )
 }
 
 /// A unit [`dispatch_datagram`] does not read as a `Frame` (a handshake message, a KeepAlive, a
@@ -2636,10 +2589,11 @@ fn fragment_in_place<
     unit: &[u8],
     head: crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
     payload_at: usize,
+    may_stop: bool,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
     on_event: &mut F,
-) -> DatagramPath
+) -> (DatagramPath, usize, bool)
 where
     R: SessionRuntime,
     T: TimeSource,
@@ -2653,9 +2607,35 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
+    let reasm = &mut *rejoin.reasm;
+    // Copied out of the facts first: the Router delivers a completed chain from inside the
+    // ingest, and what the delivery dispatches must not run under the facts' lock.
+    let (peer, peer_len) = chain_peer::<R, T, P>(actions);
+    let peer = peer.get(..peer_len).unwrap_or_default();
+    // What the handshake settled, read off the receive state the admitted Open wrote it in, as
+    // the copying loop's report reads it: the markers rule and the SN ring; and the session's
+    // configured message bound.
+    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
+    // A reliable message is not lost for want of a reassembly buffer. Asked before the fragment's
+    // SN is judged, so a fragment left unread is judged when it is read: where the link keeps the
+    // datagram, a reliable fragment that would open a chain the session's pool has no buffer for
+    // is left unread, and the link is read on from it once a chain gives its buffer back, its
+    // input held back meanwhile. A link that keeps none (or a build with no allocator) has no
+    // place to leave it in, and reading on past it would lose the message while the link goes
+    // on: the session is closed instead, as zenoh-pico closes one whose buffer it cannot
+    // allocate, so the peer sees the link end and not a gap in a reliable channel.
+    if reliable && reasm.start_waits_for_buffer(peer, true, priority, markers.first) {
+        if may_stop {
+            return (DatagramPath::FragmentHeld, 0, true);
+        }
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+        );
+        return (DatagramPath::FragmentClosed, unit.len(), false);
+    }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
-    let reasm = &mut *rejoin.reasm;
     let gates = HeadGates {
         priority,
         reliable,
@@ -2666,20 +2646,13 @@ where
         HeadAdmission::Admitted => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
-            return DatagramPath::FragmentInPlace;
+            return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
-        HeadAdmission::Ended => return DatagramPath::FragmentInPlace,
+        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     }
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
-    // Copied out of the facts first: the Router delivers a completed chain from inside the
-    // ingest, and what the delivery dispatches must not run under the facts' lock.
-    let (peer, peer_len) = chain_peer::<R, T, P>(actions);
-    // What the handshake settled, read off the receive state the admitted Open wrote it in, as
-    // the copying loop's report reads it: the markers rule and the SN ring; and the session's
-    // configured message bound.
-    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
     let sn_mask = actions.rx_ring();
     // A rejoined message's records count nothing: its fragments were counted as they came. Held
@@ -2700,7 +2673,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
     let fragment = ReassemblyFragment {
-        peer_key: peer.get(..peer_len).unwrap_or_default(),
+        peer_key: peer,
         reliable,
         sn,
         more: u8::from(more),
@@ -2732,7 +2705,7 @@ where
         feature = "codec-close",
     )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
-    DatagramPath::FragmentInPlace
+    (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 
 /// What the in-place receive path reads at the front of a unit: an admissible
