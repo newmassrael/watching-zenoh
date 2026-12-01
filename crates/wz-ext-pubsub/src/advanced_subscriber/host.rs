@@ -676,7 +676,8 @@ pub enum EntityRole {
 }
 
 impl EntityRole {
-    /// The plane an engine that refuses this entity as not built lacks, as a refusal names it.
+    /// The plane an engine lacks when it refuses this entity with [`Refusal::NotBuilt`], as a
+    /// refusal names it.
     pub fn plane(self) -> &'static str {
         match self {
             Self::Subscriber | Self::Heartbeat => "the engine has no subscribers",

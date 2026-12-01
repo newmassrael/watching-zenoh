@@ -5435,9 +5435,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// own; no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next
     /// turn among it. A port to ask is not the face's: the pass whose look found it asks it after
     /// its turns (`LinkTurn::accepts`), and one still to ask owes the session a look
-    /// (`Core::quiet_due_ms`), which turns the faces whole at the next pass. What the link holds,
-    /// owes or waits for now (`WireLook`) is not judged here: the step after this look changes
-    /// it, and each quiet step and each pass on the kept set read it
+    /// (`Core::quiet_due_ms`), which turns the faces whole at the next pass. What the link
+    /// currently holds, owes or waits for (`WireLook`) is not judged here: the step after this
+    /// look changes it, and each quiet step and each pass on the kept set read it
     /// anew from the face's facts, stepping input the link holds and turning whole a face that
     /// owes a write or waits for a buffer (`Self::row_turn`, `Self::pass_on_kept`). Judged
     /// here, a look made before the step that read the link's last unit would leave the face

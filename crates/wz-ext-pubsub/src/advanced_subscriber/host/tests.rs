@@ -2892,10 +2892,10 @@ fn the_late_publisher_callback_is_plain_and_tied_to_the_column() {
     );
 }
 
-/// A role names the plane an engine that refuses its entity as not built lacks: the two
-/// subscriptions the subscriber plane, the late publishers' subscription and the token the
-/// liveliness plane. Turned red by a role mapped to the other plane's words, which a refusal then
-/// reports as the wrong missing plane.
+/// A role names the plane an engine lacks when it refuses the role's entity with
+/// `Refusal::NotBuilt`: the two subscriptions the subscriber plane, the late publishers'
+/// subscription and the token the liveliness plane. Turned red by a role mapped to the other
+/// plane's words, which a refusal then reports as the wrong missing plane.
 #[test]
 fn an_entity_role_names_the_plane_its_refusal_lacks() {
     for role in [EntityRole::Subscriber, EntityRole::Heartbeat] {

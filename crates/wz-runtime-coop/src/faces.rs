@@ -2193,7 +2193,8 @@ pub struct TablePlace<F, D> {
 }
 
 impl<F, D> TablePlace<F, D> {
-    /// A place no face holds: what the column of a place taken for a face not built yet holds.
+    /// A place no face holds: what the column of a place taken for a face still being built
+    /// holds.
     pub fn free() -> Self {
         Self {
             held: false,

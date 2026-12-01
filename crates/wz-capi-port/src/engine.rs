@@ -928,7 +928,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// engine lets that reach go, and the last runs the let-go once, with no lock of the engine
     /// held: at once, or once no delivery of the engine in flight can reach the place where the
     /// engine keeps that list ([`Self::defer_let_go`]). A refusal takes no hold: the place stays its
-    /// caller's. The provided answer holds none: an engine without columns refuses it as not built.
+    /// caller's. The provided answer holds none: an engine without columns refuses it with
+    /// [`Refusal::NotBuilt`].
     ///
     /// # Safety
     /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
