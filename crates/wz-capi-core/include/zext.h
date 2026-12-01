@@ -1290,6 +1290,85 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
                               z_get_options_t *options, const z_id_t *peer);
 #endif
 
+/* ---- The links an entity may use (switch-doors) ------------------------- */
+
+/* A set of the session's links, one bit per slot: bit n names slot n. The
+ * engine numbers the links: the link the session dialled is slot 0, the port
+ * in row n of the list the session listens on is slot n + 1 (the links that
+ * port takes share it), and the multicast group in row k of the list of
+ * groups the session joins is slot 32 + k. A link no slot names (a port past
+ * row 30, a group past row 31) is used by an entity that states no set only.
+ * Part of the unstable surface, and present only in a build with the
+ * switch-doors capability. */
+typedef struct {
+  uint64_t slots;
+} zext_link_set_t;
+
+/* Write into out the set of the count slots slots names; a slot named twice
+ * is named once. Z_OK; Z_ERR_NULL for a NULL out, or a NULL slots with a
+ * count; Z_ERR_INVALID for no slot or a slot past 63. A refused call leaves
+ * out as it was. */
+z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
+                                      zext_link_set_t *out);
+
+/* The upstream calls, each limited to the links of the set links names: an
+ * entity is declared to the nodes behind those links only and hears and
+ * answers nothing that arrives over the others; a querier's gets, a get and a
+ * put go out on those links only. A NULL links states no set, and the call is
+ * its upstream twin's. The session's entity-link-restriction policy, as its
+ * open resolved it, decides whether a set is allowed.
+ *
+ * What the call moves in (a closure, a payload, the options' moved values) is
+ * consumed on every path, as the upstream call consumes it, and a refused
+ * declaration leaves its owned object NULL; each refusal declares and sends
+ * nothing. Z_ERR_INVALID for a set that names no slot; Z_ERR_NULL for a NULL
+ * session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is off;
+ * ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to some
+ * of its links. Otherwise what the upstream call answers. A publisher's set is
+ * kept by the session with the publisher, and every put and delete of it that
+ * states no set of its own goes by it. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
+    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_declare_publisher_on_links(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_link_set_t *links);
+z_result_t zext_declare_subscriber_on_links(
+    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    const z_subscriber_options_t *options, const zext_link_set_t *links);
+z_result_t zext_declare_queryable_on_links(
+    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
+    const z_queryable_options_t *options, const zext_link_set_t *links);
+z_result_t zext_liveliness_declare_token_on_links(
+    const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
+    const z_loaned_keyexpr_t *keyexpr,
+    const z_liveliness_token_options_t *options,
+    const zext_link_set_t *links);
+z_result_t zext_liveliness_declare_subscriber_on_links(
+    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    z_liveliness_subscriber_options_t *options, const zext_link_set_t *links);
+z_result_t zext_declare_querier_on_links(const z_loaned_session_t *session,
+                                           z_owned_querier_t *querier,
+                                           const z_loaned_keyexpr_t *keyexpr,
+                                           z_querier_options_t *options,
+                                           const zext_link_set_t *links);
+z_result_t zext_get_on_links(const z_loaned_session_t *session,
+                               const z_loaned_keyexpr_t *keyexpr,
+                               const char *parameters,
+                               z_moved_closure_reply_t *callback,
+                               z_get_options_t *options,
+                               const zext_link_set_t *links);
+z_result_t zext_put_on_links(const z_loaned_session_t *session,
+                               const z_loaned_keyexpr_t *keyexpr,
+                               z_moved_bytes_t *payload,
+                               const z_put_options_t *options,
+                               const zext_link_set_t *links);
+#endif
+
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 
 /* What each publisher of a message last sent, for a subscriber that arrives

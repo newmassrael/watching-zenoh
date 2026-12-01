@@ -506,9 +506,10 @@ config WZ_CAP_SWITCH_DOORS
 	select WZ_CAP_QUERY
 	select WZ_CAP_QUERYABLE
 	select WZ_CAP_LIVELINESS
+	select WZ_CAP_UNSTABLE_API
 	help
-	  The statements of a call beyond the zenoh-c options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the wz_capi_c_*_ext doors, wz-own, refused while the policy that admits the statement is off).
-	  Exported by: c.
+	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off).
+	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_POLICY
 	bool "config-policy"

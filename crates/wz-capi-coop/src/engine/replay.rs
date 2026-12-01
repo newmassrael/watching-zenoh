@@ -548,12 +548,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             tx,
         );
         // A group's row is told it once the faces took it, from the same row, as the group's
-        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
-        // No group is of a set's slots yet.
+        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row,
+        // to the groups whose slots the entity's links name.
         #[cfg(feature = "group")]
-        if taken && link_sets::reaches_groups(links) {
+        if taken {
             let tables = super::tables(app);
-            for group in self.transport.groups() {
+            let groups = self.transport.groups();
+            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| {
                     tell_group(tables, group, push, declared);
                 });
@@ -615,10 +616,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
-        // A group's row is told it as the group was told what went (`Retract::tell_group`).
+        // A group's row is told it as the group was told what went (`Retract::tell_group`), if
+        // the declaration's links reach the group.
         #[cfg(feature = "group")]
-        if let Some(retract) = retract.filter(|_| link_sets::reaches_groups(links)) {
-            for group in self.transport.groups() {
+        if let Some(retract) = retract {
+            let groups = self.transport.groups();
+            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }

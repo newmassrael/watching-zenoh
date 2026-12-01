@@ -280,7 +280,7 @@ RELEASE_DOORS = (
     "app-transport", "config-document", "config-policy", "conformance-digest", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "instance-key",
     "message-catalog", "message-payload", "remote-declaration-watch", "replay-cache", "shared-key-ids",
-    "time-base",
+    "switch-doors", "time-base",
 )
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
@@ -3010,12 +3010,15 @@ def selftest() -> int:
            and ceiling.DOOR_BYTES not in behaviour_found[0] and '"budget"' not in behaviour_found[0])
     # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
     # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
-    # x86; the other doors have none approved yet. A budget moves only by the owner's ruling.
+    # x86, and switch-doors' of 2026-12-01 (its reading on the owner's Windows host and the gate's
+    # tolerance beside it); the other doors have none approved yet. A budget moves only by the
+    # owner's ruling.
     approved = {
         "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
         "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
         "shared-key-ids": (11_000, 10_000), "time-base": (5_000, 5_000),
         "remote-declaration-watch": (7_000, 7_000), "e2e-supervision": (8_000, 8_000),
+        "switch-doors": (9_086, 11_357),
     }
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)

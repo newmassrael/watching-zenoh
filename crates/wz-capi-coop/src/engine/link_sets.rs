@@ -11,8 +11,10 @@
 //! The dial role's face is slot 0. A face taken off a port is slot 1 and the port's row in the list
 //! the session listens on: the order the session was opened with, so a port that breaks renumbers
 //! none of the others, and the faces one port takes share its slot. A port past `PORT_SLOTS` names
-//! no slot, the slots after them being the groups'. A group and a face the program attaches name
-//! none yet (`group`, `attached`): only an entity that states no set reaches them.
+//! no slot, the slots after them being the groups'. A group's face is slot 32 and the group's row
+//! in the list of groups the session joins, so the same set names the same group across a rejoin;
+//! a group past `GROUP_SLOTS` names none. A face the program attaches names none yet
+//! (`attached`). Only an entity that states no set reaches a face that names no slot.
 //!
 //! A build without `link-sets` keeps no slot: every face is unnamed, every row admits it, and the
 //! engine refuses a set by name.
@@ -64,11 +66,34 @@ pub(super) fn taken(row: usize) -> FaceLink {
     }
 }
 
-/// The link of a group's face: none yet, so only an entity that states no set reaches a group.
-/// The one place a group's slot is to be named once groups are numbered.
-#[cfg(any(feature = "group", feature = "query"))]
-pub(super) fn group() -> FaceLink {
-    FaceLink::UNNAMED
+/// The first slot of the groups: the group in row `k` of the session's list of groups is slot
+/// `FIRST_GROUP_SLOT + k`.
+#[cfg(all(any(feature = "group", feature = "query"), feature = "link-sets"))]
+const FIRST_GROUP_SLOT: u8 = 32;
+
+/// How many rows of the session's list of groups name a slot of their own: slots 32 to 63, the
+/// last a set can name.
+#[cfg(all(feature = "group", feature = "link-sets"))]
+const GROUP_SLOTS: usize = 32;
+
+/// The link of the face of the group in `row` of the list of groups the session joins: slot
+/// `FIRST_GROUP_SLOT + row`, and none for a group past `GROUP_SLOTS`.
+#[cfg(feature = "group")]
+pub(super) fn group(row: usize) -> FaceLink {
+    #[cfg(feature = "link-sets")]
+    {
+        let slot = u8::try_from(row)
+            .ok()
+            .filter(|_| row < GROUP_SLOTS)
+            .and_then(|row| FIRST_GROUP_SLOT.checked_add(row))
+            .and_then(LinkSlot::new);
+        FaceLink::of(slot)
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = row;
+        FaceLink::UNNAMED
+    }
 }
 
 /// The link of a face the program attaches beside the dial role's: none, so only an entity that
@@ -92,10 +117,44 @@ pub(super) fn of_set(links: LinkRestriction) -> RowLinks {
     }
 }
 
-/// Whether `links` reaches the session's groups, none of which a slot names yet.
-#[cfg(any(feature = "group", feature = "query"))]
-pub(super) fn reaches_groups(links: RowLinks) -> bool {
-    links.admits(group())
+/// Whether `links` reaches the group in `row` of the session's list of groups: whether it names
+/// the group's slot, as a face's is tested.
+#[cfg(feature = "group")]
+pub(super) fn reaches_group(links: RowLinks, row: usize) -> bool {
+    links.admits(group(row))
+}
+
+/// Whether `links` states no set: every link and every group, one no slot names among them.
+pub(super) fn states_no_set(links: RowLinks) -> bool {
+    links.admits(FaceLink::UNNAMED)
+}
+
+/// The links a put goes to: the set it states itself, else the set its publisher's write filter
+/// keeps (`WriteFilterRow::links`), every link for a publisher limited to none.
+pub(super) fn of_put(stated: RowLinks, publisher: RowLinks) -> RowLinks {
+    if states_no_set(stated) {
+        publisher
+    } else {
+        stated
+    }
+}
+
+/// Whether `links` may reach any group at all: every link, or a set that names a group's slot. A
+/// get whose set names none ends with its links' legs, and walks no group.
+#[cfg(feature = "query")]
+pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
+    #[cfg(feature = "link-sets")]
+    {
+        match links.restriction() {
+            LinkRestriction::Any => true,
+            LinkRestriction::Only(mask) => mask >> FIRST_GROUP_SLOT != 0,
+        }
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = links;
+        true
+    }
 }
 
 /// The link of the face whose row is `row`, as its making said it ([`set_face_link`]).
@@ -188,8 +247,8 @@ mod tests {
     }
 
     /// The dial role's face is slot 0, a port's faces slot 1 and its row, and a port past the
-    /// slots, a group and a face the program attaches name none. Turned red by a numbering that
-    /// counts the ports from 0, or that names a slot past the ports' for a port.
+    /// slots and a face the program attaches name none. Turned red by a numbering that counts the
+    /// ports from 0, or that names a slot past the ports' for a port.
     #[cfg(feature = "listen")]
     #[test]
     fn the_faces_are_numbered_dial_first_then_by_the_ports_row() {
@@ -213,16 +272,64 @@ mod tests {
         assert!(of_set(LinkRestriction::Any).admits(FaceLink::of(slot(1))));
     }
 
-    /// A set reaches no group, none of which a slot names yet, and no set reaches every group.
-    /// Turned red by a group's face named by a slot a set may hold.
-    #[cfg(any(feature = "group", feature = "query"))]
+    /// A group's face is slot 32 and its row, and a group past the slots names none. Turned red
+    /// by a numbering that counts the groups from another slot, or that names a slot past 63.
+    #[cfg(feature = "group")]
     #[test]
-    fn a_set_reaches_no_group_and_no_set_reaches_every_group() {
-        assert_eq!(group(), FaceLink::UNNAMED);
-        assert!(!reaches_groups(of_set(
-            LinkRestriction::only([0]).expect("one slot")
-        )));
-        assert!(reaches_groups(of_set(LinkRestriction::Any)));
+    fn the_groups_are_numbered_from_slot_32_by_their_row() {
+        assert_eq!(group(0).slot(), slot(32));
+        assert_eq!(group(1).slot(), slot(33));
+        assert_eq!(group(31).slot(), slot(63));
+        assert_eq!(group(32).slot(), None, "a group past the slots names none");
+        assert_eq!(group(usize::MAX).slot(), None);
+    }
+
+    /// A set reaches the groups whose slots it names and no other, and no set reaches every group,
+    /// one past the slots too. Turned red by a group reached whatever its slot (`reaches_group`
+    /// not asking the set), or by a group that names no slot reached by a set.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_set_reaches_the_groups_whose_slots_it_names() {
+        let first = of_set(LinkRestriction::only([32]).expect("one slot"));
+        assert!(reaches_group(first, 0));
+        assert!(!reaches_group(first, 1));
+        assert!(!reaches_group(first, 32), "a group past the slots");
+        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
+        assert!(!reaches_group(dial, 0), "a unicast slot names no group");
+        let any = of_set(LinkRestriction::Any);
+        for row in [0, 1, 31, 32, usize::MAX] {
+            assert!(reaches_group(any, row), "row {row}");
+        }
+    }
+
+    /// A put that states a set goes by it, and one that states none by its publisher's set; no set
+    /// on either side is every link. Turned red by a publisher's set that overrides the put's own,
+    /// or one dropped for a put that states none.
+    #[test]
+    fn a_put_goes_by_its_own_set_else_by_its_publishers() {
+        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
+        let port = of_set(LinkRestriction::only([1]).expect("one slot"));
+        let any = of_set(LinkRestriction::Any);
+        assert_eq!(of_put(any, port), port, "the publisher's set");
+        assert_eq!(of_put(dial, port), dial, "the put's own set");
+        assert_eq!(of_put(dial, any), dial);
+        assert!(states_no_set(of_put(any, any)));
+        assert!(!states_no_set(dial));
+    }
+
+    /// A get walks the groups only where its set may reach one: every link, or a set that names a
+    /// group's slot. Turned red by a test that reads the set's unicast slots as groups', or that
+    /// never walks the groups for a set.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_walks_the_groups_only_where_its_set_names_one() {
+        assert!(may_reach_a_group(of_set(LinkRestriction::Any)));
+        let unicast = LinkRestriction::only([0, 1, 31]).expect("three slots");
+        assert!(!may_reach_a_group(of_set(unicast)));
+        for named in [32, 63] {
+            let set = LinkRestriction::only([0, named]).expect("two slots");
+            assert!(may_reach_a_group(of_set(set)), "slot {named}");
+        }
     }
 
     /// A publish's set is refused only where the session does not honour one, and only when it

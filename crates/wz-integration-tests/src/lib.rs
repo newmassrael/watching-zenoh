@@ -2633,7 +2633,7 @@ pub mod common {
     ///   (`uhlc-0.8.2/src/id.rs:279-283`). `{:x}` DROPS leading zero nibbles, so
     ///   an ordinary zid renders in fewer than 32 characters.
     /// * `ID::rand()` is `OsRng.gen_range(1..u128::MAX)` (`uhlc-0.8.2/src/id.rs`
-    /// @ `let id: u128 = OsRng.gen_range(1..u128::MAX);`),
+    ///   @ `let id: u128 = OsRng.gen_range(1..u128::MAX);`),
     ///   uniform — so the top nibble is zero once in sixteen and the rendering
     ///   is short 6.25% of the time. Hosted run 32411221953's Layer M is where
     ///   it landed: `left: 30, right: 32` on `e77a27c47363d6d97990a76230cc58`.

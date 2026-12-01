@@ -506,7 +506,7 @@ def validate_decl(data: dict) -> list[str]:
     out += validate_policy_images(data)
     out += validate_switches(data)
     out += validate_limit_presets(data)
-    out += validate_limit_opens(data)
+    out += validate_open_counts(data)
     out += validate_limit_readers(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
     for pol in data.get("policy", []):
@@ -1496,7 +1496,7 @@ LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
-              "pico_preset", "pico_open", "open_count", "process_open_count"}
+              "pico_preset", "open_count", "process_open_count"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -1524,19 +1524,16 @@ LIMIT_UPSTREAM_NONE = "none"
 # and every other build keeps the defaults.
 LIMIT_PRESET_KEYS = {"value", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
-# A limit of a session's snapshot states in `[limit.pico_open]` what a session of the pico ABI
-# opens under while its config states no value of it, as a DDS reader's resource limits default to
-# a few and its QoS names more: `value`, the smallest power of two that holds what zenoh-pico's
-# parity programs declare on one session, and `reason`, the count. The preset's value, or else the
-# default, stays the build's bound: the Kconfig states it and a config may raise the open's value
-# up to it, never past it. The open is laid out from the value it opens under, so a session a
-# program does not size reserves only what those programs need.
-LIMIT_OPEN_KEYS = {"value", "reason"}
+# A session of the pico ABI whose config states no value of a limit opens at the build's bound,
+# the preset's value where the build holds it (`PICO_PRESET`), and no session default lowers it: a
+# build that needs fewer states fewer in its Kconfig, and a config only lowers what a session opens
+# with (`ZEXT_CONFIG_LIMITS_KEY`).
 # `open_count = true` marks a bound that counts what a session's open reserves memory for (an
 # entity table, the faces, the pending gets): its domain is every count up to the build's value in
-# every build, a build that keeps only its defaults included, so the build's value is the bound a
-# config is held to and not the one value a session takes. Any other limit (a batch size, a
-# protocol's value) keeps the build's value alone where the build keeps only its defaults.
+# every build, a build that keeps only its defaults included, so a config lowers it in any build
+# and the build's value is the bound it is held to, not the one value a session takes. Any other
+# limit (a batch size, a protocol's value) keeps the build's value alone where the build keeps only
+# its defaults.
 # `process_open_count = true` marks a capacity of the process pools the pico ABI reserves once for
 # the whole process (the values a program holds apart from any session, `HELD_*`): the build's
 # value is the most it reserves memory for, and the config the process opens its first session
@@ -1596,59 +1593,11 @@ def validate_limit_presets(data: dict) -> list[str]:
     return out
 
 
-def limit_opens(limits: list[dict]) -> dict[str, int]:
-    """Each limit that states an open value (`[limit.pico_open]`), to that value, in the order the
-    limits are declared."""
-    return {lim["id"]: lim["pico_open"]["value"] for lim in limits
-            if isinstance(lim.get("pico_open"), dict)}
-
-
-def pico_opening_values(limits: list[dict]) -> dict[str, int]:
-    """The value each limit holds in the snapshot a session of the pico ABI opens under
-    (`PICO_PRESET`) where it is not the build's: its open value where it states one, else its pico
-    preset's. The Kconfig keeps the preset's, the bound a config may raise the open's value to."""
-    return {**limit_presets(limits), **limit_opens(limits)}
-
-
-def validate_limit_opens(data: dict) -> list[str]:
-    """A limit's open value is a power of two the limit admits, at most its bound (its pico preset,
-    else its default), with the reason, on a limit a session's snapshot holds: the open lays the
-    session out from it, and a runtime's limit or a capacity is no part of that snapshot."""
+def validate_open_counts(data: dict) -> list[str]:
+    """A limit that counts what a session's open reserves (`open_count`) is a bound no build fixes
+    as a capacity alone, and one that counts what the first open reserves for the process
+    (`process_open_count`) is a bound of a runtime's that is a capacity alone."""
     out: list[str] = []
-    for lim in data["limit"]:
-        if "pico_open" not in lim:
-            continue
-        where = f"limit `{lim.get('id', '?')}`"
-        opened = lim["pico_open"]
-        if not isinstance(opened, dict):
-            out.append(f"{where}: `pico_open` is a table of `value` and `reason`")
-            continue
-        for key in sorted(set(opened) - LIMIT_OPEN_KEYS):
-            out.append(f"{where}: `pico_open.{key}` is not a key an open value has")
-        preset = lim.get("pico_preset")
-        bound = preset.get("value") if isinstance(preset, dict) else lim.get("default")
-        value = opened.get("value")
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-            out.append(f"{where}: `pico_open.value` is not a positive integer")
-        elif value & (value - 1):
-            out.append(f"{where}: its open value {value} is not a power of two")
-        elif isinstance(bound, int) and not isinstance(bound, bool) and value > bound:
-            out.append(f"{where}: its open value {value} is past its bound {bound}; a config "
-                       f"raises the open's value to the bound and never past it")
-        elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
-                and not lim["range"][0] <= value <= lim["range"][-1]:
-            out.append(f"{where}: its open value {value} is outside its `range` {lim['range']}")
-        scope = lim.get("scope")
-        widest = scope[0] if isinstance(scope, list) and scope else scope
-        if widest == "runtime" or lim.get("storage") == "capacity":
-            out.append(f"{where}: it is no limit of a session's snapshot, so no open reads an "
-                       f"open value of it")
-        reason = opened.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            out.append(f"{where}: its open value states no reason")
-        if lim.get("open_count") is not True:
-            out.append(f"{where}: it states an open value but no `open_count = true`, so a build "
-                       f"that keeps only its defaults would leave the open value out")
     for lim in data["limit"]:
         if "open_count" not in lim:
             continue
@@ -3295,8 +3244,8 @@ def camel_limit(lid: str) -> str:
 
 def preset_snapshot_rust(name: str, lims: list[dict], values: dict[str, int]) -> list[str]:
     """`pub const <name>: Self`, the build defaults with each limit of `lims` that `values` names
-    kept at that value where the build's domain holds it, in the order of `lims`: a snapshot of the
-    pico preset (`PICO_PRESET`, `PICO_PRESET_BOUND`)."""
+    kept at that value where the build's domain holds it, in the order of `lims`: the snapshot of
+    the pico preset (`PICO_PRESET`)."""
     kept = []
     for lim in lims:
         value = values.get(lim["id"])
@@ -3320,16 +3269,14 @@ def preset_snapshot_rust(name: str, lims: list[dict], values: dict[str, int]) ->
 
 
 def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str,
-                        presets: dict[str, int] | None = None,
-                        bounds: dict[str, int] | None = None) -> list[str]:
+                        presets: dict[str, int] | None = None) -> list[str]:
     """The snapshot `snapshot` of `lims`: one array of words, a word for each limit whose domain
     is more than one value, so two snapshots compare as one slice; its build defaults, an accessor
     and a `select_*` per limit, the `LimitField` impl that states which word keeps each limit,
     and the table a reader that names a limit by its id dispatches on, which its `Debug` reads
-    the limits' names from. With `presets` (`pico_opening_values`), the snapshot of the pico
-    preset too, `PICO_PRESET`: what an ABI that follows zenoh-pico opens under, whatever the
-    build's environment states; with `bounds` (`limit_presets`), its bound, `PICO_PRESET_BOUND`:
-    the preset without the open values, what a config raises an open value to."""
+    the limits' names from. With `presets` (`limit_presets`), the snapshot of the pico preset
+    too, `PICO_PRESET`: the build's bound an ABI that follows zenoh-pico opens a session at, which
+    its config only lowers."""
     table = {"SessionLimits": "SESSION_LIMITS", "RuntimeLimits": "RUNTIME_LIMITS"}[snapshot]
     prefix = table[:-len('LIMITS')]
     count = f"{prefix}LIMIT_COUNT"
@@ -3380,21 +3327,12 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str,
             "    }"]
     if presets is not None and lims:
         out += ["",
-                "    /// The pico preset: each limit `[limit.pico_open]` states at its open value, each other",
-                "    /// limit `[limit.pico_preset]` states at the preset's value, where the build's domain holds",
-                "    /// it, and the rest at the build's. What an ABI that follows zenoh-pico opens a session",
-                "    /// under before its config states otherwise; laid out when the build is compiled, from the",
-                "    /// declaration and not from the build's environment."]
+                "    /// The pico preset: each limit `[limit.pico_preset]` states at the preset's value, where the",
+                "    /// build's domain holds it, and the rest at the build's. The build's bound an ABI that",
+                "    /// follows zenoh-pico opens a session at before its config states otherwise, which a",
+                "    /// config only lowers; laid out when the build is compiled, from the declaration and not",
+                "    /// from the build's environment."]
         out += preset_snapshot_rust("PICO_PRESET", lims, presets)
-    if bounds is not None and lims:
-        out += ["",
-                "    /// The bound of the pico preset: each limit `[limit.pico_preset]` states at the preset's",
-                "    /// value, where the build's domain holds it, and the rest at the build's, no open value of",
-                "    /// `[limit.pico_open]` among them. What a config raises an open value to, and what a",
-                "    /// session opens under where its tables are a region the build laid out when it was",
-                "    /// compiled, which no config resizes; laid out from the declaration and not from the",
-                "    /// build's environment."]
-        out += preset_snapshot_rust("PICO_PRESET_BOUND", lims, bounds)
     if lims:
         out += ["",
                 "    /// The limit `L` as the snapshot's words keep it ([`LimitField::WORD`]).",
@@ -3524,7 +3462,6 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
     for lim in lims:
         out += [""] + limit_spec_rust(lim)
     out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds",
-                                      pico_opening_values(decl["limits"]),
                                       limit_presets(decl["limits"]))
     out += [""] + limit_snapshot_rust("RuntimeLimits", runtime, "a node or runtime holds")
     out += [""] + capacity_limits_rust(decl)
@@ -6566,39 +6503,22 @@ def cmd_selftest() -> int:
            any("not under its default" in p for p in preset_problems({"value": 4, "reason": "r"})))
     expect("a pico preset without a reason is refused",
            any("no reason" in p for p in preset_problems({"value": 2})))
-    def open_problems(opened: object, **lim: object) -> list[str]:
-        return validate_limit_opens({"limit": [{**sample["limit"][0], "open_count": True, **lim,
-                                                "pico_open": opened}]})
+    def count_problems(**lim: object) -> list[str]:
+        return validate_open_counts({"limit": [{**sample["limit"][0], "open_count": True, **lim}]})
 
-    expect("an open value that is a power of two at most the default, with a reason, is held",
-           open_problems({"value": 2, "reason": "two programs"}) == [])
-    expect("an open value past its bound is refused",
-           any("past its bound 4" in p for p in open_problems({"value": 8, "reason": "r"})))
-    expect("an open value past its pico preset is refused, though under the default",
-           any("past its bound 1" in p for p in open_problems(
-               {"value": 2, "reason": "r"}, pico_preset={"value": 1, "reason": "r"})))
-    expect("an open value that is no power of two is refused",
-           any("not a power of two" in p for p in open_problems({"value": 3, "reason": "r"})))
-    expect("an open value without a reason is refused",
-           any("no reason" in p for p in open_problems({"value": 2})))
-    expect("an open value of a limit that is no open count is refused",
-           any("no `open_count = true`" in p
-               for p in validate_limit_opens({"limit": [{**sample["limit"][0],
-                                                         "pico_open": {"value": 2, "reason": "r"}}]})))
+    expect("a bound an open counts is held", count_problems() == [])
     expect("an open count that is not a bound is refused",
-           any("only a bound" in p for p in open_problems({"value": 2, "reason": "r"},
-                                                           kind="parameter")))
+           any("only a bound" in p for p in count_problems(kind="parameter")))
+    expect("an open count that is not true is refused",
+           any("`open_count` is `true` or absent" in p for p in count_problems(open_count=False)))
     counted = decl_of({**sample, "limit": [{**sample["limit"][0], "open_count": True}]})
     expect("an open count's domain is every count up to the build's value, in every build",
            "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT)"
            in emit_rust_limit_snapshots(counted)
            and "of_count(" not in emit_rust_limit_snapshots(decl_of(sample)))
-    expect("an open value of a runtime's limit is refused",
-           any("no limit of a session" in p
-               for p in open_problems({"value": 2, "reason": "r"}, scope="runtime")))
 
     def process_count_problems(**lim: object) -> list[str]:
-        return validate_limit_opens({"limit": [{**sample["limit"][0], "storage": "capacity",
+        return validate_open_counts({"limit": [{**sample["limit"][0], "storage": "capacity",
                                                 "scope": "runtime", "process_open_count": True,
                                                 **lim}]})
 
@@ -6614,16 +6534,13 @@ def cmd_selftest() -> int:
     expect("a process open count that is not true is refused",
            any("`process_open_count` is `true` or absent" in p
                for p in process_count_problems(process_open_count=False)))
-    opened_limit = {**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"},
-                    "pico_open": {"value": 1, "reason": "one"}}
-    expect("a session opens under the open value and the Kconfig keeps the preset as its bound",
-           pico_opening_values([opened_limit]) == {sample["limit"][0]["id"]: 1}
-           and "\tdefault 2 if " + LIMIT_PRESET_SWITCH in emit_kconfig_limits({"limits": [opened_limit]}))
-    bound_of_opened = preset_snapshot_rust("PICO_PRESET_BOUND", [opened_limit],
-                                           limit_presets([opened_limit]))
-    expect("the bound of the pico preset keeps the preset's value that the open value lowers",
-           any("LimitValue::Integer(2)" in line for line in bound_of_opened)
-           and not any("LimitValue::Integer(1)" in line for line in bound_of_opened))
+    preset_limit = {**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}
+    preset_lines = preset_snapshot_rust("PICO_PRESET", [preset_limit],
+                                        limit_presets([preset_limit]))
+    expect("a pico session opens at the preset's value, the bound its Kconfig states",
+           any("LimitValue::Integer(2)" in line for line in preset_lines)
+           and "\tdefault 2 if " + LIMIT_PRESET_SWITCH
+           in emit_kconfig_limits({"limits": [preset_limit]}))
     expect("a pico preset of a limit a pico value switch anchors to is refused",
            any("anchors to it" in p for p in validate_limit_presets({
                "limit": [{**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}],
@@ -7205,6 +7122,9 @@ def cmd_selftest() -> int:
     expect("a key a limit does not have is refused",
            limit_refused(SAMPLE.replace("default = 4\n", "default = 4\nspare = 1\n"),
                          "`spare` is not a key a limit has"))
+    expect("a session default under the build's bound (`pico_open`) is no key a limit has",
+           limit_refused(SAMPLE.replace("default = 4\n", "default = 4\npico_open = 1\n"),
+                         "`pico_open` is not a key a limit has"))
     expect("a capacity decided while running is refused",
            limit_refused(limit_text(storage='"capacity"', binding_heap='"live"'),
                          "a `capacity` sizes storage, so it is decided by the open at the latest; "

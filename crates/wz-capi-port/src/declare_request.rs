@@ -14,6 +14,7 @@
 //! or gives one back, and no hold of the declaration is taken twice.
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::wire_id::EntityId;
@@ -150,6 +151,10 @@ pub struct DeclareRequest<'a> {
     /// Whether its undeclaration names its own key beside its id. A token's names the key it was
     /// announced on, and a liveliness subscriber's Interest ends by its id alone whatever this says.
     pub retracts_naming_key: bool,
+    /// The links the entity may use (policy `entity-link-restriction`), which the door admitted by
+    /// the session's policy: `Any` for a door that states none. A set the engine cannot honour
+    /// refuses the declaration ([`SessionEngine::declare_entity_on_link_set`]).
+    pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
     pub order: EntityOrder,
@@ -225,6 +230,10 @@ pub struct FilteredRequest<'a> {
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
     /// ([`SessionEngine::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
+    /// The links every write of the entity is limited to (policy `entity-link-restriction`),
+    /// which the door admitted by the session's policy and the filter's record keeps
+    /// ([`SessionEngine::limit_write_filter_links`]): `Any` for a door that states none.
+    pub links: LinkRestriction,
 }
 
 /// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
@@ -356,7 +365,9 @@ impl<'k> OwnDeclaration<'k> {
     }
 }
 
-/// [`SessionEngine::declare_entity`]'s body, one for every kind.
+/// [`SessionEngine::declare_entity`]'s body, one for every kind. An entity limited to a set of
+/// links is declared by [`SessionEngine::declare_entity_on_link_set`], and every other one by
+/// [`SessionEngine::declare_entity_on_wire`].
 pub(crate) fn declare<E: SessionEngine + ?Sized>(
     engine: &E,
     request: DeclareRequest<'_>,
@@ -367,12 +378,17 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         held,
         announced_on,
         retracts_naming_key,
+        links,
         order,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
-    let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
+    let declared = if links.is_restricted() {
+        engine.declare_entity_on_link_set(keyexpr, wire, links, retraction, order)
+    } else {
+        engine.declare_entity_on_wire(keyexpr, wire, retraction, order)
+    };
     own.settle(engine, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
 }
@@ -390,6 +406,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         interest,
         count_local,
         schema,
+        links,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
         .map_err(DeclareRefusal::Key)?;
@@ -413,7 +430,16 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         None => Err(DeclareRefusal::Id),
     };
     own.settle(engine, declared.is_ok());
-    declared
+    let declared = declared?;
+    // A set the engine cannot honour refuses the entity, its filter, which took over the key's
+    // hold, undeclared: nothing is left declared.
+    if links.is_restricted() {
+        if let Err(refused) = engine.limit_write_filter_links(declared.filter, links) {
+            engine.undeclare_write_filter(declared.filter);
+            return Err(DeclareRefusal::Entity(refused));
+        }
+    }
+    Ok(declared)
 }
 
 #[cfg(test)]
