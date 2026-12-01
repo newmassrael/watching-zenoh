@@ -347,6 +347,28 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE HOST'S MULTICAST GROUP TESTS, each a group joined on the machine's own sockets and sent to with
+# loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
+# a route does not decide (a firewall's input rules dropped it on a workstation with the route), so each
+# names bx's capability `multicast-loopback` (bx RFC 0009, 4.12) and is placed only where its probe
+# hears its own datagram: `bx --command host-group`, `bx --command e18-group`. Neither says `network =
+# "deny"`: an empty network namespace has no route to a group, and the capability is probed outside it,
+# so the pair would place the run on a capable machine and fail it there. Serial, for the group space,
+# as Layer M runs the same tests.
+#
+# host-group: the cooperative engine's groups on the host's sockets (`tests::host_group`, its
+# `#[ignore]`d tests with the rest of the module), in the build that holds all three.
+[commands.host-group]
+run = "cd crates && cargo test -p wz-capi-coop --features threads,listen,group,group-host,app-transport,query,queryable --lib tests::host_group:: -- --include-ignored --test-threads=1"
+capabilities = ["multicast-loopback"]
+
+# e18-group: Layer E18's shared-memory transport cells with the group cells measured, the host's probe
+# (two upstream members handing each other a group put) run with them, and the lockable memory the
+# shared-memory segments need raised as the lane raises it.
+[commands.e18-group]
+run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
+capabilities = ["multicast-loopback"]
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
