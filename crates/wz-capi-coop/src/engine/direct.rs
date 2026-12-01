@@ -4809,8 +4809,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
     /// holds: the row's send place held, then the session, in the order a send on the row takes
     /// them, so the stop's own sends (a batch window's open frames, then the Close) leave through
-    /// that place, behind whatever another holder sends there.
+    /// that place, behind whatever another holder sends there. Out of line: a turn that finds the
+    /// session closed before its step and one that finds it closed after, and the close's walk of
+    /// the rows, leave through this one body.
     #[cfg(feature = "group")]
+    #[inline(never)]
     fn leave_group_row(&self, face: &DirectFace<L, C>, slot: &mut DirectSlot<L, C>) {
         #[cfg(test)]
         self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
