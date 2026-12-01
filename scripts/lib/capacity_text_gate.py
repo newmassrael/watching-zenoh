@@ -64,7 +64,6 @@ import pathlib
 import re
 import subprocess
 import sys
-import tomllib
 from typing import Iterable, Mapping
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -73,7 +72,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import capability_cost_gate as cost  # noqa: E402
 
 TABLE = ROOT / "deploy" / "capacity_text.json"
-DECL = ROOT / "deploy" / "wz-config.toml"
 KCONFIG_ROOT = ROOT / "deploy" / "Kconfig"
 #: The two capacity vectors, in the order a difference is taken (large less small).
 VECTORS = ("large", "small")
@@ -165,8 +163,9 @@ def table_findings(table: object, known: Iterable[str]) -> list[str]:
 
 def bound_kconfigs() -> set[str]:
     """The `WZ_LIMIT_*` names of the `bound` limits of the declaration."""
-    decl = tomllib.loads(DECL.read_text(encoding="utf-8"))
-    return {lim["kconfig"] for lim in decl["limit"] if lim.get("kind") == "bound"}
+    import wz_config  # noqa: PLC0415 -- the one reader of the declaration
+
+    return {lim["kconfig"] for lim in wz_config.load_decl()["limits"] if lim.get("kind") == "bound"}
 
 
 def small_bounds(fragment: pathlib.Path, bounds: set[str]) -> dict[str, str]:
