@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/current-status"]
+decision = '''
+Gate the place a pico answer makes by value to the tests that make one, and bound the process-pool test's get count by query alone, as resolve() does. Both were main reds: the os-host,link-udp,advanced lib test build failed on an unused Answering::keeping, and its process_pool test expected four gets where an advanced build without query holds none.
+'''
+changes = '''
+- crates/wz-capi-pico: Answering::keeping is built under one gate, all(test, decl-watch | not-tokio+peer+(query|advanced)), in place of two stacked cfgs.
+- crates/wz-capi-pico process_pool test: the per-session get bound follows cfg!(feature = "query"), the bound resolve() applies since 506a251f1d.
+'''
+verification = '''
+- wz-capi-pico lib tests, os-host,link-udp,advanced: ran=432, all passed.
+- wz-capi-pico lib tests, os-host,link-udp: ran=399, all passed.
+- wz-capi-pico clippy --all-targets -D warnings clean for os-host,link-udp,advanced and for the default features.
+'''
+carry = '''
+- None.
+'''
