@@ -5172,8 +5172,9 @@ mod tests {
     }
 
     /// A plan lays out each table of cells once, its flags before its cells, in the order of
-    /// `LinkCells::into_array`, and none for a size of `0`. Turned red by a table laid out twice,
-    /// or the gate's table laid out before the driver's.
+    /// `LinkCells::into_array`, and none for a size of `0`, then the session's gate table, once, a
+    /// gate for each link. Turned red by a table laid out twice, the gate's table laid out before
+    /// the driver's, or a gate table that is not one row of a gate for each link.
     #[test]
     fn a_plan_lays_out_each_table_of_cells_once_in_order() {
         let mut plan = empty_plan();
@@ -5192,8 +5193,16 @@ mod tests {
                 "link cell flags",
                 "link cells",
                 "link actions flags",
-                "link actions"
+                "link actions",
+                "link row gates"
             ]
+        );
+        assert_eq!(
+            plan.rows().nth(4).map(|row| (row.count, row.entry_bytes)),
+            Some((
+                1,
+                Arena::table_bytes::<RowGateOf>(3).expect("three gates fit")
+            ))
         );
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
