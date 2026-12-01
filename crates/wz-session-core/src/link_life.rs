@@ -958,11 +958,12 @@ pub fn look<I: LinkIo>(
     carry(io, effects, now_us)
 }
 
-/// The lives of a session's faces, each in the place of the session's table of faces its face
-/// holds ([`SessionParts::Faces`]): what [`SessionState::look`] reads and tells.
-pub trait FaceLives {
-    /// The life of the face at place `at`; `None` where no face holds the place.
-    fn life_mut(&mut self, at: usize) -> Option<&mut UnicastLink>;
+/// Where the lives of a session's faces lie: each in the place of the session's table of faces
+/// its face holds ([`SessionParts::Faces`]), what [`SessionState::look`] reads and tells. Named
+/// by the engine's parts, as the table is the engine's own type.
+pub trait FaceLives: SessionParts {
+    /// The life of the face at place `at` of `faces`; `None` where no face holds the place.
+    fn life_mut(faces: &mut Self::Faces, at: usize) -> Option<&mut UnicastLink>;
 }
 
 /// What an engine does for a look at one of its session's faces ([`SessionState::look`]): the
@@ -1020,14 +1021,11 @@ struct StateLook<'l, P: SessionParts, I> {
     io: &'l mut I,
 }
 
-impl<P: SessionParts, I: FaceIo<P>> LinkIo for StateLook<'_, P, I>
-where
-    P::Faces: FaceLives,
-{
+impl<P: FaceLives, I: FaceIo<P>> LinkIo for StateLook<'_, P, I> {
     const TAKES_FACES: bool = I::TAKES_FACES;
 
     fn life(&mut self) -> Option<&mut UnicastLink> {
-        self.state.faces.life_mut(self.at)
+        P::life_mut(&mut self.state.faces, self.at)
     }
 
     fn now_us(&mut self) -> u64 {
@@ -1068,10 +1066,7 @@ where
     }
 }
 
-impl<P: SessionParts> SessionState<P>
-where
-    P::Faces: FaceLives,
-{
+impl<P: FaceLives> SessionState<P> {
     /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
     /// to its life, and the effects carried out with the engine's I/O `io` ([`look`]): when the
     /// life is next to be looked at, `None` for no time of its own or a place no face holds.
@@ -1092,6 +1087,30 @@ where
                 io,
             },
             input,
+            now_us,
+        )
+    }
+}
+
+impl<P: FaceLives> SessionState<P> {
+    /// Carry out `effects`, what the life of the face at `at` answered an input reported at
+    /// `now_us`, with the engine's I/O `io` ([`carry`]): for an engine that told the life its
+    /// input itself and holds its answer. As [`Self::look`] answers.
+    #[inline(always)]
+    pub fn carry<I: FaceIo<P>>(
+        &mut self,
+        at: usize,
+        effects: Effects,
+        now_us: u64,
+        io: &mut I,
+    ) -> Result<Option<u64>, SessionEnded> {
+        carry(
+            &mut StateLook {
+                state: self,
+                at,
+                io,
+            },
+            effects,
             now_us,
         )
     }
@@ -1133,9 +1152,9 @@ mod state_look_tests {
     /// The faces of a test's session: one dial role's life a place, each where the test leaks it.
     struct Lives(Vec<&'static mut UnicastLink>);
 
-    impl FaceLives for Lives {
-        fn life_mut(&mut self, at: usize) -> Option<&mut UnicastLink> {
-            self.0.get_mut(at).map(|life| &mut **life)
+    impl FaceLives for Parts {
+        fn life_mut(faces: &mut Lives, at: usize) -> Option<&mut UnicastLink> {
+            faces.0.get_mut(at).map(|life| &mut **life)
         }
     }
 
@@ -1223,7 +1242,7 @@ mod state_look_tests {
             at: usize,
             row: usize,
         ) {
-            let phase = state.faces.life_mut(at).map(|life| life.phase());
+            let phase = Parts::life_mut(&mut state.faces, at).map(|life| life.phase());
             self.calls.push(Call {
                 what,
                 at,
@@ -1282,7 +1301,7 @@ mod state_look_tests {
     fn a_look_through_the_state_carries_the_faces_effects_at_its_place() {
         let mut state = state(2, 2);
         assert_eq!(
-            state.faces.life_mut(1).map(|life| life.phase()),
+            Parts::life_mut(&mut state.faces, 1).map(|life| life.phase()),
             Some(LinkPhase::Idle),
             "CONTROL: the face stands idle"
         );
@@ -1309,15 +1328,41 @@ mod state_look_tests {
         );
         assert!(
             matches!(
-                state.faces.life_mut(1).map(|life| life.phase()),
+                Parts::life_mut(&mut state.faces, 1).map(|life| life.phase()),
                 Some(LinkPhase::Handshaking { row: 0, .. })
             ),
             "the handshake of the first endpoint's link runs"
         );
         assert_eq!(
-            state.faces.life_mut(0).map(|life| life.phase()),
+            Parts::life_mut(&mut state.faces, 0).map(|life| life.phase()),
             Some(LinkPhase::Idle),
             "the other face is not looked at"
+        );
+    }
+
+    /// Effects the engine read off the life itself are carried through the state at the face's
+    /// place as a look carries them: the dial its open asks for, then the handshake of the link
+    /// the dial made. CONTROL: the open's effects name the first endpoint's dial. Turned red by a
+    /// carry that hands the I/O another place, or that tells the life nothing after the dial.
+    #[test]
+    fn effects_carried_through_the_state_reach_the_io_at_the_faces_place() {
+        let mut state = state(2, 2);
+        let effects = Parts::life_mut(&mut state.faces, 0)
+            .map(|life| life.input(LinkInput::Open, 0))
+            .expect("the face holds a life");
+        assert_eq!(
+            effects.dial(),
+            Some(0),
+            "CONTROL: the open dials the first endpoint"
+        );
+        let mut io = Io::default();
+        assert!(state.carry(0, effects, 0, &mut io).is_ok());
+        assert_eq!(
+            io.calls
+                .iter()
+                .map(|call| (call.what, call.at))
+                .collect::<Vec<_>>(),
+            [("dial", 0), ("begin_handshake", 0)]
         );
     }
 

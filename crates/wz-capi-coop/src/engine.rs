@@ -230,10 +230,12 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
 #[cfg(wz_round)]
-use wz_session_core::link_life::{
-    carry, look, Effects, LinkPhase, Refused as HandshakeRefusal, SessionEnded,
-};
-use wz_session_core::link_life::{LinkInput, LinkIo, LinkRole, LinkTimes, UnicastLink};
+use wz_session_core::link_life::FaceIo;
+#[cfg(any(wz_round, feature = "connectivity"))]
+use wz_session_core::link_life::LinkInput;
+#[cfg(wz_round)]
+use wz_session_core::link_life::{Effects, LinkPhase, Refused as HandshakeRefusal, SessionEnded};
+use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
 use wz_session_core::locality::Locality;
 
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
@@ -7305,206 +7307,136 @@ impl<P: SharedPump<LinkCount>> ReadDial<P> {
     }
 }
 
-/// What a look at a face's life does that is its engine form's own ([`FaceLook`]): the dial and
-/// the link it made, what the form holds of a link that goes, and where it keeps why the last
-/// endpoint came to no link. Each is handed the session under its lock and the face's place.
-trait FaceIo<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    /// Keep why `endpoint` came to no link for the face at `at`, `why`: what the session ends
-    /// with when the life ends it.
-    fn keep_refusal(
-        &mut self,
-        core: &mut Core<L, C>,
-        at: usize,
-        endpoint: EndpointAt,
-        why: Refusal,
-    );
-
-    /// Let go of the link of the face at `at` whose handshake ended, the face's record of it set
-    /// idle.
-    fn end_link(&mut self, core: &mut Core<L, C>, at: usize);
-
-    /// What the lost link of the face at `at` takes with it.
-    fn lose(&mut self, core: &mut Core<L, C>, at: usize);
-
-    /// Bring the link of the face at `at` up, its handshake told completed at `now_us`.
-    fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64);
-
-    /// Take the face at `at` out, its link gone.
-    #[cfg(feature = "listen")]
-    fn take_out(&mut self, core: &mut Core<L, C>, at: usize);
-
-    /// Begin the handshake of the link the last dial of the face at `at` made: what the life is
-    /// told of it.
-    fn begin_handshake(&mut self, core: &mut Core<L, C>, at: usize) -> LinkInput;
-
-    /// Dial the endpoint of `row` for the face at `at`: what the dial came to at once.
-    fn dial(&mut self, core: &mut Core<L, C>, at: usize, row: usize) -> LinkInput;
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> EngineHalf<L, C> {
+    /// The session's clock, read (`Core::now_us`), each reading counted by a test.
+    fn now_us(&self) -> u64 {
+        #[cfg(test)]
+        self.clock_reads.set(self.clock_reads.get() + 1);
+        self.clock.now_us()
+    }
 }
 
-/// What a look at the life of the face at `at` holds while it carries out the life's effects
-/// (`link_life::look`, `link_life::carry`): the session under its lock, and the I/O of the
-/// engine's form, `io`. The one carrier of every form: what the forms do alike (the life, the
-/// clock, a dial given up, the refusal a handshake's end or a loss leaves, the departure) is done
-/// here, the rest by `io`.
-struct FaceLook<'a, L: CoopLinks + 'static, C: ClockSource + 'static, I> {
-    core: &'a mut Core<L, C>,
+/// Where the lives of the session's faces lie: in each place's row of its table of faces
+/// (`SessionState::look`).
+impl<Rec: 'static> FaceLives for CoopSession<Rec> {
+    fn life_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut UnicastLink> {
+        faces.get_mut(at).map(|place| &mut place.row.life)
+    }
+}
+
+/// Whether the departure of the lost link of the face at `at` of `state` is told: told by the
+/// hand-out after the read or the step, which the life's next look reads. One body for the I/O of
+/// every form of the engine (`FaceIo::departure`).
+#[cfg(feature = "connectivity")]
+fn departure_of<C: ClockSource + 'static, L: CoopLinks + 'static>(
+    state: &SessionState<FaceRec<C, L>>,
     at: usize,
-    io: I,
+) -> LinkInput {
+    state
+        .faces
+        .place(at)
+        .map_or(LinkInput::DepartureTold, |place| {
+            place.face.read_departure(place.row, place.told)
+        })
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, I: FaceIo<L, C>> LinkIo
-    for FaceLook<'_, L, C, I>
-{
-    const TAKES_FACES: bool = cfg!(feature = "listen");
-
-    fn life(&mut self) -> Option<&mut UnicastLink> {
-        self.core
-            .session
-            .faces
-            .get_mut(self.at)
-            .map(|place| &mut place.row.life)
-    }
-
-    fn now_us(&mut self) -> u64 {
-        self.core.now_us()
-    }
-
-    /// A dial the life gave up on before the network answered it is its endpoint's refusal for
-    /// want of an answer in time, as a build whose links are tasks names it.
-    fn give_up_dial(&mut self, row: usize) {
-        if let Some(endpoint) =
-            self.core
-                .engine
-                .transport
-                .links
-                .end_dial(&mut self.core.session.faces, self.at, row)
-        {
-            self.io.keep_refusal(
-                self.core,
-                self.at,
-                EndpointAt::from(&endpoint),
-                Refusal::NoAnswerInTime,
-            );
-        }
-    }
-
-    /// Why the handshake ended is read off its link before the link goes.
-    fn end_handshake(&mut self, row: usize) {
-        let why = self
-            .core
-            .engine
-            .transport
-            .end_handshake(&self.core.session.faces, self.at);
-        self.io
-            .keep_refusal(self.core, self.at, EndpointAt::Dial(row), why);
-        self.io.end_link(self.core, self.at);
-    }
-
-    fn lose(&mut self, ends_session: bool) {
-        self.io.lose(self.core, self.at);
-        if ends_session {
-            self.io
-                .keep_refusal(self.core, self.at, EndpointAt::Unnamed, Refusal::LinkLost);
-        }
-    }
-
-    fn bring_up(&mut self, now_us: u64) {
-        self.io.bring_up(self.core, self.at, now_us);
-    }
-
-    fn take_out(&mut self) {
-        #[cfg(feature = "listen")]
-        self.io.take_out(self.core, self.at);
-    }
-
-    fn begin_handshake(&mut self) -> LinkInput {
-        self.io.begin_handshake(self.core, self.at)
-    }
-
-    fn dial(&mut self, row: usize) -> LinkInput {
-        self.io.dial(self.core, self.at, row)
-    }
-
-    /// The departure the loss held is told by the hand-out after the read or the step, which the
-    /// life's next look reads.
-    #[cfg(feature = "connectivity")]
-    fn departure(&mut self) -> LinkInput {
-        self.core
-            .session
-            .faces
-            .place(self.at)
-            .map_or(LinkInput::DepartureTold, |place| {
-                place.face.read_departure(place.row, place.told)
-            })
-    }
-}
-
-/// The I/O of a pass over the faces ([`FaceIo`]): the face's number `id`, its dial as the step
-/// read it, and the refusal the pass ends with.
+/// The I/O of a pass over the faces (`SessionState::look`): the face's number `id`, its dial as
+/// the step read it, the refusal the pass ends with, and the engine's half of the session's state
+/// with the registry's lend, which the look borrows apart from the session's.
 #[cfg(wz_round)]
-struct RoundIo<'a, L: CoopLinks + 'static> {
+struct RoundIo<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     id: FaceId,
     read: &'a mut ReadDial<L::Pump>,
     last: &'a mut Option<TransportRefusal>,
+    half: &'a mut EngineHalf<L, C>,
+    registry_lend: &'a mut RegistryLend<FaceRec<C, L>>,
 }
 
 #[cfg(wz_round)]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for RoundIo<'_, L> {
-    fn keep_refusal(
-        &mut self,
-        _core: &mut Core<L, C>,
-        _at: usize,
-        endpoint: EndpointAt,
-        why: Refusal,
-    ) {
-        *self.last = Some(TransportRefusal::unreachable(endpoint, why));
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSession<FaceRec<C, L>>>
+    for RoundIo<'_, L, C>
+{
+    const TAKES_FACES: bool = cfg!(feature = "listen");
+
+    fn now_us(&mut self) -> u64 {
+        self.half.now_us()
     }
 
-    /// The link's task, told to stop, ends in the pass of the tasks before its link goes.
-    fn end_link(&mut self, core: &mut Core<L, C>, at: usize) {
-        core.engine
-            .run_tasks(&mut core.session, &mut core.registry_lend);
-        core.engine
+    /// A dial the life gave up on before the network answered it is its endpoint's refusal for
+    /// want of an answer in time.
+    fn give_up_dial(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, row: usize) {
+        if let Some(endpoint) = self
+            .half
             .transport
             .links
-            .put_link(&mut core.session.faces, at, Link::Idle);
+            .end_dial(&mut state.faces, at, row)
+        {
+            *self.last = Some(TransportRefusal::unreachable(
+                EndpointAt::from(&endpoint),
+                Refusal::NoAnswerInTime,
+            ));
+        }
+    }
+
+    /// Why the handshake ended is read off its link before the link goes; the link's task, told
+    /// to stop, ends in the pass of the tasks before its link goes.
+    fn end_handshake(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, row: usize) {
+        let why = self.half.transport.end_handshake(&state.faces, at);
+        *self.last = Some(TransportRefusal::unreachable(EndpointAt::Dial(row), why));
+        self.half.run_tasks(state, self.registry_lend);
+        self.half
+            .transport
+            .links
+            .put_link(&mut state.faces, at, Link::Idle);
     }
 
     /// zenoh-pico's client reopens whatever ended its link: a lease that ran out, a read that
     /// failed, a Close from the router (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`).
-    fn lose(&mut self, core: &mut Core<L, C>, at: usize) {
-        core.engine.lose_face_link(&mut core.session, at, self.id);
+    fn lose(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, ends_session: bool) {
+        self.half.lose_face_link(state, at, self.id);
+        if ends_session {
+            *self.last = Some(TransportRefusal::unreachable(
+                EndpointAt::Unnamed,
+                Refusal::LinkLost,
+            ));
+        }
     }
 
     /// The face table decides whether the node is held already.
-    fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64) {
-        core.engine.bring_up(&mut core.session, at, now_us);
+    fn bring_up(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, now_us: u64) {
+        self.half.bring_up(state, at, now_us);
     }
 
     /// A session whose table holds the dial role's face alone has no face taken beside it
     /// (`FacePlaces::TAKES`).
-    #[cfg(feature = "listen")]
-    fn take_out(&mut self, core: &mut Core<L, C>, at: usize) {
+    fn take_out(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize) {
+        #[cfg(feature = "listen")]
         if <registry::FaceTable<FaceRec<C, L>> as FacePlaces<Face<C, L>, LinkCount>>::TAKES {
-            core.engine.remove_face(&mut core.session, at);
+            self.half.remove_face(state, at);
         }
+        #[cfg(not(feature = "listen"))]
+        let _ = (state, at);
     }
 
-    fn begin_handshake(&mut self, core: &mut Core<L, C>, at: usize) -> LinkInput {
-        core.engine.begin_handshake(
-            &mut core.session,
-            &mut core.registry_lend,
-            at,
-            self.id,
-            self.read,
-            self.last,
-        )
+    fn begin_handshake(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize) -> LinkInput {
+        self.half
+            .begin_handshake(state, self.registry_lend, at, self.id, self.read, self.last)
     }
 
-    fn dial(&mut self, core: &mut Core<L, C>, at: usize, row: usize) -> LinkInput {
-        core.engine
-            .dial_endpoint(&mut core.session, at, row, self.read, self.last)
+    fn dial(
+        &mut self,
+        state: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        row: usize,
+    ) -> LinkInput {
+        self.half
+            .dial_endpoint(state, at, row, self.read, self.last)
+    }
+
+    #[cfg(feature = "connectivity")]
+    fn departure(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize) -> LinkInput {
+        departure_of(state, at)
     }
 }
 
@@ -7730,18 +7662,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         *last = None;
         let mut read = ReadDial::none();
-        let mut face_look = FaceLook {
-            core: self,
-            at,
-            io: RoundIo {
-                id,
-                read: &mut read,
-                last,
-            },
+        let Core {
+            engine,
+            session,
+            registry_lend,
+            ..
+        } = self;
+        let mut io = RoundIo {
+            id,
+            read: &mut read,
+            last,
+            half: engine,
+            registry_lend,
         };
         // The round reads each face's wake off its life when it plans its wait
         // (`LinkSupervisor::idle_wait`), so the answer's is not kept here.
-        look(&mut face_look, input, now_us)
+        session
+            .look(at, input, now_us, &mut io)
             .map(|_wake_us| ())
             .map_err(|SessionEnded| SessionEnds)
     }
@@ -7765,7 +7702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         *last = None;
         // The dial the step read the refusal of is over, and its endpoint names the reason; one
         // the life gave up on with no answer read is given up by the look
-        // (`FaceLook::give_up_dial`).
+        // (`FaceIo::give_up_dial`).
         if matches!(read.answer, Some(Err(_))) {
             if let Some(Err(refused)) = read.answer.take() {
                 *last = Some(TransportRefusal::unreachable(
@@ -7774,13 +7711,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 ));
             }
         }
-        let mut face_look = FaceLook {
-            core: self,
-            at,
-            io: RoundIo { id, read, last },
+        let Core {
+            engine,
+            session,
+            registry_lend,
+            ..
+        } = self;
+        let mut io = RoundIo {
+            id,
+            read,
+            last,
+            half: engine,
+            registry_lend,
         };
         // As in `Self::give_face`, the answer's wake is not kept.
-        carry(&mut face_look, effects, now_us)
+        session
+            .carry(at, effects, now_us, &mut io)
             .map(|_wake_us| ())
             .map_err(|SessionEnded| SessionEnds)
     }
@@ -8721,11 +8667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The session's clock, read: what a read's wait is worked out from and what its step moves
     /// the links, sweeps the gets and looks for a due job against, each read once.
     fn now_us(&self) -> u64 {
-        #[cfg(test)]
-        self.engine
-            .clock_reads
-            .set(self.engine.clock_reads.get() + 1);
-        self.engine.clock.now_us()
+        self.engine.now_us()
     }
 
     /// The session's send epoch: equal at two reads, the links that are up and how each names
@@ -12285,8 +12227,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// `core`'s tables under the session's lock: after a step, and after each hold that ends a
     /// leg of a get.
     #[cfg(feature = "query")]
-    fn note_ended_gets(&self, core: &Core<L, C>) {
-        if tables(&core.session.app).owes_ended_get() {
+    fn note_ended_gets(&self, session: &SessionState<FaceRec<C, L>>) {
+        if tables(&session.app).owes_ended_get() {
             self.gets_ended.store(true, Ordering::Release);
         }
     }
@@ -15017,7 +14959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // A last leg took the asker's own, so its end may end the get, which the
                     // delivery after the issue hands out.
                     forget_unsent_leg(core.hand(), ask.kind, face, get);
-                    self.note_ended_gets(core);
+                    self.note_ended_gets(&core.session);
                     unsent = Some(unsent_refusal(refused.get()));
                     return LegTurn::Skipped;
                 }
@@ -15419,7 +15361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn end_asker_in(&self, core: &mut Core<L, C>, get: &mut Option<PendingGetHandle>) {
         if let Some(get) = get.take() {
             let _ = tables_mut(&mut core.session.app).end_leg(get);
-            self.note_ended_gets(core);
+            self.note_ended_gets(&core.session);
         }
     }
 
@@ -15543,7 +15485,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if due().is_some() {
                 core.0.hand().end_local_leg(rid);
                 // The Final may have ended its get: the delivery below hands it out.
-                self.note_ended_gets(&core.0);
+                self.note_ended_gets(&core.0.session);
             }
             drop(core);
             self.deliver();
@@ -15863,7 +15805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A Final the step read, a face it lost or a deadline its bookkeeping passed may have
         // ended a get, handed out by the delivery after the step.
         #[cfg(feature = "query")]
-        self.note_ended_gets(&core.0);
+        self.note_ended_gets(&core.0.session);
         self.input_held.store(
             stepped != Stepped::Closed
                 && core.0.engine.transport.holds_input(&core.0.session.faces),
@@ -16011,7 +15953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // delivery after the issue hands out.
         if own.release().is_some() {
             hand.end_local_leg(rid);
-            self.note_ended_gets(core);
+            self.note_ended_gets(&core.session);
         }
         self.plane.take_asked()
     }
