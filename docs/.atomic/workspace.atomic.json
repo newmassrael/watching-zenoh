@@ -11140,9 +11140,14 @@
       "reason": "CLOSED (c7 integration round): re-dialling a configured connect list is base behaviour of routing-peer (loop_peers, PeerRetryDue, the peers machine), not of router-connect-reconcile, which keeps only the reconcile channel; the rendered cadence (connect_retry) is the one every peer loop runs. Witness: a_configured_endpoint_is_dialled_again_until_its_listener_comes_up without router-connect-reconcile."
     },
     "debt-pf-5": {
+      "status": "deprecated",
+      "source": "open-debt register",
+      "reason": "CLOSED 2026-12-01 by refutation with witnesses, not by a fix to this item: its premise (no e2e format; the AUTOSAR CRC polynomial absent from the sources) no longer holds. The format is a caller-supplied profile description (crates/wz-app-schema/src/e2e_profile.rs: mechanism here, constants with the caller, nothing invented, as the item required), and the CRC engine carries the published definitions with their check values as tests, CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ among them (crates/wz-app-frame/src/e2e_crc.rs published()). Protected frames are built and judged by wz_app_frame e2e_frame and e2e_judge, exported through zext_e2e_sender_* and zext_e2e_receiver_* (crates/wz-capi-core/include/zext.h), exercised by crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs and crates/wz-app-frame/src/e2e_rules_tests.rs. No deployment's fixed constants in this tree is the intended state, not a regression."
+    },
+    "debt-pico-config-file-e2e-member": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN (M): no e2e format. The AUTOSAR profile CRC polynomial is not in this machine's sources (grep for 0x1021 / crc16 finds nothing). Inventing one is forbidden; open as a seam only."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the one-file configuration (docs/design/pico-config-file.md, branch cfg-file-1201) reads mode, endpoints, scouting and the zext member, but nothing about end-to-end protection, so a program must build each key's profile and header values in code and hand them to zext_e2e_sender_new / zext_e2e_receiver_new. Paid when the document and file can state, per key expression, the E2E profile description and its fixed values (sender and receiver sides, supervision), the library protects and judges those keys from that configuration, the member follows the same four rules (call order, unknown names refused, all or nothing), and the repository carries only the member format and synthetic example values (real deployment values stay outside it, as crates/wz-app-schema/src/e2e_profile.rs states)."
     },
     "debt-pico-config-from-file": {
       "status": "active",
