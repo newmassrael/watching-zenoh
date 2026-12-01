@@ -3425,6 +3425,8 @@ fn open_failure(why: &wz_capi_core::drive::OpenError) -> ZResult {
         // The node's clock was refused for the bound `UHLC_MAX_DELTA_MS` states: a stated value
         // the open cannot honour, answered as a refused policy statement is.
         OpenError::ClockRefused(_) => Z_ERR_CONFIG_INVALID_VALUE,
+        // Two groups on one port: a statement of the config the session cannot carry out.
+        OpenError::GroupPortShared => Z_ERR_CONFIG_INVALID_VALUE,
     }
 }
 
@@ -5439,6 +5441,13 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // the engine judges their origins again with the same rule.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // Two groups the config states on one port: a statement the session cannot carry out, as
+        // the tokio engine's open answers it.
+        OpenError::Group(refused)
+            if matches!(refused.why, wz_capi_coop::Refusal::GroupPortShared { .. }) =>
+        {
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        }
         OpenError::Arena(
             ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
         )
@@ -5674,6 +5683,23 @@ mod coop_open_refusal_tests {
                 );
             }
         }
+    }
+
+    /// Two groups on one port are a statement of the config the session cannot carry out, as on
+    /// the tokio engine; any other refusal of a group is a transport that did not open. Red when
+    /// the shared port is answered as a failed transport.
+    #[test]
+    fn two_groups_on_one_port_are_an_invalid_config_value() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        let group = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(1), why));
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::GroupPortShared { with: 0 })),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::GroupLinkDidNotOpen)),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
     }
 }
 

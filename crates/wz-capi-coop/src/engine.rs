@@ -1142,6 +1142,19 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// Whether the groups `config` names may be joined side by side: the first that states the port
+/// of an earlier one is refused, by its row, before anything is reserved or joined
+/// (`wz_capi_port::group::first_shared_port`).
+fn admit_group_ports<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
+    match wz_capi_port::group::first_shared_port(&config.groups) {
+        Some(shared) => Err(OpenError::Group(EndpointRefusal::new(
+            EndpointAt::Group(shared.row),
+            Refusal::GroupPortShared { with: shared.with },
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The session limits a session `CoopEngine::open` opens from `config` holds its tables to: the
 /// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
 /// where the config holds it: only a value that owns limits of its own (a link's parameters, a
@@ -10650,6 +10663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
+        admit_group_ports(&config)?;
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]

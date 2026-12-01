@@ -337,6 +337,9 @@ pub enum OpenError {
     /// start on such a value, and a node opened without the clock it was asked for would stamp
     /// nothing in silence.
     ClockRefused(wz_runtime_tokio::node_clock::MaxDeltaRefused),
+    /// Two groups of the session state one port, which no datagram on it could be told apart by
+    /// (`wz_capi_port::group::first_shared_port`): refused before any group is joined.
+    GroupPortShared,
 }
 
 impl OpenError {
@@ -4209,6 +4212,22 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
         role.await;
         return;
     }
+    if let Some(shared) = wz_capi_port::group::first_shared_port(&joins) {
+        log_open_failure(
+            &format!(
+                "group {}",
+                joins
+                    .get(shared.row)
+                    .map_or("", |join| join.endpoint.as_str())
+            ),
+            &format_args!(
+                "the port {} of group {} is stated again",
+                shared.port, shared.with
+            ),
+        );
+        let _ = opened.send(Err(OpenError::GroupPortShared));
+        return;
+    }
     let Some(groups) = joins
         .iter()
         .map(|join| ResolvedGroup::resolve(join, zid, whatami, tx_queue, link_rx, &policy, &limits))
@@ -6839,6 +6858,54 @@ mod tests {
             assert_eq!(state.shared.local_session().actions().params.key_gate, gate);
             state.close();
         }
+    }
+
+    /// A stance whose groups state one port twice is refused before any group is joined, whatever
+    /// the two addresses; port 0 for both is two ports the host gives, and is not refused. Red when
+    /// the drive joins the groups as they come and the second steals the first's datagrams.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    #[test]
+    fn two_groups_on_one_port_are_refused_before_any_is_joined() {
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        let join = |endpoint: String| GroupJoin {
+            endpoint,
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+        };
+        let port = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("a free port")
+            .port();
+        let opened = open_blocking(
+            Vec::new(),
+            Vec::new(),
+            SessionTls::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            OpenStance {
+                groups: vec![
+                    join(format!("udp/239.255.77.21:{port}#iface=127.0.0.1")),
+                    join(format!("udp/239.255.77.22:{port}#iface=127.0.0.1")),
+                ],
+                ..peer_stance()
+            },
+        );
+        assert!(
+            matches!(opened, Err(OpenError::GroupPortShared)),
+            "{:?}",
+            opened.as_ref().err()
+        );
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
