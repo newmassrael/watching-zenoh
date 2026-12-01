@@ -4781,7 +4781,7 @@ fn deliver_peer_declare(
     body: wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>,
 ) {
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body,
@@ -10485,7 +10485,7 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
     let (session, _driver) = build_session();
     for (id, key) in [(9, "live/held/a"), (10, "live/held/a"), (11, "live/held/b")] {
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id: None,
             extensions: None,
             body: make_decl_token(id, key),
@@ -10574,7 +10574,7 @@ fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_i
     let _far = row(41, only(1), &far);
     let _open = row(42, RowLinks::ANY, &open);
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_token(9, "live/x/a"),
@@ -14551,7 +14551,7 @@ fn an_inbound_peer_undeclare_does_not_flip_a_watch_a_local_queryable_holds() {
 
     let fan = |body: wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>| {
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id: None,
             extensions: None,
             body,
@@ -15785,7 +15785,7 @@ fn tapped_qos_group_session_under(
 fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group() {
     use core::num::NonZeroU16;
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -15882,7 +15882,7 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
     };
     use wz_codecs::declare::DeclareOwnedVariant;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
@@ -16374,7 +16374,7 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
         .expect("declare-subscriber is on in this lane");
 
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_subscriber(4, "home/temp"),
@@ -16431,7 +16431,7 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
         .expect("declare-subscriber is on in this lane");
 
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: None,
         extensions: None,
         body: make_decl_subscriber(8, "home/temp"),
@@ -19046,7 +19046,7 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
 ))]
 fn peer_final_for(interest_id: u64) -> wz_session_core::driver_loop::DriverLoopOutcome {
     let declare = wz_codecs::declare::DeclareOwned {
-        header: 0,
+        header: wz_codecs::wire_const::N_MID_DECLARE,
         interest_id: Some(interest_id),
         extensions: None,
         body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(

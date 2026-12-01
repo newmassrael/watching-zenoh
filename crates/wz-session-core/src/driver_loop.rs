@@ -1358,6 +1358,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
+        feature = "storage-profile"
     ))]
     pub(crate) fn is_past_sender_bound(&self) -> bool {
         self.past_sender_bound

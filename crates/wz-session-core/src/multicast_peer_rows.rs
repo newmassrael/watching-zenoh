@@ -273,7 +273,17 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
 
     /// How many rows the table has: the fixed ones and those grown past them. Read where a
     /// dispatcher retires every member with what it declared, and by the tests.
-    #[cfg(any(test, all(feature = "alloc", feature = "codec-declare")))]
+    #[cfg(any(
+        test,
+        all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        )
+    ))]
     pub(crate) fn len(&self) -> usize {
         self.grown.rows().len().saturating_add(N)
     }

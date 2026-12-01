@@ -37,7 +37,7 @@ use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::InterestAsk;
-use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::locality::Locality;
@@ -490,21 +490,6 @@ fn a_router_port_is_below_the_ephemeral_ports_and_handed_once() {
     assert_ne!(first, second, "each port is handed once");
 }
 
-/// How `response` named its key on the wire: its id, the rest and the mapping bit (`true` is the
-/// sender's space).
-#[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-fn reply_key_of(
-    response: &wz_session_core::wire::ResponseOwned,
-) -> (wz_session_core::wire_id::ExprId, Option<String>, bool) {
-    let body = &response.keyexpr.body;
-    let (id, rest) = wz_session_core::wireexpr_resolve::id_and_suffix(body);
-    let sender = matches!(
-        body,
-        wz_session_core::wire::parts::WireexprOwnedVariant::WireexprLocal(_)
-    );
-    (id, rest.map(str::to_owned), sender)
-}
-
 /// The slots the router stand-in's link lends its session. The stand-in is built with the session
 /// core the engine under test is built with, so a lend-only build (`tx-lend-only`) gives it the
 /// send that has no heap frame to fall back on: a frame with no slot free is not sent, the InitAck
@@ -758,106 +743,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 max_iters: None,
             },
             move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    let mut seen = counted.lock().unwrap();
-                    for m in messages {
-                        match m {
-                            NetworkMessage::Declare(declare) => {
-                                seen.declares += 1;
-                                match &declare.body {
-                                    wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(
-                                        subscriber,
-                                    ) => seen.subscribers.push(subscriber.id),
-                                    #[cfg(not(wz_round))]
-                                    wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(
-                                        gone,
-                                    ) => seen.undeclared_subscribers.push(gone.id),
-                                    _ => {}
-                                }
-                                if declare.interest_id
-                                    == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
-                                    && matches!(
-                                        &declare.body,
-                                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(_)
-                                    )
-                                {
-                                    let at = seen.declares;
-                                    seen.initial_finals.push(at);
-                                }
-                                #[cfg(any(wz_interest_answer, feature = "listen"))]
-                                if let Some(interest) = declare.interest_id {
-                                    use wz_codecs::declare::DeclareOwnedVariant as Body;
-                                    match &declare.body {
-                                        Body::CodecZenohDeclSubscriber(_) => {
-                                            seen.subscriber_answers.push(interest);
-                                        }
-                                        Body::CodecZenohDeclFinal(_) => {
-                                            seen.interest_finals.push(interest);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            NetworkMessage::Interest(_interest) => {
-                                seen.interests += 1;
-                                #[cfg(all(
-                                    feature = "shared-key-ids",
-                                    feature = "listen",
-                                    feature = "query",
-                                    feature = "queryable"
-                                ))]
-                                if let Some(keyexpr) =
-                                    wz_session_core::interest_build::interest_body(
-                                        &_interest.header_c_or_f,
-                                    )
-                                    .and_then(|body| body.keyexpr.as_ref())
-                                {
-                                    let (id, rest) =
-                                        wz_session_core::wireexpr_resolve::id_and_suffix(
-                                            &keyexpr.body,
-                                        );
-                                    seen.interest_keys.push((id, rest.map(str::to_owned)));
-                                }
-                            }
-                            NetworkMessage::Push(_) => seen.pushes += 1,
-                            #[cfg(feature = "queryable")]
-                            NetworkMessage::Response(_response) => {
-                                seen.answers.push("reply");
-                                #[cfg(feature = "shared-key-ids")]
-                                seen.reply_keys.push(reply_key_of(_response));
-                            }
-                            #[cfg(feature = "queryable")]
-                            NetworkMessage::ResponseFinal(_) => seen.answers.push("final"),
-                            #[cfg(feature = "query")]
-                            NetworkMessage::Request(request) => {
-                                seen.queries += 1;
-                                seen.request_ids.push(request.rid);
-                            }
-                            _ => {}
-                        }
-                    }
-                    #[cfg(feature = "query")]
-                    if silenced.get()
-                        && messages
-                            .iter()
-                            .any(|m| matches!(m, NetworkMessage::Request(_)))
-                    {
-                        return;
-                    }
-                    #[cfg(feature = "liveliness-get")]
-                    if muted.get()
-                        && messages
-                            .iter()
-                            .any(|m| matches!(m, NetworkMessage::Interest(_)))
-                    {
-                        return;
-                    }
-                }
-                // The records the router's session reads where their frame lies: a Push, a Request and a
-                // Response on every in-place receive, and the control records where the build lends them.
-                // Counted as their owned forms are, and dropped on the same rules.
+                // The records the router's session reads where their frame lies, counted by kind.
                 if let IterationEvent::InPlace(record) = event {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {

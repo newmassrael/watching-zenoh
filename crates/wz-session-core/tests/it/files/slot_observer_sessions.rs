@@ -12,12 +12,11 @@
 //! table and its pushes under the refused ids go nowhere, while the other's are
 //! delivered.
 //!
-//! Compiles only on the fixed backing, where the tables' capacities are hard, and where the
-//! tables read a frame's owned records: a build that lends every record (`rx-lent-only`) hands
-//! them through the walk of the frame, which only the crate's own tests can drive
-//! (`slot_observer`'s tests run the two-session case in that form).
+//! Compiles only on the fixed backing, where the tables' capacities are hard, with a link's
+//! receive, whose walk (`driver_loop::lend_batch`) lends each frame's records to the observer.
 #![cfg(all(
-    not(feature = "rx-lent-only"),
+    feature = "codec-frame",
+    feature = "session-unicast",
     feature = "bounded-heapless",
     feature = "codec-push",
     feature = "codec-declare",
@@ -27,7 +26,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_session_core::caps;
-use wz_session_core::driver_loop::{frame_records, DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::{lend_batch, IterationEvent};
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::PeerTables;
@@ -39,17 +38,6 @@ use wz_session_core::wire_id::ExprId;
 use wz_session_core_test_support as fx;
 
 type Req = Requesters<BoxedReplySink, BoxedReplySink>;
-
-fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
-    DriverLoopOutcome::FramePayload {
-        priority: wz_session_core::qos::Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages: frame_records(messages),
-        has_ext: false,
-        extensions: Vec::new(),
-    }
-}
 
 fn declare_alias(id: ExprId, keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(fx::declare_envelope_decl_kexpr(fx::decl_kexpr(
@@ -91,8 +79,24 @@ fn dispatch(
     requesters: &mut Req,
     messages: Vec<NetworkMessage>,
 ) {
-    let outcome = frame(messages);
-    observer.dispatch_event(&mut (), peers, requesters, IterationEvent::Poll(&outcome));
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    lend_batch(
+        &batch,
+        true,
+        0,
+        wz_session_core::qos::Priority::DEFAULT,
+        &mut |event: IterationEvent<'_, '_>| {
+            observer.dispatch_event(&mut (), peers, requesters, event);
+        },
+    )
+    .expect("the frame walks");
 }
 
 #[test]

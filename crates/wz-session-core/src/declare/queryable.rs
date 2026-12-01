@@ -296,6 +296,13 @@ impl RemoteQueryablePeer<crate::bounded::Heap> {
 }
 
 impl<P: Storage> RemoteQueryablePeer<P> {
+    /// Give this peer a vote of its own in the matching watches of a shared application half
+    /// ([`RemoteDeclPeer::vote_apart`]).
+    #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+    pub(crate) fn vote_apart(&mut self) {
+        self.0.vote_apart();
+    }
+
     /// Count of currently-declared peer queryables (those whose inbound `DeclQueryable` has
     /// been dispatched and whose `UndeclQueryable` has not).
     #[cfg(feature = "storage-profile")]

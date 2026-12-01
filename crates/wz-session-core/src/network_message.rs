@@ -4897,7 +4897,7 @@ mod record_walk_tests {
         assert!(result.is_ok());
         assert_eq!(
             lent.len(),
-            records.len(),
+            records.iter().map(Vec::len).sum::<usize>(),
             "every record was lent and counted"
         );
         assert_eq!(

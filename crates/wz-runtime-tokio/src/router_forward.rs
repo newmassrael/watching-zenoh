@@ -369,7 +369,6 @@ use wz_session_core::declare_build::{
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
-use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::driver_loop::MulticastPeerId;
 use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
@@ -2310,12 +2309,12 @@ struct JoinedLink {
 
 thread_local! {
     /// The session of the joined link whose frame this thread is routing, `None` for a frame on
-    /// a face's own link. Set for the span of [`RouterForwarder::forward_frame`] and read when a
+    /// a face's own link. Set for the span of [`FrameRun`] and read when a
     /// received shared-memory slice is acknowledged.
     static RECEIVING_LINK: RefCell<Option<Arc<SessionLinkActions>>> = const { RefCell::new(None) };
 }
 
-/// Marks, for the span of one [`RouterForwarder::forward_frame`], the joined link the frame
+/// Marks, for the span of one [`FrameRun`], the joined link the frame
 /// arrived on, and puts back what was marked before when it ends: a hosted subscriber that
 /// publishes in its handler re-enters the router, and that inner frame is on a link of its own.
 struct ReceivingLink {
@@ -2840,7 +2839,7 @@ pub(crate) struct Tables {
     /// later physical link of a peer's session is not a face of its own, so the
     /// table above holds only the primary. Two readers: a frame that arrives on a
     /// joined link is routed as its session's primary face's
-    /// ([`RouterForwarder::forward_frame`]), and a lifecycle close orders EVERY link to a
+    /// ([`FrameRun`]), and a lifecycle close orders EVERY link to a
     /// peer closed ([`RouterForwarder::lifecycle_directory`]), the joined ones as well as
     /// the registered one.
     joined_links: Arc<HashMap<FaceId, JoinedLink>>,
@@ -3635,7 +3634,7 @@ const SLOW_TABLES_WAIT: Duration = Duration::from_millis(250);
 const TABLES_WRITER_FIRST_AFTER: Duration = Duration::from_millis(10);
 
 /// How many table-writing messages of one frame share one write of the tables
-/// ([`RouterForwarder::forward_frame`]). A write's end is a publication (the route memos brought
+/// ([`FrameRun`]). A write's end is a publication (the route memos brought
 /// to the new tables, and under `snapshot` a version published), which costs as much as the
 /// declaration it ends, so a frame of declarations pays it once per this many and not once each.
 /// The bound keeps a frame from holding the tables against the other faces for longer than this
@@ -3643,7 +3642,7 @@ const TABLES_WRITER_FIRST_AFTER: Duration = Duration::from_millis(10);
 const TABLE_WRITES_PER_GUARD: usize = 64;
 
 /// How many table-reading messages of one frame are routed under one read of the tables
-/// ([`RouterForwarder::forward_frame`]). Upstream's data path takes its read lock once for a Put
+/// ([`FrameRun`]). Upstream's data path takes its read lock once for a Put
 /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `let rtables = zread!(tables_ref.tables);`);
 /// a read taken for each message of a frame cost each Put a read of the tables' cell besides. The
 /// bound keeps one frame from holding a read for longer than a writer that has waited
@@ -4301,7 +4300,7 @@ impl RouterForwarder {
     /// thread takes the tables once for each run of a frame's messages, and with the recursive read
     /// alone their guards overlap without end, so that a face coming up, a declaration or a face
     /// leaving waits for as long as the faces route. Only where the thread holds no guard of the tables, which is the
-    /// top of [`Self::forward_frame`]: a face's drive calls it with nothing held. Under the
+    /// top of [`FrameRun`]: a face's drive calls it with nothing held. Under the
     /// `snapshot` value no reader keeps a writer out, and this is [`Self::on_tables`].
     #[cfg_attr(debug_assertions, track_caller)]
     fn on_tables_for_a_frame(&self) -> OnTables<'_, TablesRead<'_>> {
@@ -15416,44 +15415,11 @@ impl<'a> ReadRun<'a> {
     }
 }
 
-impl RouterForwarder {
-    /// One frame from face `id`, a message at a time, under the tables taken for the kind of work
-    /// each is (`docs/router-task-per-face.md`, phase 3e): the data and query planes read them, so
-    /// that frames of different faces route at once, and a declaration, a topology message or an
-    /// interest writes them, alone.
-    ///
-    /// Consecutive writing messages of the frame share one write, up to
-    /// [`TABLE_WRITES_PER_GUARD`] of them, and so one publication: each is applied to the tables
-    /// as the ones before it left them, in the frame's order, which is what one write each did.
-    /// A message that reads ends the write first, so that it is routed by every declaration the
-    /// frame carried before it, and the data between declarations is not held behind them.
-    ///
-    /// Consecutive reading messages share one read, up to [`TABLE_READS_PER_GUARD`] of them
-    /// ([`ReadRun`]). A message that writes ends the read first, and so does a message whose
-    /// route owes the node's own session a call, which is made before the next message is routed.
-    fn forward_frame(&self, id: FaceId, event: IterationEvent<'_, '_>) {
-        let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            messages,
-            reliable,
-            sn,
-            priority,
-            ..
-        }) = event
-        else {
-            return;
-        };
-        let mut run = FrameRun::begin(self, id, *reliable, *sn, *priority);
-        for message in messages {
-            run.route(message);
-        }
-    }
-}
-
 /// The routing of one frame of a face, from its first message to its end: the tables taken for a
 /// run of its messages ([`TABLE_WRITES_PER_GUARD`], [`ReadRun`]), what the frame's span marks on
 /// the thread, and the face the frame is routed as. A frame whose records the receive hands one at
 /// a time ([`FaceRead`]) is routed under one run as a frame handed whole is
-/// ([`RouterForwarder::forward_frame`]), so a record costs the tables what a message of a whole
+/// ([`FrameRun`]), so a record costs the tables what a message of a whole
 /// frame does. The fields drop in their order: a write still held when the frame ends is published
 /// while the frame's marks stand.
 struct FrameRun<'a> {
@@ -15813,25 +15779,8 @@ impl<'a> FaceRead<'a, '_> {
 
 impl EventSink for FaceRead<'_, '_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
-        match event {
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                messages,
-                reliable,
-                sn,
-                priority,
-                ..
-            }) => {
-                // The owned records of one frame come one batch each: they join the frame's run.
-                let run = self.run_of(*reliable, *sn, *priority);
-                for message in messages {
-                    run.route(message);
-                }
-            }
-            other => {
-                self.run = None;
-                self.host.event(other);
-            }
-        }
+        self.run = None;
+        self.host.event(event);
     }
 
     /// A record lent where its frame lies joins its frame's run, as an owned batch of the same
@@ -16013,7 +15962,7 @@ impl FaceForwarder for RouterForwarder {
         // tables are let go, as a face's frame does: a callback may declare. Declared before
         // the tables are taken, so that it ends after they are let go.
         // The Push the group brought is routed as upstream's decoder made it, with exactly the
-        // extensions it declares, as a face's frame is ([`Self::forward_frame`]).
+        // extensions it declares, as a face's frame is ([`FrameRun`]).
         let decoded = wz_session_core::network_message::push_as_routed(push);
         let push = decoded.as_ref().unwrap_or(push);
         let deliveries = local_publish::DeliveryScope::enter(self);
@@ -16050,9 +15999,9 @@ impl FaceForwarder for RouterForwarder {
         self.on_tables_mut().set_mcast_group_subs(subs)
     }
 
-    fn forward(&self, id: FaceId, event: IterationEvent<'_, '_>) {
-        self.forward_frame(id, event)
-    }
+    // A frame's records reach the router through the face's read (`Self::read_unit`); no event
+    // carries one.
+    fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {}
 
     /// A read of face `id`'s link goes through [`FaceRead`], so that the records of a frame are
     /// routed under one run of the tables, as a frame handed whole is.
@@ -16069,6 +16018,32 @@ impl FaceForwarder for RouterForwarder {
             run: None,
         });
     }
+}
+
+/// Route `messages` as one frame face `face` received on the `reliable` channel and `priority`
+/// band: each record lent where the frame lies, through the face's read (`read_unit`), as the
+/// face's receive lends a frame's records. What the router's tests hand it.
+#[cfg(test)]
+pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
+    fwd: &F,
+    face: FaceId,
+    messages: &[NetworkMessage],
+    reliable: bool,
+    priority: Priority,
+) {
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    let mut host = |_: IterationEvent<'_, '_>| {};
+    fwd.read_unit(face, &mut host, &mut |sink| {
+        wz_session_core::driver_loop::lend_batch(&batch, reliable, 0, priority, sink)
+            .expect("the frame walks");
+    });
 }
 
 /// The per-message [`InterceptorContext`] for one router face. Borrows the
@@ -16866,15 +16841,7 @@ mod tests {
         reliable: bool,
         priority: Priority,
     ) {
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority,
-            reliable,
-            sn: 0,
-            messages: vec![message],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
-        fwd.forward(face, IterationEvent::Poll(&outcome));
+        super::route_frame_lent(fwd, face, &[message], reliable, priority);
     }
 
     /// Ingest (through `forward`) on `face` a 3-entry flood that DISCOVERS a
@@ -22202,28 +22169,38 @@ mod tests {
         )
     }
 
-    /// A literal Put from a client is fanned out to its subscribers as it came, with no copy made
-    /// for the fan-out, whether it may be dropped or not; a Put that names an alias is copied once,
-    /// re-keyed, for all of its subscribers. Every subscriber is sent each Put. Turned red by a
-    /// fan-out that copies a Put which needs no change, or that copies once for each face.
+    /// A Put the receive lends is fanned out with no copy where its subscribers are sent one shared
+    /// encoding of it (a literal Put the router may not drop), and is copied once for all of them
+    /// where they are not: a Put the router may drop, which leaves outside the credit stage, and,
+    /// in a build that records its routing on each message (`pubsub-ts-stack`), every Put. A Put
+    /// that names an alias is copied once, re-keyed, for all of its subscribers. Every subscriber
+    /// is sent each Put. Turned red by a fan-out that copies a Put it sends as shared bytes, or
+    /// that copies once for each face.
     ///
     /// Held on a router that does not stamp ([`router_relaying_as_received`]): a Put the router
     /// stamps needs its copy, which
     /// [`a_put_the_router_stamps_is_copied_once_for_its_fan_out`] holds.
     #[test]
-    fn a_literal_put_is_fanned_out_without_a_copy_and_an_aliased_one_with_one() {
+    fn a_lent_put_is_copied_once_where_its_fan_out_is_not_shared() {
         let (fwd, sinks, publisher) =
             clients_subscribed_on(router_relaying_as_received(), "demo/fan", 3);
         let copies = fwd.client_carrier_copies();
         forward_one(&fwd, publisher, blocking_put_of("demo/fan"));
+        assert_eq!(
+            fwd.client_carrier_copies() - copies,
+            usize::from(cfg!(feature = "pubsub-ts-stack")),
+            "a literal Put sent as shared bytes is not copied"
+        );
+        let copies = fwd.client_carrier_copies();
         let droppable = wz_session_core::push_build::build_push_literal("demo/fan", FAN_PAYLOAD)
             .expect("build push");
         forward_one(&fwd, publisher, NetworkMessage::Push(Box::new(droppable)));
         assert_eq!(
-            fwd.client_carrier_copies(),
-            copies,
-            "a literal Put is lent to its fan-out"
+            fwd.client_carrier_copies() - copies,
+            1,
+            "one copy for the droppable Put's three subscribers"
         );
+        let copies = fwd.client_carrier_copies();
         forward_one(
             &fwd,
             publisher,
@@ -22248,7 +22225,7 @@ mod tests {
     /// `timestamping.enabled` map does in a build with a node clock, sends its subscribers the
     /// stamped Put and not the message it received: a droppable literal Put is copied once for its
     /// whole fan-out, and every subscriber is sent it. The pair of
-    /// [`a_literal_put_is_fanned_out_without_a_copy_and_an_aliased_one_with_one`], whose router
+    /// [`a_lent_put_is_copied_once_where_its_fan_out_is_not_shared`], whose router
     /// does not stamp. Turned red by a stamped Put lent as it was received, or copied for each face.
     #[cfg(all(
         any(feature = "time-hlc", feature = "pubsub-ts-stack"),
