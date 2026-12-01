@@ -4319,6 +4319,17 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 mod tests {
     use super::*;
 
+    /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+    /// rows lie, as a caller does once the replies are sent.
+    #[cfg(feature = "storage-profile")]
+    fn owed<P: crate::bounded::Storage>(
+        rows: &mut crate::query_rows::FinalHolds<P>,
+    ) -> Vec<(crate::wire_id::RequestId, QosLevel)> {
+        let mut owed = Vec::new();
+        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        owed
+    }
+
     /// A face that proved no requester reads none, also at all zero bytes of its requester; one
     /// proved reads it back, and a zid of zero bytes is none. Turned red by `QueryPeer::requester`
     /// reading the zero zid as one.
@@ -6617,7 +6628,7 @@ mod tests {
 
         assert_eq!(replies.len(), 2, "two matched Queries produce two Replies");
         assert_eq!(
-            finals
+            owed(&mut finals)
                 .iter()
                 .map(|(rid, _)| *rid)
                 .collect::<Vec<crate::wire_id::RequestId>>(),
@@ -6667,7 +6678,7 @@ mod tests {
         );
         assert!(replies.is_empty(), "nothing matched, so nothing replied");
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(7, QosLevel::DEFAULT)][..],
             "a resolvable query that matched NOBODY still owes exactly one \
              Final -- zenoh's Drop<QueryInner> and pico's qle_nb==0 branch both \
@@ -6714,7 +6725,7 @@ mod tests {
             "AllComplete filtered the incomplete queryable out, so it never fired"
         );
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(9, QosLevel::DEFAULT)][..],
             "the query DID reach the table, so it owes a Final even though the \
              completeness filter left nothing to fire"
@@ -6801,7 +6812,7 @@ mod tests {
             );
             if answers {
                 assert_eq!(
-                    &finals[..],
+                    &owed(&mut finals)[..],
                     &[(77, QosLevel::DEFAULT)][..],
                     "empty-final: the asker is told at once that nothing will come"
                 );
