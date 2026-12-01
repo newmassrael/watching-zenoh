@@ -58,7 +58,7 @@ pub struct zext_time_base_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call).
-unsafe impl crate::sized::SizedIn for zext_time_base_t {
+unsafe impl crate::sized_in::SizedIn for zext_time_base_t {
     /// The table up to its required call, `now_ns`: `drop` may be absent.
     const BASE: usize = core::mem::offset_of!(zext_time_base_t, drop);
 }
@@ -101,7 +101,7 @@ unsafe fn hold_of<'a>(this_: *const zext_loaned_time_base_t) -> Option<&'a TimeB
 }
 
 /// A time base over the program's calls in `time_base`, which are copied no further than its
-/// `struct_size` (`crate::sized::read_in`). `this_` holds the gravestone on every error.
+/// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_` or `time_base`, or a NULL `now_ns`; Z_EINVAL for a
 /// `struct_size` short of `now_ns`; ZEXT_ERR_UNSUPPORTED for one past this build's table with a
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn zext_time_base_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_time_base_t::null_value();
-        let calls = match crate::sized::read_in(time_base) {
+        let calls = match crate::sized_in::read_in(time_base) {
             Ok(calls) => calls,
             Err(code) => return code,
         };
@@ -441,7 +441,7 @@ mod tests {
     fn the_table_is_read_no_further_than_its_size() {
         let program = Program::default();
         let mut made = 0;
-        crate::sized::the_size_rule_holds(&calls(&program), Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds(&calls(&program), Z_OK, |at| {
             let mut time_base = null_time_base();
             // SAFETY: `time_base` is writable and `at` holds its `struct_size` bytes.
             let code = unsafe { zext_time_base_new(&mut time_base, at) };

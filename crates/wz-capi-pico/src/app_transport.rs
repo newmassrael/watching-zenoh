@@ -127,7 +127,7 @@ pub struct zext_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call).
-unsafe impl crate::sized::SizedIn for zext_transport_t {
+unsafe impl crate::sized_in::SizedIn for zext_transport_t {
     /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
     const BASE: usize = core::mem::offset_of!(zext_transport_t, drained);
 }
@@ -282,7 +282,7 @@ pub(crate) unsafe fn transport_of<'a>(
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized::read_in`). `this_` holds the gravestone on every error.
+/// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
 /// Z_EINVAL for a `struct_size` short of `close`; ZEXT_ERR_UNSUPPORTED for one past this build's
@@ -300,7 +300,7 @@ pub unsafe extern "C" fn zext_transport_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_transport_t::null_value();
-        let calls = match crate::sized::read_in(transport) {
+        let calls = match crate::sized_in::read_in(transport) {
             Ok(calls) => calls,
             Err(code) => return code,
         };
@@ -644,7 +644,7 @@ mod tests {
             drop: Some(count_drop),
         };
         let mut made = 0;
-        crate::sized::the_size_rule_holds(&full, Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
             let mut this = zext_owned_transport_t::null_value();
             // SAFETY: `this` is writable and `at` holds its `struct_size` bytes.
             let code = unsafe { zext_transport_new(&mut this, at) };
@@ -669,7 +669,7 @@ mod tests {
     /// The table's base ends after its last required call.
     #[test]
     fn the_tables_base_ends_after_close() {
-        use crate::sized::SizedIn;
+        use crate::sized_in::SizedIn;
         assert_eq!(
             zext_transport_t::BASE,
             core::mem::offset_of!(zext_transport_t, close)
