@@ -127,6 +127,13 @@ default = [
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
     "scout-rx-verdicts",
+    # wz's own doors of the pico ABI that were in every build before each had a feature of its own
+    # (`deploy/wz-config.toml`): on here as they are declared.
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
     # `interest-answer`, `interest-future`).
