@@ -717,9 +717,8 @@ mod tests {
             Some(&WRITES_OFF),
         )
         .expect("a fresh observer takes the admin queryable");
-        // Keep the runtime and the actions alive for as long as the rig is used.
+        // Keep the runtime and the link, which holds the actions, for as long as the rig is used.
         core::mem::forget(runtime);
-        core::mem::forget(actions);
         core::mem::forget(link);
         (on_event, peer)
     }

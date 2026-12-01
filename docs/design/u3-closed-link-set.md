@@ -628,6 +628,10 @@ implement and the cooperative runtime does not: the constructors that need it do
 a runtime that cannot answer them. Answering `HeapRefused` from the cooperative runtime, which
 names a refusal that is not one, was the choice not taken.
 
+With that the `Cell` arm had no maker left and went: `CoopActions` is one reference that counts
+nothing (`PlacedRef`), `Clone` and not `Copy` so that code written once for the slot profile's
+counted handle and for this one clones and lets go of a handle alike.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:

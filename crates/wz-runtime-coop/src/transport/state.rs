@@ -414,7 +414,7 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     pub gate: &'p RowGate<DueWordOf<T>>,
     /// The place in the owner's row the link's actions are written in, with the two halves they
     /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
-    /// it that counts nothing ([`CoopActions::Row`]), and the owner drops the value there once it
+    /// it that counts nothing ([`CoopActions`]), and the owner drops the value there once it
     /// let go of every holder of one, keeping the place unmoved until then.
     pub actions: NonNull<ActionsCellOf<T>>,
 }
@@ -697,8 +697,8 @@ impl<T: TransportFaces> TransportState<T> {
                 // once every handle on the actions is let go of.
                 let handle = unsafe {
                     write_actions::<T>(at, place, params, clock, due);
-                    CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
-                        core::ptr::addr_of_mut!((*at).actions),
+                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                        (*at).actions
                     )))
                 };
                 PlacedActions {
@@ -743,8 +743,8 @@ impl<T: TransportFaces> TransportState<T> {
                 // its end's owners go; the wire's session, dropped before its end; the gates',
                 // whose keeper goes before the hold (`TaskOwnersOf`).
                 let actions = unsafe {
-                    CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
-                        core::ptr::addr_of_mut!((*at).cell.actions),
+                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                        (*at).cell.actions
                     )))
                 };
                 PlacedActions {

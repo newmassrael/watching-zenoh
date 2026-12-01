@@ -184,15 +184,10 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         K::with_local(local, f)
     }
 
-    // R311ja — the MCU action handle is counted without atomics, not an `Arc`:
-    // the single-task sync drive loop shares the bundle only with its own FSM
-    // binding, never across threads (`alloc::sync::Arc` requires
-    // `target_has_atomic = "ptr"`, which ARMv6-M lacks). It is a cell handle so
-    // an engine that lent a table of cells places the bundle in one of them
-    // (`CellRc::place`) and the same type names a bundle on the heap, or a reference into the
-    // row of the face whose read places the bundle there (`CoopActions`).
+    // A reference that counts nothing to the actions where their holder keeps them (`CoopActions`),
+    // so this runtime has no handle to make of a bundle by value (`WrapsActions` is not its).
     #[cfg(not(feature = "session-slot"))]
-    type ActionsHandle<T: TimeSource> = CoopActions<SessionLinkActions<Self, T>, K::LinkCount>;
+    type ActionsHandle<T: TimeSource> = CoopActions<SessionLinkActions<Self, T>>;
 
     // Fixed-memory step S5 — under `session-slot` the handle is a counted
     // reference to the session in its slot, which the slot table hands out and
@@ -331,62 +326,52 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, G> GatedHold<D, N, W, G> {
     }
 }
 
-/// The handle on a link's actions a cooperative session's parts hold
-/// ([`SessionRuntime::ActionsHandle`]): a counted handle on the cell the actions lie in, or a
-/// reference that counts nothing to the actions a face's row holds, which the row keeps until every
-/// holder of such a reference let go of it.
+/// The handle on a session's actions a cooperative session's parts hold
+/// ([`SessionRuntime::ActionsHandle`]): a reference that counts nothing to the actions where their
+/// holder keeps them (a face's row, the cell a held session's owner keeps, a round link's end),
+/// which outlives every handle and drops the actions once.
 ///
-/// The `Cell` arm is a transition: the faces of the engine that steps its links itself hold their
-/// links' actions in their rows, and every other holder's (a task's link, a bundle on the heap)
-/// still lie in counted cells. It goes in the step that closes every link a cooperative build
-/// holds into one set; a build that still names it after that step is a defect.
+/// `Clone` and not `Copy`, though it counts nothing: its interface is the trait's, as the slot
+/// profile's counted handle has it, so code written once for both profiles clones a handle and
+/// lets go of it alike.
 #[cfg(not(feature = "session-slot"))]
-pub enum CoopActions<T, N: CountKind> {
-    /// A counted handle on the cell the actions lie in.
-    Cell(CellRc<T, N>),
-    /// A reference that counts nothing to the actions a face's row holds.
-    Row(PlacedRef<T>),
-}
+pub struct CoopActions<T>(PlacedRef<T>);
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> CoopActions<T, N> {
+impl<T> CoopActions<T> {
+    /// A handle on the actions at `at`.
+    ///
+    /// # Safety
+    ///
+    /// `at` holds the actions, and their holder keeps them there, and drops them, only once every
+    /// handle on them was let go of.
+    pub(crate) unsafe fn of_place(at: core::ptr::NonNull<T>) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { PlacedRef::of_place(at) })
+    }
+
     /// Where the actions lie: one place for every handle on them.
     #[inline]
     pub fn as_ptr(this: &Self) -> *const T {
-        core::ptr::from_ref::<T>(&**this)
-    }
-
-    /// The handles counted on the actions' cell; none for actions a row holds, which nothing
-    /// counts.
-    pub fn handles(this: &Self) -> usize {
-        match this {
-            Self::Cell(cell) => CellRc::handles(cell),
-            Self::Row(_) => 0,
-        }
+        core::ptr::from_ref::<T>(&this.0)
     }
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> Clone for CoopActions<T, N> {
+impl<T> Clone for CoopActions<T> {
     #[inline]
     fn clone(&self) -> Self {
-        match self {
-            Self::Cell(cell) => Self::Cell(CellRc::clone(cell)),
-            Self::Row(row) => Self::Row(*row),
-        }
+        Self(self.0)
     }
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> core::ops::Deref for CoopActions<T, N> {
+impl<T> core::ops::Deref for CoopActions<T> {
     type Target = T;
 
     #[inline]
     fn deref(&self) -> &T {
-        match self {
-            Self::Cell(cell) => cell,
-            Self::Row(row) => row,
-        }
+        &self.0
     }
 }
 

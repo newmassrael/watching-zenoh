@@ -38,7 +38,6 @@ use {
     core::ptr::addr_of_mut,
     wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent},
     wz_session_core::link::{HeapRefused, ShareValues},
-    wz_session_core::placed::PlacedRef,
     wz_session_core::session_actions::SessionLinkActions,
     wz_session_core::session_init_params::SessionInitParams,
 };
@@ -368,8 +367,7 @@ where
     // SAFETY: the actions lie in the owner's cell, which the hold keeps and lets go of only after
     // every part of the session that holds this handle went: the pump goes before the hold
     // (`OwnedPump`, `OwnedLinkParts`).
-    let actions =
-        unsafe { CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(actions_at))) };
+    let actions = unsafe { CoopActions::of_place(NonNull::new_unchecked(actions_at)) };
     let owner = ActionsOwner {
         head: owner.into_head(),
         key,
@@ -795,8 +793,8 @@ mod tests {
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
-        let OwnedLinkParts { held, actions, .. } = link;
-        drop(actions);
+        // The parts' handle on the actions counts nothing: only the hold lets anything go.
+        let OwnedLinkParts { held, .. } = link;
         assert_eq!(drops.get(), 0, "the actions let nothing of the link go");
         assert!(runtime.held(key).stands(), "the hold keeps the actions");
         drop(held);
@@ -862,8 +860,7 @@ mod tests {
             Some(true),
             "the program's key reads the actions the session's own handle names"
         );
-        // The session's own handle goes before its hold, as a pump's does.
-        drop(actions);
+        // The session's own handle counts nothing, so it keeps nothing past the hold.
         assert_eq!(drops.get(), 0);
         drop(hold);
         assert_eq!(drops.get(), 1, "the hold lets the link go, once");

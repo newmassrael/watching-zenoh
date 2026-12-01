@@ -336,9 +336,7 @@ pub(super) type LinkRecords<C, D> = FaceRecords<LinkHandle<C, D>>;
 // Written for the handle's own type rather than `LinkRecords<C, D>`, as `RecordActions`'s impl for a
 // link's actions is: the alias's handle is a projection, out of which an impl's header cannot
 // read `C`.
-impl<C: ClockSource + 'static, D: ?Sized + DynSink>
-    FaceRecords<CoopActions<LinkActions<C, D>, LinkCount>>
-{
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceRecords<CoopActions<LinkActions<C, D>>> {
     /// What the link whose records these are says of its peer once its handshake completed
     /// (`UpFacts`), read off the records' own handle on the link's actions.
     fn up_facts(&self) -> UpFacts {
@@ -2187,7 +2185,7 @@ type RowActions<L, C> = wz_runtime_coop::transport::ActionsCellOf<Face<C, L>>;
 /// placing (`CoopEngine::place_link_session`, `PumpPlace::actions`) and dropped by the parts
 /// that hold the link's wire as they go (`PlacedActions`). Every other holder of the actions (the
 /// pump and its binding, the records, the wire, the record's count) reaches them by a reference
-/// that counts nothing (`CoopActions::Row`), let go of before the parts are.
+/// that counts nothing (`CoopActions`), let go of before the parts are.
 struct ActionsRoom<L: CoopLinks + 'static, C: ClockSource + 'static>(
     core::cell::UnsafeCell<MaybeUninit<RowActions<L, C>>>,
 );
