@@ -3559,65 +3559,6 @@ emit_leg_records() {
     return "$failed"
 }
 
-# Give back the test units the legs built, once no leg of this run needs them.
-#
-# Every `tests/*.rs` file of a crate is its own executable that links the whole dependency tree,
-# and a leg of another feature set builds them again under another hash: the crates hold 584 such
-# files, one executable was 125 MB with the full debug information (measured 2026-11-05) and the
-# 99 legs of Layer C1bnl took 90 GB of one build machine's disk. The libraries stay (`.rlib`,
-# `.rmeta`, the build scripts' output), so a later leg builds only what its feature set changes.
-#
-# The target is shared with every other cargo of the checkout, so a leg gives back a UNIT and only
-# a unit its own build compiled, and `artifact_reap.py` owns all three halves of that: `run-tests`
-# runs the leg's `cargo test` as its build (whose messages it keeps in the leg's file under
-# `$reap_dir`) and then its run, holding the profile's run lock shared from the one to the other;
-# `evict` takes the executables of the units that build compiled with their fingerprints and
-# dependency records, under that lock and cargo's own, exclusive. Cargo lets go of its locks
-# before it runs a test, which is why the run lock exists: no other run's eviction reaches a binary
-# a leg has built and not yet run. The legs of one build (package, feature arguments and
-# environment; the filter only selects among its tests) share its units, so they are given back
-# after the LAST of those legs, which is the file a leg appends to (`$reap_dir/<that leg>.json`).
-# An eviction that finds the locks held waits until after the next leg; the run's end waits for
-# them. `WZ_KEEP_TEST_EXECUTABLES=1` keeps everything, for a reader who reruns a leg.
-test_profile="${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}/debug"
-reap_dir=""
-
-# The build a leg's units belong to: its package, then `LEG_ENV` and `LEG_FEATURE_ARGS` as
-# `leg_feature_args` left them.
-leg_build() {
-    printf '%s|%s|%s' "$1" "${LEG_ENV[*]+${LEG_ENV[*]}}" \
-        "${LEG_FEATURE_ARGS[*]+${LEG_FEATURE_ARGS[*]}}"
-}
-
-# Evict the units of the builds whose last leg has run: `$1` is the index of the leg that just
-# ended, or `end`, which takes every build left and waits for the locks.
-reap_ready() {
-    [[ "${WZ_KEEP_TEST_EXECUTABLES:-}" == 1 || -z "$reap_dir" ]] && return 0
-    local m n evict_rc
-    local -a ready=() wait_arg=()
-    for m in "$reap_dir"/*.json; do
-        [[ -e "$m" ]] || continue
-        n="${m##*/}"
-        n="${n%.json}"
-        [[ "$1" == end ]] || (( n <= $1 )) || continue
-        ready+=("$m")
-    done
-    [[ ${#ready[@]} -gt 0 ]] || return 0
-    [[ "$1" == end ]] && wait_arg=(--wait)
-    python3 "$here/artifact_reap.py" evict --profile "$test_profile" \
-        ${wait_arg[@]+"${wait_arg[@]}"} "${ready[@]}"
-    evict_rc=$?
-    case $evict_rc in
-    0) rm -f -- "${ready[@]}" ;;
-    75) ;;
-    *)
-        echo "nondefault-tests: FAIL -- the eviction of the legs' test units exited $evict_rc;" \
-             "the units stay whole in the target" >&2
-        return 1
-        ;;
-    esac
-}
-
 # Every row's scope must be one of two words. A typo would otherwise read as
 # "not hook", i.e. it would silently REMOVE a leg from the push gate -- the one
 # direction a mistake here must never take.
@@ -4025,6 +3966,11 @@ want_all=0
 # leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
 # Every shard computes the same plan from the same tree, so the plan is a partition whatever the
 # weights say: they decide the balance, never which legs run.
+#
+# Since the build keys (docs/design/nondefault-build-once.md) a shard takes KEYS, not legs: the legs
+# that one build serves run in one shard, so no key is compiled by two shards, and a key weighs the
+# sum of its legs' weights. `nondefault_legs.py` plans, builds and runs; this file keeps the tables
+# and the row checks, and hands it one record per leg.
 legs_shards="${WZ_LEGS_SHARDS:-1}"
 legs_shard="${WZ_LEGS_SHARD:-0}"
 if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
@@ -4034,30 +3980,31 @@ if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
     exit 1
 fi
 [[ $want_all -eq 1 && "$legs_shards" -gt 1 ]] && echo "  legs: shard $legs_shard of $legs_shards"
+
+rc=0
+deferred=()
+records="$(mktemp)" || exit 1
+trap 'rm -f -- "$records"' EXIT
+emit_leg_records "$records" "$want_all" || rc=1
+legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
+    --weights "$here/c1bnl_leg_weights.tsv")
+shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
+    echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
+         "$legs_shard of $legs_shards" >&2
+    exit 1
+}
 declare -A shard_legs=()
-leg_keys
-if (( legs_shards > 1 )); then
-    planned_legs="$(printf '%s\n' "${LEG_KEYS[@]}" |
-        python3 "$here/census_shard_plan.py" --shards "$legs_shards" --shard "$legs_shard" \
-            --weights "$here/c1bnl_leg_weights.tsv")" || {
-        echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan legs shard" \
-             "$legs_shard of $legs_shards" >&2
-        exit 1
-    }
-    while IFS= read -r key; do
-        [[ -n "$key" ]] && shard_legs[$key]=1
-    done <<<"$planned_legs"
-fi
+while IFS= read -r key; do
+    [[ -n "$key" ]] && shard_legs[$key]=1
+done <<<"$shard_list"
 # Whether the leg at table index $1 is this shard's.
 in_shard() {
-    (( legs_shards == 1 )) || [[ -n "${shard_legs[${LEG_KEYS[$1]}]:-}" ]]
+    [[ -n "${shard_legs[$1]:-}" ]]
 }
 # Whether this invocation runs the leg at table index $1, of scope $2.
 leg_runs() {
     [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
 }
-
-rc=0
 
 # ── R2163: PROVISION what a leg's features need, before running any leg ──
 #
@@ -4114,84 +4061,10 @@ if [[ ${#uring_legs[@]} -gt 0 ]]; then
     fi
 fi
 
-# The last leg of each build this invocation runs, whose end gives the build's units back.
-declare -A last_leg_of_build=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r _p _s _f _ _ <<<"$leg"
-    leg_runs "$leg_idx" "$_s" || continue
-    leg_feature_args "$(leg_feats "$_f")" 2>/dev/null || continue
-    last_leg_of_build["$(leg_build "$_p")"]=$leg_idx
-done
-reap_dir="$(mktemp -d)" || exit 1
-trap 'reap_ready end; rm -rf -- "$reap_dir"' EXIT
-
-deferred=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
-    feats="$(leg_feats "$feats")"
-    handoff="${handoff//[[:space:]]/}"
-    if [[ -z "$pkg" || -z "$feats" ]]; then
-        echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
-        exit 1
-    fi
-    leg_filter_check "$pkg" "$filter"
-    if [[ $want_all -eq 0 && "$scope" != "hook" ]]; then
-        deferred+=("$pkg ${filter:-<whole crate>}")
-        continue
-    fi
-    # Another shard's leg: it runs there, and the row checks above have already held it.
-    in_shard "$leg_idx" || continue
-    leg_all_features_check "$pkg" "$feats"
-    leg_skip_args "$pkg" "$handoff"
-    skip_args=(${LEG_SKIP_ARGS[@]+"${LEG_SKIP_ARGS[@]}"})
-
-    leg_feature_args "$feats" || { rc=1; continue; }
-    cargo_args=(test -p "$pkg" ${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})
-    leg_filter_args "$pkg" "$filter" || { rc=1; continue; }
-    cargo_args+=(${LEG_FILTER_ARGS[@]+"${LEG_FILTER_ARGS[@]}"})
-    cargo_args+=(--quiet)
-    [[ ${#skip_args[@]} -gt 0 ]] && cargo_args+=(-- "${skip_args[@]}")
-
-    build="$(leg_build "$pkg")"
-    leg_started=$SECONDS
-    out="$(cd "$repo/crates" && env ${LEG_ENV[@]+"${LEG_ENV[@]}"} python3 "$here/artifact_reap.py" \
-        run-tests --profile "$test_profile" \
-        --messages "$reap_dir/${last_leg_of_build[$build]:-$leg_idx}.json" \
-        -- "${cargo_args[@]}" 2>&1)"
-    status=$?
-    reap_ready "$leg_idx" || rc=1
-    label="$(leg_label "$pkg" "$feats" "$filter")"
-    if [[ $status -ne 0 ]]; then
-        echo "nondefault-tests: FAIL -- $label (exit $status)" >&2
-        echo "$out" >&2
-        rc=1
-        continue
-    fi
-    # A filter that selects nothing still prints `ok`. Read the COUNT, which is
-    # the only line that distinguishes "passed" from "ran". SUMMED across test
-    # binaries rather than maxed: a whole-crate leg produces one line per binary,
-    # and reporting the largest would under-report what the leg actually ran.
-    ran="$(grep -oE '^test result: ok\. [0-9]+ passed' <<<"$out" |
-        grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')"
-    if [[ -z "$ran" || "$ran" -lt 1 ]]; then
-        echo "nondefault-tests: FAIL -- $label matched NO test." >&2
-        echo "  The leg passed and ran nothing, which is the shape a renamed or" >&2
-        echo "  moved module leaves behind. Re-point the leg in LEGS." >&2
-        echo "$out" >&2
-        rc=1
-        continue
-    fi
-    # The leg's key and its own cost, so that `c1bnl_leg_weights.tsv` can be refreshed from a
-    # run log.
-    echo "  nondefault-tests: $label -> $ran test(s)" \
-         "[${LEG_KEYS[$leg_idx]}, $((SECONDS - leg_started))s]"
-done
-
-reap_ready end || rc=1
+# The build keys of this shard, each built once in this process's target slot, then their legs.
+python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
+    --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}" \
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

@@ -70,8 +70,10 @@ Per key: `env <@env words> cargo test -p <pkg> <feature args> <target selection>
 --message-format=json-render-diagnostics`. From the messages it keeps, per key, a manifest:
 each `compiler-artifact` with `profile.test` and an `executable` (target name and kind, the
 executable, the package's manifest directory), and each `build-script-executed`'s `linked_paths`
-and `out_dir` of that package (what cargo puts in a test's environment, section 5). A key that does
-not build fails each of its legs with the build's own output, as each leg fails today.
+and `out_dir` of that package (what cargo puts in a test's environment, section 5). A key whose build
+fails does not fail its legs by itself: each leg then runs its own `cargo test` through
+`artifact_reap.py run-tests`, as today, so a leg whose own target builds keeps today's verdict when
+another target of its key does not.
 
 ### 4.1 One target directory per concurrent writer, not per key
 
@@ -94,9 +96,9 @@ time as another on one checkout. A gate process takes a slot by a non-blocking `
 
 - slot 0, the gate's target today (`${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}`): a hosted
   runner, which holds one shard, keeps the `rust-cache` restore it reads there;
-- slot n >= 1, `$WZ_ARTIFACTS/crates/target-ndt/<n>`, a SIBLING of the target and not inside it,
-  so `sweep-target.sh`'s reap, which walks every profile directory under the target, does not
-  reach it.
+- slot n >= 1, `$WZ_ARTIFACTS/target/nondefault-legs/slot-<n>`: outside the crates' target, so
+  `sweep-target.sh`'s reap, which walks every profile directory under that target, does not reach
+  it, and under the root's `/target/`, which the checkout ignores when no artifact root is set.
 
 Four shards started in one tree take four slots and build side by side with no shared lock, with
 no flag to set; the verdict does not depend on the slot, only the time does. The slots stay for
@@ -115,9 +117,12 @@ All keys built before any run would hold every test executable at once; the tabl
 one build machine's disk before eviction existed (the measurement in the gate's comment). So the
 phases overlap per slot: while the runner runs the legs of key k, the builder builds key k+1, and
 at most `WZ_LEGS_AHEAD` (default 2) keys are built and not yet run. After a key's last leg the
-key's test units are evicted by `artifact_reap.py evict`, under the locks it takes today. Building
-the next key while the previous one runs is allowed by those locks: the build holds cargo's
-locks, the runner the run lock shared, and only an eviction needs both.
+key's test units are evicted by `artifact_reap.py evict`, under the locks it takes today, by the
+builder between two of its builds (no cargo of the slot holds a lock then). The slot is one
+process's, so the run lock that guards a runner against ANOTHER process's eviction is not taken
+between the builder and the runner of one slot. A key with `@env` words may rebuild a unit in
+place under the same name, so it is built only once every key before it has run, and the key after
+it waits for it the same way.
 
 ## 5. The run phase
 

@@ -24,6 +24,30 @@ least loaded shard), so no key is compiled by two shards. A key's weight is the 
 weights in `c1bnl_leg_weights.tsv`; a leg with no row weighs the median of those that have one,
 and is named. Every shard computes the same plan from the same records.
 
+## The run (`run`)
+
+A shard process takes a TARGET SLOT, one directory per cargo that may build beside another on one
+checkout: slot 0 is the gate's target (a hosted runner, one shard per machine, keeps the cache it
+restores there), slot n is `<slots>/slot-<n>`, each held by an exclusive `flock` on its
+`.wz-ndt-slot` for the life of the process. Four shards started in one tree take four slots and
+build side by side; cargo's lock of one directory no longer makes them wait for each other.
+
+In its slot the process builds its keys one by one (`build_argv`, the messages kept per key) on a
+builder thread, and runs the legs of each built key on the main thread while the next key builds.
+At most `WZ_LEGS_AHEAD` (default 2) keys wait built and not run, because every test executable of
+every feature set held at once took 90 GB of a build machine. After a key's last leg its test units
+are given back with `artifact_reap.evict`, by the builder between two builds, when no cargo of this
+slot holds a lock; `WZ_KEEP_TEST_EXECUTABLES=1` keeps them. The slot is this process's alone, so
+the run lock `run-tests` holds against another runner's eviction is not taken between the two
+threads; a key whose `@env` words may rebuild a unit in place is built only once every key before it
+has run, and the key after it waits for it the same way.
+
+A leg is run by its own `cargo test` (`leg_argv`, the cargo driver), which finds every unit of its key
+current and runs. A key whose build fails does not fail its legs by itself: each leg then runs its
+own `cargo test` through `artifact_reap.py run-tests`, as before this module, so a leg whose own target
+builds is judged as it was. A leg is judged as the gate judged it: a non-zero exit, or a run that
+reports no passed test, is a FAIL; a leg that never ran because the run stopped is a FAIL too.
+
 ## What `plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
@@ -34,15 +58,25 @@ its own.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import io
+import os
+import queue
+import re
 import shlex
 import statistics
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
 
 #: The fields of a record, as `emit_leg_records` writes them.
@@ -53,6 +87,12 @@ US = "\x1f"
 #: another one would be another key.
 PROFILE = "test"
 HOST = "host"
+#: The lock file that makes a target directory one process's slot.
+SLOT_LOCK = ".wz-ndt-slot"
+SLOTS = 64
+#: The line of libtest that counts what a test binary ran.
+RAN = re.compile(r"^test result: ok\. (\d+) passed", re.M)
+DRIVERS = ("cargo",)
 
 
 @dataclass(frozen=True)
@@ -192,6 +232,28 @@ def shown(env: tuple[str, ...], argv: list[str]) -> str:
     return head + "cargo " + shlex.join(argv)
 
 
+def ran_count(output: str) -> int:
+    """What a leg ran: summed over its test binaries, since a whole-crate leg prints one line per
+    binary and the largest alone would under-report it."""
+    return sum(int(n) for n in RAN.findall(output))
+
+
+def judge(leg: Leg, status: int, output: str, seconds: int) -> tuple[bool, str, str]:
+    """A leg's verdict, and what it prints on stdout and on stderr."""
+    shown_out = output.rstrip("\n") + "\n"
+    if status != 0:
+        return False, "", f"nondefault-tests: FAIL -- {leg.label} (exit {status})\n" + shown_out
+    ran = ran_count(output)
+    if ran < 1:
+        # A filter that selects nothing still prints `ok`; the count is the one line that tells
+        # "passed" from "ran".
+        return False, "", (f"nondefault-tests: FAIL -- {leg.label} matched NO test.\n"
+                           "  The leg passed and ran nothing, which is the shape a renamed or\n"
+                           "  moved module leaves behind. Re-point the leg in LEGS.\n" + shown_out)
+    # The leg's key and its own cost, so that the weights can be refreshed from a run log.
+    return True, f"  nondefault-tests: {leg.label} -> {ran} test(s) [{leg.key}, {seconds}s]\n", ""
+
+
 def key_weights(keys: list[Key], leg_weights: dict[str, int],
                 notes: list[str]) -> dict[str, int]:
     known = [leg_weights[leg.key] for k in keys for leg in k.legs if leg.key in leg_weights]
@@ -244,8 +306,6 @@ def plan_lines(legs: list[Leg], keys: list[Key], owner: dict[str, int],
 def planned(records: Path, weights_file: Path, shards: int,
             notes: list[str]) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
     legs = parse_records(records.read_text(encoding="utf-8"))
-    if not legs:
-        raise ValueError("no leg to plan")
     keys = group(legs)
     problems = check_plan(legs, keys)
     if problems:
@@ -253,6 +313,192 @@ def planned(records: Path, weights_file: Path, shards: int,
     weights = key_weights(keys, census_shard_plan.read_weights(
         weights_file.read_text(encoding="utf-8")), notes)
     return legs, keys, weights, deal(keys, weights, shards)
+
+
+def exit_status(code: int) -> int:
+    return 128 - code if code < 0 else code
+
+
+def take_slot(base: Path, root: Path) -> tuple[int, Path, int]:
+    """The first target directory no other process holds, and the descriptor that holds it."""
+    for n in range(SLOTS):
+        where = base if n == 0 else root / f"slot-{n}"
+        where.mkdir(parents=True, exist_ok=True)
+        fd = os.open(where / SLOT_LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        return n, where, fd
+    raise RuntimeError(f"all {SLOTS} target slots under {root} are held")
+
+
+@dataclass
+class Built:
+    status: int
+    output: str
+    messages: Path
+    seconds: int
+
+
+class Slot:
+    """One process's builds and runs in its target slot (the docstring's run)."""
+
+    def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool):
+        self.here = repo / "scripts" / "lib"
+        self.crates = repo / "crates"
+        self.target = target
+        self.profile = target / "debug"
+        self.order = order
+        self.ahead = queue.Queue(maxsize=ahead)
+        self.keep = keep
+        self.done = {k.id: threading.Event() for k in order}
+        self.pending: list[Path] = []
+        self.ran: set[int] = set()
+        self.failed = False
+        self.lock = threading.Lock()
+        self.tmp = Path(tempfile.mkdtemp(prefix="wz-nondefault-legs-"))
+
+    def say(self, out: str = "", err: str = "") -> None:
+        with self.lock:
+            if out:
+                sys.stdout.write(out)
+                sys.stdout.flush()
+            if err:
+                sys.stderr.write(err)
+                sys.stderr.flush()
+
+    def fail(self, err: str = "") -> None:
+        with self.lock:
+            self.failed = True
+        self.say(err=err)
+
+    def env_with(self, words: tuple[str, ...]) -> dict[str, str]:
+        env = dict(os.environ)
+        env["CARGO_TARGET_DIR"] = str(self.target)
+        for word in words:
+            name, _, value = word.partition("=")
+            env[name] = value
+        return env
+
+    def compile_key(self, position: int, key: Key) -> Built:
+        messages = self.tmp / f"{position}.json"
+        started = time.monotonic()
+        with messages.open("w", encoding="utf-8") as log:
+            done = subprocess.run(["cargo", *build_argv(key)], cwd=self.crates,
+                                  env=self.env_with(key.spelling.env), stdout=log,
+                                  stderr=subprocess.PIPE, text=True, errors="replace", check=False)
+        return Built(exit_status(done.returncode), done.stderr, messages,
+                     round(time.monotonic() - started))
+
+    def give_back(self, wait: bool) -> None:
+        """Evict the test units of the keys whose legs have all run."""
+        if self.keep:
+            return
+        with self.lock:
+            ready, self.pending = self.pending, []
+        if not ready or not self.profile.is_dir():
+            return
+        sink = io.StringIO()
+        code = artifact_reap.evict(self.profile, ready, wait, out=sink)
+        self.say(sink.getvalue())
+        if code == artifact_reap.EX_TEMPFAIL:
+            with self.lock:
+                self.pending = ready + self.pending
+            return
+        if code != 0:
+            self.fail(f"nondefault-tests: FAIL -- the eviction of the legs' test units exited "
+                      f"{code}; the units stay whole in the target\n")
+        for messages in ready:
+            messages.unlink(missing_ok=True)
+
+    def builder(self) -> None:
+        try:
+            after_env = False
+            for position, key in enumerate(self.order):
+                if key.spelling.env or after_env:
+                    for earlier in self.order[:position]:
+                        self.done[earlier.id].wait()
+                self.give_back(wait=True)
+                built = self.compile_key(position, key)
+                if built.status == 0:
+                    self.say(f"  nondefault-tests: build {key.id} -> {built.seconds}s\n")
+                else:
+                    self.say(f"  nondefault-tests: build {key.id} failed (exit {built.status});"
+                             " each of its legs builds its own\n")
+                self.ahead.put((key, built))
+                after_env = bool(key.spelling.env)
+        except Exception as err:  # noqa: BLE001  (any stop is reported, and the legs left FAIL)
+            self.fail(f"nondefault-tests: FAIL -- the build phase stopped: {err}\n")
+        finally:
+            self.ahead.put(None)
+
+    def cargo_leg(self, leg: Leg, built: Built) -> tuple[int, str]:
+        argv = ["cargo", *leg_argv(leg)]
+        if built.status != 0:
+            # The key's build failed: the leg builds what it selects, as it did alone, its units
+            # recorded with the key's so that they are given back with them.
+            argv = ["python3", str(self.here / "artifact_reap.py"), "run-tests", "--profile",
+                    str(self.profile), "--messages", str(built.messages), "--", *leg_argv(leg)]
+        done = subprocess.run(argv, cwd=self.crates, env=self.env_with(leg.env),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace", check=False)
+        return exit_status(done.returncode), done.stdout
+
+    def leg(self, leg: Leg, built: Built) -> None:
+        self.ran.add(leg.idx)
+        started = time.monotonic()
+        status, output = self.cargo_leg(leg, built)
+        passed, out, err = judge(leg, status, output, round(time.monotonic() - started))
+        self.say(out, err)
+        if not passed:
+            self.fail()
+
+    def drive(self) -> int:
+        thread = threading.Thread(target=self.builder, daemon=True)
+        thread.start()
+        try:
+            while True:
+                item = self.ahead.get()
+                if item is None:
+                    break
+                key, built = item
+                for leg in key.legs:
+                    self.leg(leg, built)
+                with self.lock:
+                    self.pending.append(built.messages)
+                self.done[key.id].set()
+        finally:
+            for event in self.done.values():
+                event.set()
+        thread.join()
+        self.give_back(wait=True)
+        for key in self.order:
+            for leg in key.legs:
+                if leg.idx not in self.ran:
+                    self.fail(f"nondefault-tests: FAIL -- {leg.label} was not run: the build "
+                              "phase stopped before its key\n")
+        return 1 if self.failed else 0
+
+
+def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
+    if not order:
+        return 0
+    driver = os.environ.get("WZ_LEGS_DRIVER", "cargo")
+    if driver not in DRIVERS:
+        print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
+              file=sys.stderr)
+        return 1
+    ahead = os.environ.get("WZ_LEGS_AHEAD", "2")
+    if not ahead.isdigit() or int(ahead) < 1:
+        print(f"nondefault-tests: FAIL -- WZ_LEGS_AHEAD={ahead} is not a positive count",
+              file=sys.stderr)
+        return 1
+    n, where, _held = take_slot(target, slots)
+    print(f"  legs: target slot {n} ({where}), {len(order)} build key(s)", flush=True)
+    slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1")
+    return slot.drive()
 
 
 def selftest() -> int:
@@ -320,6 +566,16 @@ def selftest() -> int:
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
+    # A leg is judged by its exit and by the passed tests summed over its binaries.
+    two = "test result: ok. 2 passed; 0 failed\nx\ntest result: ok. 0 passed; 0 failed\n"
+    assert ran_count(two) == 2 and ran_count("test result: FAILED. 1 passed") == 0
+    passed, out, err = judge(legs[0], 0, two, 7)
+    assert passed and out == "  nondefault-tests: label a:*:1 -> 2 test(s) [a:*:1, 7s]\n" and not err
+    passed, out, err = judge(legs[0], 0, "test result: ok. 0 passed\n", 1)
+    assert not passed and "matched NO test" in err and not out, err
+    passed, out, err = judge(legs[0], 101, two, 1)
+    assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
+    assert exit_status(-9) == 137 and exit_status(3) == 3
     print("nondefault-legs selftest: OK")
     return 0
 
@@ -328,12 +584,16 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
     sub = parser.add_subparsers(dest="mode")
-    for mode in ("plan", "shard"):
+    for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
         p.add_argument("--records", type=Path, required=True)
         p.add_argument("--shards", type=int, default=1)
         p.add_argument("--shard", type=int, default=0)
         p.add_argument("--weights", type=Path, required=True)
+        if mode == "run":
+            p.add_argument("--repo", type=Path, required=True)
+            p.add_argument("--target", type=Path, required=True)
+            p.add_argument("--slots", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -348,6 +608,13 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
+    if args.mode == "run":
+        mine = [k for k in keys if owner[k.id] == args.shard]
+        try:
+            return run(args.repo, args.target, args.slots, build_order(mine, weights))
+        except (OSError, RuntimeError) as err:
+            print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
+            return 1
     for note in notes:
         print(f"nondefault-legs: {note}", file=sys.stderr)
     if args.mode == "plan":
