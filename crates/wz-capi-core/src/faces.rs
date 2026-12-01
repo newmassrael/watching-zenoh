@@ -15373,7 +15373,9 @@ mod face_reception_tests {
                 .expect("the id space has room");
         }
         let before = pair.resp_driver.snapshot().sends.len();
-        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        // A face the first listener accepted: its faces are numbered from the first listener's
+        // range, whose endpoint is the one the shared form is stated for.
+        assert!(shared.face_up(1, &pair.resp_actions, false));
         let mut keys: Vec<_> = subscribers_told(&pair, before)
             .into_iter()
             .map(|(_, key)| key)
