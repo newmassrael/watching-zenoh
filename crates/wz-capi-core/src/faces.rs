@@ -14908,3 +14908,182 @@ mod dispatch_wake_tests {
         assert_ended_at_the_deadline_wake(&ended);
     }
 }
+
+/// What a face hears of its peer's puts: the C subscriptions are rows of the node's one half,
+/// which every face is opened over, and a face's drive dispatches the peer's frames into its own
+/// session. The face is driven as `drive::open_blocking` drives an accepted one, over a link
+/// the test feeds the peer's frames.
+#[cfg(test)]
+mod face_reception_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_runtime_tokio::session_glue::{
+        drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages, RecordIntake,
+    };
+    use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+
+    /// The key every put of these tests is on.
+    const KEY: &str = "wz/rx/face";
+
+    /// A link whose receive is the frames the test hands it, and whose send goes nowhere.
+    struct FedLink(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
+
+    impl wz_runtime_tokio::LinkDriver for FedLink {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn send(
+            &mut self,
+            _frame: &wz_runtime_tokio::TxFrame<'_>,
+            _reliability: wz_runtime_tokio::Reliability,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn poll_event(&mut self) -> wz_runtime_tokio::LinkEvent {
+            match self.0.recv().await {
+                Some(bytes) => {
+                    wz_runtime_tokio::LinkEvent::Rx(wz_runtime_tokio::RxFrame::new(bytes))
+                }
+                None => wz_runtime_tokio::LinkEvent::Lost {
+                    cause: wz_runtime_tokio::LostCause::PeerClosed,
+                },
+            }
+        }
+    }
+
+    /// The node's ingress for the face, which every face of a session is driven with.
+    struct NodeIngress<'a>(&'a SharedSession, u64);
+
+    impl RecordIntake for NodeIngress<'_> {
+        fn judges(&self) -> bool {
+            self.0.has_policy()
+        }
+        fn admit(
+            &mut self,
+            facts: &wz_session_core::judged::JudgedFacts<'_>,
+        ) -> wz_session_core::driver_loop::Admission {
+            self.0.admit_record(self.1, facts)
+        }
+    }
+
+    /// How many of its peer's puts on [`KEY`] a C subscription of the node hears through face
+    /// `face`, made `dialled` or accepted, the subscription declared before the face came up
+    /// (`before`, the face's replay) or after it (the walk over the faces). The peer puts
+    /// twice; the count is read once the face's drive has handled both frames.
+    async fn heard_through(face: u64, dialled: bool, before: bool) -> usize {
+        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&heard);
+        let sink: SubscriberSink = Arc::new(move || {
+            let counted = Arc::clone(&counted);
+            Box::new(move |sample: &dyn SampleView| {
+                if sample.keyexpr() == KEY {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let declare = |sink: SubscriberSink| {
+            shared
+                .port_subscriber(KEY.to_owned(), Locality::Any, sink)
+                .expect("the id space has room")
+        };
+        let _early = before.then(|| declare(Arc::clone(&sink)));
+        assert!(shared.face_up(face, &pair.resp_actions, dialled));
+        let _late = (!before).then(|| declare(sink));
+        let clock = **shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session")
+            .clock();
+        let timeouts = wz_session_core::session_timeouts::SessionTimeouts::from_build();
+        let (frames, fed) = tokio::sync::mpsc::unbounded_channel();
+        let mut link = FedLink(fed);
+        let (seen, mut handled) = tokio::sync::mpsc::unbounded_channel();
+        let drive = drive_session_until_terminal_with_extra_deadline(
+            &mut link,
+            &pair.resp_actions,
+            &mut engine,
+            None,
+            &clock,
+            &timeouts,
+            |event: IterationEvent<'_, '_>| {
+                let frame = !matches!(
+                    event,
+                    IterationEvent::Lease(_) | IterationEvent::KeepAlive(_)
+                );
+                shared.dispatch(face, event);
+                if frame {
+                    let _ = seen.send(());
+                }
+            },
+            ExtraDeadline {
+                next_ms: || shared.next_reply_deadline_ms(face),
+                revised: None,
+            },
+            LoopStages {
+                intake: NodeIngress(&shared, face),
+                after_dispatch: || core::future::ready(()),
+            },
+        );
+        let script = async {
+            for put in [b"one".as_slice(), b"two".as_slice()] {
+                pair.init_actions
+                    .send_push_literal(KEY, put, true)
+                    .expect("the peer sends a put");
+                let bytes = pair
+                    .init_driver
+                    .snapshot()
+                    .sends
+                    .last()
+                    .map(|(bytes, _)| bytes.clone())
+                    .expect("the peer's put was written");
+                frames.send(bytes).expect("the drive reads its link");
+                handled.recv().await.expect("the drive handles the frame");
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = drive => panic!("the face's drive ended while the peer put"),
+            () = script => {}
+        }
+        heard.load(Ordering::SeqCst)
+    }
+
+    /// A subscription declared before a peer dialled the node's listener hears that peer's puts
+    /// on the face the listener accepted: the face's replay announces the entry's row, and the
+    /// face's dispatch reaches it in the node's half. The case of a node that declares, listens
+    /// and is dialled, which heard nothing once faces were opened over the half.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_hears_its_peers_puts_on_an_accepted_face() {
+        assert_eq!(
+            heard_through(LISTENER_FACE_STRIDE + 1, false, true).await,
+            2
+        );
+    }
+
+    /// The same subscription declared after the accepted face came up, told to it by the walk
+    /// over the faces, hears the puts as well.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_declared_later_hears_its_peers_puts_on_an_accepted_face() {
+        assert_eq!(
+            heard_through(LISTENER_FACE_STRIDE + 1, false, false).await,
+            2
+        );
+    }
+
+    /// The dial role's face, the CONTROL of the two above: the same subscription hears the
+    /// same puts there.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_hears_its_peers_puts_on_the_dialled_face() {
+        assert_eq!(heard_through(DIAL_FACE_ID, true, true).await, 2);
+    }
+}
