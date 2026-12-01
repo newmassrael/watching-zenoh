@@ -147,6 +147,8 @@ pub(super) struct SharedCarrier<'a> {
     encoded: OnceCell<EncodedPush>,
     /// Whether the faces are sent the shared bytes, per channel (best effort, reliable).
     shared: [OnceCell<bool>; 2],
+    /// Whether the faces no lane holds the Put for are sent the shared bytes all the same.
+    unheld: OnceCell<bool>,
 }
 
 impl<'a> SharedCarrier<'a> {
@@ -157,6 +159,7 @@ impl<'a> SharedCarrier<'a> {
             copy: OnceCell::new(),
             encoded: OnceCell::new(),
             shared: [OnceCell::new(), OnceCell::new()],
+            unheld: OnceCell::new(),
         }
     }
 
@@ -191,6 +194,13 @@ impl<'a> SharedCarrier<'a> {
     /// destination.
     pub(super) fn sends_shared_on(&self, reliable: bool, decide: impl FnOnce() -> bool) -> bool {
         *self.shared[usize::from(reliable)].get_or_init(decide)
+    }
+
+    /// Whether the faces of this fan-out whose Put no lane holds (one its QoS lets the router
+    /// drop) are sent the shared bytes without a wait, decided by `decide` on the first ask and
+    /// kept for every later face, as [`Self::sends_shared_on`] keeps its decision.
+    pub(super) fn sends_unheld(&self, decide: impl FnOnce() -> bool) -> bool {
+        *self.unheld.get_or_init(decide)
     }
 
     /// The carrier's bytes, encoded on the first call; `on_encode` runs then and on no other call.

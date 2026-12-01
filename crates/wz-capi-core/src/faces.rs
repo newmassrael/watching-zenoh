@@ -123,9 +123,6 @@ use wz_runtime_tokio::session::{
 use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, QueryableRow};
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
-// Read by gossip alone: the owned topology lists of a frame's batch.
-#[cfg(feature = "gossip")]
-use wz_runtime_tokio::session_glue::DriverLoopOutcome;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
     SessionZid,
@@ -4792,18 +4789,11 @@ impl SharedSession {
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
         // A topology list lent where its frame lies is made its owned message for the plane,
-        // which reads owned lists; an owned batch is read as it came.
+        // which reads owned lists.
         #[cfg(feature = "gossip")]
-        if let Some(gossip) = &self.gossip {
-            let lent;
-            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages,
-                IterationEvent::InPlace(record) if record.oam().is_some() => {
-                    lent = record.to_message();
-                    lent.as_slice()
-                }
-                _ => &[],
-            };
+        if let (Some(gossip), IterationEvent::InPlace(record)) = (&self.gossip, &event) {
+            let lent = record.oam().and_then(|_| record.to_message());
+            let messages = lent.as_slice();
             if !messages.is_empty() {
                 let outbound = gossip.inbound(id, messages);
                 if !outbound.is_empty() {

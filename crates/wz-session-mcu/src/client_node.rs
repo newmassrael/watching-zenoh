@@ -242,7 +242,7 @@ mod tests {
     use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionLinks, SessionRole};
     use wz_runtime_coop::sync::Shared;
     use wz_runtime_coop::{CoopRuntime, CoopTime};
-    use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::sample::EncodingHint;
 
@@ -296,7 +296,7 @@ mod tests {
         }
     }
 
-    fn get(key: &str, rid: wz_session_core::wire_id::RequestId) -> DriverLoopOutcome {
+    fn get(key: &str, rid: wz_session_core::wire_id::RequestId) -> Vec<NetworkMessage> {
         let request = Request {
             rid,
             keyexpr: Wireexpr {
@@ -309,18 +309,11 @@ mod tests {
             body: RequestVariant::CodecZenohQuery(Query::default()),
             ..Request::default()
         };
-        DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Request(Box::new(
-                request
-                    .try_into_owned_in::<wz_session_core::wire::WireStorage>()
-                    .unwrap(),
-            ))],
-            has_ext: false,
-            extensions: Vec::new(),
-        }
+        vec![NetworkMessage::Request(Box::new(
+            request
+                .try_into_owned_in::<wz_session_core::wire::WireStorage>()
+                .unwrap(),
+        ))]
     }
 
     /// What the router is shown: the declarations and the answers that reached it.

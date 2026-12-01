@@ -30,17 +30,6 @@ use wz_runtime_tokio::session_glue::{
     BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
     WiderInitAckBatch,
 };
-// `NetworkMessage` is referenced only by
-// `r74_rx_frame_unknown_network_mid_absorbs_as_unknown`, so this import follows its five
-// typed-codec features.
-#[cfg(all(
-    feature = "codec-request",
-    feature = "codec-push",
-    feature = "codec-response-final",
-    feature = "codec-response",
-    feature = "codec-declare"
-))]
-use wz_runtime_tokio::session_glue::NetworkMessage;
 use wz_runtime_tokio::{LinkEvent, LostCause, RxFrame};
 use wz_runtime_tokio_test_support::{
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
@@ -757,38 +746,12 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
     ]))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    match outcome {
-        DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        } => {
-            assert!(reliable, "R flag set → reliable=true");
-            assert_eq!(sn, 1);
-            assert_eq!(messages.len(), 1);
-            match &messages[0] {
-                NetworkMessage::Unknown { mid, body } => {
-                    assert_eq!(*mid, 0x18);
-                    assert_eq!(body.as_slice(), &[0x18, 0xAA, 0xBB]);
-                }
-                NetworkMessage::Request(_)
-                | NetworkMessage::Push(_)
-                | NetworkMessage::ResponseFinal(_)
-                | NetworkMessage::Oam(_)
-                | NetworkMessage::Interest(_)
-                | NetworkMessage::Response(_)
-                | NetworkMessage::Declare(_) => {
-                    panic!("synthetic MID 0x18 must NOT dispatch to any typed decoder")
-                }
-            }
-        }
-        // A receive that lends every record reads the MID as a kind it has no decoder for: the
-        // walk of the frame ends there, and nothing is handed to any reader. A build whose walk
-        // decodes owned records (the namespace strip reads them) absorbs it as the arm above.
-        DriverLoopOutcome::SideEffectOnly => {}
-        other => panic!("expected the absorbed record or nothing handed, got {other:?}"),
-    }
+    // The receive reads the MID as a kind it has no decoder for: the walk of the frame ends
+    // there, and nothing is handed to any reader.
+    assert!(
+        matches!(outcome, DriverLoopOutcome::SideEffectOnly),
+        "expected nothing handed, got {outcome:?}"
+    );
 }
 
 // ── R90 Scenario: Rx(Frame) with PUSH payload → FramePayload
@@ -1521,15 +1484,10 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
 
     let mut reader = DatagramReader::new();
     let mut seen: Vec<(bool, u64)> = Vec::new();
-    let mut sink = |event: IterationEvent<'_, '_>| match event {
-        IterationEvent::InPlace(rec) => seen.push((rec.reliable(), rec.sn())),
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        }) if !messages.is_empty() => seen.push((*reliable, *sn)),
-        _ => {}
+    let mut sink = |event: IterationEvent<'_, '_>| {
+        if let IterationEvent::InPlace(rec) = event {
+            seen.push((rec.reliable(), rec.sn()));
+        }
     };
     let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
     assert!(
@@ -1568,15 +1526,6 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
             match event {
                 IterationEvent::InPlace(rec) => {
                     self.seen.push((rec.reliable(), rec.sn()));
-                    self.handed += 1;
-                }
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                    reliable,
-                    sn,
-                    messages,
-                    ..
-                }) if !messages.is_empty() => {
-                    self.seen.push((*reliable, *sn));
                     self.handed += 1;
                 }
                 IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. }) => self.refused += 1,
@@ -1755,12 +1704,6 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
     let mut refused: Vec<(bool, u64)> = Vec::new();
     let mut sink = |event: IterationEvent<'_, '_>| match event {
         IterationEvent::InPlace(rec) => seen.push((rec.reliable(), rec.sn())),
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        }) if !messages.is_empty() => seen.push((*reliable, *sn)),
         IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { reliable, sn, .. }) => {
             refused.push((*reliable, *sn))
         }
@@ -1805,15 +1748,10 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
 
     let mut reader = DatagramReader::new();
     let mut seen: Vec<(bool, u64)> = Vec::new();
-    let mut sink = |event: IterationEvent<'_, '_>| match event {
-        IterationEvent::InPlace(rec) => seen.push((rec.reliable(), rec.sn())),
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        }) if !messages.is_empty() => seen.push((*reliable, *sn)),
-        _ => {}
+    let mut sink = |event: IterationEvent<'_, '_>| {
+        if let IterationEvent::InPlace(rec) = event {
+            seen.push((rec.reliable(), rec.sn()));
+        }
     };
     let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
     assert_eq!(

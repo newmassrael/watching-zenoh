@@ -463,7 +463,6 @@ mod tests {
     use alloc::vec::Vec;
 
     use wz_codecs::lent::{Push, PushVariant, Wireexpr, WireexprNonlocal, WireexprVariant};
-    use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::network_message::NetworkMessage;
 
     const ZID: &str = "a1b2";
@@ -494,14 +493,7 @@ mod tests {
     }
 
     fn deliver(observer: &mut ApplicationLayerObserver, message: NetworkMessage) {
-        let outcome = DriverLoopOutcome::FramePayload {
-            priority: wz_session_core::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![message],
-            has_ext: false,
-            extensions: Vec::new(),
-        };
+        let outcome = vec![message];
         crate::lend_frame(&outcome, |event| {
             observer.dispatch_event(event);
         });
