@@ -1608,6 +1608,11 @@ struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     pump: MaybeUninit<DirectPump<L, C>>,
     router: SessionReassembly,
     lend: LendCell<SessionReassembly>,
+    /// The handle on `lend` the pump was handed at its placing, which the lend reaches the cell
+    /// through too: the pump's receive writes the cell through this handle, so a lend through any
+    /// other path to the cell (one made from the row's `&mut`) would not outlive the receive's
+    /// first write. `None` until a pump is placed, and written whenever a pump is.
+    place: Option<RouterPlace>,
     /// The face's gate's handle on the link the pump steps, written as the pump is placed
     /// (`CoopEngine::place_link_session`) and retired before it goes (`drop_receive`):
     /// `None` while no link of the gate's is placed.
@@ -1631,6 +1636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
             pump: MaybeUninit::uninit(),
             router,
             lend: core::cell::Cell::new(None),
+            place: None,
             placed: None,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             input_on: None,
@@ -1703,17 +1709,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     fn lent<T>(
         pump: &mut MaybeUninit<DirectPump<L, C>>,
         router: &mut SessionReassembly,
+        place: Option<RouterPlace>,
         step: impl FnOnce(&mut DirectPump<L, C>) -> T,
     ) -> T {
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
         let pump = unsafe { pump.assume_init_mut() };
-        // Lent through the handle the pump was handed at its placing, which its receive writes the
-        // cell through: a lend through any other path to the cell (one made from the row's `&mut`)
-        // would not outlive the receive's first write. The row's read lends its own Router to its
-        // own pump, one step at a time, so the step keeps nothing of the cell to put back.
-        let lend = pump.router().clone();
-        lend.lend_alone_for(router, || step(pump))
+        // SAFETY: a written pump was placed through `Self::placing`, which wrote the place first.
+        let place = unsafe { place.unwrap_unchecked() };
+        // The row's read lends its own Router to its own pump, one step at a time: nothing else is
+        // lent in the cell, so the step keeps nothing of it to put back.
+        RouterLend::over(place).lend_alone_for(router, || step(pump))
     }
 
     /// The place a link's pump is written in, and the handle on the cell its receive looks for
@@ -1729,6 +1735,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
         // (`DirectFace::init_at`); it is written by the lend alone, through shared references.
         let place = unsafe { PlacedRef::of_place(NonNull::from(&self.lend)) };
+        self.place = Some(place);
         (&mut self.pump, RouterLend::over(place))
     }
 
@@ -1746,15 +1753,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
         now_ms: u64,
         sink: &mut F,
     ) {
-        let Self { pump, router, .. } = self;
-        Self::lent(pump, router, |pump| {
+        let Self {
+            pump,
+            router,
+            place,
+            ..
+        } = self;
+        Self::lent(pump, router, *place, |pump| {
             pump.walk_datagram(datagram, now_ms, sink)
         });
     }
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        let Self { pump, router, .. } = self;
-        Self::lent(pump, router, |pump| pump.take_input_now(now_ms, sink))
+        let Self {
+            pump,
+            router,
+            place,
+            ..
+        } = self;
+        Self::lent(pump, router, *place, |pump| {
+            pump.take_input_now(now_ms, sink)
+        })
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
