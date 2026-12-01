@@ -1853,17 +1853,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
 /// exactly while the pump is written. The row drops it with itself (`drop_receive`).
 type RowRead<L, C> = FaceRead<LinkRx<L, C>, Option<LinkRecords<C, SinkOf<L>>>>;
 
+/// Where a quiet pass writes the entries its wait found ready, while they fit: one run the pump
+/// holds across its passes (`CoopEngine::pump`), which each pass clears and writes in place and
+/// lends its turn (`QuietPass::ready`). A run carried in the pass's value was copied whole at
+/// each hand-off between the wait and the turn, four copies of its rows a received message.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+type ReadyRun = BoundedVec<wz_runtime_coop::session_drive::WaitOn, QUIET_RUN, Static>;
+
+/// What a quiet pass read (`CoopEngine::quiet_pass`, `CoopEngine::pass_on_kept`), the entries
+/// its wait found ready aside, which it wrote in the pump's run (`ReadyRun`).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[derive(Clone, Copy)]
+struct PassReading {
+    /// The session's clock, in microseconds.
+    now_us: u64,
+    /// The same reading on the epoch the links' sessions measure on.
+    now_ms: u64,
+    /// Whether every face is to be read as ready: the read made no wait on its entries, or its
+    /// wait found more than the run holds.
+    every: bool,
+}
+
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+impl PassReading {
+    /// The pass at this reading, whose wait found `ready` ready.
+    fn with(self, ready: &[wz_runtime_coop::session_drive::WaitOn]) -> QuietPass<'_> {
+        QuietPass {
+            now_us: self.now_us,
+            now_ms: self.now_ms,
+            ready,
+            every: self.every,
+        }
+    }
+}
+
 /// What the one take of the session's lock a read makes for the faces found quiet left them
 /// (`CoopEngine::quiet_pass`): the reading of the clock their steps are made at, and what the
-/// read's wait found ready.
+/// read's wait found ready, lent from the pump's run.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-struct QuietPass {
+struct QuietPass<'r> {
     /// The session's clock, in microseconds.
     now_us: u64,
     /// The same reading on the epoch the links' sessions measure on.
     now_ms: u64,
     /// The entries the wait found ready, while they fit.
-    ready: BoundedVec<wz_runtime_coop::session_drive::WaitOn, QUIET_RUN, Static>,
+    ready: &'r [wz_runtime_coop::session_drive::WaitOn],
     /// Whether every face is to be read as ready: the read made no wait on its entries, or its
     /// wait found more than `ready` holds.
     every: bool,
@@ -1929,7 +1963,7 @@ impl KeptWaits {
 
     /// Whether the next pass may wait on the buffer this one holds: this pass, made at `pass`,
     /// stepped a face with no look and turned nothing whole.
-    fn steady(&mut self, pass: Option<&QuietPass>) -> bool {
+    fn steady(&mut self, pass: Option<&QuietPass<'_>>) -> bool {
         let Some(pass) = pass else {
             return false;
         };
@@ -1938,20 +1972,24 @@ impl KeptWaits {
     }
 }
 
-/// What a read's wait leaves its turn of the rows (`CoopEngine::turn_rows`).
-struct Waited {
+/// What a read's wait leaves its turn of the rows (`CoopEngine::turn_rows`), what its wait found
+/// ready lent for `'r` from the pump's run.
+struct Waited<'r> {
     /// The session's buffer of waits the read holds, until a look hands it back.
     wait: Option<IdleWait>,
     /// The pass's reading, where faces were found quiet: they are stepped with no look at it.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pass: Option<QuietPass>,
+    pass: Option<QuietPass<'r>>,
+    /// No run is lent where a build makes no quiet pass.
+    #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+    run: PhantomData<&'r ()>,
     /// The time a group's step is to wait in its receive, where the one input the read would
     /// wait on is a group's (`CoopEngine::link_wait`).
     #[cfg(feature = "group")]
     awaited_us: Option<u64>,
 }
 
-impl Waited {
+impl Waited<'_> {
     /// What no wait leaves the turn of the rows: the open's first pass, made at once after its
     /// look (`CoopEngine::pump`), with no buffer held, no face found quiet and no group's wait.
     fn none() -> Self {
@@ -1959,6 +1997,8 @@ impl Waited {
             wait: None,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             pass: None,
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            run: PhantomData,
             #[cfg(feature = "group")]
             awaited_us: None,
         }
@@ -3898,6 +3938,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // behind it (`HandBack`).
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let mut kept = KeptWaits::new(self.reader_run.load(Ordering::Acquire));
+        // What each pass's wait finds ready, written in place by the pass and lent to its turn.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let mut ready = ReadyRun::new_static();
         let read = loop {
             let waited = match wait_due {
                 None => Waited::none(),
@@ -3907,6 +3950,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     due_us,
                     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     &mut kept,
+                    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                    &mut ready,
                 ) {
                     ControlFlow::Break(read) => break read,
                     ControlFlow::Continue(waited) => waited,
@@ -3946,14 +3991,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the wait leaves their turn, a value handed straight to it (`Self::turn_rows`) and kept by
     /// nothing.
     #[inline(always)]
-    fn pump_wait(
+    fn pump_wait<'r>(
         &self,
         turning: &Turning<'_>,
         most_ms: u32,
         due_us: u64,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         kept: &mut KeptWaits,
-    ) -> ControlFlow<Result<(), SessionClosed>, Waited> {
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        ready: &'r mut ReadyRun,
+    ) -> ControlFlow<Result<(), SessionClosed>, Waited<'r>> {
         // The open's wait is followed by its turn of the dial role's row whatever it finds: it
         // waits behind no read, lets no group's step wait in its stead and settles no count before
         // the link is up (`Self::link_wait`'s `looks`).
@@ -3970,11 +4017,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // names the bound of the wait gathered below.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let most_ms = if task {
-            match self.pass_on_kept(kept, most_ms, &mut wait) {
+            match self.pass_on_kept(kept, most_ms, &mut wait, ready) {
                 ControlFlow::Break(Some(pass)) => {
                     return ControlFlow::Continue(Waited {
                         wait,
-                        pass: Some(pass),
+                        pass: Some(pass.with(ready)),
                         #[cfg(feature = "group")]
                         awaited_us: None,
                     });
@@ -4045,11 +4092,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // clock read and the session's own dues asked once, as zenoh-pico's read task reads
         // its peers with no look at their leases.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let pass = self.quiet_pass(&mut wait, task);
+        let pass = match self.quiet_pass(&mut wait, task, ready) {
+            Some(pass) => Some(pass.with(ready)),
+            None => None,
+        };
         ControlFlow::Continue(Waited {
             wait,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             pass,
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            run: PhantomData,
             #[cfg(feature = "group")]
             awaited_us,
         })
@@ -4065,7 +4117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(always)]
     fn turn_rows(
         &self,
-        waited: Waited,
+        waited: Waited<'_>,
         turning: &mut Turning<'_>,
         #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
         kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C>>>>,
@@ -4076,6 +4128,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             mut wait,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             pass,
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+                run: _,
             #[cfg(feature = "group")]
             mut awaited_us,
         } = waited;
@@ -4223,7 +4277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C>>>>,
         wait: &mut Option<IdleWait>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
-            &QuietPass,
+            &QuietPass<'_>,
         >,
         turn: &mut LinkTurn,
     ) -> FacePass {
@@ -4326,7 +4380,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// look of its own (`Self::quiet_dues`). `None`, with nothing taken, where no face is quiet;
     /// `None` too where the session owes a look, the faces then each turned whole.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_pass(&self, wait: &mut Option<IdleWait>, keep: bool) -> Option<QuietPass> {
+    fn quiet_pass(
+        &self,
+        wait: &mut Option<IdleWait>,
+        keep: bool,
+        ready: &mut ReadyRun,
+    ) -> Option<PassReading> {
         if !self
             .direct
             .walked()
@@ -4334,7 +4393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             return None;
         }
-        let mut ready = BoundedVec::<_, QUIET_RUN, Static>::new_static();
+        ready.clear();
         // A wait that waited on no entry found every face as ready as its step makes it.
         let every = match wait.as_ref() {
             Some(made) if matches!(made, IdleWait::Input { .. }) => made
@@ -4356,10 +4415,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.hand_back_wait(core, wait);
         }
         let (now_us, now_ms) = self.quiet_dues(core)?;
-        Some(QuietPass {
+        Some(PassReading {
             now_us,
             now_ms,
-            ready,
             every,
         })
     }
@@ -4381,7 +4439,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         kept: &mut KeptWaits,
         most_ms: u32,
         wait: &mut Option<IdleWait>,
-    ) -> ControlFlow<Option<QuietPass>, u32> {
+        ready: &mut ReadyRun,
+    ) -> ControlFlow<Option<PassReading>, u32> {
         // Until a wait on the buffer is made this pass, it found nothing: the last pass served what
         // the last wait found, and a set handed back unwaited (a pass that ends before its wait, or
         // steps input its faces held with no wait) tells no port it was ready
@@ -4440,7 +4499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 _ => return self.end_on_kept(wait),
             }
         }
-        let mut ready = BoundedVec::<_, QUIET_RUN, Static>::new_static();
+        ready.clear();
         let every = holds_input;
         if !holds_input {
             // A deadline or a due that came by the last pass's reading is served by a pass gathered
@@ -4488,10 +4547,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return self.end_on_kept(wait);
         };
         // On the epoch the links' sessions measure on, as `CoopTime::ms_at` reads it.
-        ControlFlow::Break(Some(QuietPass {
+        ControlFlow::Break(Some(PassReading {
             now_us,
             now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
-            ready,
             every,
         }))
     }
@@ -4501,7 +4559,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// read's whole turn serves the look with no wait (`Core::idle_wait`): `Break(None)`, as
     /// [`Self::pass_on_kept`] answers it.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn end_on_kept(&self, wait: &mut Option<IdleWait>) -> ControlFlow<Option<QuietPass>, u32> {
+    fn end_on_kept(&self, wait: &mut Option<IdleWait>) -> ControlFlow<Option<PassReading>, u32> {
         if let Some(wait) = wait.take() {
             self.hand_back_held(wait);
         }
@@ -4599,7 +4657,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// due word that came (re-armed from elsewhere, or a deadline to judge) is read by a whole
     /// turn, whose step reads the link's deadlines and holds the word again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn look_due(&self, face: &DirectFace<L, C>, slot: &RowRead<L, C>, pass: &QuietPass) -> bool {
+    fn look_due(
+        &self,
+        face: &DirectFace<L, C>,
+        slot: &RowRead<L, C>,
+        pass: &QuietPass<'_>,
+    ) -> bool {
         if face
             .read
             .marks
@@ -5079,7 +5142,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         slot: &mut RowRead<L, C>,
         wait: &mut Option<IdleWait>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
-            &QuietPass,
+            &QuietPass<'_>,
         >,
         turn: &mut LinkTurn,
     ) -> Option<FaceStep> {
@@ -7266,7 +7329,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
 mod kept_wait {
-    use super::kept_wait_ms;
+    use super::{kept_wait_ms, QuietPass, ReadyRun};
+
+    /// A quiet pass lends its turn the entries its wait found ready, written in the pump's run,
+    /// rather than holding them: its value is smaller than the run, so the hand-offs between the
+    /// wait and the turn copy no row of it. Turned red by a pass that carries the run by value,
+    /// which the shipped library copied four times a received message (`memcpy` of the run's
+    /// 136 bytes).
+    #[test]
+    fn a_quiet_pass_lends_the_entries_its_wait_found_ready() {
+        let run = core::mem::size_of::<ReadyRun>();
+        let pass = core::mem::size_of::<QuietPass<'static>>();
+        assert!(
+            pass < run,
+            "a quiet pass takes {pass} B, the run of ready entries {run} B"
+        );
+    }
 
     /// A pass on the kept set waits until the faces' earliest instant, rounded up to a whole
     /// millisecond and at most the read's bound, and never waits at nothing for an instant that
