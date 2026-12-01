@@ -204,6 +204,19 @@ two links on one port, each joined to its own group, each read the other group's
 zenoh and zenoh-pico have the same receive and the same defect, for groups of one process and of
 several.
 
+Test 8 on each host (`two_group_links_on_one_port_read_their_own_groups_alone`, and its CONTROL
+`two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing`; `wz-runtime-posix`,
+`--features host-multicast`, run with `--ignored`):
+
+| host | interface | CONTROL: crossing | judged: crossing | dropped by the check |
+|---|---|---|---|---|
+| Linux (2026-12-01) | `127.0.0.1` | both ways | none | 0 (`IP_MULTICAST_ALL` = 0 kept the kernel from copying) |
+| Windows | | to be measured | | |
+
+On Linux the guard alone keeps the other group out, so the check itself is pinned there by
+`a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address,
+judged as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none`.
+
 **The rule, on the host's sockets.**
 - Each group link's receiver asks the host for the destination of every datagram: `IP_PKTINFO`
   (Linux, Android, macOS through `IP_RECVPKTINFO`) or `IP_RECVDSTADDR` (QNX) for IPv4,
