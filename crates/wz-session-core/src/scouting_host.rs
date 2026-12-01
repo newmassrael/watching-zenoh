@@ -655,13 +655,19 @@ fn kept_text(bytes: &[u8]) -> Option<&str> {
 /// a row's before a Hello is decoded into it.
 const PLACEHOLDER_ZID: SessionZid = SessionZid::from_array([1]);
 
+/// The rows of a [`HelloTable`]: `MAX_SCOUT_HELLOS`, and one more the next Hello is decoded into.
+const HELLO_ROWS: usize = caps::MAX_SCOUT_HELLOS + 1;
+
 /// The Hellos a window records, in arrival order, in a table of `MAX_SCOUT_HELLOS` rows and one
 /// more the next Hello is decoded into: what a host with no heap lends its window
 /// ([`ScoutWindowPlace::build_over`]). It is made where the host keeps the scout's state, never on
 /// a stack, which its size is not for. A Hello past the rows is counted and not recorded.
 #[derive(Debug)]
 pub struct HelloTable {
-    rows: [HelloRow; caps::MAX_SCOUT_HELLOS + 1],
+    rows: [HelloRow; HELLO_ROWS],
+    /// The rows `rows` holds, kept as a value: the code over the rows reads it, and the build's
+    /// count only sizes them, so a table of any length is walked by one body.
+    room: usize,
     held: usize,
     refused: usize,
     /// The longest locator a row keeps, `MAX_LOCATOR_LEN` as the creator's runtime limits state it
@@ -680,7 +686,8 @@ impl HelloTable {
     /// `MAX_LOCATOR_LEN` until its creator states the runtime's ([`Self::limit_to`]).
     pub const fn new() -> Self {
         Self {
-            rows: [HelloRow::EMPTY; caps::MAX_SCOUT_HELLOS + 1],
+            rows: [HelloRow::EMPTY; HELLO_ROWS],
+            room: HELLO_ROWS,
             held: 0,
             refused: 0,
             locator_len: RuntimeLimits::BUILD.max_locator_len_held(),
@@ -690,24 +697,41 @@ impl HelloTable {
     /// [`Self::new`] made in `place`, whatever it held, and lent back, with no table made beside it
     /// and copied in. A host that keeps the table in a static of no initial value makes it there
     /// for each window, so the library's file holds none of it and only a scout writes its memory.
-    /// The bytes are zeroed, and then the fields whose zero is no value of theirs are written: each
-    /// row's role and zid, and the locator quota.
+    /// The bytes are zeroed, and then the fields whose zero is no value of theirs are written: the
+    /// count of rows, each row's role and zid, and the locator quota.
     pub fn init_in(place: &mut MaybeUninit<Self>) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a table, borrowed through `place`. Zero is a value of
-        // every field but a row's role and zid and the quota, which are written before the table is
-        // lent: it then holds what `Self::new` makes.
+        // every field but the count of rows, a row's role and zid and the quota, which are written
+        // before the table is lent: it then holds what `Self::new` makes.
         unsafe {
             at.write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*at).room).write(HELLO_ROWS);
+            Self::empty_rows(at);
+            core::ptr::addr_of_mut!((*at).locator_len)
+                .write(RuntimeLimits::BUILD.max_locator_len_held());
+            place.assume_init_mut()
+        }
+    }
+
+    /// Write the role and the zid of a row of no Hello into each of the table's rows, as many as
+    /// its count of rows says. Out of line, so the count is read where the table lies and the walk
+    /// is one body whatever the build's count is.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a table whose count of rows is written and is the length of
+    /// its `rows`.
+    #[inline(never)]
+    unsafe fn empty_rows(at: *mut Self) {
+        // SAFETY: the caller's: the count is written, and each row below it lies in `rows`.
+        unsafe {
+            let room = core::ptr::addr_of!((*at).room).read();
             let rows = core::ptr::addr_of_mut!((*at).rows).cast::<HelloRow>();
-            for i in 0..caps::MAX_SCOUT_HELLOS + 1 {
+            for i in 0..room {
                 let row = rows.add(i);
                 core::ptr::addr_of_mut!((*row).whatami).write(None);
                 core::ptr::addr_of_mut!((*row).zid).write(PLACEHOLDER_ZID);
             }
-            core::ptr::addr_of_mut!((*at).locator_len)
-                .write(RuntimeLimits::BUILD.max_locator_len_held());
-            place.assume_init_mut()
         }
     }
 
@@ -739,9 +763,15 @@ impl HelloTable {
         })
     }
 
+    /// How many Hellos the table records at most: its rows but the one the next Hello is decoded
+    /// into.
+    fn most_recorded(&self) -> usize {
+        self.room.saturating_sub(1)
+    }
+
     /// The staged row recorded after the others, or counted when the rows are full.
     fn record_staged(&mut self) {
-        if self.held < caps::MAX_SCOUT_HELLOS {
+        if self.held < self.most_recorded() {
             self.held = self.held.saturating_add(1);
         } else {
             self.refused = self.refused.saturating_add(1);
@@ -751,7 +781,7 @@ impl HelloTable {
     /// A copy of `row` recorded after the others; `false`, and the copy counted, when the rows are
     /// full.
     pub fn push(&mut self, row: &HelloRow) -> bool {
-        let recorded = self.held < caps::MAX_SCOUT_HELLOS;
+        let recorded = self.held < self.most_recorded();
         if let Some(staged) = self.staged() {
             staged.copy_from(row);
         }
@@ -761,7 +791,15 @@ impl HelloTable {
 
     /// The rows, in arrival order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &HelloRow> + '_ {
-        self.rows.iter().take(self.held)
+        self.recorded().iter()
+    }
+
+    /// The rows recorded: a slice of the length the table counts, read against no bound of the
+    /// build's, so a walk of it is one body whatever the build's count of rows is.
+    fn recorded(&self) -> &[HelloRow] {
+        // SAFETY: `held` never passes `most_recorded` (`record_staged`), which is below the count of
+        // rows, the length of `rows`; every row is made (`new`, `init_in`).
+        unsafe { core::slice::from_raw_parts(self.rows.as_ptr(), self.held) }
     }
 
     /// How many Hellos are recorded.

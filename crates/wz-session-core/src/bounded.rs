@@ -79,6 +79,9 @@ use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+mod placed_rows;
+pub use placed_rows::PlacedRows;
+
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
 /// the declared capacity `N` is refused. `false` means the `Heap` policy, on
 /// which `N` is advisory and no push fails.

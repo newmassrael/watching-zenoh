@@ -95,7 +95,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
+use wz_session_core::bounded::PlacedRows;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
+use wz_session_core::limit_binding::Quota;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
@@ -874,32 +877,59 @@ impl ListenerRow {
     }
 }
 
-/// The rows of a hub's listeners: one for each listener the session's limits of the two planes
-/// admit together.
-const LISTENER_ROWS: usize = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-    + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
+/// The storage of a hub's rows: one for each listener the build's limits of the two planes admit
+/// together. A session makes as many of them as its own limits admit (`Table::write_in`).
+type ListenerRows = PlacedRows<
+    ListenerRow,
+    {
+        wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
+            + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS
+    },
+>;
 
-/// How many listeners of `plane` a session holds at most: its `MAX_TRANSPORT_EVENTS_LISTENERS` or
-/// its `MAX_LINK_EVENTS_LISTENERS`.
-fn plane_limit(plane: ListenerPlane) -> usize {
-    match plane {
-        ListenerPlane::Transports => wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
-        ListenerPlane::Links => wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
-    }
-}
-
-/// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, and
-/// the id the next listener of either plane is given.
+/// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, the
+/// most listeners of each plane its session holds, and the id the next listener of either plane is
+/// given.
 struct Table {
-    rows: [ListenerRow; LISTENER_ROWS],
+    rows: ListenerRows,
+    /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
+    /// build's.
+    transports: Quota,
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the build's.
+    links: Quota,
     last_id: u64,
 }
 
 impl Table {
-    fn new() -> Self {
-        Self {
-            rows: core::array::from_fn(|_| ListenerRow::default()),
-            last_id: 0,
+    /// The table of a session that holds at most `transports` transport listeners and `links`
+    /// link listeners, made in `place` and lent back: a row made for each, as many as the build's
+    /// storage holds, and no listener.
+    fn write_in(
+        place: &mut core::mem::MaybeUninit<Self>,
+        transports: Quota,
+        links: Quota,
+    ) -> &mut Self {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is valid for writes of a table, borrowed through `place`; each field is
+        // written once through a pointer to it, the rows whole once `init_at` has made them, so the
+        // table is whole when it is lent back.
+        let table = unsafe {
+            ListenerRows::init_at(NonNull::new_unchecked(addr_of_mut!((*at).rows)));
+            addr_of_mut!((*at).transports).write(transports);
+            addr_of_mut!((*at).links).write(links);
+            addr_of_mut!((*at).last_id).write(0);
+            place.assume_init_mut()
+        };
+        let rows = rows_of(transports).saturating_add(rows_of(links));
+        table.rows.make_with(rows, |_| ListenerRow::default());
+        table
+    }
+
+    /// The most listeners of `plane` the session holds.
+    fn limit(&self, plane: ListenerPlane) -> Quota {
+        match plane {
+            ListenerPlane::Transports => self.transports,
+            ListenerPlane::Links => self.links,
         }
     }
 
@@ -910,11 +940,17 @@ impl Table {
             .iter()
             .filter(|row| row.of_plane(plane).is_some())
             .count();
-        if held >= plane_limit(plane) {
+        if !self.limit(plane).admits(held.saturating_add(1)) {
             return None;
         }
         self.rows.iter_mut().find(|row| row.entry.is_none())
     }
+}
+
+/// The rows a plane of `quota` listeners takes: as many as the quota, or every row where it states
+/// no bound.
+fn rows_of(quota: Quota) -> usize {
+    quota.most().unwrap_or(usize::MAX)
 }
 
 /// What the listener whose state is at `object` keeps past its handle.
@@ -985,9 +1021,13 @@ pub(crate) struct Connectivity {
 impl Connectivity {
     /// A session's hub with no listener, kept by `engine` for its life
     /// (`SessionEngine::keep_abi_value`), with its locks made where it lies: one holder and no
-    /// count, every reach of it borrowing it through an engine it holds. `None` when the engine
-    /// keeps no such value, or keeps one already.
-    pub(crate) fn keep_in(engine: &crate::session::EngineHold) -> Option<&Self> {
+    /// count, every reach of it borrowing it through an engine it holds, and of each plane as many
+    /// listeners as `limits`, the session's, state. `None` when the engine keeps no such value, or
+    /// keeps one already.
+    pub(crate) fn keep_in<'e>(
+        engine: &'e crate::session::EngineHold,
+        limits: &SessionLimits,
+    ) -> Option<&'e Self> {
         // SAFETY: the hub is made whole at the place below before this returns, and `drop_hub`
         // drops it where it lies.
         let place = unsafe {
@@ -1000,24 +1040,37 @@ impl Connectivity {
         .cast::<Self>();
         // SAFETY: the place is the engine's, valid and aligned for one hub, holding none, never
         // moved while the engine stands.
-        unsafe { Self::init_at(place) };
+        unsafe { Self::init_at(place, limits) };
         // SAFETY: made just above; it stands while the engine `engine` holds does.
         Some(unsafe { place.as_ref() })
     }
 
-    /// A hub with no listener made at `at`, its lock made where it stays.
+    /// A hub with no listener made at `at`, its lock made where it stays, holding of each plane
+    /// as many listeners as `limits` state.
     ///
     /// # Safety
     /// `at` is valid for writes of a hub and aligned for it, holds none, and is not moved while
     /// the hub stands.
-    unsafe fn init_at(at: NonNull<Self>) {
+    unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
+        // The rows are sized by the build's listeners of each plane, so a plane holds no more than
+        // those, which a session whose limits a heap build leaves unbounded would pass.
+        let (transports, links) = (
+            limits
+                .max_transport_events_listeners()
+                .tighter(Quota::at_most(
+                    wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+                )),
+            limits.max_link_events_listeners().tighter(Quota::at_most(
+                wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
+            )),
+        );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
-        // inside the place.
+        // inside the place, and its table is made where it stays.
         unsafe {
             mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).listeners)),
-                |table| table.write(Table::new()),
+                |table| Table::write_in(table, transports, links),
             );
         }
     }
@@ -2582,9 +2635,9 @@ pub(crate) mod tests {
         unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
     }
 
-    /// The hub `engine` keeps, as a session's open keeps it.
+    /// The hub `engine` keeps, as a session's open keeps it under the build's limits.
     fn kept_hub(engine: &crate::session::EngineHold) -> &Connectivity {
-        Connectivity::keep_in(engine).expect("the engine keeps the hub")
+        Connectivity::keep_in(engine, &SessionLimits::BUILD).expect("the engine keeps the hub")
     }
 
     /// A transport listener of `hub`, as the door declares one.
@@ -3113,11 +3166,12 @@ pub(crate) mod tests {
             Connectivity::of(&engine).is_none(),
             "no hub before it is kept"
         );
-        let kept = Connectivity::keep_in(&engine).expect("CONTROL: the first keep");
+        let kept =
+            Connectivity::keep_in(&engine, &SessionLimits::BUILD).expect("CONTROL: the first keep");
         let reached = Connectivity::of(&engine).expect("the hub kept");
         assert!(core::ptr::eq(kept, reached), "the one hub");
         assert!(
-            Connectivity::keep_in(&engine).is_none(),
+            Connectivity::keep_in(&engine, &SessionLimits::BUILD).is_none(),
             "one hub to an engine"
         );
     }
@@ -3236,6 +3290,51 @@ pub(crate) mod tests {
         // SAFETY: as above.
         unsafe { release_listener(transport) };
         assert_eq!(log.released.load(Ordering::SeqCst), rows + 3);
+    }
+
+    /// A hub holds each plane's listeners to its session's limits, not the build's: under limits
+    /// of one transport listener fewer than the build's, the last of the build's is refused with
+    /// its context released, while a link listener is still admitted. Turned red by a hub that
+    /// reads the build's `MAX_TRANSPORT_EVENTS_LISTENERS` in place of the session's
+    /// (`Table::limit`), or that makes no row for a listener the session's limits admit
+    /// (`Table::write_in`).
+    #[test]
+    fn a_hub_holds_a_plane_to_its_sessions_limit() {
+        let engine: Arc<Engine> = Arc::new(shared());
+        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS.saturating_sub(1);
+        let mut limits = SessionLimits::BUILD;
+        if limits
+            .select_max_transport_events_listeners(Quota::at_most(rows))
+            .is_err()
+        {
+            // A build that fixes `MAX_TRANSPORT_EVENTS_LISTENERS` states no other value.
+            return;
+        }
+        let hub = Connectivity::keep_in(&engine, &limits).expect("the engine keeps the hub");
+        let log = log();
+        let held: Vec<*mut ListenerState> = (0..rows)
+            .map(|_| {
+                declare_transport(hub, &engine, false, transport_closure(log))
+                    .expect("a row the session's limits admit")
+            })
+            .collect();
+        assert_eq!(
+            declare_transport(hub, &engine, false, transport_closure(log)).err(),
+            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            "one past the session's limit, below the build's"
+        );
+        assert_eq!(
+            log.released.load(Ordering::SeqCst),
+            1,
+            "the refused closure is released"
+        );
+        let link = declare_link(hub, &engine, false, None, link_closure(log))
+            .expect("the link plane keeps its own limit");
+        for object in held.into_iter().chain([link]) {
+            // SAFETY: each listener declared above, let go of once.
+            unsafe { release_listener(object) };
+        }
+        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
     }
 
     /// The hub's one table holds each plane's listeners to that plane's limit: with every

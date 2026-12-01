@@ -224,6 +224,51 @@ fn a_table_of_legs_is_bound_by_its_kind_of_get() {
     assert_eq!(lines.seq_lines()[0].room as usize, N);
 }
 
+/// Relations of two kinds typed with one bound are each laid out and lent their own kind's rows:
+/// the description of a relation of bound `N` over `ROWS` rows names `ROWS`, its rows inside a
+/// `GetLegsRows` of `ROWS`, and a plan lends it at most those, refusing the leg past them. Turned
+/// red by a description that names the type's bound (`places_of` reading `N`), which would lay
+/// out or lend a relation more rows than its kind's.
+#[test]
+fn a_relation_typed_with_a_wider_bound_is_laid_out_its_own_rows() {
+    use crate::bounded::Region;
+    const N: usize = 8;
+    const ROWS: usize = 2;
+    const AT: usize = 64;
+    const AFTER: usize = AT + core::mem::size_of::<GetLegs<u8, u8, Region, N>>();
+    let lines = GetLegs::<u8, u8, Region, N>::places_of::<ROWS>(AT, AFTER, RowCount::Queries);
+    let seqs = lines.seq_lines();
+    assert_eq!(seqs[0].room as usize, ROWS, "its own rows, not the bound's");
+    assert_eq!(
+        GetLegs::<u8, u8, Region, N>::places(AT, AFTER, RowCount::Queries).seq_lines()[0].room
+            as usize,
+        N,
+        "CONTROL: the bound's own description names the bound"
+    );
+    let end = AFTER + core::mem::size_of::<super::GetLegsRows<u8, u8, ROWS>>();
+    assert!(
+        (AFTER..end).contains(&(seqs[0].rows as usize)),
+        "its rows lie in rows of its own count"
+    );
+    let bytes = GetLegs::<u8, u8, Lent, N>::arena_bytes(ROWS + 1).expect("three rows");
+    let mut lender = arena(bytes);
+    let lines = GetLegs::<u8, u8, Lent, N>::places_of::<ROWS>(0, 0, RowCount::Queries);
+    assert_eq!(
+        lines.seq_lines()[0].room as usize,
+        ROWS,
+        "a plan lends it at most its kind's rows"
+    );
+    let mut legs = GetLegs::<u8, u8, Lent, N>::lent(&mut lender, ROWS).expect("its rows");
+    let mut faces = Faces::default();
+    for (at, face) in [(0, 1), (1, 2)] {
+        assert!(legs.hold(faces.of(face), face, request_id_at(1, at), 1));
+    }
+    assert!(
+        !legs.hold(faces.of(3), 3, request_id_at(1, 2), 1),
+        "no row past its kind's"
+    );
+}
+
 /// A leg owing a Final of each of a group's members ends at the last of them, handed back once,
 /// and a Final past the last finds nothing; a leg owing none is not held. Turned red by a leg that
 /// ends at its first Final (`end_leg` not counting), or by one held owing none.
