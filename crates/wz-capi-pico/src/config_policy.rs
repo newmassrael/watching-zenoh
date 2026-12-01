@@ -1150,6 +1150,81 @@ mod tests {
         }
     }
 
+    /// `zext_config_profile` names `fixed-keys` and the open resolves every value of it from the
+    /// profile. The open's reading then asks for what the profile cannot state: given a listener
+    /// and no key ids it refuses the `shared` key wire, with no dictionary to name keys by in a
+    /// build with `shared-key-ids` and as a form the build lacks in one without. Turned red by a
+    /// profile value the door does not reach, or by an open that takes the profile with no
+    /// dictionary.
+    #[test]
+    fn the_fixed_keys_profile_door_resolves_it_and_asks_for_the_key_ids() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        use crate::session::OpenRefused;
+        let Some(fixed) = fixed_keys_allowed() else {
+            return;
+        };
+        let mut config = Config::new();
+        assert_eq!(config.profile("fixed-keys"), Z_OK);
+        let resolved = config.resolved();
+        for statement in fixed.statements {
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == statement.policy)
+                .expect("declared");
+            assert_eq!(entry.value_in(&resolved.policy), statement.value);
+            assert_eq!(
+                resolved.provenance.origin(statement.policy),
+                Some(Origin::Profile("fixed-keys"))
+            );
+        }
+        assert_eq!(
+            config
+                .state_mut()
+                .insert(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448"),
+            Z_OK
+        );
+        #[cfg(feature = "shared-key-ids")]
+        let no_key_ids = crate::result::Z_ERR_INVALID;
+        #[cfg(not(feature = "shared-key-ids"))]
+        let no_key_ids = crate::result::ZEXT_ERR_UNSUPPORTED;
+        assert_eq!(read_open_of(&config), Err(OpenRefused::KeyIds(no_key_ids)));
+    }
+
+    /// A document that names `fixed-keys` with the inputs the profile cannot state, the key ids
+    /// and the node's own address, configures a session that only dials: the open's reading admits
+    /// it and the values come from the profile. Every sample of the profile states both. Turned
+    /// red by a document door that does not reach the profile, or by an open that asks for more.
+    #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+    #[test]
+    fn a_document_naming_fixed_keys_with_its_inputs_opens_a_dialling_session() {
+        use crate::config::Z_CONFIG_CONNECT_KEY;
+        let Some(fixed) = fixed_keys_allowed() else {
+            return;
+        };
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(
+                r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
+                     "key-ids": { dictionary: [ { id: 7, key: "lab/fixed" } ] } } }"#
+            ),
+            Z_OK
+        );
+        let resolved = config.resolved();
+        for statement in fixed.statements {
+            assert_eq!(
+                resolved.provenance.origin(statement.policy),
+                Some(Origin::Profile("fixed-keys"))
+            );
+        }
+        assert_eq!(
+            config
+                .state_mut()
+                .insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            Z_OK
+        );
+        assert_eq!(read_open_of(&config), Ok(()));
+    }
+
     /// A policy a later stage may decide and the first value the build allows it.
     fn one_allowed() -> (&'static PolicyEntry, &'static str) {
         decidable()
@@ -1178,6 +1253,21 @@ mod tests {
                     .is_some_and(|entry| entry.domain().contains(statement.value))
             })
             .then_some(standard)
+    }
+
+    /// The `fixed-keys` profile, when the build allows every value it states.
+    fn fixed_keys_allowed() -> Option<&'static Profile> {
+        let fixed = Profile::find("fixed-keys").expect("declared");
+        fixed
+            .statements
+            .iter()
+            .all(|statement| {
+                POLICIES
+                    .iter()
+                    .find(|entry| entry.id() == statement.policy)
+                    .is_some_and(|entry| entry.domain().contains(statement.value))
+            })
+            .then_some(fixed)
     }
 
     /// What a config that states nothing resolves: the build's policies, each from the build
