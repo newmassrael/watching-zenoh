@@ -1312,6 +1312,10 @@ pub enum DatagramPath {
     /// transport message, a Fragment with no Router to stage it in, or a compressed batch inflated
     /// into a buffer of its own and its units read there.
     Copied(CopyReason),
+    /// The unit was a reliable `Fragment` that would open a chain the session's pool of chain
+    /// buffers has none free for, left unread where the link keeps its datagram, to be read on
+    /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
+    FragmentHeld,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
     /// receive's call. A receive asks whether it may take input before it reads its link, so this
@@ -1955,11 +1959,21 @@ where
 {
     let actions = rejoin.actions;
     match in_place_unit(unit, actions) {
-        Ok(InPlaceUnit::Fragment(head, payload_at)) => (
-            fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
-            unit.len(),
-            false,
-        ),
+        Ok(InPlaceUnit::Fragment(head, payload_at)) => {
+            // A reliable message is not lost for want of a reassembly buffer: where the link keeps
+            // the datagram, a reliable fragment that would open a chain the session's pool has no
+            // buffer for is left unread, its SN not yet judged, and the link is read on from it
+            // once a chain gives its buffer back. Its link's input stays where it lies meanwhile,
+            // so the peer is held back by the transport and not answered with a loss.
+            if step.may_stop && head.reliable && reliable_start_waits(&head, rejoin) {
+                return (DatagramPath::FragmentHeld, 0, true);
+            }
+            (
+                fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
+                unit.len(),
+                false,
+            )
+        }
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
@@ -1999,6 +2013,62 @@ where
     reasm: &'a mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     actions: &'a SessionLinkActions<R, T>,
     now_ms: u64,
+}
+
+/// The chain key's peer half of the fragments the link of `actions` carries: where the link's
+/// receive keys its chains by the link's peer (`ChainPeers::LINK_KEYED`), at most
+/// `PEER_KEY_MAX` bytes of its zid, and how many; otherwise the empty key, with no lock taken.
+#[cfg(feature = "reassembly")]
+fn chain_peer<R, T, P>(
+    actions: &SessionLinkActions<R, T>,
+) -> ([u8; crate::reassembly_dispatch::PEER_KEY_MAX], usize)
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
+    let peer_len = if P::LINK_KEYED {
+        actions.fact_inbound_peer_zid(|zid| {
+            let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
+            for (to, from) in peer.iter_mut().zip(zid) {
+                *to = *from;
+            }
+            zid.len().min(crate::reassembly_dispatch::PEER_KEY_MAX)
+        })
+    } else {
+        0
+    };
+    (peer, peer_len)
+}
+
+/// Whether the reliable fragment `head` would open a chain the Router of `rejoin` has no buffer
+/// for (`ReassemblyDispatcher::start_waits_for_buffer`), under the markers rule the handshake
+/// settled. A staging with a buffer to give answers at once, with no read of the peer.
+#[cfg(feature = "reassembly")]
+fn reliable_start_waits<R, T, const SLOTS: usize, const CAP: usize, S, P>(
+    head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+    rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
+) -> bool
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    if rejoin.reasm.staging_available() > 0 {
+        return false;
+    }
+    let (peer, peer_len) = chain_peer::<R, T, P>(rejoin.actions);
+    rejoin
+        .reasm
+        .set_fragmentation_markers(rejoin.actions.rx_fragment_markers());
+    rejoin.reasm.start_waits_for_buffer(
+        peer.get(..peer_len).unwrap_or_default(),
+        true,
+        head.priority(),
+        head.markers().first,
+    )
 }
 
 /// A unit [`dispatch_datagram`] does not read as a `Frame` (a handshake message, a KeepAlive, a
@@ -2550,23 +2620,9 @@ where
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
-    // The chain key's peer half, for a Router that keys a link's chains by its peer, copied out of
-    // the facts first: the Router delivers a completed chain from inside the ingest, and what the
-    // delivery dispatches must not run under the facts' lock. The Router keys a chain on at most
-    // this many bytes of the zid. A Router that keys a link's chains by no peer (this link's alone,
-    // `ChainPeers::LINK_KEYED`) takes no lock for it.
-    let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
-    let peer_len = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid| {
-            let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
-            for (to, from) in peer.iter_mut().zip(zid) {
-                *to = *from;
-            }
-            zid.len().min(crate::reassembly_dispatch::PEER_KEY_MAX)
-        })
-    } else {
-        0
-    };
+    // Copied out of the facts first: the Router delivers a completed chain from inside the
+    // ingest, and what the delivery dispatches must not run under the facts' lock.
+    let (peer, peer_len) = chain_peer::<R, T, P>(actions);
     // What the handshake settled, read off the receive state the admitted Open wrote it in, as
     // the copying loop's report reads it: the markers rule and the SN ring; and the session's
     // configured message bound.

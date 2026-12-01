@@ -8,8 +8,8 @@
 
 use wz_session_core::WhatAmI;
 
-use super::sim::{Sim, SimEngine};
-use super::{config_zid, CatchAll};
+use super::sim::{each_seed, Sim, SimEngine};
+use super::{config_zid, CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
 /// The simulation's seed: the session here draws nothing it reads, so any seed is the run.
@@ -236,4 +236,182 @@ fn each_faces_router_keys_its_chains_by_peer_where_a_face_may_be_a_groups() {
         Some(1),
         "CONTROL: the dial role's chain stands"
     );
+}
+
+/// The first stand-in's two messages and the second's: each longer than a stand-in's batch, so
+/// each crosses as a chain of fragments, within the session's bound on a rejoined message, and each
+/// told apart by its bytes.
+static FIRST_ONE: [u8; 2_500] = [0x11; 2_500];
+static FIRST_TWO: [u8; 2_500] = [0x12; 2_500];
+static SECOND_ONE: [u8; 2_500] = [0x21; 2_500];
+static SECOND_TWO: [u8; 2_500] = [0x22; 2_500];
+
+/// Where the second stand-in listens, which the session attaches a face to.
+const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 4)),
+    7447,
+);
+
+/// What a subscriber of the two faces' messages was handed: the first byte of each sample whose
+/// payload is one message whole, in the order handed, and how many were handed torn.
+#[derive(Default)]
+struct Rejoined {
+    whole: Vec<u8>,
+    torn: usize,
+}
+
+/// A session of `sim` under `limits` with two faces, the dial role's to the first stand-in and
+/// one attached to the second, and a subscriber on `demo/in` both stand-ins have seen declared:
+/// the stand-ins, the session and what the subscriber was handed.
+fn two_faces(
+    sim: &Sim,
+    limits: wz_session_core::limits::SessionLimits,
+) -> (
+    super::sim::StandIn,
+    super::sim::StandIn,
+    EngineHold<SimEngine>,
+    std::sync::Arc<std::sync::Mutex<Rejoined>>,
+) {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleView;
+
+    let first = sim.stand_in(CatchAll::None);
+    let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
+    let engine = sim.open(CoopConfig {
+        limits,
+        max_faces: 2,
+        ..sim.config()
+    });
+    engine
+        .attach_face(&format!("udp/{SECOND_AT}"))
+        .expect("the second stand-in is dialled");
+    sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
+    let rejoined = Arc::new(Mutex::new(Rejoined::default()));
+    let declares = |router: &super::sim::StandIn| router.seen(|s| s.declares);
+    let before = (declares(&first), declares(&second));
+    engine
+        .declare_entity_on_wire(
+            "demo/in",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let rejoined = rejoined.clone();
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        let payload = sample.payload();
+                        let mut rejoined = rejoined.lock().unwrap();
+                        match payload.first() {
+                            Some(&byte)
+                                if payload.len() == FIRST_ONE.len()
+                                    && payload.iter().all(|b| *b == byte) =>
+                            {
+                                rejoined.whole.push(byte)
+                            }
+                            _ => rejoined.torn += 1,
+                        }
+                    })
+                },
+            },
+        )
+        .expect("the session declares the subscriber");
+    sim.reads_until(&engine, "both stand-ins to see the subscriber", || {
+        declares(&first) > before.0 && declares(&second) > before.1
+    });
+    (first, second, engine, rejoined)
+}
+
+/// The chains each face's Router refused a buffer to, the dial role's and the attached face's.
+fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
+    let of = |row| engine.with_face_chain_router(row, |router, _| router.staging().refused());
+    (of(0), of(1))
+}
+
+/// Two faces each send two reliable fragmented messages at once over a session whose pool holds
+/// one chain buffer: every message reaches the subscriber whole, each face's in the order it was
+/// sent, and no chain is refused a buffer. A reliable fragment that finds the pool empty is left
+/// unread where its link keeps it, and read once the other face's chain gives the buffer back.
+/// The CONTROL is a read held for that: the pool of one is contended. Turned red by a reliable
+/// start that is refused rather than left unread (`reliable_start_waits` of the drive), which
+/// loses a message and counts the refusal.
+#[test]
+fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine, rejoined) = two_faces(
+            &sim,
+            super::entity_tables::lowered(|l| {
+                l.select_reassembly_chains(wz_session_core::limit_binding::Quota::at_most(1))
+            }),
+        );
+        assert_eq!(
+            engine.with_face_chain_router(0, |router, _| router.staging_available()),
+            Some(1),
+            "CONTROL: a pool of one"
+        );
+        let held_before = engine.takes.held_input_reads.load(Ordering::SeqCst);
+        first.send(Command::Push("demo/in", &FIRST_ONE));
+        second.send(Command::Push("demo/in", &SECOND_ONE));
+        first.send(Command::Push("demo/in", &FIRST_TWO));
+        second.send(Command::Push("demo/in", &SECOND_TWO));
+        sim.reads_until(&engine, "the four messages", || {
+            let rejoined = rejoined.lock().unwrap();
+            rejoined.whole.len() + rejoined.torn >= 4
+        });
+        let rejoined = rejoined.lock().unwrap();
+        assert_eq!(rejoined.torn, 0, "a message reached the subscriber torn");
+        let of = |face: u8| -> Vec<u8> {
+            rejoined
+                .whole
+                .iter()
+                .copied()
+                .filter(|byte| byte >> 4 == face)
+                .collect()
+        };
+        assert_eq!(of(1), [0x11, 0x12], "the first face's, whole and in order");
+        assert_eq!(of(2), [0x21, 0x22], "the second face's, whole and in order");
+        assert_eq!(refused(&engine), (Some(0), Some(0)), "no chain was refused");
+        assert!(
+            engine.takes.held_input_reads.load(Ordering::SeqCst) > held_before,
+            "CONTROL: a face was held for the pool's buffer"
+        );
+    });
+}
+
+/// Two faces each send a best-effort fragmented message at once over a session whose pool holds
+/// one chain buffer: the face whose first fragment finds the buffer held drops its message and its
+/// staging counts the refusal, while the other's message reaches the subscriber whole. A
+/// best-effort message is the channel's to lose, so nothing is held back for it. Turned red by a
+/// best-effort start held as a reliable one is, or a refusal its staging does not count.
+#[test]
+fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine, rejoined) = two_faces(
+            &sim,
+            super::entity_tables::lowered(|l| {
+                l.select_reassembly_chains(wz_session_core::limit_binding::Quota::at_most(1))
+            }),
+        );
+        first.send(Command::PushBestEffort("demo/in", &FIRST_ONE));
+        second.send(Command::PushBestEffort("demo/in", &SECOND_ONE));
+        sim.reads_until(&engine, "a refusal or both messages", || {
+            let (one, two) = refused(&engine);
+            one.unwrap_or(0) + two.unwrap_or(0) > 0 || rejoined.lock().unwrap().whole.len() >= 2
+        });
+        sim.rest(&engine);
+        let (one, two) = refused(&engine);
+        let refusals = one.unwrap_or(0) + two.unwrap_or(0);
+        let rejoined = rejoined.lock().unwrap();
+        assert_eq!(rejoined.torn, 0, "a message reached the subscriber torn");
+        assert_eq!(
+            (refusals, rejoined.whole.len()),
+            (1, 1),
+            "one message dropped and counted, the other whole"
+        );
+    });
 }

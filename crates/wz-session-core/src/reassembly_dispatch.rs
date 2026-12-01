@@ -1260,6 +1260,30 @@ where
         self.staging.available()
     }
 
+    /// Whether a fragment of `peer_key` on (`reliable`, `priority`), marked as a chain's first
+    /// (`first`), would open a chain now that its staging has no buffer for: no chain of its
+    /// channel is open, it begins one (where the session uses fragment markers, it carries the
+    /// start marker), the peer is under its quota and a slot of this Router is free, and the
+    /// staging has no buffer to give. Ingested, such a start is refused as pool exhaustion and its
+    /// message lost; a reader that can leave the fragment where its link holds it asks first and
+    /// reads it once a buffer is given back. Every other fragment answers `false`: what the
+    /// ingest makes of it needs no buffer, or is the Router's own refusal.
+    pub fn start_waits_for_buffer(
+        &self,
+        peer_key: &[u8],
+        reliable: bool,
+        priority: Priority,
+        first: bool,
+    ) -> bool {
+        let census = self.census(peer_key, reliable, priority);
+        if census.active.is_some() || (self.config.fragmentation_markers && !first) {
+            return false;
+        }
+        census.of_peer < self.config.per_peer_quota
+            && census.free.is_some()
+            && self.staging.available() == 0
+    }
+
     /// Number of slots currently holding an in-progress chain (test /
     /// observability helper; the pool-occupancy gauge).
     pub fn active_chains(&self) -> usize {
@@ -2778,6 +2802,60 @@ mod tests {
             IngestOutcome::Begun
         );
         assert_eq!(cells.in_use(), 1);
+    }
+
+    /// A start the staging has no buffer for is named before it is ingested
+    /// (`start_waits_for_buffer`), so a reader can leave its fragment unread rather than lose it:
+    /// a reliable first fragment while the session's one buffer is another Router's, and not one
+    /// that continues an open chain, nor one without the start marker where the session uses
+    /// markers, nor any once the buffer is given back. Ingested anyway, the named start is the one
+    /// refused as pool exhaustion. Turned red by an answer that differs from what the ingest does
+    /// with the same fragment.
+    #[test]
+    fn a_start_the_staging_has_no_buffer_for_is_named_before_it_is_ingested() {
+        use crate::chain_staging::LentStaging;
+
+        let cells = lent_cells(8, 1);
+        let router = || -> ReassemblyDispatcher<4, 64, LentStaging<4, 64>> {
+            ReassemblyDispatcher::with_staging(
+                ReassemblyConfig::new(2, 5_000),
+                LentStaging::over(&cells, 2),
+            )
+        };
+        let (mut holder, mut waiting) = (router(), router());
+        let waits = |d: &ReassemblyDispatcher<4, 64, LentStaging<4, 64>>, peer, first| {
+            d.start_waits_for_buffer(peer, true, Priority::DEFAULT, first)
+        };
+        assert!(
+            !waits(&waiting, PEER_B, false),
+            "CONTROL: the buffer is free"
+        );
+        assert_eq!(
+            holder.ingest(frag(PEER_A, true, 1, 1, b"aaaa"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert!(waits(&waiting, PEER_B, false), "the one buffer is held");
+        assert!(
+            !waits(&holder, PEER_A, false),
+            "a fragment that continues an open chain takes no buffer"
+        );
+        waiting.set_fragmentation_markers(true);
+        assert!(
+            !waits(&waiting, PEER_B, false),
+            "without the start marker no chain opens"
+        );
+        assert!(waits(&waiting, PEER_B, true), "a marked start waits");
+        waiting.set_fragmentation_markers(false);
+        assert_eq!(
+            waiting.ingest(frag(PEER_B, true, 1, 1, b"cccc"), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "ingested anyway, the start is refused"
+        );
+        assert_eq!(
+            holder.ingest(frag(PEER_A, true, 2, 0, b"bbbb"), MASK, 0, |_| {}),
+            IngestOutcome::Reassembled
+        );
+        assert!(!waits(&waiting, PEER_B, false), "the buffer given back");
     }
 
     /// A chain ingested to be kept is handed up as its own buffer, read where it was staged: the

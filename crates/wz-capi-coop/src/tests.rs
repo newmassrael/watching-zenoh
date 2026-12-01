@@ -163,6 +163,8 @@ enum Command {
     ))]
     UndeclareQueryable(u64),
     Push(&'static str, &'static [u8]),
+    /// [`Command::Push`] on the best-effort channel.
+    PushBestEffort(&'static str, &'static [u8]),
     /// Push `.1` samples on the key in one batch window, so that one frame carries them all; the
     /// payload of each is its index.
     PushBatch(&'static str, u8),
@@ -954,6 +956,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::Push(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, true);
+            }
+            Command::PushBestEffort(key, value) => {
+                let _ = self.actions.send_push_literal(key, value, false);
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",

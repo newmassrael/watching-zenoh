@@ -252,6 +252,9 @@ pub struct RxPathCounts {
     /// Units not read at all, the Router the session's links share being held by another receive
     /// (`DatagramPath::RouterHeld`), which a session's one task never makes.
     pub router_held: u32,
+    /// Reliable `Fragment`s left unread until the session's pool has a chain buffer for them
+    /// (`DatagramPath::FragmentHeld`), each counted every time it is found waiting.
+    pub fragment_held: u32,
 }
 
 #[cfg(feature = "rx-in-place")]
@@ -274,6 +277,7 @@ impl RxPathCounts {
                 &mut self.frame_head_undecodable
             }
             DatagramPath::RouterHeld => &mut self.router_held,
+            DatagramPath::FragmentHeld => &mut self.fragment_held,
         };
         *slot = slot.saturating_add(1);
     }
