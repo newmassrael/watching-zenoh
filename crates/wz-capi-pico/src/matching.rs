@@ -38,7 +38,7 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::{MatchId, MatchingSink};
+use wz_capi_port::MatchingSink;
 
 use crate::ffi::{catch, guarded, InCallback};
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
@@ -107,7 +107,8 @@ impl z_owned_closure_matching_status_t {
 #[repr(C)]
 pub(crate) struct MatchingHandle {
     engine: EngineHold,
-    id: MatchId,
+    // The id as two halves, so the handle fits the block on 32-bit targets too.
+    id: crate::entity_handle::BlockWord,
 }
 
 const _: () = assert!(
@@ -125,7 +126,7 @@ const _: () = assert!(
 unsafe fn release_matching_handle(block: *mut u8) {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<MatchingHandle>().read() };
-    handle.engine.undeclare_matching_listener(handle.id);
+    handle.engine.undeclare_matching_listener(handle.id.get());
 }
 
 /// A C matching status callback as the port holds it ([`wz_capi_port::CCall`]).
@@ -445,7 +446,7 @@ pub(crate) unsafe fn declare_on_filter(
         unsafe {
             slot.cast::<MatchingHandle>().write(MatchingHandle {
                 engine: EngineHold::clone(engine),
-                id,
+                id: crate::entity_handle::BlockWord::new(id),
             });
         }
     }

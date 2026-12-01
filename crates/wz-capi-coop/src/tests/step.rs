@@ -205,6 +205,101 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
     );
 }
 
+/// An open taken only as far as its first dial returns with no link up, having waited for nothing,
+/// and the program's steps complete the handshake: the stand-in answers only when the world turns,
+/// which no call of the open does. The CONTROL is the link down at the open's return. Turned red by
+/// an open that waits for the handshake (the world never turns inside it, so it would end with its
+/// open deadline, not with the link up), and by steps that do not finish a dial the open began.
+#[test]
+fn an_open_that_only_begins_its_dial_leaves_the_handshake_to_the_steps() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    assert_eq!(
+        engine.faces_up(),
+        0,
+        "CONTROL: the open returned before the link was up"
+    );
+    assert!(
+        !SessionDrive::read_task_is_running(&*engine),
+        "the open starts no read task"
+    );
+    sim.steps_until(&engine, 0, "the steps to bring the link up", || {
+        engine.faces_up() == 1
+    });
+}
+
+/// What a program does between an open that only began its dial and the link coming up: a
+/// subscriber it declares is kept and declared to the peer once the link is up, once; a write it
+/// makes is refused at once and counted, nothing of it sent then or later; once the link is up a
+/// write is not refused. The CONTROL is the same session once its link is up, whose write is not.
+/// Turned red by a declaration lost or told twice (once kept, once again at the link's replay), by
+/// a write held and sent once the link is up, and by a refusal not counted.
+#[test]
+fn what_is_done_while_opening_is_declared_once_or_refused_and_counted() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    let received = counted(&engine);
+    assert_eq!(engine.faces_up(), 0, "declared while opening");
+    assert!(
+        engine.write_unlinked(),
+        "a write with no link up is refused"
+    );
+    assert_eq!(engine.take_writes_not_sent(), 1, "and counted");
+    assert_eq!(engine.take_writes_not_sent(), 0, "the count is taken");
+    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| !s.subscribers.is_empty())
+    });
+    sim.rest(&engine);
+    assert_eq!(
+        router.seen(|s| s.subscribers.len()),
+        1,
+        "the subscriber declared while opening is declared once"
+    );
+    assert_eq!(
+        router.seen(|s| s.pushes),
+        0,
+        "the refused write was never sent"
+    );
+    assert!(
+        !engine.write_unlinked(),
+        "CONTROL: a write with the link up is not refused"
+    );
+    assert_eq!(engine.take_writes_not_sent(), 0);
+    router.push("demo/a", b"hello");
+    sim.turn();
+    sim.steps_until(&engine, 0, "the push to reach the subscriber", || {
+        received.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// A step's report tells when the session is next due, how many links are up and the writes
+/// refused since the last report: with the link up and at rest, the next due is a time the lease
+/// bounds (its keep-alive or its lease check), never nothing; the writes refused while opening are
+/// reported once. The CONTROL is the first report, taken before the link is up. Turned red by a due
+/// read apart from the wait (none, or past the lease), and by a count that is not taken.
+#[test]
+fn a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    assert!(engine.write_unlinked(), "a write with no link up");
+    let first = engine
+        .step_reported(0)
+        .expect("a session without its read task steps");
+    assert_eq!(first.writes_not_sent, 1, "the refused write is reported");
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    let report = engine.step_reported(0).expect("steps");
+    assert_eq!(report.faces_up, 1);
+    assert_eq!(report.writes_not_sent, 0, "reported once");
+    assert!(
+        report.next_due_ms > 0 && report.next_due_ms <= 10_000,
+        "the next due is the lease's, not nothing: {report:?}"
+    );
+}
+
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a
 /// closed session is refused as closed. The CONTROL is the step before the task starts.
 #[cfg(feature = "threads")]

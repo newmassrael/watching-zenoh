@@ -10411,6 +10411,33 @@
       "carry_forward_bullets": [
         "The harness (pico_link_policy_effects.rs, the shared probe and relays, scripts/measure-link-policies.sh) and the table follow in the next item; its round closes debt-congestion-reliability-policies-unmeasured."
       ]
+    },
+    "Round 4787": {
+      "decision_summary": "Land the application-driven session mode (docs/design/app-driven-session.md) from branch app-step-1130, by cherry-pick with its Change-Ids, over the face table engine main now has: a session opened with zext_config_drive(ZEXT_DRIVE_APPLICATION) is driven on its opener's thread, every program transport call is made on that drive thread inside an application call, no call waits on a program event, a step re-entered from a transport call is refused, writes made before a link is up are refused and counted, and zext_session_step_report tells the next due, the links up and what was not sent. Conflicts rewritten for the face table: OpenUntil::DialBegun returns before direct.rs's handshake turns, and Core::dues and left_ms take the faces' due as idle_wait now does. Closes debt-app-driven-session-mode-unlanded.",
+      "changes_bullets": [
+        "docs/design/app-driven-session.md: the mode's design, its properties P and 5.5 to 5.8, and the tests that hold them; the pico result code cited as path @ needle.",
+        "wz-session-core app_transport.rs, app_link_table.rs: a program transport bound to one drive thread; off it closes stay due, opens are refused, datagram sends not made are counted, waits are looks.",
+        "wz-runtime-coop app_link.rs: a write off the drive thread holds its bytes for the drive thread's next read; a datagram off it is counted; a bound transport's waits are looks.",
+        "wz-capi-coop engine.rs, engine/direct.rs: OpenUntil, open_assembled_until, unlinked writes refused and counted, step_reported with Core::dues and left_ms over the faces' due; tests/step.rs, tests/sim.rs.",
+        "wz-capi-pico drive_mode.rs (zext_config_drive), session_step.rs (zext_session_step_report), session.rs, pubsub.rs, get.rs; zext.h, periodic-run-api.md, release-proof-pico-windows.md, coverage_floor.json, capability_cost_gate exports 816.",
+        "docs/.atomic: debt-app-driven-session-mode-unlanded set deprecated with a CLOSED reason."
+      ],
+      "verification_bullets": [
+        "Per crate test and clippy -D warnings on main 3870e5a84 plus the branch: wz-session-core app-link 2132; wz-runtime-coop app-link,alloc 411 (the three drive-thread tests) and alloc,session-unicast 386; wz-capi-coop default 382 and group 426 (step tests 9).",
+        "wz-capi-pico default 624 and app-transport 640 (drive_mode tests 6, step tests 3).",
+        "bash scripts/run-ci.sh --layer Vtsan through bx with the mode in: pass; library pico 738, coop 131, runtime-coop 516; coop-threads pico 591; host-lock coop 382, runtime-coop 406; 13 of 13 C programs.",
+        "upstream_citation_anchor_gate --resolve-if-pinned passes (pico bare 125 of budget 125); validate-workspace before and after the inventory write: T1 14 (new +0), T3 warn 4, entries unchanged.",
+        "After rebasing onto main 56cba40a2b (entity link sets in): wz-capi-coop default 382 and group 426, wz-capi-pico default 624 and app-transport 640, clippy -D warnings clean for each."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "The entity link sets lane (b2) and the config file and multicast group lanes (0e) rebase onto this round: engine.rs accept_links, direct.rs, app_link.rs attach, pico session.rs and zext.h moved here.",
+        "The release DLL's app-transport door now carries two more exports; its Windows size row is read on the next Windows reading."
+      ]
     }
   },
   "inventory_entries": {
@@ -10673,9 +10700,9 @@
       "reason": "CLOSED R4618 (owner decision 2026-11-23: repay the debt and keep transport-fragmentation COMPLETE; the atom is not re-graded PARTIAL and deploy/completeness_ratchet.json c.partial-atoms stays at 2). WAS: the AP (tokio) host could neither send nor rejoin a message above 1 MiB, because the AP Router type was built with the reassembly pool's slot (out/wz-runtime-tokio/reassembly_pool_ap.rs SLOT_SIZE 1048576) as its per-chain cap and the sender refused by the same value, against upstream's default transport/link/rx/max_message_size of 1 GiB. NOW: crates/wz-runtime-tokio/src/reassembly.rs builds the Router with REASSEMBLY_CHAIN_CAP, which is no bound of the build's, so the session's configured max_message_size (upstream's 1 GiB by default) is the only bound, as upstream's defragmentation buffer has; session_glue.rs hands the same constant to the sender, which therefore refuses nothing for size. The default arena (HeapStaging) stages each chain on the heap as before (idle cost 0); the reserved arena (runtime-zero-copy, crate::zero_copy::PooledStaging, 32 x 1 MiB reserved once) stages a chain in its slot while it fits and moves it to a heap buffer as it outgrows the slot, sending the slot home. The shared reassembly_dispatch.rs dispatcher is unchanged. The C ABI door wz_capi_c_session_max_message_bytes reports SIZE_MAX. MEASURED: scripts/pico-compare.sh fanin on pc2 (1 publisher x 4,000,000 B at 20 Hz for 3 s, block): delivered 1.0 on PP, WW, PW and WP; wz-capi-c fragmentation_roundtrip delivers 1 MiB + 1024 and 4,000,000 B."
     },
     "debt-app-driven-session-mode-unlanded": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the application-driven session mode (design docs/design/app-driven-session.md, commits 458f464b57..09d06ffcdb on branch app-step-1130: zext_config_drive, one drive thread, no call waits on a program event, step report) is not on main; its base is 819 commits behind and conflicts in wz-capi-coop engine.rs and engine/direct.rs, wz-capi-pico pubsub.rs, wz-runtime-coop app_link.rs. Without it a host that delivers transport events on its own thread and forbids calls from others cannot run the release DLL. Paid when it lands with its property tests (transport calls only on the drive thread, a sim transport that delivers events only between steps)."
+      "reason": "CLOSED in the round that lands the application-driven session mode (commits 'Design the application-driven session mode' through 'Report what a step left to the program that steps it', taken from app-step-1130 by cherry-pick with their Change-Ids): zext_config_drive and zext_session_step_report export (capability_cost_gate 816), transport calls only on the drive thread (app_link drive-thread tests), no call waits on a program event, re-entry refused, writes before the link counted, open returns once the dial is begun (step tests), the sim transport hands events only between steps. Rewritten over the face table engine: OpenUntil::DialBegun returns before the handshake turns in direct.rs, and the step report's due reads the faces' due (Core::dues, left_ms) as idle_wait does. Layer Vtsan pass with the mode in (pico library 738)."
     },
     "debt-app-transport-error-cause-not-carried": {
       "status": "active",
