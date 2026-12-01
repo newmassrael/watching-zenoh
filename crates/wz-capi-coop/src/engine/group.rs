@@ -70,12 +70,15 @@ use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
+#[cfg(feature = "liveliness")]
 use wz_session_core::session_tables::WireForm;
 use wz_session_core::transport_tx::OutboundMessage;
 #[cfg(not(wz_round))]
 use wz_session_core::transport_tx::{Outbound, TxCount};
 use wz_session_core::tx_deadline::PushOutcome;
-use wz_session_core::wire_id::{EntityId, ExprId};
+#[cfg(feature = "liveliness")]
+use wz_session_core::wire_id::EntityId;
+use wz_session_core::wire_id::ExprId;
 
 use super::replay::ToldEntity;
 #[cfg(not(wz_round))]
@@ -3675,10 +3678,11 @@ fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl As
     }
 }
 
-/// The ABI's form of a key the session's tables name `form` on the wire, for a group told the
-/// entity it names: the declaration's id and the rest of the key by its length, read against the
+/// The ABI's form of a key the session's tables name `form` on the wire, for a group asked for
+/// the tokens of a liveliness subscriber on it: the declaration's id and the rest of the key by its length, read against the
 /// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
 /// and nothing of the key is copied.
+#[cfg(feature = "liveliness")]
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
 }
