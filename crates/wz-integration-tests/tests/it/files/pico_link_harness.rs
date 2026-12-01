@@ -108,14 +108,6 @@ const PROBE_SRC: &str = r##"
    `_Z_ERR_TRANSPORT_TX_FAILED` of zenoh-pico's `utils/result.h`, spelled by value so that both
    header arms read it alike. */
 #define TX_FAILED (-100)
-/* wz's config key for a session's limits (`ZEXT_CONFIG_LIMITS_KEY` of `zext.h`), and what the probe
-   holds at once: a subscriber or a publisher on each stream and its key, the advanced pair on `rel`
-   with the liveliness, the querier and the pending query each side of it takes. */
-#define CONFIG_LIMITS_KEY 0xC0
-#define PROBE_LIMITS                                                                                  \
-    "MAX_SUBSCRIPTIONS=8,MAX_PUBLISHERS=8,MAX_DECLARED_KEYEXPRS=32,MAX_ADVANCED_PUBLISHERS=1,"         \
-    "MAX_ADVANCED_SUBSCRIBERS=1,MAX_LIVELINESS_SUBSCRIPTIONS=2,MAX_LOCAL_TOKENS=2,MAX_QUERIERS=2,"     \
-    "MAX_PENDING_QUERIES=2,MAX_MATCHING_LISTENERS=2"
 
 static const char *const STREAM_KEY[STREAMS] = {"qos/cc/drop", "qos/cc/block", "qos/rel",
                                                 "qos/be",      "qos/cc/drop64", "qos/cc/block64"};
@@ -924,11 +916,6 @@ int main(int argc, char **argv) {
     for (int i = 4; i < argc; i++) {
         zp_config_insert(z_config_loan_mut(&config), listens ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[i]);
     }
-    /* The entities the probe declares, stated before the open: wz's pico library opens a session
-       with the tables zenoh-pico's parity programs need (one subscriber), and a program that holds
-       more says so through its limits key (`ZEXT_CONFIG_LIMITS_KEY` of `zext.h`, spelled by value
-       so that both header arms read it). zenoh-pico holds a key it does not know and reads none. */
-    zp_config_insert(z_config_loan_mut(&config), CONFIG_LIMITS_KEY, PROBE_LIMITS);
     z_result_t opened = z_open(&session, z_config_move(&config), NULL);
     if (opened != Z_OK) {
         printf("error open %d\n", (int)opened);
