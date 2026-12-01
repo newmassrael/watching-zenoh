@@ -11438,8 +11438,8 @@
       "reason": "OPEN 2026-11-21 (docs/upstream-parity.md D11, deploy/completeness_ratchet.json a.pico-api.shortfall = 2). Two of zenoh-pico's own API tests pass against the original and not against wz: z_api_source_info_test and z_api_admin_space_test, which call internal `_z_*` functions wz does not export. Closed when both pass on wz (the export or the equivalent public path) and the row is locked at 0."
     },
     "debt-congestion-reliability-policies-unmeasured": {
-      "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) have no measured effect on the release pico library, so a deployment cannot choose their values from evidence. Paid when docs/link-policy-effects.md carries the table of each policy row against each of its scenarios (control, stall within and beyond the deadline, cut and re-dial, two faces, lossy group), in client and peer mode, at least three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls and the command that reproduced it."
+      "status": "deprecated",
+      "reason": "PAID 2026-12-01: docs/link-policy-effects.md carries the table of rows R0-R5 against S0-S5 in client and peer mode, three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls, at commit b1377b6227, with the command that reproduced it. What it could not measure is owed elsewhere: held-publish-drop on two faces (S4 on wz) by debt-pico-connect-keeps-one-endpoint, publisher-admission-retry and reliable-gap-reconnect on the release library by debt-coop-reads-no-retry-or-gap-reconnect, and the departure the table found by debt-tx-expiry-loses-answered-samples."
     },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
@@ -11462,7 +11462,7 @@
     },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one. reliable-gap-reconnect has no effect on the release library as measured on 2026-12-01 (docs/link-policy-effects.md, rows R0 and R5): a TCP link never jumps (S3), and on a lossy multicast group (S5) `always` loses and reports exactly what the standard row does, so the group path does not read the policy, and no reopen after a gap was observed. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
@@ -11707,6 +11707,10 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, NOT READ ON A REAL CAPTURE: wz-capture's per-direction send_bursts (fields revision 87, row_facts 27, tcp_facts.rs Burst and Flight) counts the new data segments and bytes of each round trip of a burst that begins after an idle of at least IDLE_RESTART_NS (200 ms) or at a seen SYN, a flight ending when the peer acknowledges the flight's first segment. It is held only by unit tests that drive the state with synthetic segments (a 300 ms idle then 10, 20 and 1 segments; a capture that joined the connection; the bounds) and by the every_word fixture; no capture of a real restart after an idle has been read through it, so the flight boundary under delayed ACKs, TSO segments and SACK recovery, and the 200 ms floor against a real RTO, are unmeasured. What closes it: read a capture holding a TCP connection that idles past its RTO and sends again (one from captures/validation, or one recorded for it), check each listed burst's flights against the segments and ACKs read by hand from the same packets, and record the result; a mismatch is fixed in tcp_facts.rs with a test built from that capture. A consumer reading send_bursts on real captures and reporting what it saw also closes it."
+    },
+    "debt-tx-expiry-loses-answered-samples": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): with tx-expiry-keeps-session on, a stall past the blocking deadline (scenario S2 of docs/link-policy-effects.md) still loses Block samples that were answered Z_OK on the release pico library: 0-2 a run with the policy alone (R2) and 2-7 a run with tx-no-progress-deadline beside it (R3), client and peer, while the policy states that an expired message is refused and the session kept. A caller is told a sample was sent that never arrives. Paid when, in S2 under R2 and R3, every Block put answered Z_OK is a delivered sample over three runs in both modes, held by a test of the engine that reproduces the expiry with the samples queued behind it."
     },
     "debt-undeclared-network-exts-forwarded": {
       "status": "deprecated",
