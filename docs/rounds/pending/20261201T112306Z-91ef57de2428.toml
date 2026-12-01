@@ -1,0 +1,18 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"]
+decision = '''
+Repay the pre-push round_fed_gates reds main carried after Round 4787 (19 gates on 11e78ecbb, four more from later landings): census rows for added or moved files (capi-coop column, filter_scope, link_sets, once_rows into runtime-coop, pump_rows, pico link_sets and door_links, session-core face_table and others), system-layer rows and column and ports-book tests moved into the sim world, dead face-departures legs dropped, own-space witness tests on the remote decl table, doc-merge and narrow-vle rows of retired readers, tokio sockets that are no wz link classified, pico options read through typed fns, the replication recipe read from code, self-report trackers named, and limit_read: the session key bound read from the engine, storage-sizing reads allowed with reasons, a kind's build bound kept as its share of the one table. Two debts registered: the round wait blind to link deadlines, the pico hub listeners read from the build.
+'''
+changes = '''
+scripts/lib: released_port_gate, limit_read_gate ALLOWED rows with reasons, narrow_vle_read_census rows dropped, replication_fingerprint_recipe_gate strips comments, self_report_lint baseline, pico_upstream_programs citations, nondefault-tests-gate face-departures legs dropped.
+wz-runtime-tokio: seam and tuning markers on the face waker and handed-over TCP read; wz-session-core: record readers' docs, own-space witness tests; wz-capi-port: SessionEngine::longest_key refuses a key past the session's bound before its prefix is declared.
+wz-capi-pico: queryable_asks, transport_listener_history, link_listener_asks; wz-capi-coop: column and ports-book tests over the sim world; wz-runtime-coop: pool buffer constant, unused params import; wz-capi-core: no-liveliness test under cfg(test).
+docs: zenoh-logic-as-sce-kinds files.md, S5, S7, S10, crates.md rows; deterministic-tests system-layer.tsv rows; docs/.atomic two debt rows.
+'''
+verification = '''
+Every round_fed_gates entry of .githooks/pre-push and upstream_citation_anchor_gate --resolve-if-pinned run on this branch: all pass but silent_skip_gate (capi-core faces.rs:15566 fixed-keys test from e3defacc75, whose profile is on an unlanded branch; told its owners).
+Through bx on pc2: clippy --all-targets -D warnings of wz-session-core, wz-capi-port, wz-capi-core, wz-capi-coop, wz-capi-pico, wz-ext-pubsub, wz-runtime-coop, wz-runtime-tokio rc 0; tests coop 384, core 2064, pico 625, runtime-coop lib pass; cargo fmt --check clean.
+session_tables tests 160 pass after the of_kind change was taken back (a region table no open limited lost its per-kind bound); key_past tests 6 pass.
+'''
+carry = '''
+silent_skip_gate stays red until the fixed-keys profile lands with its test changed to expect; debt-pico-hub-listeners-read-the-build and debt-coop-round-wait-blind-to-link-deadlines open.
+'''
