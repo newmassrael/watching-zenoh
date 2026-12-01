@@ -118,7 +118,7 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 /// The id every reassembly slot machine is built under (SCE ADR 0045: the host gives a machine
 /// its id, and the generated constructor refuses a text that is not an XML Nmtoken). A constant,
 /// so that refusal is never met.
-const REASSEMBLY_SLOT_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-reassembly-slot");
+const REASSEMBLY_SLOT_SESSION_ID: SessionId = sce_rust_runtime::session_id!("reassembly-slot");
 // R311mh — `sweep_reporting` (below) raises an IterationEvent on a timed-out
 // chain; the event surface is the `driver_loop` module's, which a storage profile
 // (heap or per-session slot) compiles, so the reporting wrapper is gated on that

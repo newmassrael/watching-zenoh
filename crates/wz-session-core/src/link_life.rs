@@ -68,7 +68,7 @@ use crate::unicast_link::{
 
 /// The id the link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
-const UNICAST_LINK_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-unicast-link");
+const UNICAST_LINK_SESSION_ID: SessionId = sce_rust_runtime::session_id!("unicast-link");
 
 /// The host binding of the machine: each action body records its duty.
 #[derive(Default)]

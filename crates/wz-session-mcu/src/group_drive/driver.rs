@@ -1031,15 +1031,17 @@ mod tests {
         use wz_runtime_coop::session_drive::HoldsLink;
 
         let (driver, wire) = driver(0, true);
-        let held = <dyn BoxedLinkDriver as HoldsLink<_, OneTask>>::hold(driver)
+        // SAFETY: the held link's reference goes to the typed hold beside its owner.
+        let held = unsafe { <dyn BoxedLinkDriver as HoldsLink<_, OneTask>>::hold(driver) }
             .expect("the heap takes the driver");
+        let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
         // SAFETY: the place is never read.
         let (_place, handle) = unsafe {
             wz_runtime_coop::owned_session::place_held::<
                 _,
                 dyn BoxedLinkDriver,
                 wz_runtime_coop::sync::Shared,
-            >(held)
+            >(held, &gates)
         }
         .expect("the heap takes the row's gate");
         assert_eq!(

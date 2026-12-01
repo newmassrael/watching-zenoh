@@ -51,7 +51,7 @@ pub use crate::replay_serving::ReplayServingState as Phase;
 
 /// The id the serving machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
-const SERVING_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-replay-serving");
+const SERVING_SESSION_ID: SessionId = sce_rust_runtime::session_id!("replay-serving");
 
 /// The header of a ring cell: time (u64), sequence (u64), length (u32), flags (u32).
 const RING_HEADER: usize = 24;

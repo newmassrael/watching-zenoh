@@ -326,7 +326,9 @@ def read_decl_toml(text: str) -> dict:
     small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
     `[array.table]`, a table of the last element of an array of tables opened before it (a
     profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`); a header's key bare, or quoted with no
+    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
+    key before the last a table it defines when nothing has (a cargo configuration's
+    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
     integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); a `'''`
@@ -367,16 +369,21 @@ def read_decl_toml(text: str) -> dict:
                     raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
                                      "no table")
             continue
-        sub = re.fullmatch(rf"\[({TOML_HEADER_KEY})\.({TOML_HEADER_KEY})\]", line)
+        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
         if sub:
-            name, child = _header_key(sub.group(1)), _header_key(sub.group(2))
-            parent = root.setdefault(name, {})
-            owner = parent[-1] if isinstance(parent, list) and parent else parent
-            if not isinstance(owner, dict):
-                raise ValueError(f"line {number}: `[{name}.{child}]` names a value, not a table "
-                                 f"or an array of tables")
+            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
+            owner = root
+            for depth, key in enumerate(keys[:-1]):
+                node = owner.setdefault(key, {})
+                if isinstance(node, list):
+                    node = node[-1] if node else None
+                if not isinstance(node, dict):
+                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
+                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
+                owner = node
+            child = keys[-1]
             if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{name}` is set twice")
+                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
             table = owner[child] = {}
             continue
         pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
@@ -1509,18 +1516,21 @@ LIMIT_READ_BUILD = "build"
 # `[[upstream_switch]]` row anchors to the limit (`limit_rows`), so it is not stated a second time.
 LIMIT_UPSTREAM_KEYS = {"zenoh", "cite", "reason"}
 LIMIT_UPSTREAM_NONE = "none"
-# A limit zenoh-pico bounds by no constant of its own, which wz sizes memory by (an entity table,
-# the delivery lane), states in `[limit.pico_preset]` the value the pico preset holds instead:
-# `value`, under the default, and `reason`, what of pico's own build it holds (decision Q3 of
-# docs/c-abi-engine-and-memory.md). One switch of the generated Kconfig makes every such value the
+# The pico preset (`[limit.pico_preset]`) states only a bound zenoh-pico itself has, a constant or a
+# structure of its build that no value switch of its own sets: `value`, under the default, and
+# `reason`, which cites that bound in zenoh-pico's source in the anchored form
+# (`vendor/zenoh-pico/<path>` @ `<needle>`, `validate_limit_presets`). A limit zenoh-pico bounds
+# by no count (a list on its heap, what its examples or tests happen to hold) has no preset and
+# keeps the build's value: the owner's decision of 2026-12-01, superseding decision Q3 of
+# docs/c-abi-engine-and-memory.md. One switch of the generated Kconfig makes every preset the
 # limit's default, and zenoh-pico's defconfig turns it on, so a build of the pico preset holds them
 # and every other build keeps the defaults.
 LIMIT_PRESET_KEYS = {"value", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
-# A session of the pico ABI whose config states no value of a limit opens at the build's bound,
-# the preset's value where the build holds it (`PICO_PRESET`), and no session default lowers it: a
-# build that needs fewer states fewer in its Kconfig, and a config only lowers what a session opens
-# with (`ZEXT_CONFIG_LIMITS_KEY`).
+# A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
+# Kconfig value (`SessionLimits::BUILD`), and no session default lowers it: no preset table lives in
+# code, a build that needs fewer (an MCU image) states fewer in its own Kconfig, and a config only
+# lowers what a session opens with (`ZEXT_CONFIG_LIMITS_KEY`).
 # `open_count = true` marks a bound that counts what a session's open reserves memory for (an
 # entity table, the faces, the pending gets): its domain is every count up to the build's value in
 # every build, a build that keeps only its defaults included, so a config lowers it in any build
@@ -1549,9 +1559,13 @@ def limit_presets(limits: list[dict]) -> dict[str, int]:
 
 
 def validate_limit_presets(data: dict) -> list[str]:
-    """A limit's pico preset lowers it to what zenoh-pico's own build holds of something pico bounds
-    by no constant: a positive integer the limit admits, under its default, with the reason. A limit
-    a zenoh-pico value switch anchors to has none: its default is pico's own constant."""
+    """A limit's pico preset lowers it to a bound zenoh-pico itself has, a constant or a structure of
+    its build: a positive integer the limit admits, under its default, with a reason that cites that
+    bound in zenoh-pico's source in the anchored form. A limit zenoh-pico bounds by no count has
+    none, and neither has a limit a zenoh-pico value switch anchors to: its default is pico's own
+    constant."""
+    import upstream_citation_anchor_gate as anchors
+
     anchored = {str(s["anchor"])[len(LIMIT_ANCHOR):] for s in data.get("upstream_switch", [])
                 if s.get("original") == "zenoh-pico" and s.get("class") == "maps"
                 and str(s.get("anchor", "")).startswith(LIMIT_ANCHOR)}
@@ -1580,6 +1594,10 @@ def validate_limit_presets(data: dict) -> list[str]:
         reason = preset.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its pico preset states no reason")
+        elif not anchors.PICO_ANCHOR_CITE.search(reason):
+            out.append(f"{where}: its pico preset's reason cites no bound of zenoh-pico's own "
+                       f"(`{anchors.PICO_ROOT}/<path>` @ `<needle>`); a limit zenoh-pico bounds "
+                       f"by no count has no preset and keeps the build's value")
         if lid in anchored:
             out.append(f"{where}: a zenoh-pico value switch anchors to it, so its default is "
                        f"pico's own constant and it has no preset")
@@ -2877,7 +2895,7 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str) -> str:
     if last is None:
         raise ValueError("the pico config template has no #endif to state wz's capabilities before")
     block = ["/* The capabilities of wz's own that no Z_FEATURE_* switch states, each 1 when this\n",
-             " * build has it (scripts/lib/wz_config.py, from deploy/wz-config.toml). */\n"]
+             " * build has it, as the build's conformance statement states them). */\n"]
     block += [f"#define {wz_feature_macro(cid)} {int(cid in enabled)}\n"
               for cid in wz_own_header_features(decl)]
     return "".join(lines[:last] + block + ["\n"] + lines[last:])
@@ -2960,14 +2978,15 @@ def emit_kconfig_limits(decl: dict) -> str:
     if presets:
         out += [
             f"config {LIMIT_PRESET_SWITCH}",
-            '\tbool "The limits zenoh-pico bounds by no constant, at what its own build holds"',
+            '\tbool "The limits zenoh-pico bounds itself, at its own bound"',
             "\thelp",
-            "\t  Each limit zenoh-pico bounds by no constant of its own (its entity tables, the",
-            "\t  gets and replies a session holds, the delivery lane) defaults to the value of",
-            "\t  the pico preset instead of the one that sizes a host's session: what zenoh-pico's",
-            "\t  own examples and its API tests hold at once. zenoh-pico's defconfig turns it on;",
-            "\t  an image of the pico C ABI turns it on to be sized as zenoh-pico is. A limit the",
-            "\t  image states is its own either way.",
+            "\t  Each limit zenoh-pico bounds by a constant or a structure of its own build that",
+            "\t  no value switch sets (the peers a listener holds, the links accepted at once,",
+            "\t  its one receive and one write buffer) defaults to that bound instead of the",
+            "\t  value that sizes a host's session; each preset's reason cites the bound in",
+            "\t  zenoh-pico's source. A limit zenoh-pico bounds by no count, a list on its heap,",
+            "\t  keeps the build's value. zenoh-pico's defconfig turns it on; an MCU image states",
+            "\t  its own sizes in its own Kconfig. A limit the image states is its own either way.",
             "",
         ]
     for lim in decl["limits"]:
@@ -3235,41 +3254,12 @@ def camel_limit(lid: str) -> str:
     return "".join(part.capitalize() for part in lid.lower().split("_"))
 
 
-def preset_snapshot_rust(name: str, lims: list[dict], values: dict[str, int]) -> list[str]:
-    """`pub const <name>: Self`, the build defaults with each limit of `lims` that `values` names
-    kept at that value where the build's domain holds it, in the order of `lims`: the snapshot of
-    the pico preset (`PICO_PRESET`)."""
-    kept = []
-    for lim in lims:
-        value = values.get(lim["id"])
-        if value is None:
-            continue
-        held_name = camel_limit(lim["id"])
-        held = f"Quota::at_most({value})" if lim["kind"] == "bound" else f"{value}"
-        arg = f"&{held_name}Held::preset_or_build({held}, LimitValue::Integer({value}))"
-        one = f"        limits.keep({arg});"
-        if len(arg) <= RUST_FN_CALL_WIDTH and len(one) <= RUST_MAX_WIDTH:
-            kept.append(one)
-        else:
-            # rustfmt overflows the one argument: the preset's call opens on the line and its
-            # arguments go one a line.
-            kept += [f"        limits.keep(&{held_name}Held::preset_or_build(", f"            {held},",
-                     f"            LimitValue::Integer({value}),", "        ));"]
-    if not kept:
-        return [f"    pub const {name}: Self = Self::BUILD;"]
-    return ([f"    pub const {name}: Self = {{", "        let mut limits = Self::BUILD;"]
-            + kept + ["        limits", "    };"])
-
-
-def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str,
-                        presets: dict[str, int] | None = None) -> list[str]:
+def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]:
     """The snapshot `snapshot` of `lims`: one array of words, a word for each limit whose domain
     is more than one value, so two snapshots compare as one slice; its build defaults, an accessor
     and a `select_*` per limit, the `LimitField` impl that states which word keeps each limit,
     and the table a reader that names a limit by its id dispatches on, which its `Debug` reads
-    the limits' names from. With `presets` (`limit_presets`), the snapshot of the pico preset
-    too, `PICO_PRESET`: the build's bound an ABI that follows zenoh-pico opens a session at, which
-    its config only lowers."""
+    the limits' names from."""
     table = {"SessionLimits": "SESSION_LIMITS", "RuntimeLimits": "RUNTIME_LIMITS"}[snapshot]
     prefix = table[:-len('LIMITS')]
     count = f"{prefix}LIMIT_COUNT"
@@ -3318,14 +3308,6 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str,
             "    pub const fn defaults() -> Self {",
             "        Self::BUILD",
             "    }"]
-    if presets is not None and lims:
-        out += ["",
-                "    /// The pico preset: each limit `[limit.pico_preset]` states at the preset's value, where the",
-                "    /// build's domain holds it, and the rest at the build's. The build's bound an ABI that",
-                "    /// follows zenoh-pico opens a session at before its config states otherwise, which a",
-                "    /// config only lowers; laid out when the build is compiled, from the declaration and not",
-                "    /// from the build's environment."]
-        out += preset_snapshot_rust("PICO_PRESET", lims, presets)
     if lims:
         out += ["",
                 "    /// The limit `L` as the snapshot's words keep it ([`LimitField::WORD`]).",
@@ -3418,8 +3400,8 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "",
         "use crate::caps;",
         "use crate::limit_binding::{",
-        "    limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, LimitValue,",
-        "    Limited, OutsideLimitDomain, Quota,",
+        "    limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, Limited,",
+        "    OutsideLimitDomain, Quota,",
         "};",
         "use crate::policy_binding::Driven;",
         "",
@@ -3454,8 +3436,7 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         ]
     for lim in lims:
         out += [""] + limit_spec_rust(lim)
-    out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds",
-                                      limit_presets(decl["limits"]))
+    out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds")
     out += [""] + limit_snapshot_rust("RuntimeLimits", runtime, "a node or runtime holds")
     out += [""] + capacity_limits_rust(decl)
     return "\n".join(out) + "\n"
@@ -4649,7 +4630,7 @@ def emit_defconfig(decl: dict, original: str) -> str:
             out.append(f"CONFIG_{decl['caps'][cid]['kconfig']}={'y' if values[cid] else 'n'}")
     if original == LIMIT_PRESET_ORIGINAL and limit_presets(decl.get("limits", [])):
         out += [
-            f"# The limits {original} bounds by no constant, at what its own build holds.",
+            f"# The limits {original} bounds itself, at its own bound.",
             f"CONFIG_{LIMIT_PRESET_SWITCH}=y",
         ]
     return "\n".join(out) + "\n"
@@ -5432,7 +5413,7 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
     if original == LIMIT_PRESET_ORIGINAL and limit_presets(decl.get("limits", [])) \
             and kconf.syms[LIMIT_PRESET_SWITCH].tri_value != 2:
         out.append(f"{LIMIT_PRESET_SWITCH} is off, and {original}'s own build holds the limits it "
-                   f"bounds by no constant at their pico preset")
+                   f"bounds itself at its own bound")
     # C2: an original's own build departs from itself nowhere, so no policy is on in it.
     for pol in decl["policies"]:
         value = resolved_policy(kconf, pol)
@@ -6490,8 +6471,12 @@ def cmd_selftest() -> int:
         return validate_limit_presets(
             {"limit": [{**sample["limit"][0], "pico_preset": preset}], "upstream_switch": []})
 
-    expect("a pico preset under the default with a reason is held",
-           preset_problems({"value": 2, "reason": "two at once"}) == [])
+    pico_bound = "ten peers (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_LISTEN_MAX_CONNECTION_NB 10`)"
+    expect("a pico preset under the default whose reason cites zenoh-pico's own bound is held",
+           preset_problems({"value": 2, "reason": pico_bound}) == [])
+    expect("a pico preset whose reason cites no bound of zenoh-pico's own is refused",
+           any("cites no bound of zenoh-pico's own" in p
+               for p in preset_problems({"value": 2, "reason": "what its examples hold at once"})))
     expect("a pico preset not under the default is refused",
            any("not under its default" in p for p in preset_problems({"value": 4, "reason": "r"})))
     expect("a pico preset without a reason is refused",
@@ -6527,13 +6512,10 @@ def cmd_selftest() -> int:
     expect("a process open count that is not true is refused",
            any("`process_open_count` is `true` or absent" in p
                for p in process_count_problems(process_open_count=False)))
-    preset_limit = {**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}
-    preset_lines = preset_snapshot_rust("PICO_PRESET", [preset_limit],
-                                        limit_presets([preset_limit]))
-    expect("a pico session opens at the preset's value, the bound its Kconfig states",
-           any("LimitValue::Integer(2)" in line for line in preset_lines)
-           and "\tdefault 2 if " + LIMIT_PRESET_SWITCH
-           in emit_kconfig_limits({"limits": [preset_limit]}))
+    expect("no snapshot of the pico preset is generated: a session opens at the build's values",
+           "PICO_PRESET" not in emit_rust_limit_snapshots(
+               decl_of({**sample, "limit": [{**sample["limit"][0],
+                                             "pico_preset": {"value": 2, "reason": pico_bound}}]})))
     expect("a pico preset of a limit a pico value switch anchors to is refused",
            any("anchors to it" in p for p in validate_limit_presets({
                "limit": [{**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}],
@@ -6945,6 +6927,10 @@ def cmd_selftest() -> int:
            read_decl_toml("[t.'cfg(a.b = \"c\")']\nk = 1\n[\"u\"]\n")
            == {"t": {'cfg(a.b = "c")': {"k": 1}}, "u": {}}
            and _refuses_toml("[t.'x]\n") and _refuses_toml('[t."a\\"b"]\n'))
+    expect("a header of more keys defines each table before its last, as TOML does",
+           read_decl_toml('[a.b]\nk = 1\n[a.b.c.d]\nm = "s"\n[a.b.c.e]\n[a.\'x.y\'.z]\n')
+           == {"a": {"b": {"k": 1, "c": {"d": {"m": "s"}, "e": {}}}, "x.y": {"z": {}}}}
+           and _refuses_toml('[a.b.c]\n[a.b.c]\n') and _refuses_toml('[a]\nb = 1\n[a.b.c]\n'))
     expect("a `[a.b]` table set twice on one element is refused",
            _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[p.q]\n')
            and not _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[[p]]\n[p.q]\nk = "w"\n'))

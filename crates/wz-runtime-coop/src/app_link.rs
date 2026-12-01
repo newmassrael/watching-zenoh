@@ -2472,11 +2472,11 @@ mod tests {
         let (_script, transport) = transport();
         let links = AppLinks::new(session(&transport, 64));
         let tcp = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
-        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*tcp.sink));
+        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**tcp.sink()));
         let udp = links
             .open_initiator(Locator::udp(PEER))
             .expect("a datagram link");
-        assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*udp.sink));
+        assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**udp.sink()));
         assert!(matches!(
             links.open_initiator(Locator::tls(PEER)),
             Err(LinkOpenError::Unsupported)
@@ -2542,7 +2542,7 @@ mod tests {
             .poll()
             .expect("the dial answered")
             .expect("the link is up");
-        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*opened.sink));
+        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
     }
@@ -2632,7 +2632,7 @@ mod tests {
             .expect("the listener stands")
             .expect("the accepted source is a link");
         assert!(
-            !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*opened.sink),
+            !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()),
             "an accepted source carries datagrams, each a batch"
         );
         assert!(matches!(listener.accept(), Ok(None)), "one link per source");
@@ -3462,7 +3462,7 @@ mod tests {
         let own_loop = AppLinks::new(session(&own_transport, 64));
         for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
             assert!(
-                link.pump.input_wait().is_none(),
+                link.pump().input_wait().is_none(),
                 "CONTROL: link {at} gives its owner no wait"
             );
         }
@@ -3471,7 +3471,7 @@ mod tests {
             .expect("a stream");
         let started = Instant::now();
         for _ in 0..20 {
-            stream.pump.service();
+            stream.pump().service();
         }
         assert!(
             started.elapsed() >= Duration::from_millis(20),
@@ -3483,12 +3483,12 @@ mod tests {
         let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
         for (at, link) in opened(&transport, &owner).iter().enumerate() {
             assert!(
-                link.pump.input_wait().is_some(),
+                link.pump().input_wait().is_some(),
                 "link {at} gives its owner a wait"
             );
             let started = Instant::now();
             for _ in 0..100 {
-                link.pump.service();
+                link.pump().service();
             }
             assert!(
                 started.elapsed() < Duration::from_millis(50),
@@ -3522,8 +3522,9 @@ mod tests {
             .expect("the program answered up at once")
             .expect("the link is up");
         for opened in [stream, datagram, up] {
-            let sink: &CellOwner<dyn BoxedLinkDriver> = &opened.sink;
-            let read: CellRef<dyn SessionDatagramLink> = opened.pump.reference();
+            let sink: &CellOwner<dyn BoxedLinkDriver> = opened.sink();
+            // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+            let read: CellRef<dyn SessionDatagramLink> = unsafe { opened.pump().reference() };
             assert!(
                 core::ptr::addr_eq(
                     &**sink as *const dyn BoxedLinkDriver,
@@ -3531,7 +3532,7 @@ mod tests {
                 ),
                 "the pump reads the link its sink owns"
             );
-            assert!(opened.pump.try_recv().is_none());
+            assert!(opened.pump().try_recv().is_none());
         }
     }
 

@@ -196,6 +196,7 @@ fn handle_inbound_populates_cookie_slot_from_initack() {
     let frame = actions
         .handle_inbound(&wire)
         .expect("handle_inbound on pico InitAck");
+    actions.admit_init(&frame.control_facts());
     assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
 
     let post = actions.fact_inbound_cookie(|slot| slot.clone());

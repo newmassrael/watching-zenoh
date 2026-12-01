@@ -326,6 +326,13 @@ pub fn abort() -> ! {
     }
 }
 
+// The C runtime of an MSVC target for the library without `std`, loaded in the build that does not
+// unwind, which is the build whose last crate expands `c_library_runtime!` below: loading it here
+// links it into that library through this crate, and a build with `std` (every test and Rust
+// program of this rlib, which unwind) never loads it beside `std`'s own C runtime.
+#[cfg(all(windows, target_env = "msvc", panic = "abort", feature = "os-host"))]
+extern crate wz_msvc_runtime;
+
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
 /// host's heap (the one `z_malloc` hands a program on a POSIX host, the process heap on Windows),
 /// a panic handler that aborts the process, as a failed assertion in zenoh-pico does, and on a POSIX
@@ -333,9 +340,10 @@ pub fn abort() -> ! {
 /// nothing calls because nothing unwinds, and on Linux with the GNU C
 /// library the unwinder's `_Unwind_Resume` its cleanup paths name, for the same reason. Expanded
 /// once, by the C library's artifact `wz-capi-pico-lib` in a build that does not unwind, never in this rlib, so
-/// a Rust program or test that links this crate keeps `std`'s own. On an MSVC target it also names
-/// the C runtime the library links in Visual Studio's place (`wz-msvc-runtime`), which a build with
-/// `std` takes from `std` instead.
+/// a Rust program or test that links this crate keeps `std`'s own. The C runtime an MSVC
+/// target links in Visual Studio's place (`wz-msvc-runtime`) is not named here: this crate loads it
+/// in the build that expands this macro (`wz_msvc_runtime` above), so the library's last crate needs
+/// no dependency of its own on it, and a build with `std` takes the C runtime from `std`.
 ///
 /// Empty in a build without `os-host`: the tokio engine's library links `std`, which defines every
 /// one of these (a second panic handler or C runtime beside its own is refused at the link), and a
@@ -348,9 +356,6 @@ pub fn abort() -> ! {
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
-        #[cfg(all(windows, target_env = "msvc"))]
-        extern crate wz_msvc_runtime;
-
         #[global_allocator]
         static HEAP: $crate::c_runtime::Heap = $crate::c_runtime::Heap;
 

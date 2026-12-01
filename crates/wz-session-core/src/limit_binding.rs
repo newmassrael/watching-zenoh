@@ -601,8 +601,7 @@ pub(crate) fn write_outside(
 /// session's arena under the build's value, whatever the policy of this crate's own tables
 /// (`limits-lent-at-open`). Where it does, the [`LimitSpec::CAPACITY`] of such a limit is the
 /// build's value, so its domain stops there and a stage after the build only lowers it: a document
-/// that states more is refused by name, not by the open's arena, and a preset laid out when the
-/// build is compiled keeps the build's value where it states more.
+/// that states more is refused by name, not by the open's arena.
 pub const LIMITS_LENT_AT_OPEN: bool = cfg!(feature = "limits-lent-at-open");
 
 /// Whether a limit's domain keeps only the build's value: what `WZ_LIMIT_DOMAINS` states (`full`
@@ -737,18 +736,6 @@ impl<L: LimitSpec, const HELD: usize> Limited<L, HELD> {
     pub(crate) const UNSTATED: Self = Self {
         value: [of_word(0); HELD],
     };
-
-    /// `value`, which a statement names `stated`, where the build's domain holds it, and the
-    /// build's value where it does not: a preset laid out when the build is compiled, which a build
-    /// whose domain is narrower keeps to its own. Read by the generated snapshots' presets.
-    pub(crate) const fn preset_or_build(value: L::Value, stated: LimitValue) -> Self {
-        match L::DOMAIN.check(stated) {
-            Ok(()) => Self {
-                value: [value; HELD],
-            },
-            Err(_) => Self::build_default(),
-        }
-    }
 
     /// The value a snapshot's `words` keep from the word `at` on: `HELD` words, none where the
     /// domain is one value. Read by the generated snapshots' accessors. A word past `words`, which
@@ -1231,59 +1218,6 @@ mod tests {
         const WORD: usize = word_after::<Range64, Snapshot>();
     }
 
-    /// A bound an open counts whose arena the build sizes for 4 rows (`lent_capacity` of the
-    /// generated module).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Lent4;
-
-    impl LimitSpec for Lent4 {
-        type Value = Quota;
-        const LIMIT: &'static str = "TEST_LENT";
-        const DRIVEN: Option<Driven> = Some(Driven::Local);
-        const READ_FROM_SNAPSHOT: bool = true;
-        const CAPACITY: Option<usize> = Some(4);
-        const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
-        const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
-    }
-
-    /// The same bound where the build sizes nothing by it: a heap's table that grows.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Grown;
-
-    impl LimitSpec for Grown {
-        type Value = Quota;
-        const LIMIT: &'static str = "TEST_GROWN";
-        const DRIVEN: Option<Driven> = Some(Driven::Local);
-        const READ_FROM_SNAPSHOT: bool = true;
-        const CAPACITY: Option<usize> = None;
-        const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
-        const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
-    }
-
-    /// A preset laid out when the build is compiled keeps its value where the build's capacity
-    /// holds it and the build's value where the preset states more, so a build sized for fewer
-    /// rows than a preset opens at its own and never past the rows its arena lends. The CONTROL is
-    /// a bound the build sizes nothing by, which keeps the preset whole. Turned red by a preset
-    /// that keeps a value outside the domain (`preset_or_build`).
-    #[test]
-    fn a_preset_past_the_builds_capacity_keeps_the_builds_value() {
-        let preset = |value: usize| {
-            Limited::<Lent4, { Lent4::HELD }>::preset_or_build(
-                Quota::at_most(value),
-                LimitValue::Integer(value),
-            )
-            .get()
-        };
-        assert_eq!(preset(2), Quota::at_most(2));
-        assert_eq!(preset(4), Quota::at_most(4));
-        assert_eq!(preset(8), Quota::at_most(4));
-        let grown = Limited::<Grown, { Grown::HELD }>::preset_or_build(
-            Quota::at_most(8),
-            LimitValue::Integer(8),
-        );
-        assert_eq!(grown.get(), Quota::at_most(8), "CONTROL: nothing sized");
-    }
-
     /// A count's domain is every count up to the build's value, whatever the build keeps of its
     /// defaults: a few is selectable and one past the value is not, and an `unbounded` build
     /// value leaves the bound's whole domain. Turned red by a count domain pinned to the build's
@@ -1343,7 +1277,7 @@ mod tests {
     }
 
     /// A word past a snapshot's words reads as the build's value and keeps nothing, where an index
-    /// would stop the program; both are evaluated in a `const` too, as the generated presets are.
+    /// would stop the program; both are evaluated in a `const` too, as the generated snapshots are.
     /// Turned red by indexing `words` at `at` in `in_words` or `keep_in`.
     #[test]
     fn a_word_past_the_snapshots_words_reads_the_build_value_and_keeps_nothing() {
@@ -1402,27 +1336,6 @@ mod tests {
             std::format!("{snapshot:?}"),
             "Snapshot { TEST_OPEN: Integer(5), TEST_SIZED: Integer(8), TEST_READ: Integer(8), \
              TEST_RANGE: Integer(4), TEST_PINNED: Integer(4) }"
-        );
-    }
-
-    /// A preset is taken where the build's domain holds it, and the build's value kept where the
-    /// domain leaves it out. Turned red by a preset taken past the domain, or one never taken.
-    #[test]
-    fn a_preset_is_taken_where_the_domain_holds_it() {
-        const THREE: Limited<Sized8, { Sized8::HELD }> =
-            Limited::preset_or_build(Quota::at_most(3), LimitValue::Integer(3));
-        assert_eq!(THREE.get(), Quota::at_most(3), "inside the eight rows");
-        let past = Limited::<Sized8, { Sized8::HELD }>::preset_or_build(
-            Quota::at_most(9),
-            LimitValue::Integer(9),
-        );
-        assert_eq!(past.get(), Sized8::DEFAULT, "past the rows: the build's");
-        let pinned =
-            Limited::<Pinned4, { Pinned4::HELD }>::preset_or_build(5, LimitValue::Integer(5));
-        assert_eq!(
-            pinned.get(),
-            4,
-            "a domain of the build's value alone keeps it"
         );
     }
 

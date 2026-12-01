@@ -23,6 +23,9 @@
 # would not be able to say which side changed.
 oracles/target/
 oracles/target
+# A pinning repository's fixture is a workspace of its own (examples/pinned-library), so its build
+# output is its own target directory; its Cargo.lock is committed, as a pinning repository's is.
+examples/*/target/
 
 # Headless round runner (scripts/round-runner.sh): verdict file, logs, lock.
 # NOT under .git/ -- the agent that writes the verdict is blocked from that

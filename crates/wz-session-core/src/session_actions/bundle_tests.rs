@@ -1370,8 +1370,9 @@ mod reply_egress_gate {
 }
 
 /// What the bundle records of a peer's InitSyn and OpenSyn. Those facts are the acceptor's: a
-/// build with the accepting role takes them as each message is read, and a build without it
-/// takes none, so what an initiator took off the InitAck stands.
+/// build with the accepting role takes an InitSyn's when its step admits it (`admit_init`) and an
+/// OpenSyn's cookie as it is read, and a build without it takes none, so what an initiator took
+/// off the InitAck stands. Reading an Init records nothing of it.
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 mod handshake_records {
     use alloc::vec;
@@ -1381,7 +1382,9 @@ mod handshake_records {
     const ACCEPTS: bool = cfg!(feature = "session-unicast-accept");
 
     /// The InitSyn's zid where the cookie binds it and where the routing reads it, its role,
-    /// and its caps where the InitAck answers them.
+    /// and its caps where the InitAck answers them: none of them as the InitSyn is read, all of them
+    /// once its admission records it, and only with the accepting role. Turned red by a read that
+    /// records an Init's facts, or an admission that records an InitSyn's without that role.
     #[cfg(feature = "codec-init-body")]
     #[test]
     fn a_peer_init_syn_is_recorded_only_with_the_accepting_role() {
@@ -1401,9 +1404,15 @@ mod handshake_records {
             0x00,
             0x00,
         ];
-        actions
+        let frame = actions
             .handle_inbound(&init_syn)
             .expect("the InitSyn decodes in either build");
+        assert_eq!(
+            actions.fact_remote_peer_zid(|slot| *slot),
+            None,
+            "reading the InitSyn records nothing of it"
+        );
+        actions.admit_init(&frame.control_facts());
         let routed = actions.fact_remote_peer_zid(|slot| *slot);
         let bound = actions.fact_inbound_peer_zid(|slot| *slot);
         let caps = actions.fact_inbound_peer_init_caps(|slot| slot.is_some());
@@ -1418,9 +1427,10 @@ mod handshake_records {
         assert_eq!(caps, ACCEPTS, "the caps the InitAck answers");
     }
 
-    /// The zid an InitAck's read made is the one the session records, and facts that name no zid
-    /// record none over the one recorded before. Turned red by a read that hands no zid on, or by
-    /// a record that keeps a zid other than the facts'.
+    /// The zid an InitAck's read made is the one its admission records, and facts that name no zid
+    /// record none over the one recorded before; the receipt of either records nothing. Turned red
+    /// by a read that hands no zid on, by a record that keeps a zid other than the facts', or by a
+    /// receipt that records an Init's facts.
     #[cfg(all(
         feature = "codec-init-body",
         feature = "alloc",
@@ -1449,6 +1459,12 @@ mod handshake_records {
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
+            actions.fact_remote_peer_zid(|slot| *slot),
+            None,
+            "the receipt records nothing of an Init"
+        );
+        actions.admit_init(&facts);
+        assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot).as_deref(),
             Some(&ZID[..]),
             "the zid the read made"
@@ -1456,10 +1472,7 @@ mod handshake_records {
         let ControlFacts::Init(init) = facts else {
             panic!("an Init: {facts:?}");
         };
-        actions.observe_control(
-            &ControlFacts::Init(InitFacts { zid: None, ..init }),
-            crate::session_actions::TurnTime(0),
-        );
+        actions.admit_init(&ControlFacts::Init(InitFacts { zid: None, ..init }));
         assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot),
             None,

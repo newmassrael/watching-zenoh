@@ -1186,12 +1186,57 @@ pub struct OpenedLink<
     P: SharedPump<N>,
     N: crate::link_cells::CountKind = crate::link_cells::OneTask,
 > {
+    /// What the drive loop services and takes datagrams from: a reference on the value `sink`
+    /// owns, so declared first, and dropped before it.
+    pump: P,
     /// What the session's actions send through: the one owner of the cell the link's driver lives
     /// in (`crate::link_cells`), which lets the link go, of the type the pump names for it
     /// ([`SharedPump::Sink`]).
-    pub sink: crate::link_cells::CellOwner<P::Sink, N>,
+    sink: crate::link_cells::CellOwner<P::Sink, N>,
+}
+
+/// The two halves are handed out apart only by an unsafe call: the pump reads the link the sink
+/// owns through a reference that counts nothing (`crate::link_cells::CellOwner::reference`), so a
+/// pump kept past its sink would read a value let go of. Borrowed, either may be read.
+#[cfg(not(feature = "session-slot"))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
+    /// The link of `pump` and `sink`.
+    ///
+    /// # Safety
+    ///
+    /// `pump` reads only what `sink` owns, and only while it lives: what a reference
+    /// `sink.reference()` made answers, kept by the pump alone.
+    pub unsafe fn new(sink: crate::link_cells::CellOwner<P::Sink, N>, pump: P) -> Self {
+        Self { pump, sink }
+    }
+
+    /// What the session's actions send through.
+    pub fn sink(&self) -> &crate::link_cells::CellOwner<P::Sink, N> {
+        &self.sink
+    }
+
     /// What the drive loop services and takes datagrams from.
-    pub pump: P,
+    pub fn pump(&self) -> &P {
+        &self.pump
+    }
+
+    /// The sink alone, the pump let go of first: what a holder that sends through the link and
+    /// never pumps it keeps.
+    pub fn into_sink(self) -> crate::link_cells::CellOwner<P::Sink, N> {
+        let Self { pump, sink } = self;
+        drop(pump);
+        sink
+    }
+
+    /// The two halves, apart: the sink and the pump.
+    ///
+    /// # Safety
+    ///
+    /// The pump is read only while the sink lives: its holder drops it, or never reads it again,
+    /// before the sink is dropped.
+    pub unsafe fn into_parts(self) -> (crate::link_cells::CellOwner<P::Sink, N>, P) {
+        (self.sink, self.pump)
+    }
 }
 
 /// A link as a reference on its cell can be read behind the table of [`SessionDatagramLink`]: what
@@ -1289,7 +1334,12 @@ pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
     /// through, of this type, and a reference on the link as its own type, read while the owner
     /// lives. `None`, with `link` let go of, when the heap refuses the cell.
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>>;
+    ///
+    /// # Safety
+    ///
+    /// The reference, and every copy of it, is read only while the owner lives
+    /// (`crate::link_cells::CellOwner::reference`'s contract, which the caller takes on).
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>>;
 }
 
 /// A link a sink type holds beside the stack's links ([`HoldsLink::hold`]): the cell's owner, of
@@ -1305,11 +1355,12 @@ pub type HeldLink<S, X, N> = (
 impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X, N>
     for dyn BoxedLinkDriver
 {
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
         // SAFETY: the cell was made just now, and `whole` is its one handle.
         let owner = unsafe { crate::link_cells::CellOwner::of_only_unchecked(whole) };
-        let typed = owner.reference();
+        // SAFETY: the caller's contract is the reference's.
+        let typed = unsafe { owner.reference() };
         Some((X::owner_into_dyn_sink(owner), typed))
     }
 }
@@ -2209,6 +2260,11 @@ impl<
         self.session.due_ms(&mut self.transport, now_ms)
     }
 
+    /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
+    pub fn now_ms(&self) -> u64 {
+        self.session.now_ms()
+    }
+
     /// Whether something was asked of the session from outside its loop
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
@@ -2447,6 +2503,12 @@ impl<
             (Some(session), Some(runtime)) => Some(session.min(runtime)),
             (due, None) | (None, due) => due,
         }
+    }
+
+    /// The session's clock now, in the milliseconds its timers count: the reading a step of the
+    /// session takes ([`Self::step`]).
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_monotonic_ms()
     }
 
     /// Whether something was asked of the session from outside its loop (a close, an exhausted

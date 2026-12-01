@@ -1691,17 +1691,15 @@ mod tests {
         assert!(!Mutex::new(0_u32).is_poisoned());
     }
 
-    /// The tests only the build of one thread compiles, in one module: the leg of
-    /// `scripts/lib/nondefault-tests-gate.sh` that runs them names the module, which holds the
-    /// next such test by construction where a name prefix would not.
+    /// The host's locks in their form of one thread (`one-thread`), one module so a run names
+    /// them by its path (`tests::one_thread::`).
     #[cfg(feature = "one-thread")]
     mod one_thread {
         use super::*;
 
         /// In a build of one thread a lock is a flag: a take holds it, a try while it is held is
-        /// refused, a release lets it go, and the word reads as the multi-threaded form's does.
-        /// Turned red by a one-thread take that does not set the word or a release that does not
-        /// clear it.
+        /// refused, a release lets it go, and the word reads as the multi-threaded form's does. Turned
+        /// red by a one-thread take that does not set the word or a release that does not clear it.
         #[test]
         fn a_one_thread_lock_is_a_flag_taken_and_let_go() {
             let lock = RawLock::new();
@@ -1744,9 +1742,9 @@ mod tests {
         }
 
         /// In a build of one thread no notification can reach a waiter: a notification leaves the
-        /// word as it was, and a timed wait lets the lock go, sleeps out its deadline, answers that
-        /// no notification came and holds the lock again. Turned red by a timed wait that returns
-        /// before its deadline, answers notified, or returns with the lock let go.
+        /// word as it was, and a timed wait lets the lock go, sleeps out its deadline, answers that no
+        /// notification came and holds the lock again. Turned red by a timed wait that returns before
+        /// its deadline, answers notified, or returns with the lock let go.
         #[test]
         fn a_one_thread_condvar_wait_sleeps_out_its_deadline_unnotified() {
             let lock = RawLock::new();

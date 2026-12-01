@@ -709,15 +709,19 @@ mod tests {
         let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
         // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
         let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
         let hold = |driver| {
             // SAFETY: the pair goes whole to the transmit state, which lets the place go before the
-            // hold (`GroupTxCore::placed`).
+            // hold (`GroupTxCore::placed`), whose count keeps the table.
             unsafe {
                 wz_runtime_coop::owned_session::place_held::<
                     _,
                     dyn BoxedLinkDriver,
                     wz_runtime_coop::sync::Shared,
-                >(<dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(driver)?)
+                >(
+                    <dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(driver)?,
+                    &gates,
+                )
             }
         };
         // SAFETY: `hold` answers `place_held`'s pair, whose typed hold keeps the place's gate.

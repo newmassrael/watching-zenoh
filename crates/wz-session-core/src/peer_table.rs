@@ -38,7 +38,7 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The id every peer machine is built under (SCE ADR 0045: the host gives a
 /// machine its id). A constant, so the generated constructor never refuses it.
-const PEER_CONNECTION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-peer-connection");
+const PEER_CONNECTION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("peer-connection");
 
 /// What the host is asked to do for a peer after an event. The default asks
 /// for nothing.
