@@ -11445,6 +11445,11 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): both engines hold several multicast groups a session (crates/wz-capi-coop/src/engine/group.rs) but the pico C ABI and its config state one group, the listen key, as zenoh-pico 1.10.2 holds one transport a session. Paid when zext_config_group, zext/groups and several group locators in listen/endpoints land (design ed8496dd9a, branch mgroup-1201) with named links, per-group options, the same-port refusal measured on Linux and on Windows, and the app transport rule that each group link carries only its group."
     },
+    "debt-pico-stability-put-refused-out-of-memory": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the program-transport stress test of the pico C library (crates/wz-capi-pico/tests/stability.rs, calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak, the first leg of Layer S) fails on main 345ce16f78: every worker's put is refused _Z_ERR_SYSTEM_OUT_OF_MEMORY (-78) by z_bytes_copy_from_buf (stability.rs:1379) within its 30 s bound, so Layer S stops before its allocation-fault, link QoS and leak legs run. Cause not yet read; a session default sized below the build's bound (the [limit.pico_open] counts, reverted by the owner ruling of 2026-12-01) is one candidate. Paid when the test passes on main under its seed and Layer S reaches every leg."
+    },
     "debt-prepush-round-fed-gates-red-on-main": {
       "status": "deprecated",
       "source": "open-debt register",
