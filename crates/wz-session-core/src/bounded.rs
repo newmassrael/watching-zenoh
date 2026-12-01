@@ -81,6 +81,20 @@ use alloc::vec::Vec;
 
 mod placed_rows;
 pub use placed_rows::PlacedRows;
+mod placed_text;
+pub use placed_text::{PlacedBytes, PlacedText};
+
+/// `N`, read as data: the room of a table whose storage the build sized `N`, loaded from memory
+/// where the code that reads it runs, so that code is one body whatever `N` is (R4800: a
+/// capacity is data, not code). A volatile read of the constant: the compiler neither folds it into
+/// an instruction (a compare's immediate, whose encoding grows past 127) nor proves a bound of it
+/// (a walk unrolled, or dropped, for a table of one), which a plain `N` lets it do. It costs one
+/// load where a plain `N` costs an immediate.
+#[inline(always)]
+pub fn room<const N: usize>() -> usize {
+    // SAFETY: a read of a `usize` in its place, aligned and valid: the constant `N`, promoted.
+    unsafe { core::ptr::read_volatile(&N) }
+}
 
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
 /// the declared capacity `N` is refused. `false` means the `Heap` policy, on
@@ -840,7 +854,7 @@ impl Storage for Static {
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Static>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = heapless::String<{ crate::caps::MAX_KEYEXPR_BYTES }>;
     type KeyLen = crate::caps::KeyLen;
     type Keys = InlineKeys;
@@ -885,7 +899,7 @@ impl Storage for Lent {
     type Seq<T, const N: usize> = LentSeq<T>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Lent>;
     // A working text (a key being canonized) is on the stack; what a row keeps is its `Key`.
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
@@ -932,7 +946,7 @@ impl Storage for Region {
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Region>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
@@ -977,7 +991,7 @@ impl Storage for OnUse {
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
     type Rows<T, const N: usize> = BoundedVec<T, N, OnUse>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::on_use::HeapKey;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::on_use::BudgetKeys;
@@ -1394,13 +1408,22 @@ impl<T, const N: usize, P: Storage> PinRoom<T> for BoundedVec<T, N, P> {
     }
 }
 
-/// Room for at most `N` calls one pin begins, in the order it begins them, taken back from the
-/// last ([`Self::pop`]) as the walk that makes them goes: a table of the static policy whose rows
-/// are written only as calls are put in. Made in the frame of every delivery, so its rows are left
-/// unwritten where a `heapless::Vec` of the same rows is written whole by its empty value: a
-/// hundred calls of sixteen bytes, about 100 instructions of `memset` for every sample handed.
+/// Room for at most `N` calls one pin begins, taken in the order it put them ([`Self::take`]) as
+/// the walk that makes them goes: a table of the static policy whose rows are written only as calls
+/// are put in. Made in the frame of every delivery, so its rows are left unwritten where a
+/// `heapless::Vec` of the same rows is written whole by its empty value: a hundred calls of sixteen
+/// bytes, about 100 instructions of `memset` for every sample handed.
+///
+/// Its counts lie first and every walk reads the calls through them, so no walk is compiled against
+/// `N`: only [`PinRoom::put`] asks the room, as a value read from memory ([`room`]). A table of one
+/// call is walked by the code a table of a hundred is (R4800: a capacity is data, not code).
+// `repr(C)`: the counts lie first, at the same offsets for every `N`.
+#[repr(C)]
 pub struct PinnedCalls<T, const N: usize> {
-    len: usize,
+    /// The calls put since the walk last took them all: the first rows of the storage.
+    put: usize,
+    /// How many of those the walk took, the first of them.
+    taken: usize,
     rows: [core::mem::MaybeUninit<T>; N],
 }
 
@@ -1409,37 +1432,37 @@ impl<T, const N: usize> PinnedCalls<T, N> {
     #[inline(always)]
     pub fn new() -> Self {
         Self {
-            len: 0,
+            put: 0,
+            taken: 0,
             rows: [const { core::mem::MaybeUninit::uninit() }; N],
         }
     }
 
-    /// How many calls it holds.
+    /// How many calls it holds: put and not yet taken.
     pub fn len(&self) -> usize {
-        self.len
+        self.put.saturating_sub(self.taken)
     }
 
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
-    /// Turn the calls it holds end for end, so that [`Self::pop`] takes them in the order they
-    /// were put.
-    pub fn reverse(&mut self) {
-        if let Some(held) = self.rows.get_mut(..self.len) {
-            held.reverse();
+    /// Take the first call put and not yet taken, in the order the pin put them. Once every call
+    /// is taken, `None`, and the storage is empty again for the next pin.
+    pub fn take(&mut self) -> Option<T> {
+        if self.taken >= self.put {
+            self.put = 0;
+            self.taken = 0;
+            return None;
         }
-    }
-
-    /// Take the last call out.
-    pub fn pop(&mut self) -> Option<T> {
-        let last = self.len.checked_sub(1)?;
-        let row = self.rows.get(last)?;
-        self.len = last;
-        // SAFETY: the rows below the length were written by `put` and not taken since; the length
-        // is lowered past this row, so it is read once and dropped by nothing else.
-        Some(unsafe { row.assume_init_read() })
+        let at = self.taken;
+        self.taken = at.saturating_add(1);
+        // SAFETY: `at` is below `put`, which is at most the room `put` was checked against, `N`,
+        // so the row lies in the storage; the rows from `taken` to `put` were written by `put`
+        // and not taken since, and `taken` is moved past this one, so it is read once and dropped
+        // by nothing else.
+        Some(unsafe { self.rows.as_ptr().cast::<T>().add(at).read() })
     }
 }
 
@@ -1451,28 +1474,46 @@ impl<T, const N: usize> Default for PinnedCalls<T, N> {
 
 impl<T, const N: usize> PinRoom<T> for PinnedCalls<T, N> {
     fn room_left(&self) -> usize {
-        N.saturating_sub(self.len)
+        room::<N>().saturating_sub(self.put)
     }
 
     fn put(&mut self, value: T) -> Result<(), T> {
-        let Some(row) = self.rows.get_mut(self.len) else {
+        if self.put >= room::<N>() {
             return Err(value);
+        }
+        // SAFETY: `put` is below the room, `N`, so the row lies in the storage, and it holds no
+        // value: the rows from `put` on were never written or were taken.
+        unsafe {
+            self.rows
+                .as_mut_ptr()
+                .cast::<T>()
+                .add(self.put)
+                .write(value)
         };
-        row.write(value);
-        // Below `N`, a row having been found at it.
-        self.len = self.len.saturating_add(1);
+        // Below `N`, checked above.
+        self.put = self.put.saturating_add(1);
         Ok(())
     }
 }
 
 impl<T, const N: usize> Drop for PinnedCalls<T, N> {
     fn drop(&mut self) {
-        let Some(held) = self.rows.get_mut(..self.len) else {
+        if !core::mem::needs_drop::<T>() {
             return;
-        };
-        for row in held {
-            // SAFETY: the rows below the length were written by `put` and not taken since.
-            unsafe { row.assume_init_drop() };
+        }
+        let held = self.len();
+        let first = self.taken;
+        self.put = 0;
+        self.taken = 0;
+        // SAFETY: the `held` rows from `first` were written by `put` and not taken, `size_of::<T>()`
+        // apart, and no count covers them now, so each is dropped once, by `drop_row::<T>`.
+        unsafe {
+            drop_rows(
+                self.rows.as_mut_ptr().cast::<T>().add(first).cast::<u8>(),
+                held,
+                core::mem::size_of::<T>(),
+                drop_row::<T>,
+            );
         }
     }
 }
@@ -3464,7 +3505,7 @@ impl<const N: usize> BoundedString<N, Static> {
     /// An empty string of the static policy. `const`; see [`BoundedVec::new_static`].
     pub const fn new_static() -> Self {
         Self {
-            inner: heapless::String::new(),
+            inner: PlacedText::new(),
         }
     }
 }
@@ -5370,12 +5411,12 @@ mod pinned_calls_tests {
         }
     }
 
-    /// Calls are put in order until the room is full, a call past it handed back; reversed, they
-    /// are taken back in the order they were put. Turned red by a room that takes a call past `N`
-    /// (`PinnedCalls::put` without its bound), counts its room wrong, or takes calls back out of
-    /// order.
+    /// Calls are put in order until the room is full, a call past it handed back, and are taken
+    /// in the order they were put; once all are taken the room is whole again. Turned red by a room
+    /// that takes a call past `N` (`PinnedCalls::put` without its bound), counts its room wrong,
+    /// takes calls out of order, or keeps its counts past the walk that took them all.
     #[test]
-    fn calls_put_until_full_come_back_in_their_order_once_reversed() {
+    fn calls_put_until_full_are_taken_in_their_order() {
         let mut calls = PinnedCalls::<u32, 3>::new();
         assert!(calls.is_empty());
         assert_eq!(calls.room_left(), 3);
@@ -5385,9 +5426,8 @@ mod pinned_calls_tests {
         assert_eq!(calls.room_left(), 0);
         assert_eq!(calls.put(4), Err(4), "a call past the room is handed back");
         assert_eq!(calls.len(), 3);
-        calls.reverse();
         let mut taken = Vec::new();
-        while let Some(call) = calls.pop() {
+        while let Some(call) = calls.take() {
             taken.push(call);
         }
         assert_eq!(taken, [1, 2, 3]);
@@ -5409,9 +5449,9 @@ mod pinned_calls_tests {
         for at in 0..3 {
             assert!(calls.put(Counted(at, Rc::clone(&drops))).is_ok());
         }
-        let last = calls.pop().expect("the last call");
-        assert_eq!(last.0, 2);
-        drop(last);
+        let first = calls.take().expect("the first call");
+        assert_eq!(first.0, 0);
+        drop(first);
         assert_eq!(drops.get(), 1, "the call taken out, by its taker");
         drop(calls);
         assert_eq!(drops.get(), 3, "the two left, once each");

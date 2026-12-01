@@ -166,7 +166,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let whole = tables_mut(&mut held.0.session.app).pin_subscribers(&mut fan, &mut calls);
         drop(held);
-        self.hand_pinned(calls, whole, Handed::Token(sample), &mut fan, past_close);
+        self.hand_pinned(
+            &mut calls,
+            whole,
+            Handed::Token(sample),
+            &mut fan,
+            past_close,
+        );
     }
 
     /// Hand `sample` to each subscriber `fan` reaches, one call at a time with the session let go
@@ -181,7 +187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut calls = PinnedSubscribers::<CoopRows>::new();
         let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
         drop(held);
-        self.hand_pinned(calls, whole, Handed::Sample(sample), fan, false)
+        self.hand_pinned(&mut calls, whole, Handed::Sample(sample), fan, false)
     }
 
     /// Make the calls one pin of the subscribers' one table began, `calls`, with no lock held, in
@@ -198,7 +204,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// table's end; a pin that did not is taken up again where it stopped.
     fn hand_pinned(
         &self,
-        mut calls: PinnedSubscribers<CoopRows>,
+        // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
+        // length of calls is made on the way (R4800).
+        calls: &mut PinnedSubscribers<CoopRows>,
         mut whole: bool,
         handed: Handed<'_, '_>,
         fan: &mut PinnedFanOut<'_>,
@@ -212,9 +220,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| {
             loop {
-                // Pinned in the table's order, and taken from the back.
-                calls.reverse();
-                while let Some(call) = calls.pop() {
+                // Pinned in the table's order, and taken in it.
+                while let Some(call) = calls.take() {
                     let open = past_close || !self.closed.load(Ordering::Acquire);
                     drained |= match call {
                         ListenerCall::Samples(call) => {
@@ -266,7 +273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
-                whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
+                whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls);
             }
             if drained {
                 self.let_go_of_drained_rows(DeclaredTable::Subscribers);

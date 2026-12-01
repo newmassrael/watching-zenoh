@@ -455,12 +455,12 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 
     /// Owe the `Final`s the dispatch of the face's records staged
-    /// (`registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
+    /// (`registry::drain_pending_finals`), each as `Self::owe_final` owes it.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
-        for (rid, qos) in super::registry::take_pending_final_rids(matching, faces, self.face) {
+        super::registry::drain_pending_finals(matching, faces, self.face, &mut |rid, qos| {
             self.owe_final(rid, qos);
-        }
+        });
     }
 
     /// The query `rid` of the face owes its `Final`, of `qos`: sent now when nothing holds it,

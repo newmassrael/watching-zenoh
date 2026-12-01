@@ -6546,13 +6546,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, actions);
-            for (rid, qos) in
-                registry::take_pending_final_rids(&hand.state.matching, &mut hand.state.faces, face)
-            {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    actions.send_response_final(rid, qos);
-                }
-            }
+            registry::drain_pending_finals(
+                &hand.state.matching,
+                &mut hand.state.faces,
+                face,
+                &mut |rid, qos| {
+                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
+                        actions.send_response_final(rid, qos);
+                    }
+                },
+            );
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }

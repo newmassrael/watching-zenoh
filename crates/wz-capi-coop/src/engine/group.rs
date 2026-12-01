@@ -3692,15 +3692,16 @@ pub(super) fn dispatch<
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, replies);
-            for (rid, qos) in super::registry::take_pending_final_rids(
+            super::registry::drain_pending_finals(
                 &hand.state.matching,
                 &mut hand.state.faces,
                 face,
-            ) {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    replies.send_response_final(rid, qos);
-                }
-            }
+                &mut |rid, qos| {
+                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
+                        replies.send_response_final(rid, qos);
+                    }
+                },
+            );
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }
