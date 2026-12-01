@@ -358,7 +358,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     pub(super) fn start_replay(&mut self, at: usize, now_ms: u64) {
         if !ReplayPacing::REACHABLE {
             if let Some(face) = self
-                .link
+                .engine
                 .transport
                 .links
                 .face_mut(&mut self.session.faces, at)
@@ -369,7 +369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         let owed = self.sequence_len();
         if let Some(face) = self
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -389,7 +389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// ([`Self::end_initial_interest`]).
     pub(super) fn tell_in_one_lap(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         if let Some(face) = self
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -420,9 +420,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// none.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     pub(super) fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
-        let owed = self.config.initial_interest && peer_hat == Some(true);
+        let owed = self.engine.config.initial_interest && peer_hat == Some(true);
         if let Some(face) = self
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -446,7 +446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         let due = self
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -467,7 +467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             });
         if sent.is_none() {
             if let Some(face) = self
-                .link
+                .engine
                 .transport
                 .links
                 .face_mut(&mut self.session.faces, at)
@@ -536,7 +536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 }
             }
         }
-        self.link
+        self.engine
             .transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -568,7 +568,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // An entity declared on a set is told to the faces its links admit alone.
         let links = super::tables(app).links_of(declared);
         let taken = announce_on(
-            self.link
+            self.engine
                 .transport
                 .links
                 .places_mut(&mut self.session.faces),
@@ -585,7 +585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "group")]
         if taken {
             let tables = super::tables(app);
-            let groups = self.link.groups.joins();
+            let groups = self.engine.groups.joins();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| {
                     tell_group(tables, group, push, declared);
@@ -652,13 +652,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // the declaration's links reach the group.
         #[cfg(feature = "group")]
         if let Some(retract) = retract {
-            let groups = self.link.groups.joins();
+            let groups = self.engine.groups.joins();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }
         let faces = self
-            .link
+            .engine
             .transport
             .links
             .places_mut(&mut self.session.faces);

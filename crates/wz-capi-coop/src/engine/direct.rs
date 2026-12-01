@@ -2634,7 +2634,7 @@ fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
     why: Refusal,
 ) {
     if let Some(record) = core
-        .link
+        .engine
         .transport
         .links
         .face_mut(&mut core.session.faces, at)
@@ -2727,7 +2727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         else {
             return input;
         };
-        core.link
+        core.engine
             .transport
             .links
             .read_dial_node(&core.session.faces, at, id, phase, input, over)
@@ -2756,7 +2756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     /// asked there.
     fn dial_row(&self, core: &mut Core<L, C>, row: usize) -> LinkInput {
         let at = self.at();
-        let transport = &core.link.transport;
+        let transport = &core.engine.transport;
         let begun = match transport.begin_dial(transport.endpoints.dial_text(row)) {
             Ok(begun) => begun,
             Err(why) => {
@@ -2764,7 +2764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                 return LinkInput::DialRefused;
             }
         };
-        core.link
+        core.engine
             .transport
             .links
             .put_dial(&mut core.session.faces, at, Dial::begun(begun));
@@ -2783,7 +2783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     fn take_dial_answer(&self, core: &mut Core<L, C>) -> Option<LinkInput> {
         let at = self.at();
         let (answer, endpoint) = core
-            .link
+            .engine
             .transport
             .links
             .answer_face_dial(&mut core.session.faces, at)?;
@@ -2791,7 +2791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             // The made link waits in the face's record for its handshake.
             Ok(opened) => {
                 if let Some(record) = core
-                    .link
+                    .engine
                     .transport
                     .links
                     .face_mut(&mut core.session.faces, at)
@@ -3307,7 +3307,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// face's read slot is made at its place's first face or its group's join
     /// (`make_face_row`).
     pub(super) fn face_router(&self) -> SessionReassembly {
-        chain_router(&self.policy, &self.face_chains)
+        chain_router(&self.engine.policy, &self.engine.face_chains)
     }
 }
 
@@ -3444,7 +3444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// The record lets go of the link while the place still holds its parts, so what the link's
     /// session counted is read through the place as it goes.
     fn end_link(&mut self, core: &mut Core<L, C>, at: usize) {
-        core.link
+        core.engine
             .transport
             .links
             .put_link(&mut core.session.faces, at, Link::Idle);
@@ -3473,7 +3473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
             core.bring_up_with(at, now_us, facts);
         }
         if let Some(record) = core
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut core.session.faces, at)
@@ -3489,7 +3489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         self.engine.direct.hold_face(at, false);
         // The record lets go of the link first, so what its session counted is retired through
         // the actions before the place's parts drop them.
-        core.link
+        core.engine
             .transport
             .links
             .put_link(&mut core.session.faces, at, Link::Idle);
@@ -3585,7 +3585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let mut core = self.core.lock();
             let core = &mut core.0;
-            core.link.transport.listen_on_config()?;
+            core.engine.transport.listen_on_config()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).
             core.join_groups(|core, at| {
@@ -3597,7 +3597,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             })?;
             // Each group's row is the group's from its join on, which its read walks to.
             #[cfg(feature = "group")]
-            for group in core.link.groups.joins() {
+            for group in core.engine.groups.joins() {
                 self.direct.hold_group(group.at());
             }
         }
@@ -3612,9 +3612,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let mut core = self.core.lock();
             let core = &mut core.0;
             if !crate::arena::dials_of(
-                core.link.transport.endpoints.dials(),
-                core.link.transport.endpoints.listens(),
-                core.config.groups.len(),
+                core.engine.transport.endpoints.dials(),
+                core.engine.transport.endpoints.listens(),
+                core.engine.config.groups.len(),
             ) {
                 // A dial role that dials nothing has no link to look at and no time of its own:
                 // its face rests from the open on.
@@ -4253,7 +4253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let core = &mut held.0;
         if keep {
             if let Some(wait) = wait.as_ref() {
-                core.link.transport.links.seen(&core.session.faces, wait);
+                core.engine.transport.links.seen(&core.session.faces, wait);
             }
         } else if let Some(wait) = wait.take() {
             self.hand_back_wait(core, wait);
@@ -4467,7 +4467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads"
     ))]
     pub(crate) fn owe_bookkeeping(&self) {
-        self.core.lock().0.link.ledger.owe();
+        self.core.lock().0.engine.ledger.owe();
     }
 
     /// The clock read and the session asked whether it owes a look of its own by its due as a hold
@@ -4476,7 +4476,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_dues(&self, core: &Core<L, C>) -> Option<(u64, u64)> {
         let now_us = core.now_us();
-        let now_ms = core.link.session_time.ms_at(now_us);
+        let now_ms = core.engine.session_time.ms_at(now_us);
         // The session's own due as the word every hold leaves reads it (`Core::quiet_due_ms`): one
         // reading of what the session owes for this pass and for a pass on the kept set.
         let due_ms = core.quiet_due_ms();
@@ -4574,9 +4574,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return false;
             }
             let state = &mut held.0;
-            let read_us = now_us.unwrap_or_else(|| state.link.clock.now_us());
+            let read_us = now_us.unwrap_or_else(|| state.engine.clock.now_us());
             if !took_row
-                && group_at(&state.session.faces, &state.link.groups, place)
+                && group_at(&state.session.faces, &state.engine.groups, place)
                     .is_some_and(|group| group.changes_send_half(read_us))
             {
                 took_row = true;
@@ -4586,10 +4586,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // The row's upkeep comes first: the end of its last session read, and a join again
             // whose time came made, whose session this turn builds in the row below.
-            let redial_ms = state.config.redial_ms;
+            let redial_ms = state.engine.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
             // A group keeps its place across its joins.
-            let seated = group_at_mut(&state.session.faces, &mut state.link.groups, place)
+            let seated = group_at_mut(&state.session.faces, &mut state.engine.groups, place)
                 .and_then(|group| {
                     let seat = group.take_seat()?;
                     // The join's replies are tried through the row's send place from its first step.
@@ -4605,19 +4605,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     not(feature = "threads")
                 ))]
                 if slot.rx().group.is_none() {
-                    state.group_places_made += 1;
+                    state.engine.group_places_made += 1;
                 }
                 slot.rx_mut().seat_group(
                     face,
-                    state.link.local.runtime(),
-                    &state.link.session_time,
+                    state.engine.local.runtime(),
+                    &state.engine.session_time,
                     seat,
                 );
                 joined = Some(tx);
             }
             // The deploy's domain of the bound starts at one.
-            let most = core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())
-                .unwrap_or(core::num::NonZeroUsize::MIN);
+            let most =
+                core::num::NonZeroUsize::new(state.engine.config.limits.group_reads_per_move())
+                    .unwrap_or(core::num::NonZeroUsize::MIN);
             break (most, joined);
         };
         // The join's send part goes into the row's send place with the session let go of and the
@@ -4706,11 +4707,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // first JOIN has left.
         let state = &mut held.0;
         if ended {
-            let read_us = now_us.unwrap_or_else(|| state.link.clock.now_us());
-            let redial_ms = state.config.redial_ms;
+            let read_us = now_us.unwrap_or_else(|| state.engine.clock.now_us());
+            let redial_ms = state.engine.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
         }
-        let asks = group_at(&state.session.faces, &state.link.groups, place)
+        let asks = group_at(&state.session.faces, &state.engine.groups, place)
             .is_some_and(|group| group.owes_asks());
         drop(held);
         drop(row);
@@ -4769,7 +4770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut slot) = face.try_slot() else {
                 continue;
             };
-            if self.core.lock().0.released {
+            if self.core.lock().0.engine.released {
                 return;
             }
             self.leave_group_row(face, &mut slot.0);
@@ -4866,7 +4867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(held) = self.live() else {
             return true;
         };
-        held.0.link.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
+        held.0.engine.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
@@ -4890,7 +4891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Each group names the config's row it was joined by.
         let ended = held
             .0
-            .link
+            .engine
             .groups
             .joins()
             .find(|group| group.has_ended())
@@ -5159,7 +5160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut held = self.live()?;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if let Some(back) = back.take() {
-            held.0.link.transport.links.give_back(back);
+            held.0.engine.transport.links.give_back(back);
         }
         // A cell word, the confined form's, is read here, under the session's lock alone.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -5183,7 +5184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // held for the wait tries it again at once (`LinkRooms::for_held`).
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let most_ms = if looks && held.0.link.ledger.counts_moved(held.0.seen()) {
+        let most_ms = if looks && held.0.engine.ledger.counts_moved(held.0.seen()) {
             0
         } else {
             most_ms
@@ -5196,7 +5197,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &wait) {
             if let [only] = on.as_slice() {
-                if held.0.link.groups.joins().any(|group| group.awaits(only)) {
+                if held.0.engine.groups.joins().any(|group| group.awaits(only)) {
                     *awaits = Some(u64::from(*ms) * 1000);
                 }
             }
@@ -5238,7 +5239,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn hand_back_wait(&self, core: &mut Core<L, C>, wait: IdleWait) {
         #[cfg(feature = "threads")]
         let handed = matches!(wait, IdleWait::Input { .. });
-        core.link.transport.links.waited(&core.session.faces, wait);
+        core.engine
+            .transport
+            .links
+            .waited(&core.session.faces, wait);
         #[cfg(feature = "threads")]
         if handed {
             self.hand_back.handed_back();
@@ -5326,7 +5330,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.hand_back_wait(core, wait);
         }
         let now_us = core.now_us();
-        let now_ms = core.link.session_time.ms_at(now_us);
+        let now_ms = core.engine.session_time.ms_at(now_us);
         // What the look changes of the face's send place and finds held by a send.
         let mut debt = SiteDebt::NONE;
         let input = self.look_input(
@@ -5347,9 +5351,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut replays = false;
         // Whether this look brought the link up, which owes its peer the replay's first turn.
         let mut brought_up = false;
-        if moves_link || chains_due || core.link.ledger.owes(now_us, core.seen()) {
+        if moves_link || chains_due || core.engine.ledger.owes(now_us, core.seen()) {
             #[cfg(test)]
-            core.services.set(core.services.get() + 1);
+            core.engine.services.set(core.engine.services.get() + 1);
             if chains_due {
                 slot.rx_mut().router_mut().sweep(now_ms);
             }
@@ -5359,7 +5363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.note_ended_gets(core);
             let moved = if moves_link {
                 #[cfg(test)]
-                core.link.link_polls.set(core.link.link_polls.get() + 1);
+                core.engine.link_polls.set(core.engine.link_polls.get() + 1);
                 self.drive_link(face, core, slot, input, now_us, &mut debt)
             } else {
                 Ok(())
@@ -5371,7 +5375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // another thread would find it held and be dropped.
                 Ok(()) => {
                     let record = core
-                        .link
+                        .engine
                         .transport
                         .links
                         .face_mut(&mut core.session.faces, face.at());
@@ -5444,7 +5448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             brought_up,
             end,
             #[cfg(feature = "listen")]
-            accepts: core.link.transport.links.ports_to_ask(),
+            accepts: core.engine.transport.links.ports_to_ask(),
         };
         Some(debt)
     }
@@ -5508,13 +5512,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 NotQuiet::ChainStaged,
             ),
             (!established_of(slot), NotQuiet::NotEstablished),
-            (core.link.ledger.owed(), NotQuiet::LedgerOwed),
+            (core.engine.ledger.owed(), NotQuiet::LedgerOwed),
             (
-                now_us >= core.link.ledger.next_due_us(),
+                now_us >= core.engine.ledger.next_due_us(),
                 NotQuiet::LedgerDue,
             ),
             (
-                core.link.ledger.counts_moved(core.seen()),
+                core.engine.ledger.counts_moved(core.seen()),
                 NotQuiet::CountsMoved,
             ),
         ]
@@ -5524,13 +5528,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Err(why);
         }
         let bound_us =
-            now_us.saturating_add(u64::from(core.config.idle_wait_ms).saturating_mul(1000));
+            now_us.saturating_add(u64::from(core.engine.config.idle_wait_ms).saturating_mul(1000));
         #[cfg(feature = "ticker")]
         let bound_us = core
+            .engine
             .tickers
             .next_due_ms()
             .map_or(bound_us, |due_ms| bound_us.min(due_ms.saturating_mul(1000)));
-        Ok(bound_us.min(core.link.ledger.next_due_us()))
+        Ok(bound_us.min(core.engine.ledger.next_due_us()))
     }
 
     /// Step the pump with nothing of the session held: its own bookkeeping when it is due or owes
@@ -5643,7 +5648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 face.read.due.set_life_us(u64::MAX);
                 let refusal = face_look
                     .core
-                    .link
+                    .engine
                     .transport
                     .links
                     .face_mut(&mut face_look.core.session.faces, face_look.at)
@@ -5759,7 +5764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let (dropped, owed) = face.owes_placing(slot);
             debt.owe(dropped);
             if let Some(record) = core
-                .link
+                .engine
                 .transport
                 .links
                 .face_mut(&mut core.session.faces, face.at())
@@ -5773,7 +5778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         let Some((opened, named)) = core
-            .link
+            .engine
             .transport
             .links
             .face_mut(&mut core.session.faces, face.at())
@@ -5811,7 +5816,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     _ => Refused::Endpoint,
                 };
                 if let Some(record) = core
-                    .link
+                    .engine
                     .transport
                     .links
                     .face_mut(&mut core.session.faces, face.at())
@@ -5868,9 +5873,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "shared-key-ids")]
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
-            limits: resolve_limits(&core.config),
+            limits: resolve_limits(&core.engine.config),
         };
-        let placed = core.link.transport.place_wire(
+        let placed = core.engine.transport.place_wire(
             &mut calls,
             opened,
             OpenedAs {
@@ -5880,10 +5885,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             },
             WireMaking {
                 params,
-                local: &core.link.local,
-                entropy: &mut core.link.entropy,
-                clock: &core.link.session_time,
-                timeouts: core.config.timeouts,
+                local: &core.engine.local,
+                entropy: &mut core.engine.entropy,
+                clock: &core.engine.session_time,
+                timeouts: core.engine.config.timeouts,
             },
             PumpPlace {
                 place,
@@ -5958,7 +5963,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wire = unsafe { FaceAt::new(&face.site, face.end_handle(), input, room) };
         #[cfg(feature = "resource-snapshot")]
         let wire = wire.counted_by(count);
-        core.link
+        core.engine
             .transport
             .links
             .put_link(&mut core.session.faces, face.at(), Link::Wire(wire));
@@ -5992,7 +5997,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.tell_in_one_lap(at, tx)
         };
         if end == TurnEnd::EndsLink {
-            core.link
+            core.engine
                 .transport
                 .links
                 .abort_link(&core.session.faces, at);
@@ -6028,7 +6033,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 };
                 let core = &mut held.0;
-                let Some((opened, endpoint, row)) = core.link.transport.next_accepted(&mut port)
+                let Some((opened, endpoint, row)) = core.engine.transport.next_accepted(&mut port)
                 else {
                     return;
                 };
@@ -6398,7 +6403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut outcome = Ok(0);
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
-            if group_at(&core.session.faces, &core.link.groups, at)
+            if group_at(&core.session.faces, &core.engine.groups, at)
                 .is_none_or(|joined| joined.has_ended())
                 || reached.is_some_and(|reached| !reached.contains(at))
             {
@@ -6667,7 +6672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rows = self.direct.group_rows().map(|(at, _)| at).collect();
         let places = self
             .live()
-            .map(|held| held.0.link.groups.joins().map(GroupFace::at).collect())
+            .map(|held| held.0.engine.groups.joins().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }
@@ -6694,7 +6699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .collect();
         let places = self
             .live()
-            .map(|held| held.0.link.groups.joins().map(GroupFace::at).collect())
+            .map(|held| held.0.engine.groups.joins().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }
@@ -6963,7 +6968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn group_replies_queued(&self) -> usize {
         self.live().map_or(0, |held| {
             held.0
-                .link
+                .engine
                 .groups
                 .joins()
                 .map(GroupFace::replies_queued)
@@ -7073,7 +7078,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> T {
         let now_ms = {
             let core = self.core.lock();
-            core.0.link.session_time.ms_at(core.0.link.clock.now_us())
+            core.0
+                .engine
+                .session_time
+                .ms_at(core.0.engine.clock.now_us())
         };
         let mut held = self.direct.dial().hold_slot();
         f(held.0.rx_mut().router_mut(), now_ms)
@@ -7091,7 +7099,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let face = self.direct.get(row)?;
         let now_ms = {
             let core = self.core.lock();
-            core.0.link.session_time.ms_at(core.0.link.clock.now_us())
+            core.0
+                .engine
+                .session_time
+                .ms_at(core.0.engine.clock.now_us())
         };
         let mut held = face.hold_slot();
         Some(f(held.0.rx_mut().router_mut(), now_ms))

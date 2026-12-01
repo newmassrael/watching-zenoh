@@ -102,7 +102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         let (stamp, first) = first?;
-        let groups = self.config.groups.as_slice();
+        let groups = self.engine.config.groups.as_slice();
         match first {
             First::Face(at) => {
                 let place = self.session.faces.place_mut(at)?;
@@ -134,7 +134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     UntoldChange::Went(()) => FaceEventKind::Down,
                 };
                 // A member of a group no longer held at its place is told by no row.
-                let change = group_at(&self.session.faces, &self.link.groups, at).map(|group| {
+                let change = group_at(&self.session.faces, &self.engine.groups, at).map(|group| {
                     let texts = FaceTexts {
                         names: None,
                         groups,
@@ -153,7 +153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// group's face, copied in place with nothing allocated.
     pub(super) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
-        let groups = self.config.groups.as_slice();
+        let groups = self.engine.config.groups.as_slice();
         for (_, place) in self.session.faces.placed() {
             let face = place.face;
             let Some(row) = face.facts(place.row).and_then(|facts| facts.standing_row()) else {
@@ -175,7 +175,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         {
             let faces = &self.session.faces;
             let member = self
-                .link
+                .engine
                 .groups
                 .placed()
                 .flat_map(|(place, group)| {
@@ -204,7 +204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// out between two rows.
     pub(super) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
-        let groups = self.config.groups.as_slice();
+        let groups = self.engine.config.groups.as_slice();
         for (_, place) in self.session.faces.placed() {
             let face = place.face;
             let row = match place.told.untold.announced() {
@@ -233,7 +233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         {
             let faces = &self.session.faces;
             let member = self
-                .link
+                .engine
                 .groups
                 .placed()
                 .flat_map(|(place, group)| {
@@ -257,7 +257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// came up, then each member of a group the session joined, a transport of its own as both
     /// upstreams report it, read from its peer row of the group's face (`group`).
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
-        let groups = self.config.groups.as_slice();
+        let groups = self.engine.config.groups.as_slice();
         let rows = &self.session.faces;
         let faces = rows.placed().filter_map(|(_, place)| {
             let face = place.face;
@@ -277,7 +277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face.facts(place.row)?.snapshot(&link, &texts)
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.link.groups.placed().flat_map(|(place, group)| {
+        let faces = faces.chain(self.engine.groups.placed().flat_map(|(place, group)| {
             let texts = FaceTexts {
                 names: None,
                 groups,
@@ -311,7 +311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // The face is not dialled again: its life, closed with its link, moves no more. Let go of
         // through the faces, which keep what the link counted.
-        self.link
+        self.engine
             .transport
             .links
             .put_link(&mut self.session.faces, at, Link::Idle);
@@ -335,7 +335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let spent = self.session.faces.face(at).is_some()
             && self.session.faces.get(at).is_some_and(place_is_spent);
         if spent {
-            self.link
+            self.engine
                 .transport
                 .links
                 .drop_face(&mut self.session.faces, at);
@@ -355,7 +355,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .filter(|(at, place)| *at != 0 && place.told.owes_departure())
                 .count()
         };
-        full_for_untold(faces.faces().count(), untold, self.config.max_faces)
+        full_for_untold(faces.faces().count(), untold, self.engine.config.max_faces)
     }
 }
 

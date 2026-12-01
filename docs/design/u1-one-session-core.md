@@ -968,8 +968,8 @@ merged, since the open's lodgings and the memory's teardown are in `engine.rs`.
 ### 5.9 2b-core: the split of `Core`, the map
 
 The main session's ruling (a): `Core` becomes two owners and what neither holds, so a look borrows
-the session half and the link half apart: `Core { link: LinkHalf<L, C>, session: SessionState<..>,
-.. }`, `LinkHalf` owning what the links run on. The code cut waits for the size batch to land on
+the session half and the link half apart: `Core { link: EngineHalf<L, C>, session: SessionState<..>,
+.. }`, `EngineHalf` owning what the links run on. The code cut waits for the size batch to land on
 main (`orw-s3-1130`, `u26-1201`, `adv-1201`, `u5-1201`), so the field moves are made on a main
 that has the other lanes' cuts. This map makes that cut mechanical. It was read off
 `orw-s3-1130` at `fd257c22cb` by walking each `impl Core` block and each method's `self.<field>`
@@ -977,54 +977,63 @@ and `self.<method>(`, closed over the calls between `Core`'s own methods.
 
 `Core` has 106 methods of its own: `engine.rs` 73, `engine/direct.rs` 1, `engine/told.rs` 8, `engine/replay.rs` 18, `engine/faces_added.rs` 6. (The
 430 counted before were every method of `engine.rs`, `CoopEngine`'s among them.) The accesses
-to a field that moves to `LinkHalf` are 121 inside those methods and 121 outside them
+to a field that moves to `EngineHalf` are 121 inside those methods and 121 outside them
 (`engine/faces_added.rs` 4, `engine/direct.rs` 48, `engine.rs` 69), through a guard of the session's lock
 (`held.0`, `core.0`, `state`). Each becomes `<receiver>.link.<field>`; the compiler names any
 receiver the count missed.
+
+**The owner, as built.** The two owners are the session (`SessionState`) and the engine's half
+(`EngineHalf`, `Core::engine`): everything of the engine that is not the session. The fields the
+first reading left as "the rest" and that methods read (`config`, `policy`, `released`,
+`tickers`, `places`, `face_chains` and their test counters) are the engine's half's too, so the
+I/O of a look (`FaceIo`, which the session is lent to per call) holds the whole of what is not the
+session. `Core` keeps, after the session, only what is held to be dropped in its order
+(`registry_lend` in the round, `_handle`, `_steps`, `_admission`, `_state`, the arena last).
+"Core, link half" and "Core" in the method table below read as the engine's half.
 
 **The fields.**
 
 | field | owner after | why |
 |---|---|---|
-| `local` | `LinkHalf` | the tasks and their runtime: the driver of the links |
-| `clock` | `LinkHalf` | the clock the links and the driver read |
-| `transport` | `LinkHalf` | what the links carry |
+| `local` | `EngineHalf` | the tasks and their runtime: the driver of the links |
+| `clock` | `EngineHalf` | the clock the links and the driver read |
+| `transport` | `EngineHalf` | what the links carry |
 | `session` | session half (`SessionState` and its holds) | what the session declared and asked, and its face table |
 | `registry_lend` | session half (`SessionState` and its holds) | where the registry is lent to a pass of the tasks |
-| `rooms` | `LinkHalf` | the links' waits for room |
-| `wake` | `LinkHalf` | the stack's wake a read waits on beside the links |
-| `rx_shares` | `LinkHalf` | the pool of the links' receive buffers |
-| `entropy` | `LinkHalf` | the draws of the links' handshakes (and the zid at the open) |
-| `config` | `Core` (rest) | the config both halves read |
-| `policy` | `Core` (rest) | the policies both halves read |
-| `released` | `Core` (rest) | whether the close let go of both |
-| `retired_groups` | `LinkHalf` | what the groups' links received |
-| `group_pace` | `LinkHalf` | the pace of a group's joins |
-| `links_settled` | `LinkHalf` | the links as the last move left them |
-| `ledger` | `LinkHalf` | when the step's bookkeeping is owed: read off the links' moves |
-| `due_left` | `LinkHalf` | the session's due as the links left it |
-| `due_readings` | `LinkHalf` | a test count of that due |
-| `services` | `Core` (rest) | a test count of the step's bookkeeping |
-| `clock_reads` | `LinkHalf` | a test count of the clock |
-| `link_polls` | `LinkHalf` | a test count of the moves of the links |
-| `links_let_go` | `LinkHalf` | a test count of the links let go of |
-| `filter_rows` | `Core` (rest) | a test count of the write filter's lookups |
-| `epoch_reads` | `LinkHalf` | a test count of the send epoch |
-| `plan_links` | `Core` (rest) | a test count of a put's plan |
-| `group_reads` | `LinkHalf` | the steps that read a group's datagram |
-| `group_places_made` | `Core` (rest) | a test count of the group places made |
-| `task_clock_reads` | `LinkHalf` | a test count of the tasks' clock |
-| `tickers` | `Core` (rest) | the program's periodic jobs |
-| `session_time` | `LinkHalf` | the epoch every link measures on |
-| `places` | `Core` (rest) | the ABI's places of the entities |
+| `rooms` | `EngineHalf` | the links' waits for room |
+| `wake` | `EngineHalf` | the stack's wake a read waits on beside the links |
+| `rx_shares` | `EngineHalf` | the pool of the links' receive buffers |
+| `entropy` | `EngineHalf` | the draws of the links' handshakes (and the zid at the open) |
+| `config` | `EngineHalf` | the config both halves read |
+| `policy` | `EngineHalf` | the policies both halves read |
+| `released` | `EngineHalf` | whether the close let go of both |
+| `retired_groups` | `EngineHalf` | what the groups' links received |
+| `group_pace` | `EngineHalf` | the pace of a group's joins |
+| `links_settled` | `EngineHalf` | the links as the last move left them |
+| `ledger` | `EngineHalf` | when the step's bookkeeping is owed: read off the links' moves |
+| `due_left` | `EngineHalf` | the session's due as the links left it |
+| `due_readings` | `EngineHalf` | a test count of that due |
+| `services` | `EngineHalf` | a test count of the step's bookkeeping |
+| `clock_reads` | `EngineHalf` | a test count of the clock |
+| `link_polls` | `EngineHalf` | a test count of the moves of the links |
+| `links_let_go` | `EngineHalf` | a test count of the links let go of |
+| `filter_rows` | `EngineHalf` | a test count of the write filter's lookups |
+| `epoch_reads` | `EngineHalf` | a test count of the send epoch |
+| `plan_links` | `EngineHalf` | a test count of a put's plan |
+| `group_reads` | `EngineHalf` | the steps that read a group's datagram |
+| `group_places_made` | `EngineHalf` | a test count of the group places made |
+| `task_clock_reads` | `EngineHalf` | a test count of the tasks' clock |
+| `tickers` | `EngineHalf` | the program's periodic jobs |
+| `session_time` | `EngineHalf` | the epoch every link measures on |
+| `places` | `EngineHalf` | the ABI's places of the entities |
 | `_handle` | `Core` (rest) | the ABI handle's allocation (drop only) |
 | `_steps` | session half (`SessionState` and its holds) | the places the registry and Router are lent in (drop only) |
 | `_admission` | `Core` (rest) | the links' admission, after both halves (drop only) |
-| `face_chains` | `Core` (rest) | the chain buffers the faces' Routers lend from |
+| `face_chains` | `EngineHalf` | the chain buffers the faces' Routers lend from |
 | `_state` | session half (`SessionState` and its holds) | the state's hold (drop only) |
 | `arena` | `Core` (rest) | the arena every part lies in, dropped last |
 
-**The methods.** The owner each moves to: `LinkHalf` or `SessionState` where it reaches that half
+**The methods.** The owner each moves to: `EngineHalf` or `SessionState` where it reaches that half
 alone; `Core` where it reaches one half and the rest (it stays, borrowing that half); "crosses
 both" where it reaches both halves, the reason in the last column. A method that crosses both
 stays on `Core` and takes the two halves apart at its top (`let Core { link, session, .. } =
@@ -1066,11 +1075,11 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine.rs` | `join_group` | `all(feature = "group", not(wz_round))` | crosses both | link: `rooms`; via `group_joining`; session: `session`; via `group_joining` |
 | `engine.rs` | `next_face_on` | `feature = "query"` | SessionState | `session` |
 | `engine.rs` | `up_wire` | `feature = "query"` | SessionState | `session` |
-| `engine.rs` | `payload_cell` | `all(not(wz_round), not(wz_on_use))` | LinkHalf | `rx_shares` |
+| `engine.rs` | `payload_cell` | `all(not(wz_round), not(wz_on_use))` | EngineHalf | `rx_shares` |
 | `engine.rs` | `up_wires_at` |  | SessionState | via `up_wires_on` |
 | `engine.rs` | `up_wires_on` |  | SessionState | `session` |
 | `engine.rs` | `groups_reached` | `feature = "group"` | crosses both | link: `transport`; session: `session` (the session half lent is its face table alone) |
-| `engine.rs` | `batch_groups` | `all(feature = "group", wz_round)` | LinkHalf | `transport` |
+| `engine.rs` | `batch_groups` | `all(feature = "group", wz_round)` | EngineHalf | `transport` |
 | `engine.rs` | `answer_wire` | `feature = "queryable"` | SessionState | `session` |
 | `engine.rs` | `prefix_retraction` |  | SessionState | `session`; via `place_of` |
 | `engine.rs` | `let_go_of_keyexpr` |  | crosses both | link: via `retract_keyexpr`; session: `session`; via `prefix_retraction`, `retract_keyexpr` |
@@ -1082,7 +1091,7 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine.rs` | `ask_groups_for_keyexprs` | `all(feature = "group", wz_round)` | crosses both | link: via `ask_group_for_keyexprs`; session: `session`; via `ask_group_for_keyexprs` (the session half lent is its face table alone) |
 | `engine.rs` | `ask_group_for_keyexprs` | `all(feature = "group", wz_round)` | crosses both | link: `transport`; session: `session` |
 | `engine.rs` | `ask_group` | `all(feature = "group", not(wz_round))` | crosses both | link: `transport`; session: `session` |
-| `engine.rs` | `rejoin_group_at` | `feature = "group"` | LinkHalf | `transport` |
+| `engine.rs` | `rejoin_group_at` | `feature = "group"` | EngineHalf | `transport` |
 | `engine.rs` | `accept_links` | `all(feature = "listen", wz_round)` | crosses both | link: `transport`; via `accept_face`; session: via `accept_face` |
 | `engine.rs` | `remove_face` | `feature = "listen"` | crosses both | link: `transport`; via `keep_departed`; session: `session`; via `keep_departed` |
 | `engine.rs` | `lose_link` |  | Core, session half | session: via `hand`, `retract_owed`; rest: via `retract_owed` |
@@ -1091,7 +1100,7 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine.rs` | `tell_decl_watches_owed` |  | SessionState | `session` |
 | `engine.rs` | `next_decl_watch_call` |  | SessionState | `session` |
 | `engine.rs` | `wait_until` |  | no field |  |
-| `engine.rs` | `now_us` |  | LinkHalf | `clock_reads`, `clock` |
+| `engine.rs` | `now_us` |  | EngineHalf | `clock_reads`, `clock` |
 | `engine.rs` | `send_epoch` |  | crosses both | link: `epoch_reads`, `transport`; session: `session` |
 | `engine.rs` | `jobs_due_at` | `feature = "ticker"` | Core | `tickers` |
 | `engine.rs` | `jobs_due_at` | `not(feature = "ticker")` | no field |  |
@@ -1099,12 +1108,12 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine.rs` | `due_inputs` |  | crosses both | link: `ledger`, `transport`; session: `session` |
 | `engine.rs` | `left_due_ms` |  | crosses both | link: `due_left`; via `due_inputs`, `quiet_due_ms`; session: via `due_inputs`, `quiet_due_ms` |
 | `engine.rs` | `idle_wait` |  | crosses both | link: via `dues`, `now_us`, `idle_wait_after`; session: via `dues`, `idle_wait_after` |
-| `engine.rs` | `left_ms` |  | LinkHalf | via `now_us` |
+| `engine.rs` | `left_ms` |  | EngineHalf | via `now_us` |
 | `engine.rs` | `step_left_ms` | `wz_round` | Core, link half | link: `local`; via `left_ms`, `now_us`; rest: `config` |
 | `engine.rs` | `dues` |  | crosses both | link: `transport`; session: `session` |
 | `engine.rs` | `idle_wait_after` |  | crosses both | link: `transport`, `clock`, `clock_reads`, `wake`; session: `session` (the session half lent is its face table alone) |
-| `engine.rs` | `run_tasks` | `wz_round` | LinkHalf | `task_clock_reads`, `clock`; via `run_tasks_at` |
-| `engine.rs` | `run_tasks_at` | `wz_round` | LinkHalf | `local`, `transport` |
+| `engine.rs` | `run_tasks` | `wz_round` | EngineHalf | `task_clock_reads`, `clock`; via `run_tasks_at` |
+| `engine.rs` | `run_tasks_at` | `wz_round` | EngineHalf | `local`, `transport` |
 | `engine.rs` | `end_links` |  | crosses both | link: `links_let_go`, `transport`, `retired_groups`, `rooms`; via `run_tasks`; session: `session` |
 | `engine.rs` | `sweep_gets` |  | SessionState | `session` |
 | `engine/direct.rs` | `face_router` |  | Core | `policy`, `face_chains` |
@@ -1141,7 +1150,7 @@ the borrow cut 2's `SessionState::look` hands its `FaceIo`.
 | `engine/faces_added.rs` | `place_for` |  | SessionState | `session`; via `free_place` |
 | `engine/faces_added.rs` | `push_face` |  | crosses both | link: `transport`; session: `session` |
 
-Counts: SessionState 23, crosses both 60, Core, session half 8, Core, link half 2, Core 3, LinkHalf 7, no field 3.
+Counts: SessionState 23, crosses both 60, Core, session half 8, Core, link half 2, Core 3, EngineHalf 7, no field 3.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 

@@ -293,7 +293,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Coo
     pub(crate) const GROUP_REPLY_BYTES: usize = core::mem::size_of::<Option<QueuedReply>>();
 }
 
-/// The session's table of groups (`LinkHalf::groups`), the face table's subtype table: a row for
+/// The session's table of groups (`EngineHalf::groups`), the face table's subtype table: a row for
 /// each group the config states, in the config's order, made at the open
 /// (`crate::arena::ArenaPlan::lay_group_rows`), holding what a group alone has. A group's face
 /// record holds the key of its row (`GroupKey`), and the session keeps no index of its groups
@@ -1194,7 +1194,7 @@ pub(super) trait Pace {
 }
 
 /// A handle on the session's one pace, which lies in the session's state for the session's life
-/// (`LinkHalf::group_pace`): every join, seat and driver of a group that holds it is let go of
+/// (`EngineHalf::group_pace`): every join, seat and driver of a group that holds it is let go of
 /// before it, so a handle counts nothing.
 pub(super) type PaceRef = PlacedRef<dyn Pace>;
 
