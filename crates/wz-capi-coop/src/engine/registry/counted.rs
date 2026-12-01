@@ -121,7 +121,7 @@ mod tests {
         drop(app);
     }
 
-    /// The application's half, what the faces that went owe and what builds each face's set of a
+    /// The application's half, what the faces' departures count and what builds each face's set of a
     /// session that adds faces beside its dial role's, its faces' sets counted for
     /// `faces` faces, the first the dial face's when `dial`, every table of one row, and a row for
     /// a liveliness subscriber, which the tests of retractions declare.
@@ -152,7 +152,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let departed = super::super::Departed::counted(&peers, limits);
+        let departed = super::super::Departed::new();
         let sets = super::super::Sets::counted(keys, &peers, limits);
         (app, departed, sets)
     }
@@ -296,15 +296,17 @@ mod tests {
         drop(app);
     }
 
-    /// The tokens of the faces that went are owed as rows of one relation, their keys still
-    /// counted, and retracted in the order the faces went, each face's in ascending id; while they
-    /// hold the rows a new face would need, the face is refused as one past the session's faces is,
-    /// and admitted again once they are retracted. With nothing owed two faces are admitted (the
-    /// CONTROL). Turned red by an admission that counts no face held (`Departed::admits_face`), by
-    /// tokens dropped as their face goes rather than owed, or by a retraction in another order.
-    #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
+    /// A face that went before its lost link's tokens were retracted keeps its place, with its set
+    /// and the tokens' keys still counted, and no face takes the place meanwhile: the face table's
+    /// admission counts it as it counts a held face's. The tokens are retracted from the places in
+    /// their order, each face's in ascending id, and the place goes once it is owed nothing, a face
+    /// admitted there again. With nothing owed two faces are admitted (the CONTROL). Turned red by
+    /// a set given back as its face goes rather than kept with its place, by a place let go of or
+    /// taken while its tokens are owed, or by a retraction in another order.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     #[test]
-    fn an_on_use_registry_owes_the_tokens_of_faces_that_went_and_admits_faces_while_they_fit() {
+    fn an_on_use_face_that_went_keeps_its_place_until_its_tokens_are_retracted() {
+        use super::super::test_faces::{add_in, depart_in, let_go_if_spent_in, row_in};
         use super::super::FaceSets;
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
@@ -365,13 +367,12 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                state.departed.admits_face(&state.faces),
-                "CONTROL: nothing is owed, so the face is admitted"
+                add_in(&mut state, id).is_some(),
+                "CONTROL: nothing is owed, so face {id} is admitted"
             );
-            super::super::test_faces::add_in(&mut state, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let peer = &mut super::super::test_faces::row_in(&mut state.faces, id).peer;
+            let peer = &mut row_in(&mut state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
@@ -394,24 +395,25 @@ mod tests {
             assert!(state.delivery.round.deliver(), "the appearances");
         }
         let held_keys = budget.counts().used;
+        let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             state.departed.lose_tokens(&mut state.faces, id);
             let face = state.faces.held(id);
-            super::super::test_faces::remove_in(&mut state, face);
+            places.push(face.at());
+            depart_in(&mut state, face);
         }
-        assert_eq!(
-            state.departed.owed.len(),
-            4,
-            "each token owed as a row of its own"
-        );
         assert_eq!(
             budget.counts().used,
             held_keys,
-            "the keys of the tokens owed stay counted"
+            "the keys of the tokens owed stay counted, with the faces' sets"
         );
         assert!(
-            !state.departed.admits_face(&state.faces),
-            "the tokens owed hold the rows a new face would need"
+            add_in(&mut state, 7).is_none(),
+            "the places kept for the tokens owed are taken by no face"
+        );
+        assert!(
+            !let_go_if_spent_in(&mut state, places[0]),
+            "a place is not let go of while its tokens are owed"
         );
         #[cfg(wz_round)]
         {
@@ -442,10 +444,7 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(
-                !state.departed.retracting(&state.faces),
-                "every token retracted"
-            );
+            assert!(!state.faces.retracting(), "every token retracted");
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -455,16 +454,21 @@ mod tests {
                 ("demo/6/2".to_owned(), 2),
                 ("demo/6/4".to_owned(), 4),
             ],
-            "in the order the faces went, each face's in ascending id"
+            "in the order of the places, each face's in ascending id"
         );
-        assert!(state.departed.owed.is_empty(), "nothing is owed any more");
         assert_eq!(
             budget.counts().used,
             subscribed,
-            "every owed key's bytes back with its row"
+            "every retracted key's bytes back"
         );
+        for at in places {
+            assert!(
+                let_go_if_spent_in(&mut state, at),
+                "the place at {at} is owed nothing and goes"
+            );
+        }
         assert!(
-            state.departed.admits_face(&state.faces),
+            add_in(&mut state, 7).is_some(),
             "with nothing owed, a face is admitted again"
         );
         drop(state);

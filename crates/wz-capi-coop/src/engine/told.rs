@@ -54,11 +54,6 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
 /// A change of a face as its place told it, the row with the texts it names copied out.
 type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
-/// Whether `place`, departed, is owed to no one: its watchers were told it went.
-fn place_is_spent(place: &registry::FacePlace) -> bool {
-    place.told.departed && !place.told.owes_departure()
-}
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The first change of the session's faces their places hold untold, in the order the face
     /// table made them: each face's place, then each group's member rows, the change of the lowest
@@ -126,6 +121,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     let (row, texts) = LinkTexts::copied(&row, &texts);
                     (kind, row, texts)
                 });
+                // A face taken besides the dial (`listen`) alone departs and keeps its place.
+                #[cfg(feature = "listen")]
                 self.let_go_if_spent(at);
                 Some((stamp, change))
             }
@@ -276,54 +273,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             })
         }));
         faces.collect()
-    }
-
-    /// Keep the taken face at `at`, whose link went, as a departed place while its departure is
-    /// untold: its tables go now, as a removed face's do, and its place, which no face takes
-    /// meanwhile, once the departure is told. `false` for a face whose departure is told, and for
-    /// the dial role's, which stays. Only a face taken besides the dial (`listen`) is removed.
-    #[cfg(feature = "listen")]
-    pub(super) fn keep_departed(&mut self, at: usize) -> bool {
-        if self.transport.links.face(at).is_none() {
-            return false;
-        }
-        let Some((id, owes)) = self
-            .session
-            .faces
-            .get(at)
-            .map(|place| (place.row.id, place.told.owes_departure()))
-        else {
-            return false;
-        };
-        if id == DIAL_FACE || !owes {
-            return false;
-        }
-        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
-        // through the faces, which keep what the link counted.
-        self.transport.links.put_link(at, Link::Idle);
-        // Its tables are given back while its place is kept: the place is no longer found as the
-        // face's own (`registry::FaceTable`'s `FaceSets`) from here.
-        self.session.departed.depart(
-            #[cfg(feature = "query")]
-            &mut self.session.gets,
-            &self.session.matching,
-            &mut self.session.faces,
-            HeldFace::new(at, id),
-        );
-        if let Some(place) = self.session.faces.get_mut(at) {
-            place.told.departed = true;
-        }
-        true
-    }
-
-    /// Let go of the place at `at` when it is a departed face's owed to no one.
-    fn let_go_if_spent(&mut self, at: usize) {
-        let spent = self.transport.links.face(at).is_some()
-            && self.session.faces.get(at).is_some_and(place_is_spent);
-        if spent {
-            self.transport.links.drop_face(&self.session.faces, at);
-            self.session.faces.let_go(at);
-        }
     }
 
     /// Whether the table is full for `max_faces` only by the places taken faces keep for their

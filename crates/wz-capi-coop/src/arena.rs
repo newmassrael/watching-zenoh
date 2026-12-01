@@ -189,9 +189,7 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{
-    registry_bytes, registry_row_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES,
-};
+use crate::engine::{registry_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -302,7 +300,6 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    OwedTokens,
     HeldFinals,
     RefusedFinals,
     CacheRingFlag,
@@ -401,7 +398,6 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::OwedTokens => ("owed tokens", "SESSION_MAX_REMOTE_DECLS"),
             Self::HeldFinals => ("held finals", "MAX_PENDING_FINALS"),
             Self::RefusedFinals => ("refused finals", "MAX_PENDING_FINALS"),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
@@ -1458,18 +1454,6 @@ impl FacePeers {
             1
         } else {
             sets
-        }
-    }
-
-    /// The rows of the table of what the faces that went still owe the liveliness subscribers
-    /// (the registry's tokens owed): one for each row of the session's token pool, as a face owes
-    /// apart only while its tokens hold a row of the pool at least, so the faces owing at once
-    /// are never more. None for a session of its dial role's face alone, which never goes.
-    pub const fn owed_tokens(&self) -> usize {
-        if self.sets() > 1 {
-            self.pools.remote_decls
-        } else {
-            0
         }
     }
 }
@@ -2682,16 +2666,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // last place.
             let directory = self.sized(pools.directory_bytes());
             self.put(ArenaPart::PeerRowDirectory, 1, directory);
-        }
-        // The tokens the faces that went still owe, a table of the registry where it describes one
-        // (a build whose faces go and whose peers declare tokens), lent a row for each row of the
-        // session's pool of its peers' tokens.
-        #[cfg(wz_lent)]
-        if let Some(owed_bytes) = registry_row_bytes(RowCount::OwedTokens) {
-            let owed = self.session.peers.owed_tokens();
-            if owed > 0 {
-                self.put(ArenaPart::OwedTokens, owed, owed_bytes);
-            }
         }
         self.session.held_queries = if cfg!(feature = "queryable") {
             self.lent_to::<{ caps::MAX_PENDING_FINALS }>(

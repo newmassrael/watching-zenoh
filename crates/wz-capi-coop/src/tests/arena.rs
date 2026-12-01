@@ -1005,44 +1005,6 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
     );
 }
 
-/// The tokens of faces that went before each was retracted are owed apart from the sets those
-/// faces gave back, a table of them lent at the open with a row for each row of the session's token
-/// pool: a face owes apart only while its tokens hold a row of the pool, so the faces owing at
-/// once are never more. A session of one face, whose one face never goes, is lent none.
-#[cfg(all(
-    wz_lent,
-    feature = "liveliness",
-    any(feature = "listen", feature = "group")
-))]
-#[test]
-fn the_tokens_owed_apart_are_bounded_by_the_sessions_token_pool() {
-    let many = ArenaPlan::of(
-        &CoopConfig {
-            max_faces: 3,
-            ..client_config()
-        },
-        &SessionLimits::defaults(),
-    )
-    .expect("lays an arena out");
-    let pools = many.peers().pools;
-    assert_eq!(many.peers().owed_tokens(), pools.remote_decls);
-    assert_eq!(row(&many, "owed tokens").count, pools.remote_decls);
-    let one = ArenaPlan::of(
-        &CoopConfig {
-            max_faces: 0,
-            ..client_config()
-        },
-        &SessionLimits::defaults(),
-    )
-    .expect("lays an arena out");
-    assert_eq!(one.peers().sets(), 1, "CONTROL: the dial role's face alone");
-    assert_eq!(one.peers().owed_tokens(), 0);
-    assert!(
-        one.rows().all(|row| row.part() != "owed tokens"),
-        "a session of one face is lent no table of tokens owed"
-    );
-}
-
 /// The round's tables are as many rows as the session's `DELIVERY_LANE_EVENTS` and
 /// `DELIVERY_LANE_CALLBACKS` state and its longest key, two of it for a round of threads and one for
 /// a round of one thread, each lowered with its limit, and are laid out right after the lane's area,
@@ -2999,21 +2961,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         );
     }
 
-    // The tokens the faces that went owe apart are the peer's alone: a client's one face never
-    // goes. A row for each row of the session's token pool.
-    let owed: Vec<_> = peer
-        .rows()
-        .filter(|row| row.part() == "owed tokens")
-        .collect();
-    let owes = cfg!(all(
-        wz_lent,
-        feature = "liveliness",
-        any(feature = "listen", feature = "group")
-    ));
-    assert_eq!(owed.len(), usize::from(owes), "{owed:?}");
-    if let Some(row) = owed.first() {
-        assert_eq!(row.count, peer.peers().pools.remote_decls);
-    }
     // The peer listens on `tcp/` alone and binds no udp port, so neither lays out a port's row.
     assert!(
         peer.rows()
@@ -3021,12 +2968,8 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             .all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that binds no udp port lays out no row of one"
     );
-    let rows: Vec<_> = peer
-        .rows()
-        .filter(|row| row.part() != "owed tokens")
-        .collect();
-    assert_eq!(rows.len(), client.rows().count());
-    for (theirs, ours) in rows.into_iter().zip(client.rows()) {
+    assert_eq!(peer.rows().count(), client.rows().count());
+    for (theirs, ours) in peer.rows().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3366,8 +3309,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
             held.with_entity(kind, place)
         })
         .with_abi_value(place);
-    // Faces that share their pools where the build takes faces beside its dial role's, so the
-    // table of tokens the faces that went owe is put too.
+    // Faces that share their pools where the build takes faces beside its dial role's.
     let listen = if cfg!(feature = "listen") {
         vec!["udp/127.0.0.1:0".to_owned()]
     } else {

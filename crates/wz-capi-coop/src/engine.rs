@@ -367,7 +367,7 @@ use registry::RegistryRows;
 #[cfg(feature = "local-queryable")]
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
-pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
+pub(crate) use registry::{registry_bytes, set_peer_bytes};
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
@@ -1074,7 +1074,7 @@ struct SessionLent {
     faces: FaceTable,
     /// Before the other parts but the faces' table, as the session's state lets them go.
     app: AppStore,
-    /// What the faces that went owe, which the session's state keeps beside the faces' records.
+    /// What the faces' departures count, which the session's state keeps beside the faces' records.
     departed: registry::Departed,
     /// The program's watches of what the peers declare, which the session's state keeps beside its
     /// watchers.
@@ -1593,10 +1593,8 @@ fn lend_session(
     // budget; the session's one table set holds its tokens as rows, as above.
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
-    #[cfg(wz_on_use)]
-    let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
-    #[cfg(not(any(wz_lent, wz_on_use)))]
-    let departed = registry::Departed::none();
+    #[cfg(not(wz_lent))]
+    let departed = registry::Departed::new();
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
     let gets = registry::counted_legs(plan.gets().legs());
@@ -8118,12 +8116,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
             let id = self.transport.links.next_face_id();
-            // A face whose tokens would find no row to be owed in as it goes is refused before
-            // anything is built for it, as one past the session's faces is.
-            #[cfg(feature = "liveliness")]
-            if !self.session.departed.admits_face(&self.session.faces) {
-                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-            }
             // The group's place is the face table's first free one (the registry's places size
             // the table).
             let Some(at_place) = self.transport.links.free_place() else {
@@ -8188,8 +8180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         #[cfg(feature = "query")]
                         &mut self.session.gets,
                         &self.session.matching,
-                        &mut self.session.faces,
-                        held,
+                        id,
                     );
                     self.transport
                         .links
@@ -8686,20 +8677,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// taken out, and is the only face of a session that takes none besides it.
     #[cfg(feature = "listen")]
     fn remove_face(&mut self, at: usize) {
-        // A face whose departure is untold keeps its place until it is told.
-        #[cfg(feature = "connectivity")]
+        // A face still owed its departure untold or its lost link's tokens keeps its place, with
+        // its tables, until it is owed nothing.
+        #[cfg(any(feature = "connectivity", feature = "liveliness"))]
         if self.keep_departed(at) {
             return;
         }
-        // What the face's tables owe is kept apart first; the tables go with the face's record,
-        // which is dropped where it lies.
+        // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = self.session.faces.get(at).map(|place| place.row.id) {
             self.session.departed.remove_face(
                 #[cfg(feature = "query")]
                 &mut self.session.gets,
                 &self.session.matching,
-                &mut self.session.faces,
-                HeldFace::new(at, id),
+                id,
             );
             self.transport.links.drop_face(&self.session.faces, at);
             self.session.faces.let_go(at);
@@ -8739,6 +8729,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let mut has_room = || unsafe { round.has_room(room) };
         let done = hand.retract_owed(&mut has_room);
         round.owe(wz_session_core::round::Owing::Retractions, !done);
+        #[cfg(feature = "listen")]
+        self.let_go_retracted();
     }
 
     /// Walk each subscriber's machine for what it kept of walks the round had no room for, as far
@@ -8905,7 +8897,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             || self.ledger.counts_moved(self.seen())
             || self.transport.links.ports_to_ask();
         #[cfg(feature = "liveliness")]
-        let owed = owed || self.session.departed.retracting(&self.session.faces);
+        let owed = owed || self.session.faces.retracting();
         if owed {
             return DUE_READ_ANEW;
         }
