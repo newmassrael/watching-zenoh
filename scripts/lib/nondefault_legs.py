@@ -48,6 +48,17 @@ own `cargo test` through `artifact_reap.py run-tests`, as before this module, so
 builds is judged as it was. A leg is judged as the gate judged it: a non-zero exit, or a run that
 reports no passed test, is a FAIL; a leg that never ran because the run stopped is a FAIL too.
 
+## The RocksDB engine
+
+Two keys of the table hold `librocksdb-sys` in their build (the legs that name
+`storage-backend-filesystem`). Their build does not compile RocksDB's C++: before the first build,
+a shard whose keys reach the crate (`cargo tree -i`) links the workspace's shared engine
+(`scripts/build-rocksdb-engine.sh`, the hosted job's recipe), built once per machine into
+`$XDG_CACHE_HOME/watching-zenoh/rocksdb-engine` and reused, with the `ROCKSDB_LIB_DIR` and
+`LD_LIBRARY_PATH` it prints. An engine the environment already names (the hosted job's step) is
+taken as it is. When the engine cannot be had, every leg of those keys FAILs with the reason: a
+leg is not run on a second engine.
+
 ## What `plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
@@ -71,6 +82,7 @@ import tempfile
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -93,6 +105,8 @@ SLOTS = 64
 #: The line of libtest that counts what a test binary ran.
 RAN = re.compile(r"^test result: ok\. (\d+) passed", re.M)
 DRIVERS = ("cargo",)
+#: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
+ENGINE_VARS = ("ROCKSDB_LIB_DIR", "LD_LIBRARY_PATH")
 
 
 @dataclass(frozen=True)
@@ -315,6 +329,64 @@ def planned(records: Path, weights_file: Path, shards: int,
     return legs, keys, weights, deal(keys, weights, shards)
 
 
+def engine_env(printed: str) -> dict[str, str]:
+    """The variables the engine script printed, one `NAME=value` a line; others are ignored."""
+    out = {}
+    for line in printed.splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name in ENGINE_VARS:
+            out[name] = value
+    return out
+
+
+def reaches_rocksdb(crates: Path, pkg: str, extra: list[str]) -> bool:
+    """Whether a build of `pkg` with the feature arguments `extra` holds `librocksdb-sys`."""
+    done = subprocess.run(["cargo", "tree", "-p", pkg, *extra, "-e", "normal,build,dev",
+                           "-i", "librocksdb-sys", "--depth", "0", "--quiet"],
+                          cwd=crates, capture_output=True, text=True, errors="replace",
+                          check=False)
+    return done.returncode == 0 and "librocksdb-sys" in done.stdout
+
+
+def rocksdb_keys(crates: Path, order: list[Key]) -> list[Key]:
+    """The keys whose build holds `librocksdb-sys`: a package that cannot reach it with every
+    feature on is not asked again key by key."""
+    pkgs = sorted({k.spelling.pkg for k in order})
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        can = dict(zip(pkgs, pool.map(lambda p: reaches_rocksdb(crates, p, ["--all-features"]),
+                                      pkgs)))
+        asked = [k for k in order if can[k.spelling.pkg]]
+
+        def spelled(k: Key) -> list[str]:
+            extra = ["--no-default-features"] if k.spelling.no_default else []
+            return extra + (["--features", ",".join(k.spelling.features)]
+                            if k.spelling.features else [])
+
+        holds = list(pool.map(lambda k: reaches_rocksdb(crates, k.spelling.pkg, spelled(k)),
+                              asked))
+    return [k for k, held in zip(asked, holds) if held]
+
+
+def engine_store() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "watching-zenoh" / "rocksdb-engine"
+
+
+def provision_engine(repo: Path) -> tuple[dict[str, str] | None, str]:
+    """The engine's variables, or None and why it could not be had."""
+    env = dict(os.environ)
+    env["WZ_ROCKSDB_ENGINE_STORE"] = str(engine_store())
+    done = subprocess.run(["bash", str(repo / "scripts" / "build-rocksdb-engine.sh")], cwd=repo,
+                          env=env, capture_output=True, text=True, errors="replace", check=False)
+    if done.returncode != 0:
+        tail = "\n".join(done.stderr.splitlines()[-15:])
+        return None, f"scripts/build-rocksdb-engine.sh exited {exit_status(done.returncode)}:\n{tail}"
+    got = engine_env(done.stdout)
+    if "ROCKSDB_LIB_DIR" not in got:
+        return None, "scripts/build-rocksdb-engine.sh printed no ROCKSDB_LIB_DIR"
+    return got, ""
+
+
 def exit_status(code: int) -> int:
     return 128 - code if code < 0 else code
 
@@ -495,10 +567,29 @@ def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_AHEAD={ahead} is not a positive count",
               file=sys.stderr)
         return 1
+    failed = False
+    engine_keys = rocksdb_keys(repo / "crates", order)
+    if engine_keys and "ROCKSDB_LIB_DIR" in os.environ:
+        print(f"  rocksdb: the engine the environment names, {os.environ['ROCKSDB_LIB_DIR']}",
+              flush=True)
+    elif engine_keys:
+        got, why = provision_engine(repo)
+        if got is None:
+            failed = True
+            for key in engine_keys:
+                for leg in key.legs:
+                    print(f"nondefault-tests: FAIL -- {leg.label}: its build links the shared "
+                          f"RocksDB engine, which could not be had: {why}", file=sys.stderr)
+            order = [k for k in order if k not in engine_keys]
+        else:
+            os.environ.update(got)
+            print(f"  rocksdb: the shared engine, {got['ROCKSDB_LIB_DIR']}", flush=True)
+    if not order:
+        return 1 if failed else 0
     n, where, _held = take_slot(target, slots)
     print(f"  legs: target slot {n} ({where}), {len(order)} build key(s)", flush=True)
     slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1")
-    return slot.drive()
+    return 1 if slot.drive() != 0 or failed else 0
 
 
 def selftest() -> int:
@@ -576,6 +667,9 @@ def selftest() -> int:
     passed, out, err = judge(legs[0], 101, two, 1)
     assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
     assert exit_status(-9) == 137 and exit_status(3) == 3
+    # The engine's variables are read from what the script prints, and nothing else.
+    assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
+        "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
     print("nondefault-legs selftest: OK")
     return 0
 

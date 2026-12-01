@@ -173,16 +173,16 @@ hosted legs run the shared five-codec engine, batch legs the crate's static one.
 used one core was not established here (`cc` is built with `parallel`); both proposals below
 remove the compile from the leg, which removes the lock held over it.
 
-**Proposal A (recommended): the gate provisions the hosted engine itself.** In the build phase,
+**Proposal A (chosen, 2026-12-01): the gate provisions the hosted engine itself.** In the build phase,
 before the first key whose graph holds `librocksdb-sys` (known from the plan), the gate runs
 `build-rocksdb-engine.sh` and builds and runs that key with the `ROCKSDB_LIB_DIR` and
 `LD_LIBRARY_PATH` it prints; an engine the environment already names and `--verify` accepts (the
 hosted step) is taken as is. Batch and hosted then run one engine. `rocksdb_engine.py` changes:
 
-- the store is per machine and content-addressed,
+- the store the gate names (`WZ_ROCKSDB_ENGINE_STORE`) is per machine and content-addressed,
   `${XDG_CACHE_HOME:-~/.cache}/watching-zenoh/rocksdb-engine/<identity sha>`, listed in
-  `bx.toml` `[view] shared` beside the sce-codegen store, instead of one per artifact root, so a
-  new worktree does not build it again;
+  `bx.toml` `[view] shared` beside the sce-codegen store, so a new worktree does not build it
+  again; with the variable unset the store stays `target/rocksdb-engine`, the hosted cache path;
 - an entry is published by rename and a valid entry is never removed (today `build` removes
   `out` before the rename, which can pull a library from under a concurrent run), and a `flock`
   per identity keeps two shards from building it twice;
@@ -195,7 +195,10 @@ packages of the five codecs (`libsnappy-dev`, `liblz4-dev`, `zlib1g-dev`, `libzs
 no copy. `.github/apt-packages/ci/nondefault-legs.list` already lists all of them for the hosted
 job. Whether the machines that take C1bnl units in the batch have them was not checked here; the
 unit would ask for them through `runci_plan.py`'s `LANE_PACKAGES`, which is the change that adds a
-dependency to those machines. Not done without your answer.
+dependency to those machines. Decided: the programs are `LANE_COMMANDS` and the codec packages
+`LANE_PACKAGES` of C1bnl, and the machines are checked with `bx-provision` before it lands. An
+engine that cannot be had FAILs every leg of the keys that need it, with the script's reason; no
+leg runs on the crate's own engine.
 
 **Proposal B (no new package): prebuild the crate's own engine.** Once per (`librocksdb-sys`
 version, rustc, C++ compiler): `cargo build -p librocksdb-sys` with the two keys' features into a
