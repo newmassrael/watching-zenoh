@@ -6848,9 +6848,11 @@ policy.
 # that build. Each is generated into `PROFILES` (crates/wz-session-core/src/policy_generated.rs)
 # and into the enum of `zext/profile` in the schema.
 #
-# `standard` states every policy a document may state at its `default`, upstream's behaviour, so a
-# document that names it behaves as the original even where the build states other defaults
-# (`WZ_POLICY_<NAME>`); `wz_config.py --check` holds it to every policy's default.
+# Every profile states every policy a document may state, so a document that names one opens the
+# same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
+# declared later is stated in each profile in the change that declares it. `standard` states each
+# at its `default`, upstream's behaviour, so a document that names it behaves as the original;
+# `wz_config.py --check` holds every profile to every policy and `standard` to every default.
 [[profile]]
 id = "standard"
 help = '''
