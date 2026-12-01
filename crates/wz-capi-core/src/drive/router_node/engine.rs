@@ -719,14 +719,37 @@ impl SessionEngine for RouterState {
         }
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscription's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                let_go,
+                |held| {
+                    self.engine
+                        .subscriptions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&id)
+                        .is_some_and(|subscribed| match &subscribed.held {
+                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Liveliness(..) => false,
+                        })
+                },
+            )
+        };
+        if attached {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)

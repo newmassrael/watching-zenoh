@@ -27,9 +27,70 @@ struct Machine {
     row: Mutex<Option<EntityRow>>,
     /// How many walks were made.
     walks: AtomicUsize,
-    /// The engine's time the last sample and the last get's end were walked at.
+    /// The engine's time the first sample and the last get's end were walked at.
     sample_ms: AtomicU64,
     end_ms: AtomicU64,
+}
+
+/// The let-go of a test's place: counts its runs in the counter it names.
+unsafe fn count_let_go(at: *mut core::ffi::c_void) {
+    // SAFETY: the node names a counter the test leaked.
+    unsafe { &*at.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A let-go that counts its runs, and its counter, both leaked so they stand until it runs.
+fn counted_let_go() -> (
+    core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+    &'static AtomicUsize,
+) {
+    let runs: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+    // SAFETY: the counter is leaked, and `count_let_go` admits any thread.
+    let node = unsafe {
+        wz_capi_port::DeferredLetGo::new(
+            count_let_go,
+            core::ptr::from_ref(runs)
+                .cast_mut()
+                .cast::<core::ffi::c_void>(),
+        )
+    };
+    (core::ptr::NonNull::from(Box::leak(Box::new(node))), runs)
+}
+
+/// A subscriber of `engine`'s on `keyexpr` whose own callback is never handed anything here.
+fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
+    engine
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber")
+        .id
+}
+
+/// A column over a leaked machine of `engine`'s row `row`, which no test here walks.
+fn leaked_column(engine: &Engine, row: EntityRow) -> Column {
+    let machine: &'static Machine = Box::leak(Box::new(Machine {
+        handed: Mutex::default(),
+        kept: Mutex::default(),
+        engine: AtomicPtr::new(core::ptr::from_ref::<Engine>(engine).cast_mut()),
+        row: Mutex::new(Some(row)),
+        walks: AtomicUsize::new(0),
+        sample_ms: AtomicU64::new(0),
+        end_ms: AtomicU64::new(0),
+    }));
+    // SAFETY: the machine is leaked, and its walk and its hand read it through shared borrows.
+    unsafe {
+        Column::new(
+            core::ptr::NonNull::from(machine).cast::<core::ffi::c_void>(),
+            walk,
+            hand,
+        )
+    }
 }
 
 /// The machine's walk.
@@ -40,7 +101,10 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, now_ms: u64, staged
     let mut kept = machine.kept.lock().unwrap();
     match entry {
         Entry::Sample(_) => {
-            machine.sample_ms.store(now_ms, Ordering::SeqCst);
+            let _ =
+                machine
+                    .sample_ms
+                    .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst);
             staged.hand_entry();
         }
         Entry::GetEnd { tag } => {
@@ -131,8 +195,9 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
             hand,
         )
     };
-    engine
-        .attach_column(row, column)
+    let (let_go, _) = counted_let_go();
+    // SAFETY: the machine and the let-go are leaked.
+    unsafe { engine.attach_column(row, column, let_go) }
         .expect("a subscriber of the session holds a column");
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
@@ -173,5 +238,67 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
     assert!(
         end_ms <= engine.now_ms(),
         "a walk is made at the engine's time"
+    );
+}
+
+/// A column's place is let go of once, with its row: by the row's undeclaration, and by the
+/// session's close for a subscriber the program never undeclared; a second column refused for a
+/// row that holds one runs nothing of its caller's. Turned red by a row dropped with its let-go
+/// left unrun (`SubscriberShown`'s drop), one run at once inside a delivery, or a refused
+/// attachment that keeps its caller's let-go.
+#[test]
+fn a_columns_place_is_let_go_of_once_with_its_row() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (undeclared, background) = (declared(&engine, "demo/u"), declared(&engine, "demo/b"));
+    let (first, first_runs) = counted_let_go();
+    let (second, second_runs) = counted_let_go();
+    let (refused, refused_runs) = counted_let_go();
+    // SAFETY: the machines and the let-goes are leaked.
+    unsafe {
+        engine
+            .attach_column(undeclared, leaked_column(&engine, undeclared), first)
+            .expect("a subscriber of the session holds a column");
+        engine
+            .attach_column(background, leaked_column(&engine, background), second)
+            .expect("a subscriber of the session holds a column");
+        assert!(
+            engine
+                .attach_column(undeclared, leaked_column(&engine, undeclared), refused)
+                .is_err(),
+            "one column a row"
+        );
+    }
+    assert_eq!(
+        refused_runs.load(Ordering::SeqCst),
+        0,
+        "a refusal runs nothing"
+    );
+
+    engine.undeclare_entity(undeclared);
+    assert_eq!(
+        first_runs.load(Ordering::SeqCst),
+        1,
+        "let go of with its row"
+    );
+    assert_eq!(
+        second_runs.load(Ordering::SeqCst),
+        0,
+        "CONTROL: a row that stands keeps its place"
+    );
+
+    wz_capi_port::SessionDrive::close(&*engine);
+    assert_eq!(
+        second_runs.load(Ordering::SeqCst),
+        1,
+        "the close lets a subscriber the program kept go"
+    );
+    drop(engine);
+    assert_eq!(first_runs.load(Ordering::SeqCst), 1, "each once");
+    assert_eq!(second_runs.load(Ordering::SeqCst), 1, "each once");
+    assert_eq!(
+        refused_runs.load(Ordering::SeqCst),
+        0,
+        "and the refused one never"
     );
 }

@@ -785,14 +785,27 @@ impl SessionEngine for SharedSession {
         Ok(issued)
     }
 
-    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
     ) -> Result<(), Refusal> {
-        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                let_go,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
             Ok(())
         } else {
             Err(Refusal::NotBuilt)

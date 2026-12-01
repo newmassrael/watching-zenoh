@@ -119,6 +119,9 @@ struct Script {
     /// The columns attached, by the row's word: walked under the column's own lock, as an engine
     /// with no round walks them.
     columns: Mutex<Vec<(u64, Arc<ScriptColumn>)>>,
+    /// The columns' places whose walks and hand-outs a thread makes now, by that thread, read
+    /// apart from `columns`, whose entry the row's retraction takes out while a walk holds it.
+    walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
 }
 
 /// A column the script holds: the machine, the lock its walks and hand-outs are made under, and
@@ -127,6 +130,19 @@ struct ScriptColumn {
     column: Column,
     lock: Mutex<()>,
     holder: Mutex<Option<std::thread::ThreadId>>,
+    /// The let-go of the column's place, run as the last hold of the column goes.
+    let_go: core::sync::atomic::AtomicPtr<wz_capi_port::DeferredLetGo>,
+}
+
+impl Drop for ScriptColumn {
+    fn drop(&mut self) {
+        let node = self.let_go.swap(core::ptr::null_mut(), Ordering::SeqCst);
+        if let Some(node) = core::ptr::NonNull::new(node) {
+            // SAFETY: `attach_column`'s caller's: the node stands until it runs, once, here, as the
+            // row went and no walk of the column holds it.
+            unsafe { wz_capi_port::DeferredLetGo::run(node) };
+        }
+    }
 }
 
 impl ScriptColumn {
@@ -159,6 +175,8 @@ impl Script {
     fn new(legs: usize) -> Arc<Self> {
         let script = Self::default();
         *script.legs.lock().unwrap() = legs;
+        // Room for the walks of every column at once, so a walk takes no memory of the script's.
+        script.walking.lock().unwrap().reserve(8);
         script.next.store(100, Ordering::SeqCst);
         Arc::new(script)
     }
@@ -355,6 +373,16 @@ impl SessionEngine for Script {
         }
     }
     fn undeclare_entity(&self, row: EntityRow) {
+        // A subscription's column goes with its row, its place let go of once no walk holds it;
+        // dropped after the table's lock.
+        let column = {
+            let mut columns = self.columns.lock().unwrap();
+            columns
+                .iter()
+                .position(|(bits, _)| *bits == row.bits())
+                .map(|at| columns.swap_remove(at))
+        };
+        drop(column);
         let id = row.as_id();
         let token = self.tokens.lock().unwrap().iter().any(|t| Some(*t) == id);
         if token {
@@ -541,13 +569,19 @@ impl SessionEngine for Script {
     }
     /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
     /// its own lock; waiting, it returns once no call of them holds a share of a callback.
-    fn attach_column(&self, row: EntityRow, column: Column) -> Result<(), Refusal> {
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        column: Column,
+        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+    ) -> Result<(), Refusal> {
         self.columns.lock().unwrap().push((
             row.bits(),
             Arc::new(ScriptColumn {
                 column,
                 lock: Mutex::new(()),
                 holder: Mutex::new(None),
+                let_go: core::sync::atomic::AtomicPtr::new(let_go.as_ptr()),
             }),
         ));
         Ok(())
@@ -574,6 +608,10 @@ impl SessionEngine for Script {
         let _guard = (!nested).then(|| {
             let guard = held.lock.lock().unwrap();
             *held.holder.lock().unwrap() = Some(std::thread::current().id());
+            self.walking
+                .lock()
+                .unwrap()
+                .push((held.column.at() as usize, std::thread::current().id()));
             guard
         });
         // SAFETY: the walks of the column are made one at a time under its lock, or inside this
@@ -584,17 +622,21 @@ impl SessionEngine for Script {
         }
         if !nested {
             *held.holder.lock().unwrap() = None;
+            let mine = (held.column.at() as usize, std::thread::current().id());
+            let mut walking = self.walking.lock().unwrap();
+            if let Some(at) = walking.iter().position(|walk| *walk == mine) {
+                walking.swap_remove(at);
+            }
         }
     }
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
         // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self
-            .columns
+            .walking
             .lock()
             .unwrap()
-            .iter()
-            .any(|(_, column)| column.column.at() == owner && column.held_here());
+            .contains(&(owner as usize, std::thread::current().id()));
         let wait = wait && !held_here;
         self.cancels.lock().unwrap().push(wait);
         let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
@@ -1975,9 +2017,7 @@ fn shared_on_key(
     // The machine is the column of a row of the script's, as a declaration makes it.
     let row = EntityRow::by_id(u32::try_from(script.take_id()).expect("a small id"));
     shared.row.store(row.bits(), Ordering::SeqCst);
-    script
-        .attach_column(row, super::column_of(&shared))
-        .expect("the script holds columns");
+    super::attach_machine(&engine(script), &shared, row).expect("the script holds columns");
     shared
 }
 
@@ -2015,6 +2055,8 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ..reply(0, 10)
     };
 
+    // The script's column holds a count of its own, which this test leaves standing.
+    let standing = Strong::strong_count(&shared);
     let before = allocations();
     let owner = Strong::into_raw(shared.clone());
     // SAFETY: the owner is a count of the subscriber, let go of once by the end, as `issue_get`
@@ -2033,10 +2075,10 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     let during = allocations() - before;
 
     assert_eq!(during, 0, "asking and ending a get allocates nothing");
-    assert_eq!(held, 2, "the callback holds the subscriber");
+    assert_eq!(held, standing + 1, "the callback holds the subscriber");
     assert_eq!(
         Strong::strong_count(&shared),
-        1,
+        standing,
         "the callback's end let go of the subscriber"
     );
     assert!(
@@ -2052,6 +2094,8 @@ fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
+    // The script's column holds a count of its own, which this test leaves standing.
+    let standing = Strong::strong_count(&shared);
 
     let before = allocations();
     let sink = super::own_sink(&shared, super::on_live::<Arc<dyn SessionEngine>>);
@@ -2060,14 +2104,36 @@ fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
     assert_eq!(during, 0, "the callback allocates nothing");
     assert_eq!(
         Strong::strong_count(&shared),
-        2,
+        standing + 1,
         "the callback holds the subscriber"
     );
     drop(sink);
     assert_eq!(
         Strong::strong_count(&shared),
-        1,
+        standing,
         "its drop let the subscriber go"
+    );
+}
+
+/// The engine holds a count of the subscriber for its column, which it lets go of by the part's
+/// let-go once the row is retracted. Turned red by an attachment that takes no count of the part
+/// its column names, or a retraction that never runs the let-go.
+#[test]
+fn the_engines_column_holds_the_part_until_its_row_goes() {
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_on(&script, &delivered);
+    assert_eq!(
+        Strong::strong_count(&shared),
+        2,
+        "the column holds a count of its own"
+    );
+    let row = shared.row().expect("the column's row");
+    script.undeclare_entity(row);
+    assert_eq!(
+        Strong::strong_count(&shared),
+        1,
+        "the row's retraction let it go"
     );
 }
 
@@ -2090,6 +2156,8 @@ fn a_get_the_engine_refuses_ends_at_once() {
         "a live sample is held while the history is in flight"
     );
     script.gets_refused.store(true, Ordering::SeqCst);
+    // The script's column holds a count of its own, which this test leaves standing.
+    let standing = Strong::strong_count(&shared);
 
     super::issue_get(
         &shared,
@@ -2106,7 +2174,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
     assert_eq!(
         Strong::strong_count(&shared),
-        1,
+        standing,
         "the refused get let go of the subscriber"
     );
 }

@@ -15927,10 +15927,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // The column is written into the subscriber's row under the session's lock, where the dispatch
     // reads it.
     #[cfg(feature = "advanced")]
-    fn attach_column(
+    unsafe fn attach_column(
         &self,
         row: EntityRow,
         machine: wz_capi_port::column::Column,
+        let_go: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
     ) -> Result<(), Declined> {
         let handle = DeclaredRow::from_bits(row.bits())
             .and_then(DeclaredRow::handle::<kind::Subscriber>)
@@ -15943,8 +15944,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
         // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
-        // this one was staged.
-        unsafe { subscriber.attach(machine) };
+        // this one was staged; the deliveries are the engine's, which outlive the session's rows
+        // (dropped after its state), and the let-go is the caller's.
+        unsafe { subscriber.attach(machine, let_go, NonNull::from(&self.deliveries)) };
         // From here a local put reads the clock its columns are walked at.
         #[cfg(wz_round)]
         {

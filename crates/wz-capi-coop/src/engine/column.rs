@@ -11,6 +11,7 @@
 //! the walk's caller as it lets go of the lock, one thread at a time where calls run on several.
 
 use core::cell::UnsafeCell;
+use core::ptr::NonNull;
 #[cfg(all(not(wz_round), feature = "threads"))]
 use core::sync::atomic::Ordering;
 
@@ -22,6 +23,7 @@ use wz_capi_port::os;
 #[cfg(wz_round)]
 use wz_capi_port::column::ColumnOut;
 use wz_capi_port::column::{Ask, Column, Staged};
+use wz_capi_port::DeferredLetGo;
 #[cfg(wz_round)]
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::sample::EntityGlobalId;
@@ -30,15 +32,19 @@ use wz_session_core::sink::SampleRef;
 
 #[cfg(wz_round)]
 use super::SubscriberCall;
-use super::SubscriberRow;
+use super::{Deliveries, SubscriberRow};
 #[cfg(wz_round)]
 use crate::round::Round;
 
 /// What a subscriber's callback is shown beside what it is handed: whether it sees each sample's
-/// timestamp, and the subscriber's machine where its callbacks share one.
+/// timestamp, and the subscriber's machine where its callbacks share one, with the let-go of the
+/// machine's place, which the row's drop hands to the session's deliveries.
 pub(crate) struct SubscriberShown {
     expose: bool,
     column: UnsafeCell<Option<Column>>,
+    /// The let-go of the column's place and the deliveries of the session that runs it, written
+    /// with the column.
+    let_go: UnsafeCell<Option<(NonNull<DeferredLetGo>, NonNull<Deliveries>)>>,
     /// The word of the thread that hands on what the column's walks kept, or 0: where calls run
     /// on several threads and no round orders them, the column's outs are handed by one thread at a
     /// time, each walk's in its turn.
@@ -48,8 +54,25 @@ pub(crate) struct SubscriberShown {
 
 // SAFETY: the column is written once, under the session's lock, before any record of it is staged
 // (`SubscriberRow::attach`); it is read under that lock, or by the hand-out of a record staged
-// after the write, which the round's seal and its delivery order after it.
+// after the write, which the round's seal and its delivery order after it. The let-go is written
+// with it and read by the row's drop alone.
 unsafe impl Sync for SubscriberShown {}
+
+// SAFETY: the let-go may run on any thread (`SessionEngine::attach_column`'s contract), and the
+// deliveries it is handed to are the session's, which stand while its rows do and are `Sync`.
+unsafe impl Send for SubscriberShown {}
+
+impl Drop for SubscriberShown {
+    fn drop(&mut self) {
+        // The row went with its last call: what else of the session may reach the place, a call of
+        // another of its subscriber's rows, ends before the place goes.
+        if let Some((node, deliveries)) = self.let_go.get_mut().take() {
+            // SAFETY: the deliveries are the session's, which outlive its rows; the node is
+            // `attach`'s caller's, standing until it runs, deferred once, here.
+            unsafe { deliveries.as_ref().defer(node) };
+        }
+    }
+}
 
 impl SubscriberShown {
     /// A subscriber's, shown each sample's timestamp when `expose`, with no column yet.
@@ -57,6 +80,7 @@ impl SubscriberShown {
         Self {
             expose,
             column: UnsafeCell::new(None),
+            let_go: UnsafeCell::new(None),
             #[cfg(all(not(wz_round), feature = "threads"))]
             handing: AtomicUsize::new(0),
         }
@@ -94,13 +118,23 @@ impl SubscriberRow {
         unsafe { *self.shown.column.get() }
     }
 
-    /// Hold `column` as the row's machine.
+    /// Hold `column` as the row's machine, its place let go of by `let_go` through `deliveries`
+    /// as the row is dropped.
     ///
     /// # Safety
-    /// Under the session's lock, before any record of the column is staged.
-    pub(crate) unsafe fn attach(&self, column: Column) {
+    /// Under the session's lock, before any record of the column is staged; `deliveries` are the
+    /// session's, and `let_go` is as `SessionEngine::attach_column`'s.
+    pub(super) unsafe fn attach(
+        &self,
+        column: Column,
+        let_go: NonNull<DeferredLetGo>,
+        deliveries: NonNull<Deliveries>,
+    ) {
         // SAFETY: the caller's: no call reads the column yet, and the lock is held.
-        unsafe { *self.shown.column.get() = Some(column) };
+        unsafe {
+            *self.shown.column.get() = Some(column);
+            *self.shown.let_go.get() = Some((let_go, deliveries));
+        }
     }
 }
 

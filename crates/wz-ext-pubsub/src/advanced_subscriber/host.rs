@@ -58,8 +58,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use wz_capi_port::column::{Ask, AskOn, Column, ColumnOut, Entry, Handed, Job, Side, Staged};
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
-    SubscriberSink, Tick, TickerId, Tickers, WireKey,
+    DeferredLetGo, EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback,
+    SessionEngine, SubscriberSink, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -176,6 +176,10 @@ struct Shared<E: EngineHolder> {
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
     #[cfg(feature = "advanced-retention")]
     retention: core::time::Duration,
+    /// What lets go of the count of this part the engine holds for the subscription's column,
+    /// which the engine runs once it is done with the row: written by [`attach_machine`] with
+    /// that count, before the engine is handed it, and run by no one before.
+    column_let_go: UnsafeCell<DeferredLetGo>,
 }
 
 impl<E: EngineHolder> Shared<E> {
@@ -219,6 +223,11 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).late).write((None, None));
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
+            // Names no count until the column takes one (`attach_machine`).
+            addr_of_mut!((*at).column_let_go).write(UnsafeCell::new(DeferredLetGo::new(
+                let_go::<E>,
+                core::ptr::null_mut(),
+            )));
         }
     }
 
@@ -876,8 +885,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // The machine is the column of the subscription's row: every entry of it is walked under
         // the engine's lock, and what it hands on is handed by the column with none held.
         shared.row.store(subscriber.bits(), Ordering::Release);
-        engine
-            .attach_column(subscriber, column_of(shared))
+        attach_machine(engine, shared, subscriber)
             .map_err(HostError::of("the engine holds no subscriber's machine"))?;
         // A subscription its session's close retracted at once names the null id, as
         // zenoh-pico's `z_subscriber_id` answers for a closed session. The id is the one its
@@ -1524,6 +1532,32 @@ fn column_of<E: EngineHolder>(shared: &Strong<Shared<E>, ByFns>) -> Column {
             hand_machine::<E>,
         )
     }
+}
+
+/// Hold the machine of `shared` as the column of its subscription's row `row`, the engine holding
+/// a count of the part for it, which the let-go the part keeps lets go of once the engine is done
+/// with the row ([`SessionEngine::attach_column`]). A refusal lets the count go here.
+fn attach_machine<E: EngineHolder>(
+    engine: &E,
+    shared: &Strong<Shared<E>, ByFns>,
+    row: EntityRow,
+) -> Result<(), Refusal> {
+    let counted = Strong::into_raw(shared.clone());
+    let node = shared.column_let_go.get();
+    // SAFETY: the let-go is written once, here, before the engine is handed it: the subscription
+    // holds one column, attached once, and nothing runs the let-go before. It lets go of the count
+    // taken above, once, on any thread.
+    unsafe { node.write(DeferredLetGo::new(let_go::<E>, counted)) };
+    // SAFETY: the let-go lies in the part, which the count it lets go of holds until it has run,
+    // and is handed to this one attachment. The column's place is the part, which the same count
+    // holds.
+    let attached =
+        unsafe { engine.attach_column(row, column_of(shared), NonNull::new_unchecked(node)) };
+    if attached.is_err() {
+        // SAFETY: the count taken above, which the engine refused and so keeps nothing of.
+        unsafe { let_go::<E>(counted) };
+    }
+    attached
 }
 
 /// Start a job of the subscriber on its engine: every `period`, `run`, one static body of the

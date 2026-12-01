@@ -874,10 +874,26 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
     /// row's deliveries by, and what a walk stages is made after that lock in the order staged
-    /// ([`crate::column`]). The column stands until the row is retracted. The provided answer
-    /// holds none: an engine without columns refuses it as not built.
-    fn attach_column(&self, row: EntityRow, column: crate::column::Column) -> Result<(), Refusal> {
-        let _ = (row, column);
+    /// ([`crate::column`]). The column stands until the row is retracted.
+    ///
+    /// The engine owns the place's life from here: it runs `let_go` once, after the row is
+    /// retracted (its undeclaration, or the session's close or drop) and no walk or hand-out of the
+    /// column and no call of the row's callback can still run, with no lock of the engine held, as
+    /// [`Self::defer_let_go`] runs a let-go once no delivery of the engine in flight can reach it
+    /// where the engine keeps that list. A refusal runs nothing and keeps nothing: the place stays
+    /// its caller's. The provided answer holds none: an engine without columns refuses it as not
+    /// built.
+    ///
+    /// # Safety
+    /// `let_go` stands, unmoved, until it has run, and is handed to one attachment once; its
+    /// function may be called on any thread, and the place the column names stands until it is.
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        column: crate::column::Column,
+        let_go: core::ptr::NonNull<crate::DeferredLetGo>,
+    ) -> Result<(), Refusal> {
+        let _ = (row, column, let_go);
         Err(Refusal::NotBuilt)
     }
 
