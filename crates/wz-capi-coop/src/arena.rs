@@ -639,9 +639,9 @@ const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
-/// The rows of the queries the queryables' plane answers (`queryable`), where the arena lends them
-/// (`wz_lent`); a region holds them otherwise.
-const FINAL_ROWS: usize = cfg!(all(feature = "queryable", wz_lent)) as usize;
+/// The rows of the queries the queryables' plane answers and of the answers of those a program
+/// keeps (`queryable`), where the arena lends them (`wz_lent`); a region holds them otherwise.
+const FINAL_ROWS: usize = 2 * cfg!(all(feature = "queryable", wz_lent)) as usize;
 /// The count the arena is kept by and the span the session's runtime is placed in
 /// (`ArenaPlan::holding_runtime`): none where the tables take their memory on use, which reserves
 /// no arena.
