@@ -341,9 +341,9 @@ impl QueryView for OwnGet<'_> {
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
-/// ask one, which a build that plans at the open runs, or one whose tables take their memory on
-/// use.
-#[cfg(all(test, any(wz_lent, wz_on_use)))]
+/// ask one, which a build whose faces' sets are lent their rows runs, or one whose tables take
+/// their memory on use.
+#[cfg(all(test, any(wz_face_spans, wz_on_use)))]
 pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
     let holds = leaked_holds(rows);
     let mut place = Box::<QueryPlane>::new_uninit();
@@ -358,7 +358,7 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 }
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
-#[cfg(all(test, wz_lent))]
+#[cfg(all(test, wz_face_spans))]
 fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");

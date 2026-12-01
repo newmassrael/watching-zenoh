@@ -132,14 +132,14 @@ impl Owed {
 
     /// Whether nothing is owed: read by the registry's tests too (`registry::tests`, which need
     /// no `std`).
-    #[cfg(any(not(wz_round), all(test, wz_lent)))]
+    #[cfg(any(not(wz_round), test))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The faces' tables owed: read by the registry's test of the tokens a gone face owes
     /// (`registry::tests`, which need no `std`).
-    #[cfg(all(test, wz_lent))]
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
