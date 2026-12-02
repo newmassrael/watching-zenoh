@@ -378,6 +378,13 @@ pub enum FrameIngest {
     /// out-of-order frame proves the peer is alive (liveness is
     /// independent of data validity).
     OutOfOrder,
+    /// The frame SN jumped forward on the reliable channel: `missing` frames
+    /// between the last admitted one and this one never arrived. The baseline
+    /// advanced to this frame and the lease was refreshed, as for
+    /// [`FrameIngest::Admitted`]; the caller either delivers the frame as
+    /// admitted or, under a `reliable-gap-reconnect` that reacts to a gap,
+    /// lets the member go (`MulticastPeerLostReason::ReliableGap`).
+    ReliableGap { missing: u32 },
     /// No live peer is keyed at the source address (zenoh-pico "Dropping
     /// _Z_FRAME from unknown peer" — a peer must JOIN before its data is
     /// admitted).
@@ -413,6 +420,15 @@ pub enum FragmentIngest {
     /// an out-of-order fragment, multicast/rx.c). The lease WAS refreshed
     /// (liveness before validity, as [`FrameIngest::OutOfOrder`]).
     OutOfOrder { peer_idx: usize },
+    /// The fragment SN jumped forward on the reliable channel (the fragment
+    /// twin of [`FrameIngest::ReliableGap`]): admitted as
+    /// [`FragmentIngest::Admitted`] is, with `missing` frames never arrived,
+    /// for the caller to stage or to let the member go.
+    ReliableGap {
+        peer_idx: usize,
+        sn_mask: crate::sn::Sn,
+        missing: u32,
+    },
     /// No live peer is keyed at the source address (pico "Dropping
     /// Z_FRAGMENT from unknown peer").
     UnknownPeer,
@@ -2404,14 +2420,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any frame from a known address refreshes the lease.
         slot.rx.heard(now_ms);
-        if slot
+        match slot
             .rx
             .admit_frame(priority, reliable, sn::from_wire(frame_sn))
-            == sn::RxAdmit::Stale
         {
-            return FrameIngest::OutOfOrder;
+            sn::RxAdmit::Stale => FrameIngest::OutOfOrder,
+            sn::RxAdmit::Gap { missing } if reliable => FrameIngest::ReliableGap { missing },
+            sn::RxAdmit::Accept | sn::RxAdmit::Gap { .. } => FrameIngest::Admitted,
         }
-        FrameIngest::Admitted
     }
 
     /// Admit one inbound transport Fragment from the peer at source address
@@ -2474,16 +2490,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any fragment from a known address refreshes the lease.
         slot.rx.heard(now_ms);
-        if slot
+        let sn_mask = slot.rx.gates().ring();
+        match slot
             .rx
             .admit_frame(priority, reliable, sn::from_wire(frame_sn))
-            == sn::RxAdmit::Stale
         {
-            return FragmentIngest::OutOfOrder { peer_idx: idx };
-        }
-        FragmentIngest::Admitted {
-            peer_idx: idx,
-            sn_mask: slot.rx.gates().ring(),
+            sn::RxAdmit::Stale => FragmentIngest::OutOfOrder { peer_idx: idx },
+            sn::RxAdmit::Gap { missing } if reliable => FragmentIngest::ReliableGap {
+                peer_idx: idx,
+                sn_mask,
+                missing,
+            },
+            sn::RxAdmit::Accept | sn::RxAdmit::Gap { .. } => FragmentIngest::Admitted {
+                peer_idx: idx,
+                sn_mask,
+            },
         }
     }
 
@@ -2782,6 +2803,10 @@ pub struct GroupFragment<'a> {
 /// it were handed over, as the frame walk drops a payload (a multicast peer has no
 /// session to tell: the datagram stays unanswered). A build with `transport-stats` counts each
 /// record lent against the member that sent it, by the class read off the record.
+///
+/// With `lets_go` (a `reliable-gap-reconnect` that reacts to a gap) a fragment whose reliable
+/// channel jumped is not staged, and the answer is `true`: the caller lets the member go. Every
+/// other fragment answers `false`.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2803,12 +2828,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
+    lets_go: bool,
     on_event: &mut F,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
     ),
-) where
+) -> bool
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: crate::driver_loop::EventSink + ?Sized,
@@ -2826,12 +2853,16 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get()
         .ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms)
     {
-        FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
+        FragmentIngest::ReliableGap { .. } if lets_go => return true,
+        FragmentIngest::Admitted { peer_idx, sn_mask }
+        | FragmentIngest::ReliableGap {
+            peer_idx, sn_mask, ..
+        } => (peer_idx, sn_mask),
         FragmentIngest::OutOfOrder { peer_idx } => {
             reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
-            return;
+            return false;
         }
-        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
+        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return false,
     };
     let key = multicast_chain_key(peer_idx);
     reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
@@ -2914,6 +2945,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         face,
         on_event,
     );
+    false
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)
@@ -4271,10 +4303,11 @@ mod tests {
             d.ingest_frame_by_src(SRC_A, true, 64, 2),
             FrameIngest::OutOfOrder
         );
-        // Distance 63 = half: admitted (gap-tolerant within the window).
+        // Distance 63 = half: admitted (gap-tolerant within the window),
+        // and named a jump of the reliable channel with 62 frames missing.
         assert_eq!(
             d.ingest_frame_by_src(SRC_A, true, 63, 3),
-            FrameIngest::Admitted
+            FrameIngest::ReliableGap { missing: 62 }
         );
         // Wrap across the ring seam: 63 -> 1 is distance 66 (stale), but a
         // re-JOIN re-seeds the baseline and recovers the stream.
@@ -4297,6 +4330,67 @@ mod tests {
             d.ingest_frame_by_src(SRC_A, true, 1, 6),
             FrameIngest::Admitted,
             "a refresh JOIN re-seeds the SN baseline (pico re-copies _sn_rx_sns)"
+        );
+    }
+
+    /// A forward jump on the reliable channel is named as such, for a frame
+    /// and a fragment alike, and moves the baseline as an admitted frame
+    /// does; a jump on the best-effort channel is admitted as the next frame
+    /// is, since nothing on that channel was owed. Turned red by a gate that
+    /// folds a reliable jump into `Admitted`, names a best-effort one, or
+    /// leaves the baseline behind the jumping frame.
+    #[test]
+    fn a_reliable_jump_is_named_and_a_best_effort_one_is_admitted() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let baseline = JoinBaseline {
+            sn_res: 0x02,
+            next_sn_reliable: 10,
+            next_sn_best_effort: 100,
+            lease_ms: 5_000,
+            whatami: None,
+        };
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, baseline, 0),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 10, 1),
+            FrameIngest::Admitted
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 14, 2),
+            FrameIngest::ReliableGap { missing: 3 }
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 15, 3),
+            FrameIngest::Admitted,
+            "the jumping frame is the new baseline"
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, false, 105, 4),
+            FrameIngest::Admitted,
+            "a best-effort jump owes nothing"
+        );
+        let peer_idx = d.peer_index_by_src(SRC_A).expect("admitted");
+        assert_eq!(
+            d.ingest_fragment_by_src(SRC_A, true, 18, 5),
+            FragmentIngest::ReliableGap {
+                peer_idx,
+                sn_mask: sn::mask_from_res(0x02),
+                missing: 2,
+            }
+        );
+        assert_eq!(
+            d.ingest_fragment_by_src(SRC_A, false, 107, 6),
+            FragmentIngest::Admitted {
+                peer_idx,
+                sn_mask: sn::mask_from_res(0x02),
+            }
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 19, 7),
+            FrameIngest::Admitted,
+            "the jumping fragment is the new baseline"
         );
     }
 
@@ -4704,14 +4798,19 @@ mod tests {
             P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
             F: EventSink + ?Sized,
         {
-            ingest_multicast_fragment_in_place(
+            let lets_member_go = ingest_multicast_fragment_in_place(
                 &mut TableRef::of(dispatcher),
                 reasm,
                 fragment,
                 now_ms,
+                false,
                 on_event,
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |_: &[u8], _: &crate::network_message::RecordClass<'_>| {},
+            );
+            assert!(
+                !lets_member_go,
+                "an ingest that reacts to no gap lets no member go"
             );
         }
 
