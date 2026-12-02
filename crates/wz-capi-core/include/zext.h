@@ -35,6 +35,12 @@
 #ifndef ZEXT_H
 #define ZEXT_H
 
+/* Every door has C linkage, so a C++ program links the names the library
+ * exports, as zenoh-pico's own headers declare its functions. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* What an open of this config would ask of the operating system, as ONE
  * JSON object with the keys of the target-build manifest:
  *
@@ -4229,5 +4235,9 @@ uint16_t zext_interface_major_1(void);
  * same with the version the doors need; Z_ERR_NULL for a NULL out; Z_EINVAL
  * for a struct_size smaller than the struct, nothing written. */
 z_result_t zext_additional_interface(zext_interface_version_t *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZEXT_H */
