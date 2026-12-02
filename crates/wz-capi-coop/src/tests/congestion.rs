@@ -1539,7 +1539,7 @@ mod stalled_link {
                 },
             );
             assert!(
-                matches!(held.free.0, Ok(_)) && matches!(held.free.1 .0, FilteredPut::Sent(Ok(_))),
+                held.free.0.is_ok() && matches!(held.free.1 .0, FilteredPut::Sent(Ok(_))),
                 "CONTROL: both puts on the free session were sent: {:?}",
                 (held.free.0, held.free.1)
             );
