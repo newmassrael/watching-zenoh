@@ -2,8 +2,8 @@
 
 Pays the last condition of `debt-capi-surface-not-frozen`: "the ABI baseline is committed and a gate
 fails any change to it that is not an addition the size field covers". This note fixes the shape
-of that baseline and of its gate before either is written. The surface itself is frozen only once
-the debts that change it are paid, and a later commit moves `frozen` (section 5).
+of that baseline and of its gate before either is written. The surface was frozen at revision 7,
+once the debts that changed an existing door were paid (section 5).
 
 ## 1. What a program depends on
 
@@ -53,7 +53,9 @@ The probe is compiled once for each pair of arm and target.
 - **Targets.** Each target has its own data model:
   - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
   - `aarch64-linux-gnu` (LP64, AAPCS64), on platform `linux-aarch64-glibc`;
-  - `x86_64-windows` (LLP64, MSVC's layout), on platform `windows-x86_64-msvc`.
+  - `x86_64-windows` (LLP64, MSVC's layout), on platform `windows-x86_64-msvc`;
+  - `x86-windows` (ILP32, MSVC's i686 layout), on platform `windows-x86-msvc`: the 32-bit
+    package the release ships beside the 64-bit one.
 
   The thumbv7em MCU target joins once a pico platform header for it compiles without a board's
   SDK. Today every MCU platform header of zenoh-pico includes its RTOS.
@@ -98,9 +100,13 @@ baseline falls into exactly one class.
 **Additions** are compatible:
 - a new exported name, with its prototype;
 - a new type;
-- a new enumerator in an enum the baseline declares open. The baseline lists its open enums by
-  name, and every other enum is closed. Moving an enum from closed to open is an addition;
-  moving one from open to closed is a break. (`capi_unknown_value_policy.py` holds
+- a new enumerator in an enum the baseline declares open. The gate declares the open enums
+  (`OPEN_ENUMS` in the gate) and `--write` records them in each baseline; an enum the headers
+  declare outside that set is a finding, so no enum is closed by being forgotten. Every enum of
+  the shipped headers is open: each is a domain of the zenoh protocol or of zenoh-pico's API,
+  which upstream has extended across releases (congestion control gained `BLOCK_FIRST`), and a
+  program treats a value it does not know as unknown, as every extensible C API asks of its
+  callers. A new value keeps the enum's size. Moving an enum from open to closed is a break. (`capi_unknown_value_policy.py` holds
   `wz_dissect.h`'s value families, not these enums.)
 - a new macro;
 - a member added at the end of a sized struct, that is a struct whose first member is
@@ -133,8 +139,11 @@ The gate runs from now on:
 - additions are recorded and the revision moves;
 - a break must say why, so no break goes in unseen.
 
-The commit that pays the debt sets `frozen: true` in every baseline file. From then on, the gate
-refuses every break of section 4.
+The commit that pays the debt sets `frozen: true` in every baseline file, with
+`capi_abi_baseline_gate.py --freeze`, which refuses unless `--check` passes with every pair judged.
+From then on, the gate refuses every break of section 4, and `--check` refuses a baseline that was
+unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
+against it. The freeze was made at revision 7.
 
 ## 6. Tests of the gate
 

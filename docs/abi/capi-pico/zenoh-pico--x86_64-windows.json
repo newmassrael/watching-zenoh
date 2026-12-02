@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 1,
  "revision": 7,
- "frozen": false,
+ "frozen": true,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
