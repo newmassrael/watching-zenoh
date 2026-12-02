@@ -972,6 +972,16 @@ get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
 # `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = ["wz-capi-core?/callbacks-refused"]
+# wz's own doors that zenoh-pico has no switch for and that no build had before they were made, each
+# its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
+# none of them (`docs/design/zext-publication-options.md`).
+# `locality-check`: `zext_locality_allows_local` and `zext_locality_allows_remote`, zenoh-pico's two
+# predicates of a locality, which its library keeps to itself. They read no session, so they select
+# no engine.
+locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
+# `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
+# they lie, with no heap. It reads no session, so it selects no engine.
+encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).

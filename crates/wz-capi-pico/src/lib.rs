@@ -495,6 +495,10 @@ pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
 // (the event ring of the observation plane).
 pub mod encoding;
+// An encoding read as its id, its text and its schema, in place: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "encoding-parts")]
+pub mod encoding_parts;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
@@ -652,6 +656,7 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "encoding-parts",
     feature = "link-event-cause",
     feature = "object-pool",
     feature = "session-memory",
