@@ -244,6 +244,56 @@
           "helper": "wz_session_core::sample::decode_source_info_payload",
           "count": 1,
           "why": "a source info's body decoded in one body (216242fb01)"
+        },
+        {
+          "helper": "<wz_runtime_posix::multicast::HostGroupTransport as wz_runtime_coop::group_transport::GroupTransport>::close",
+          "count": 1,
+          "why": "a group transport closed in one body (83ea91e267)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::group::GroupTx>::close_link",
+          "count": 1,
+          "why": "a group's link let go of in one body (81cfe34788)"
+        },
+        {
+          "helper": "<wz_capi_pico::config::entries::ConfigEntries>::get",
+          "count": 1,
+          "why": "a config value read in one body (143ca32dc7)"
+        },
+        {
+          "helper": "<wz_session_core::link_life::UnicastLink>::init_in",
+          "count": 1,
+          "why": "a unicast link built in one body (6238343d97)"
+        },
+        {
+          "helper": "<wz_session_core::declare::remote::RemoteDeclPeer>::forget",
+          "count": 1,
+          "why": "a peer's declarations of a kind forgotten in one body (1d79c9dcac)"
+        },
+        {
+          "helper": "<wz_session_core::face_row::FaceRow>::write_face",
+          "count": 1,
+          "why": "a face's row written in one body (49cc14f019)"
+        },
+        {
+          "helper": "<wz_capi_pico::keyexpr::KeyText>::owned",
+          "count": 1,
+          "why": "a key's text copied in one body (788dbf4eb7)"
+        },
+        {
+          "helper": "wz_capi_coop::engine::group::wire_key_of",
+          "count": 1,
+          "why": "a group's told key formed in one body (c4e15bee94)"
+        },
+        {
+          "helper": "<wz_session_mcu::group_drive::stage::GroupLink as wz_runtime_coop::group_transport::GroupTransport>::close",
+          "count": 1,
+          "why": "a group link closed in one body (f95878d539)"
+        },
+        {
+          "helper": "wz_session_core::face::inline_text",
+          "count": 1,
+          "why": "a face's inline text of every bound read in one body (8625e06f2b)"
         }
       ]
     },
@@ -424,6 +474,31 @@
           "helper": "wz_session_core::inbound::parse_fragment_in_place",
           "count": 1,
           "why": "a fragment's head parsed in one body (e8a6b54359)"
+        },
+        {
+          "helper": "<wz_capi_pico::config::entries::ConfigEntries>::get",
+          "count": 1,
+          "why": "a config value read in one body (143ca32dc7)"
+        },
+        {
+          "helper": "<wz_session_core::link_life::UnicastLink>::init_in",
+          "count": 1,
+          "why": "a unicast link built in one body (6238343d97)"
+        },
+        {
+          "helper": "<wz_session_core::declare::remote::RemoteDeclPeer>::forget",
+          "count": 1,
+          "why": "a peer's declarations of a kind forgotten in one body (1d79c9dcac)"
+        },
+        {
+          "helper": "<wz_session_core::face_row::FaceRow>::write_face",
+          "count": 1,
+          "why": "a face's row written in one body (49cc14f019)"
+        },
+        {
+          "helper": "<wz_capi_pico::keyexpr::KeyText>::owned",
+          "count": 1,
+          "why": "a key's text copied in one body (788dbf4eb7)"
         }
       ]
     }
