@@ -443,6 +443,8 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
         opened
     }
 
+    // Out of line: each holder that lets a group's link go inlined the transport's close.
+    #[inline(never)]
     fn close(&mut self) {
         self.cell().open.set(false);
         self.cell().transport.borrow_mut().close();
