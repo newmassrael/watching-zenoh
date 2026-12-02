@@ -16631,6 +16631,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Some(links)
     }
 
+    /// Where the token `declared` names stands with each link it may use (its row's set): a face
+    /// that is up tells its peer of the session's declarations in its replay's order, so it told
+    /// the token once its replay is past the token's place, and owes it until then, held back when
+    /// the replay's last turn was refused (`Replay::has_told`, `Replay::held_back`); a group that
+    /// stands was told it as it was declared, when the group's declarations announce a token.
+    /// `None` for a row that names no standing entity.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    fn token_state_in(
+        core: &Core<L, C>,
+        declared: DeclaredRow,
+    ) -> Option<wz_capi_port::TokenState> {
+        let tables = tables(&core.session.app);
+        let (id, _) = tables.entity_of(declared)?;
+        let links = tables.links_of(declared);
+        let place = core.place_of(declared);
+        let mut state = wz_capi_port::TokenState::default();
+        for (_, at) in core.session.faces.placed() {
+            let link = link_sets::face_link(at.row);
+            if at.face.up(at.row).is_none() || !links.admits(link) {
+                continue;
+            }
+            if at.face.replay.has_told(place) {
+                state.note_told(link.slot());
+            } else {
+                state.owed = true;
+                state.held_back |= at.face.replay.held_back();
+            }
+        }
+        #[cfg(feature = "group")]
+        for group in core.transport.groups() {
+            let announced = group
+                .declarations()
+                .announced_id(
+                    wz_session_core::declare_form::GroupDeclaration::Token,
+                    id,
+                    Locality::Any,
+                )
+                .is_some();
+            if group.has_ended() || !announced || !link_sets::reaches_group(links, group.row()) {
+                continue;
+            }
+            let row = core.session.faces.get(group.at()).map(|place| &*place.row);
+            let link = row.map_or(
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
+                link_sets::face_link,
+            );
+            state.note_told(link.slot());
+        }
+        #[cfg(not(feature = "group"))]
+        let _ = id;
+        Some(state)
+    }
+
     /// [`Self::filter_active_in`], except on a session that holds a group the filter does not
     /// ask: such a group is sent a write whatever the filter says, as the tokio engine sends one
     /// (`GroupDeclarations::asks_for_filters`), since on it zenoh-pico sends what its filter would
@@ -17676,6 +17729,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // `links_of` answers every link for a row that stands no more; that one answers none.
         tables.entity_of(declared)?;
         Some(tables.links_of(declared).restriction())
+    }
+
+    // Read off each face's replay, whose order the token's place is counted in, and needs the
+    // links numbered (`link-sets`) to name them.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let core = self.live()?;
+        Self::token_state_in(&core.0, declared)
     }
 
     #[cfg(feature = "link-sets")]

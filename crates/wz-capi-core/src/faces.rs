@@ -8255,6 +8255,34 @@ impl SharedSession {
         None
     }
 
+    /// Where liveliness token `id` stands with the peers of the links it may use: a face that is up
+    /// and that its set admits told its peer of it when it holds the token's announcement (the
+    /// token's declaration, or the face's replay as it came up), and owes it otherwise, which this
+    /// registry does not send again; a group, which no slot names, was told it when its
+    /// declarations announce a token and the token states no set. `None` for an id no list holds.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn token_state(&self, id: TokenId) -> Option<wz_capi_port::TokenState> {
+        let guard = self.lock();
+        let entry = guard.tokens.iter().find(|entry| entry.id == id)?;
+        let mut state = wz_capi_port::TokenState::default();
+        for (face, held) in &guard.faces {
+            let slot = link_slot_of_face(*face);
+            if !entry.links.allows(slot) {
+                continue;
+            }
+            if held.tokens.contains_key(&id) {
+                state.note_told(slot);
+            } else {
+                state.owed = true;
+            }
+        }
+        #[cfg(feature = "multicast-transport")]
+        if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
+            state.note_told(None);
+        }
+        Some(state)
+    }
+
     /// The set of links every write of the entity holding write filter `id` is limited to
     /// ([`Self::limit_write_filter_links`]); `None` for a filter the registry does not hold.
     pub fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
@@ -15777,5 +15805,48 @@ mod link_set_read_tests {
         assert_eq!(filtered(), Some(two));
         SessionEngine::undeclare_write_filter(&shared, filter);
         assert_eq!(filtered(), None, "an undeclared filter reads none");
+    }
+
+    /// A token is told on each face its set admits as the face comes up, and a token with no set
+    /// on every face; before any face is up it is told nowhere and owed nowhere, and a retracted
+    /// token reads none. Turned red by a face counted that the token's set does not admit, or one
+    /// counted told that holds no announcement of it (`SharedSession::token_state`).
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_token_is_told_on_each_face_its_set_admits() {
+        use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let limited = shared
+            .port_token(
+                "wz/state/limited",
+                LinkRestriction::only([2]).expect("one slot"),
+            )
+            .expect("the id space has room");
+        let every = shared
+            .port_token("wz/state/every", LinkRestriction::Any)
+            .expect("the id space has room");
+        let read = |id| SessionEngine::token_state(&shared, EntityRow::by_id(id));
+        assert_eq!(
+            read(limited),
+            Some(wz_capi_port::TokenState::default()),
+            "no face is up"
+        );
+        let (near, _near_engine) = establish_pair_with_responder_engine(0x31, 0x32).await;
+        let (far, _far_engine) = establish_pair_with_responder_engine(0x33, 0x34).await;
+        assert!(shared.face_up(1, &near.resp_actions, false));
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false));
+        let limited_state = read(limited).expect("the token stands");
+        assert_eq!(limited_state.told, 1 << 2, "the far face's slot alone");
+        assert!(!limited_state.owed && !limited_state.told_unnamed);
+        let every_state = read(every).expect("the token stands");
+        assert_eq!(every_state.told, (1 << 1) | (1 << 2), "both faces");
+        assert!(!every_state.owed);
+        shared.port_retract(limited);
+        assert_eq!(read(limited), None, "a retracted token reads none");
     }
 }

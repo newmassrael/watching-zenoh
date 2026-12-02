@@ -674,6 +674,11 @@ impl SessionEngine for SharedSession {
         SharedSession::write_filter_link_set(self, id)
     }
 
+    #[cfg(feature = "liveliness")]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        SharedSession::token_state(self, row.as_id()?)
+    }
+
     fn undeclare_write_filter(&self, id: FilterId) {
         SharedSession::undeclare_write_filter(self, id)
     }

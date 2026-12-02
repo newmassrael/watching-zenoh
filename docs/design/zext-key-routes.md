@@ -24,12 +24,15 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 | 2b. A set given by a table of the config | `zext_config_entity_links` | `switch-doors` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `switch-doors` |
 | 4. Local declarations against a closed key set | none: every engine's declaration asks the session's key gate | policy `key-set` |
-| 5. A token's state | `zext_liveliness_token_state` | `liveliness-token-state` |
+| 5. A token's state | `zext_liveliness_token_state` | `switch-doors` |
 
 Items 1 to 3 are the same capability as the doors they extend: they are the questions and the
 statements of one policy, `entity-link-restriction`, and a program that has one has the others.
-Item 5 is a question about a token that a build without `switch-doors` asks too, so it is a
-capability of its own, wz's own and off in the zenoh-pico preset as every `zext` door is.
+Item 5 is under the same capability: its answer names the links that hold the token by slot,
+and only a build that numbers its links (the cooperative engine's `link-sets`, which
+`switch-doors` selects) can name them; a capability of its own would have to select the same
+numbering, and would add a name to every gate of the build's capabilities for no build that
+differs.
 
 ## 1. A key expression declared on some links
 
@@ -282,8 +285,8 @@ z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
 - "May use" is the token's set (item 2), every link for a token with none. A group holds it once
   the group was told it.
 - `last_error` is the refusal that holds the token back on a link now: a link whose paced replay
-  refused the turn that owes it (`Z_ERR_TRANSPORT_TX_FAILED`, retried at the pace), or, on the
-  tokio engine, a link that did not take its announcement. It is read from the links as they stand,
+  refused the turn that owes it (`Z_ERR_TRANSPORT_TX_FAILED`, retried at the pace); the tokio
+  engine keeps no such record and answers 0 (see below). It is read from the links as they stand,
   so it costs the token row no byte; a refusal the session has got past is not kept.
 - There is no closing phase. A token's retraction is made by its undeclaration, which consumes the
   handle the state is read through, and a session's close holds the session's lock until its
@@ -295,11 +298,14 @@ z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
 **Both engines.** The cooperative engine tells a peer the session's declarations in its link's
 replay order (`engine/replay.rs`), so a token is held by a face whose replay is finished or past
 the token's place, and owed on a face whose cursor has not reached it; a refused turn is the
-cursor's `refused`. The tokio engine keeps, per face, the tokens its peer was told
-(`face.tokens`): a face the set admits that lacks the token owes it, and since the tokio engine
-does not tell it again, `last_error` names the send it lost.
+replay's `held_back`, kept until a turn is taken or the link goes. The tokio engine keeps, per
+face, the tokens its peer was told (`face.tokens`): a face the set admits that lacks the token
+owes it. It keeps no record of why: a face still being replayed and one whose announcement was
+lost look alike there, so it answers `last_error` 0 and the phase `OPENING` for both. The
+tokio engine leaves the C library in phase P5, so the record is not added to it.
 
-**No heap.** Read from what the faces keep; nothing is added to a row.
+**No heap.** Read from what the faces keep; nothing is added to a row. The cooperative engine's
+replay keeps one more flag per face.
 
 **Why this shape.** The phase is the one fact a program branches on, the set says where, and the
 error says why; a later fact (a time of the last change, a count of peers) is a member added under
@@ -310,7 +316,7 @@ not `ACTIVE`.
 
 1. This note.
 2. Item 3 (the per-link answer of a filter), then 2a (an entity's set read back), on both engines.
-3. Item 5 (a token's state), its capability declared and the declarations regenerated.
+3. Item 5 (a token's state), under `switch-doors`.
 4. Item 1 (a key expression on some links), then 2b (the table), since the table's entities take
    a declared key's set into account through item 1's rule.
 5. Item 4 (the check of local declarations).

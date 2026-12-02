@@ -1054,6 +1054,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// Where the liveliness token `row` names stands with the peers of the links it may use
+    /// ([`TokenState`]): which of the links that are up told their peer of it, whether one still
+    /// owes it, and whether a refused send holds it back there. `None` from an engine with no such
+    /// record in this build, which is the provided answer, for a token retracted and for one of a
+    /// closed session.
+    fn token_state(&self, row: EntityRow) -> Option<TokenState> {
+        let _ = row;
+        None
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.
@@ -1101,6 +1111,33 @@ impl FilterLinks {
                 self.matching_unnamed |= matching;
                 self.routed_unnamed |= routed;
             }
+        }
+    }
+}
+
+/// Where a liveliness token stands with the peers of its links ([`SessionEngine::token_state`]):
+/// a bit for each link that is up and whose peer was told the token, by its slot, a flag for such a
+/// link no slot names, and what a link that is up and that the token may use still owes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenState {
+    /// The links whose peer was told the token.
+    pub told: u64,
+    /// Whether a link no slot names was told it.
+    pub told_unnamed: bool,
+    /// Whether a link that is up and that the token may use has not told its peer of it yet.
+    pub owed: bool,
+    /// Whether such a link holds the token back on a send it refused: a paced replay's refused
+    /// turn, retried at the pace. `false` from an engine that keeps no record of why.
+    pub held_back: bool,
+}
+
+impl TokenState {
+    /// Count the link of `slot`, `None` for one no slot names, as one whose peer was told the
+    /// token.
+    pub fn note_told(&mut self, slot: Option<LinkSlot>) {
+        match slot {
+            Some(slot) => self.told |= 1u64 << slot.get(),
+            None => self.told_unnamed = true,
         }
     }
 }
@@ -1313,7 +1350,7 @@ mod identified_loan_tests {
 
 #[cfg(test)]
 mod filter_links_tests {
-    use super::FilterLinks;
+    use super::{FilterLinks, TokenState};
     use wz_session_core::link_restriction::LinkSlot;
 
     /// Each link is counted in its slot's bit of the set it belongs to, a link no slot names in its
@@ -1337,5 +1374,24 @@ mod filter_links_tests {
             1 | (1 << 63),
             "an unnamed link names no slot"
         );
+    }
+
+    /// A link told a token is its slot's bit, and one no slot names the flag alone. Turned red by
+    /// a bit at the wrong place, or an unnamed link counted in a slot.
+    #[test]
+    fn a_told_link_is_its_slots_bit_and_an_unnamed_one_the_flag() {
+        let mut state = TokenState::default();
+        state.note_told(LinkSlot::new(1));
+        state.note_told(LinkSlot::new(32));
+        assert_eq!(state.told, (1 << 1) | (1 << 32));
+        assert!(!state.told_unnamed);
+        state.note_told(None);
+        assert!(state.told_unnamed);
+        assert_eq!(
+            state.told,
+            (1 << 1) | (1 << 32),
+            "an unnamed link names no slot"
+        );
+        assert!(!state.owed && !state.held_back, "telling owes nothing");
     }
 }

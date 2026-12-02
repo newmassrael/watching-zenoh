@@ -858,6 +858,21 @@ impl SharedSession {
         }
     }
 
+    /// Whether a group the session holds was told liveliness token `id` as it was declared: one
+    /// whose declarations announce a token (`Self::announce_token_on_groups`).
+    #[cfg(feature = "liveliness")]
+    pub(super) fn token_told_to_a_group(guard: &Inner, id: TokenId) -> bool {
+        guard.mcast_faces.values().any(|face| {
+            face.declarations
+                .announced_id(
+                    GroupDeclaration::Token,
+                    id,
+                    wz_runtime_tokio::locality::Locality::Any,
+                )
+                .is_some()
+        })
+    }
+
     /// Retract liveliness token `id` from every group told of it, naming the key it was
     /// announced on.
     #[cfg(feature = "liveliness")]

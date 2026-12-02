@@ -1464,6 +1464,38 @@ z_result_t zext_liveliness_token_link_set(
     const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
 #endif
 
+/* Where a liveliness token stands with the peers of the links it may use (its
+ * set, every link for a token declared with none). PENDING: no such link is
+ * up. OPENING: one that is up still owes its peer the token. ACTIVE: every
+ * one that is up told its peer, one at least. CLOSED: its session is closed.
+ * A later release may add a phase; read one you do not know as not ACTIVE.
+ * There is no closing phase: an undeclaration takes the handle this reads
+ * through. told names the links whose peer holds it, told_unnamed a link no
+ * slot names; last_error is Z_ERR_TRANSPORT_TX_FAILED while a link that owes
+ * it waits to send again a turn it refused, Z_OK otherwise. Sized: the whole
+ * struct is its base. */
+typedef uint8_t zext_token_phase_t;
+#define ZEXT_TOKEN_PENDING 0
+#define ZEXT_TOKEN_OPENING 1
+#define ZEXT_TOKEN_ACTIVE 2
+#define ZEXT_TOKEN_CLOSED 3
+
+typedef struct zext_liveliness_token_state_t {
+  size_t struct_size;
+  zext_token_phase_t phase;
+  zext_link_set_t told;
+  bool told_unnamed;
+  z_result_t last_error;
+} zext_liveliness_token_state_t;
+
+/* Z_OK and the state (CLOSED included); Z_ERR_NULL for a NULL token or out;
+ * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
+ * engine that keeps no such record. A refusal writes nothing. */
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
+                                         zext_liveliness_token_state_t *out);
+#endif
+
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 
 /* What each publisher of a message last sent, for a subscriber that arrives
