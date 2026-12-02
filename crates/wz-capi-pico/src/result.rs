@@ -235,6 +235,12 @@ pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -28;
 /// its transport: nothing was done. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
 
+/// `z_open` was to derive the session's zid from the node's own address (`zid-derivation` =
+/// `address-ports`, as the `fixed-keys` profile states it) and the config gives it none: no
+/// `zext/owned-address`, no listener that binds an address of the node's and no stated zid.
+/// Nothing was dialled or bound. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -30;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +288,7 @@ mod tests {
             ZEXT_ERR_APP_DRIVEN,
             ZEXT_ERR_NOT_DRIVE_THREAD,
             ZEXT_ERR_STEP_REENTERED,
+            ZEXT_ERR_NO_OWNED_ADDRESS,
         ];
         for (at, code) in wz.iter().enumerate() {
             assert!(*code < 0, "{code} must read as a failure");

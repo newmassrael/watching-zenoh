@@ -11856,6 +11856,22 @@
       "carry_forward_bullets": [
         "silent_skip stays red until the fixed-keys profile and its test's expect land (branch reds-1202, taken over from a session that is gone). The session_check row is kind system: its listener is stepped on a thread because pico's single-threaded accept runs only while stepped; a simulated world for the C doors would make it pending instead."
       ]
+    },
+    "Round 4858": {
+      "decision_summary": "The fixed-keys policy profile lands with the branch that held it after its session ended: a profile every policy is held to, whose tests state the profile they need and fail where it is missing instead of passing silently. The branch's other repairs land with it: each engine's faces answer a queryables Interest, a queryable row keeps the id its answer reads, Layer C1co's coop listener is built with interest-answer, and the reduced doc builds name in code what they cannot link. The ABI revision moves to 8 for the one zext macro the profile adds.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: the fixed-keys profile, and its generated outputs. crates/wz-capi-pico: the missing own address a derived zid needs (ZEXT_ERR_NO_OWNED_ADDRESS), a config opened under the profile, ABI revision 8 with every baseline rewritten. crates/wz-capi-core and wz-capi-coop: fixed-keys tests held to the profile; a pico client's write filter and querier Interests answered. crates/wz-session-core: queryables Interest answered on every engine's faces, a queryable row's id kept where the answer reads it, admission helpers and the Push body writer gated as their callers are. scripts/run-ci.sh: C1co's listener features. Docs of reduced builds and the logic census row of link_interest.rs."
+      ],
+      "verification_bullets": [
+        "On c7041aca8b (base 18d8d16872): every round-fed gate of .githooks/pre-push and the citation gate pass, including silent_skip, which main still failed on the fixed-keys test, and capi_abi_baseline at revision 8 with 14 baselines. wz_config.py --check and --check-presets pass. Through bx, one crate a command: wz-session-core lib 2089 passed; wz-capi-core with shared-key-ids runs both fixed-keys tests (ran 2), the default build compiles neither; wz-capi-coop hook leg tests::shared_key_ids:: 27 passed and listen,interest-answer,queryable,shared-key-ids lib 462 passed with one failure, the congestion stalled_link test that fails on main too; wz-capi-pico config_policy 30 passed and its revision test passed; wz-abi-stamp 13 passed; clippy of every changed crate clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "tests::congestion::stalled_link::under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once fails under listen+shared-key-ids (engine.rs debug assertion that a send found its face's link held); it fails on main as well and belongs to the cooperative engine's round form lane. Layers C1g, C1co and C1bzr were not run locally; the hosted run judges them."
+      ]
     }
   },
   "inventory_entries": {

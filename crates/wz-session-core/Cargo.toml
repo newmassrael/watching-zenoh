@@ -56,8 +56,10 @@ links = "wz_session_core"
 # they are written over name the heap forms.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the selectors, every target.
-    { name = "heap", except = [
+    # The heap profile: every feature but the selectors, every target. It keeps `alloc`, the one
+    # storage profile it holds: without it `storage-profile` has neither form of its growable
+    # types, and what a build without the heap compiles is the slot profile's to measure.
+    { name = "heap", keeps = ["alloc"], except = [
         "session-slot",
         "bounded-heapless",
         "tx-lend-only",
@@ -69,8 +71,10 @@ feature-sets = [
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
-    # The slot profile without a heap: every feature that does not reach `alloc`, the library.
-    { name = "fixed", except = ["alloc"], clippy-targets = ["--lib"] },
+    # The slot profile without a heap: every feature that does not reach `alloc`, the library. It
+    # keeps `session-slot`, the one storage profile it holds, for the reason the heap set keeps
+    # `alloc`; a build without both is the slot set's reduction without `storage-profile`.
+    { name = "fixed", except = ["alloc"], keeps = ["session-slot"], clippy-targets = ["--lib"] },
 ]
 
 [features]

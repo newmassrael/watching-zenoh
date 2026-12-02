@@ -1045,7 +1045,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 /// The words an engine that keeps its entities' records apart from a table of rows (in lists or
 /// maps of records, which move) keeps for one entity's key loan, beside the entity's id, in a
 /// place of their own that does not move while the record stands: the words first, so their
-/// address is the place's, and the id after them, read back from the words' address
+/// address is the place's, and the record's owner after them, read back from the words' address
 /// ([`Self::owner_of`]), so the record is found by its id as the engine finds it for every other
 /// question, with no walk of the records by their words.
 #[repr(C)]
