@@ -535,14 +535,23 @@ not inside a face's look.
 **Kept.** The walk's interface to the reassembly (`face_read::walk` over
 `reassembly_dispatch`) is not changed: its bounds sites are D8.3's.
 
-**Acceptance, each of c3a and c3b against its parent, c3 as a whole against c2:**
+**Acceptance, each of c3a and c3b against its parent, c3 as a whole against c2** (c2 as its size
+was brought under c1's: the walk that tells whether a face is awake is one out-of-line body, and the
+reader's kept set is written where it stays):
 
 | axis | reading | criterion |
 |---|---|---|
 | size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | at or under c2's |
-| receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2 | no cell worse than c2's |
+| receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2, with W split into its wakes: the reader's wakes per message, `pump`'s cost per wake (its self and its callees but `dispatch_datagram`) and `dispatch_datagram` per message | no cell worse than c2's, read on the split: per wake and per message |
 | clock per message | `a_message_reads_no_clock`: a counting clock across a burst of messages on a steady face | 0 readings a message, pinned by the test |
 | behaviour | every test of the crate in each form c2 was checked in | all pass |
+
+Why the split. At 10,000 messages a second a wake of the reader under callgrind lasts about as long
+as the gap between two messages, so how many messages a wake finds varies from run to run, and W
+per message moves with it, as P does: c1 and c2 read in one run each gave the reader 0.937 and 0.987
+wakes a message on tcp 8 B, and zenoh-pico, unchanged, 0.905 and 0.996. W per message rose by 42
+while the cost per wake fell (1,307.7 to 1,282.6). So a cell is judged by its cost per wake and its
+work per message, W/P read beside them.
 
 Tests the step adds, each red where named: `a_message_reads_no_clock` (a step reads the clock);
 `a_due_armed_from_another_thread_ends_the_wait` (an arm that lowers no `next` or wakes no reader);
