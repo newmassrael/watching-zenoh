@@ -11332,6 +11332,22 @@
       "carry_forward_bullets": [
         "The writer remainder (the cooperative engine's lent run, one lender at a time, given back by what was taken) and the drive thread of the application-driven mode are the next items of the transport debt."
       ]
+    },
+    "Round 4831": {
+      "decision_summary": "Owner 2026-12-02 (the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): two release-blocking debts are registered, the freeze of the shipped C surface with the debts it waits on and a baseline gate, and the size bar of the pico api build per job.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-capi-surface-not-frozen (no baseline of exports, layouts and header text, and the eleven release-blocking debts that change the surface or its behaviour), debt-pico-api-size-bar-per-job-parity (582,686 B against 280,287 B on 2026-11-30, per job the bar is parity with zenoh-pico)."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The freeze gate itself (the ABI baseline and the check that only additions covered by a size pass) is built after the debts it names are paid."
+      ]
     }
   },
   "inventory_entries": {
