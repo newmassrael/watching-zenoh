@@ -1720,7 +1720,7 @@ unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
 /// value type, each a call into the body every value type shares, with `$facts`.
 macro_rules! value_family {
     (
-        value: $val:ty, owned: $owned:ident, loaned: $loaned:ident, moved: $moved:ident,
+        owned: $owned:ident, loaned: $loaned:ident, moved: $moved:ident,
         facts: $facts:ident,
         null: $null:ident, check: $check:ident, loan: $loan:ident, loan_mut: $loan_mut:ident,
         mv: $mv:ident, take: $take:ident, take_from_loaned: $tfl:ident,
@@ -1738,22 +1738,21 @@ macro_rules! value_family {
             value_check(obj.cast(), &$facts)
         }
 
+        // The owned value is its loaned value at offset 0, so a loan is the owned pointer
+        // itself, as zenoh-pico's `&obj->_val` is: nothing is read through it, so a null is
+        // neither tested nor stopped at, and comes back null.
+        const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);
+
         /// Borrow an owned value — the value itself.
         #[no_mangle]
         pub unsafe extern "C" fn $loan(obj: *const $owned) -> *const $loaned {
-            if crate::ffi::handed_null(obj) {
-                return core::ptr::null();
-            }
-            &(*obj)._val as *const $val as *const $loaned
+            obj.cast()
         }
 
         /// Borrow an owned value mutably.
         #[no_mangle]
         pub unsafe extern "C" fn $loan_mut(obj: *mut $owned) -> *mut $loaned {
-            if crate::ffi::handed_null(obj) {
-                return core::ptr::null_mut();
-            }
-            &mut (*obj)._val as *mut $val as *mut $loaned
+            obj.cast()
         }
 
         /// Move-cast an owned value.
@@ -1790,7 +1789,7 @@ macro_rules! value_family {
 
 // pico's loaned type IS the value, so each loaned name below is an alias.
 value_family! {
-    value: z_loaned_transport_t, owned: z_owned_transport_t, loaned: z_loaned_transport_t,
+    owned: z_owned_transport_t, loaned: z_loaned_transport_t,
     moved: z_moved_transport_t, facts: TRANSPORT,
     null: z_internal_transport_null, check: z_internal_transport_check,
     loan: z_transport_loan, loan_mut: z_transport_loan_mut,
@@ -1799,7 +1798,7 @@ value_family! {
 }
 
 value_family! {
-    value: z_loaned_link_t, owned: z_owned_link_t, loaned: z_loaned_link_t,
+    owned: z_owned_link_t, loaned: z_loaned_link_t,
     moved: z_moved_link_t, facts: LINK,
     null: z_internal_link_null, check: z_internal_link_check,
     loan: z_link_loan, loan_mut: z_link_loan_mut,
@@ -1808,7 +1807,7 @@ value_family! {
 }
 
 value_family! {
-    value: z_loaned_transport_event_t, owned: z_owned_transport_event_t,
+    owned: z_owned_transport_event_t,
     loaned: z_loaned_transport_event_t, moved: z_moved_transport_event_t, facts: TRANSPORT_EVENT,
     null: z_internal_transport_event_null, check: z_internal_transport_event_check,
     loan: z_transport_event_loan, loan_mut: z_transport_event_loan_mut,
@@ -1818,7 +1817,7 @@ value_family! {
 }
 
 value_family! {
-    value: z_loaned_link_event_t, owned: z_owned_link_event_t,
+    owned: z_owned_link_event_t,
     loaned: z_loaned_link_event_t, moved: z_moved_link_event_t, facts: LINK_EVENT,
     null: z_internal_link_event_null, check: z_internal_link_event_check,
     loan: z_link_event_loan, loan_mut: z_link_event_loan_mut,
@@ -3880,6 +3879,34 @@ mod told_tests {
     use crate::test_heap::refused;
     use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
+
+    /// A value's loan is its owned pointer, as zenoh-pico's `&obj->_val` is, in both forms of
+    /// `null-as-value`: a null comes back null and is never stopped at, since nothing is read
+    /// through it.
+    ///
+    /// # Control
+    ///
+    /// A loan that tests its pointer with `handed_null` stops this test at the trap in a build
+    /// without `null-as-value`; one that hands back another address reds the first assertion.
+    #[test]
+    fn a_values_loan_is_its_owned_pointer_and_a_null_comes_back_null() {
+        unsafe {
+            let mut link = z_owned_link_t {
+                _val: z_loaned_link_t::null(),
+            };
+            let at: *mut z_owned_link_t = &mut link;
+            assert_eq!(z_link_loan(at).cast::<u8>(), at.cast::<u8>().cast_const());
+            assert_eq!(z_link_loan_mut(at).cast::<u8>(), at.cast::<u8>());
+            assert!(z_link_loan(core::ptr::null()).is_null());
+            assert!(z_link_loan_mut(core::ptr::null_mut()).is_null());
+            assert!(z_transport_loan(core::ptr::null()).is_null());
+            assert!(z_transport_loan_mut(core::ptr::null_mut()).is_null());
+            assert!(z_transport_event_loan(core::ptr::null()).is_null());
+            assert!(z_transport_event_loan_mut(core::ptr::null_mut()).is_null());
+            assert!(z_link_event_loan(core::ptr::null()).is_null());
+            assert!(z_link_event_loan_mut(core::ptr::null_mut()).is_null());
+        }
+    }
 
     /// A link's two ends are written into the strings handed out from the facts its row holds,
     /// as the driver's ends write them, an end past a row's bound whole too.
