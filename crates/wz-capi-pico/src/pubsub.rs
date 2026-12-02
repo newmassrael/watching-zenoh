@@ -45,7 +45,7 @@ use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t,
 };
 use crate::bytes::{Block, ByteBuf, NoRoom};
-use crate::door_links::DoorLinks;
+use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
@@ -3391,6 +3391,7 @@ unsafe fn session_write(
     payload: *mut z_moved_bytes_t,
     write: SessionWrite,
     links: DoorLinks,
+    retry: DoorRetry,
 ) -> ZResult {
     guarded(|| {
         let mut held = PutHeld::default();
@@ -3420,6 +3421,17 @@ unsafe fn session_write(
         }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
+        // So is a retry the door's admission refused.
+        let retry = match retry.admitted() {
+            Ok(retry) => retry,
+            Err(code) => return code,
+        };
+        #[cfg(feature = "switch-doors")]
+        {
+            opts.admission_retry = retry;
+        }
+        #[cfg(not(feature = "switch-doors"))]
+        let _ = retry;
         let Some(state) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
@@ -3466,6 +3478,7 @@ pub unsafe extern "C" fn z_put(
         payload,
         SessionWrite::Put(options),
         DoorLinks::NONE,
+        DoorRetry::NONE,
     )
 }
 
@@ -3483,7 +3496,59 @@ pub(crate) unsafe fn put_on(
     options: *const z_put_options_t,
     links: DoorLinks,
 ) -> ZResult {
-    session_write(zs, keyexpr, payload, SessionWrite::Put(options), links)
+    session_write(
+        zs,
+        keyexpr,
+        payload,
+        SessionWrite::Put(options),
+        links,
+        DoorRetry::NONE,
+    )
+}
+
+/// [`z_put`] made with the retry `retry` a `zext_put_with_retry` door admitted, or refused with
+/// the code that admission answered once the payload and the options' moved values are spent.
+///
+/// # Safety
+/// As [`z_put`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn put_with_retry(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_put_options_t,
+    retry: DoorRetry,
+) -> ZResult {
+    session_write(
+        zs,
+        keyexpr,
+        payload,
+        SessionWrite::Put(options),
+        DoorLinks::NONE,
+        retry,
+    )
+}
+
+/// [`z_delete`] made with the retry `retry` a `zext_delete_with_retry` door admitted, or
+/// refused with the code that admission answered once the options' moved values are spent.
+///
+/// # Safety
+/// As [`z_delete`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn delete_with_retry(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_delete_options_t,
+    retry: DoorRetry,
+) -> ZResult {
+    session_write(
+        zs,
+        keyexpr,
+        core::ptr::null_mut(),
+        SessionWrite::Delete(options),
+        DoorLinks::NONE,
+        retry,
+    )
 }
 
 /// Publish a DELETE on a session (pico `z_delete`).
@@ -3508,6 +3573,7 @@ pub unsafe extern "C" fn z_delete(
         core::ptr::null_mut(),
         SessionWrite::Delete(options),
         DoorLinks::NONE,
+        DoorRetry::NONE,
     )
 }
 

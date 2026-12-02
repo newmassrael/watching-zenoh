@@ -472,7 +472,10 @@ shared-key-ids = [
 # implies `unstable-api` and the planes its doors declare on. A put states its set in its options
 # (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its links and honours
 # a set only with its `link-sets`, which this selects where that engine is the build's; the tokio
-# engine honours one in every build.
+# engine honours one in every build. The doors `zext_put_with_retry` and `zext_delete_with_retry`
+# state a bounded retry for links with no room (policy `publisher-admission-retry`), which the
+# cooperative engine carries out with its `admission-retry` on the arm whose faces' legs are sent
+# apart and refuses by name on any other; the tokio engine carries one out in every build.
 switch-doors = [
     "unstable-api",
     "query",
@@ -481,6 +484,7 @@ switch-doors = [
     "wz-session-core/publish-statements",
     "wz-capi-core?/switch-doors",
     "wz-capi-coop?/link-sets",
+    "wz-capi-coop?/admission-retry",
 ]
 # `e2e-supervision`: reception supervision per stream and the doors that drive it
 # (`zext_stream_supervisor_*`): a deadline per periodic stream over the program's storage, a loss

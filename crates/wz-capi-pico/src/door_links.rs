@@ -5,8 +5,9 @@
 //! door of `switch-doors` stated and the session's policy admitted, or the code its refusal
 //! answers, which the shared body answers once it has consumed what the call moved in. Every
 //! upstream door hands [`DoorLinks::NONE`]. A build without `switch-doors` keeps no byte of it,
-//! and every body reads no set.
+//! and every body reads no set. A publish's retry is handed the same way ([`DoorRetry`]).
 
+use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::result::ZResult;
@@ -46,9 +47,65 @@ impl DoorLinks {
     }
 }
 
+/// The retry a `*_with_retry` door of `switch-doors` stated and the session's policy admitted
+/// (`crate::publish_retry`), or the code of its refusal, handed to the body the door shares with
+/// its upstream twin as [`DoorLinks`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DoorRetry {
+    #[cfg(feature = "switch-doors")]
+    stated: Result<Option<AdmissionRetry>, ZResult>,
+}
+
+impl DoorRetry {
+    /// No retry: what every upstream door hands.
+    pub(crate) const NONE: Self = Self {
+        #[cfg(feature = "switch-doors")]
+        stated: Ok(None),
+    };
+
+    /// What a `*_with_retry` door admitted, or the code it was refused with.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) const fn of(stated: Result<Option<AdmissionRetry>, ZResult>) -> Self {
+        Self { stated }
+    }
+
+    /// The retry the publish is made with, or the code the door answers, before anything is
+    /// sent: none in a build without `switch-doors`, whose doors state none.
+    pub(crate) const fn admitted(self) -> Result<Option<AdmissionRetry>, ZResult> {
+        #[cfg(feature = "switch-doors")]
+        {
+            self.stated
+        }
+        #[cfg(not(feature = "switch-doors"))]
+        {
+            let _ = self;
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An upstream door states no retry. Turned red by a `NONE` that holds a retry or a refusal.
+    #[test]
+    fn an_upstream_door_states_no_retry() {
+        assert_eq!(DoorRetry::NONE.admitted(), Ok(None));
+    }
+
+    /// A door's admitted retry and its refusal are handed on as they were made. Turned red by an
+    /// `of` that drops either.
+    #[cfg(feature = "switch-doors")]
+    #[test]
+    fn a_doors_retry_and_its_refusal_are_handed_on() {
+        let retry = AdmissionRetry::new(2, 5).expect("a retry with both numbers set");
+        assert_eq!(DoorRetry::of(Ok(Some(retry))).admitted(), Ok(Some(retry)));
+        assert_eq!(
+            DoorRetry::of(Err(crate::result::ZEXT_ERR_POLICY_OFF)).admitted(),
+            Err(crate::result::ZEXT_ERR_POLICY_OFF)
+        );
+    }
 
     /// An upstream door states no set, which every link admits. Turned red by a `NONE` that holds
     /// a set or a refusal.
