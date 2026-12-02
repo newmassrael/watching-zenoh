@@ -3778,9 +3778,11 @@ fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl As
         // ahead of them now: a member that asks as it joins has not admitted this session yet,
         // and drops a frame of no member it admitted.
         tx.join_ahead(shared);
-        let mut keyexprs = shared.host().keyexprs.borrow_mut();
-        keyexprs.asked(event);
-        keyexprs.take_declarations(|reply| tx.answer(MulticastReply::Declaration(reply)));
+        shared
+            .host()
+            .keyexprs
+            .borrow()
+            .answer_asked(event, |reply| tx.answer(MulticastReply::Declaration(reply)));
     }
 }
 
