@@ -7148,7 +7148,10 @@ layer_c1v_cargo_test_ws() {
     # 21 -> 22: `accept_loop::tests::a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
     # (abcb419db2), ungated, so C1y moves by +1 too. Hosted run 46265548567 printed 22 at
     # 8774dd2d27.
-    _runci_guarded_test C1v 22 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
+    # 22 -> 23: `accept_loop::tests::a_face_the_forwarder_hands_over_takes_its_drives_calls`
+    # (1387c13d03), ungated, so C1y moves by +1 too. The build host printed `23 passed; 885
+    # filtered out` at e0e77e56f8.
+    _runci_guarded_test C1v 23 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
         || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings \
@@ -11475,7 +11478,9 @@ layer_c1y_cargo_test_routing_peer() {
     # 36 -> 37 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 37 -> 38: the plain face executor's reactor test of abcb419db2 (as C1v). Hosted run
     # 46265548567 printed 38 at 8774dd2d27.
-    _runci_guarded_test "C1y accept_loop" 38 \
+    # 38 -> 39: the forwarder's handed-over face test of 1387c13d03 (as C1v). The build host
+    # printed 39 at e0e77e56f8.
+    _runci_guarded_test "C1y accept_loop" 39 \
         cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet || return 1
     # The loop-level witness of the link admission (two `peer_loop`s that dial each other with
     # one link each, and no face of either goes up on a link that is then closed). It needs
@@ -11535,7 +11540,10 @@ layer_c1y_cargo_test_routing_peer() {
     # same 26 now. Read off each command's own output.
     # 26 -> 31 here and in the bare arm below: `linkstate_` selects five more tests since the
     # forwarders were reworked (hosted C1y printed `31 passed`); re-derived on the build host.
-    _runci_guarded_test "C1y linkstate" 31 \
+    # 31 -> 32 here, in the bare arm and in the access arm: ed4f1a5b59's mesh relay test
+    # (`a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message`). The build
+    # host listed 32 under each arm at e0e77e56f8.
+    _runci_guarded_test "C1y linkstate" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib linkstate_ --quiet || return 1
     # R311y513 — the BARE routing peer, and the pin that would have caught the
     # defect this round fixed. Every arm above passes `--features routing-peer`
@@ -11550,8 +11558,8 @@ layer_c1y_cargo_test_routing_peer() {
     # need the access set, which bare routing-peer does not pull.
     # R2614 202 -> 203: the unrestricted-interest witness is ungated, so it lands
     # here exactly as the sibling comment above predicts.
-    # R2904 205 -> 211, the six above.
-    _runci_guarded_test "C1y linkstate bare" 31 \
+    # R2904 205 -> 211, the six above. 31 -> 32, the mesh relay test of "C1y linkstate" above.
+    _runci_guarded_test "C1y linkstate bare" 32 \
         cargo test -p wz-runtime-tokio --no-default-features --features routing-router-hat \
         --lib linkstate_ --quiet || return 1
     # R311y451 — 10 -> 16: the six low-pass fidelity tests (attachment in the
@@ -11688,8 +11696,9 @@ layer_c1y_cargo_test_routing_peer() {
     # R2904 220 -> 226, the same six.
     # Item 751 step 7c -- 234 -> 26 (see "C1y linkstate" above); the access subset names the
     # router hat in place of the retired peer forwarder's `routing-peer`.
-    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host.
-    _runci_guarded_test "C1y linkstate+access" 31 \
+    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host. 31 -> 32, its
+    # mesh relay test.
+    _runci_guarded_test "C1y linkstate+access" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
     # R2567 — the three usrpwd counts move together because ONE structure landed
     # under them: the shared credential store that closed `access-extauth-usrpwd`.
