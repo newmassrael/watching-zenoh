@@ -328,6 +328,10 @@ What follows the arguments:
 
 - the DLL, PDB and import library file names (`copy_library` takes the name already), and, through
   the link, the DLL name the export directory and the import library record;
+- the package's own name, which begins with the library's, `_` written `-` (`wz-capi-pico` for
+  the default), and so the package's directory, its zip, its `.zip.sha256` and its symbols' zip.
+  `--verify`, `--test` and `--release` hold the manifest's `name`, the zip's top directory and
+  the zip's file name to the name the manifest makes it (`name_findings`);
 - `README.md`, which becomes a template rendered with the library and header names, as
   `RELEASE-NOTES.md` is now; the notices and the release notes take the names already;
 - the examples and the two test programs copied into the package, whose `#include "zext.h"` line

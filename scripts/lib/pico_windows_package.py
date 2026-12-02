@@ -56,7 +56,9 @@ in `include/`. Their defaults are wz's own library (`wz_capi_pico`, `wz-capi-pic
 which record the target's name (a crate whose cdylib is not `NAME` is refused: a library is never
 renamed after its link), the usage notes, the release notes and notices, the examples' and the check
 program's `#include`, and the manifest (`libraries`, `headers`), from which `--test`, `--size-plan`
-and `--size-judge` read them. The split form is made under the default name alone, since the
+and `--size-judge` read them, and the package's own name, which begins with the library's
+(`package_stem`: `wz-capi-pico` for wz's own), so its directory, its zip and its symbols' zip
+follow it too. The split form is made under the default name alone, since the
 additional library imports the core by that name, and a preset's package is wz's own.
 
 `--form` names the form of the library, both when it names none: `single`, the one DLL
@@ -124,8 +126,9 @@ switch of zenoh-pico's on), and the release's features that are not `LIKE_PROFIL
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
-finding. `--test` is the regression test of a zip on a Windows host: it extracts and verifies it,
-then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
+finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
+makes it (`name_findings`). `--test` is the regression test of a zip on a Windows host: it
+extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
 the library writes into each type a program allocates to what the package's headers give it), every
 example and `crates/wz-capi-pico/tests/c/package_check.c` against the package's own `include/` and
 import library with MSVC's `cl` of the package's width (its manifest's `target`), for the debug and
@@ -460,12 +463,21 @@ def parse_env_lines(lines: list[str]) -> dict[str, str]:
     return out
 
 
-def package_name(version: str, build: str, arch: str, commit: str, form: str = "single") -> str:
-    """The package's name, `build` the word of its build (`build_word`): the one library's carries
-    no form, the split one's says `split`; every one says `nostd`, the standard library its DLL is
-    built without, as the manifest's `stdlib` does."""
+def package_stem(library: str) -> str:
+    """The first word of a package's name: its library's name (the first of its form's), with `-`
+    for `_` as a package's name is written, so wz's own is `wz-capi-pico`. A library's name is a C
+    identifier, which has no `-`, so two libraries never make one stem."""
+    return library.replace("_", "-")
+
+
+def package_name(version: str, build: str, arch: str, commit: str, form: str = "single",
+                 library: str = LIBRARY) -> str:
+    """The package's name, `build` the word of its build (`build_word`) and `library` the first
+    library of its form (`package_stem`): the one library's carries no form, the split one's says
+    `split`; every one says `nostd`, the standard library its DLL is built without, as the
+    manifest's `stdlib` does. The package's directory, its zip and its symbols' zip are this name."""
     shape = "" if form == "single" else f"-{form}"
-    return f"{CRATE}-{version}-{build}-windows-{arch}{shape}-{STDLIBS[0]}-{commit[:10]}"
+    return f"{package_stem(library)}-{version}-{build}-windows-{arch}{shape}-{STDLIBS[0]}-{commit[:10]}"
 
 
 def preset_word(original: str, with_features: tuple[str, ...] | list[str] = ()) -> str:
@@ -623,6 +635,35 @@ def manifest_libraries(manifest: dict) -> tuple[str, ...]:
         if not isinstance(library, str) or not LIBRARY_NAME_RE.match(library):
             raise Refusal(f"the manifest names the library {library!r}, which is no library name")
     return libraries
+
+
+def manifest_name(manifest: dict) -> str:
+    """The name a package's manifest makes it (`package_name`): of its version, build, width, form,
+    first library and the commit it was built from. A manifest that states no such package is
+    refused."""
+    built = manifest.get("built_from")
+    commit = built.get("commit") if isinstance(built, dict) else None
+    if not isinstance(commit, str) or not commit:
+        raise Refusal("the manifest states no commit the package was built from")
+    return package_name(str(manifest.get("version", "")), build_word(manifest),
+                        arch_of_target(str(manifest.get("target", ""))), commit, form_of(manifest),
+                        manifest_libraries(manifest)[0])
+
+
+def name_findings(manifest: dict, directory: str, archive: str | None = None) -> list[str]:
+    """What keeps a package from bearing, everywhere, the name its manifest makes it
+    (`manifest_name`): the manifest's own `name`, the package's directory (the zip's one top
+    directory), and the zip's file name when it came in one."""
+    try:
+        name = manifest_name(manifest)
+    except Refusal as err:
+        return [str(err)]
+    held = [("manifest's name", manifest.get("name")), ("directory", directory)]
+    if archive is not None:
+        held.append(("zip", archive))
+    want = {"manifest's name": name, "directory": name, "zip": f"{name}.zip"}
+    return [f"its manifest makes it {want[what]}, and its {what} is {have}"
+            for what, have in held if have != want[what]]
 
 
 def manifest_ext_header(manifest: dict) -> str:
@@ -1559,7 +1600,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if form == "split" and ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace, and the split form is built with it")
     commit = git("rev-parse", "HEAD")
-    name = package_name(crate["version"], plan["word"], arch, commit, form)
+    name = package_name(crate["version"], plan["word"], arch, commit, form, libraries[0])
     stage = out / name
     if stage.exists():
         shutil.rmtree(stage)
@@ -1715,6 +1756,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "files": file_rows(stage),
     }
     (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
+    # The name every reader derives from the manifest is the one the package was made under.
+    found = name_findings(manifest, stage.name, f"{name}.zip")
+    if found:
+        raise Refusal("the package is not named as its manifest makes it: " + "; ".join(found))
 
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD"))
     archive = out / f"{name}.zip"
@@ -2091,12 +2136,14 @@ def test(archive: pathlib.Path) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         package = extract_zip(archive, pathlib.Path(tmp) / "package")
         findings = verify_findings(package)
+        if not findings:
+            manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
+            findings = name_findings(manifest, package.name, archive.name)
         for finding in findings:
             say(f"pico-package-test: {finding}")
         if findings:
             say(f"pico-package-test on Windows: {archive.name} does not match its manifest: FAIL")
             return 1
-        manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
         arch = arch_of_target(manifest.get("target", ""))
         vcvars = ARCHES[arch][1]
         libraries = manifest_libraries(manifest)
@@ -2234,9 +2281,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str) -> tuple[li
             findings.append(f"{archive.name}: built from commit {built.get('commit')}, the release is of {commit}")
         if built.get("tree_clean") is not True:
             findings.append(f"{archive.name}: built from a tree with changes not committed")
-        name = package_name(version, build_word(manifest), arch, commit, form)
-        if archive.name != f"{name}.zip" or manifest.get("name") != name:
-            findings.append(f"{archive.name}: its manifest makes it {name}.zip")
+        findings += [f"{archive.name}: {finding}" for finding in name_findings(manifest, package.name, archive.name)]
         if (arch, form) in seen:
             findings.append(f"{archive.name}: a second package of {arch} {form}, beside {seen[(arch, form)]}")
         seen.setdefault((arch, form), archive.name)
@@ -2588,6 +2633,28 @@ def selftest() -> int:
     expect("the split package says so in its name, before the standard library",
            package_name("0.1.0", "p", "x86", "0123456789abc", "split")
            == "wz-capi-pico-0.1.0-p-windows-x86-split-nostd-0123456789")
+    expect("a package's name begins with its library's, so another library's package is named after it",
+           package_stem(LIBRARY) == CRATE
+           and package_name("0.1.0", "p", "x64", "0123456789abc", library="pinned_pico")
+           == "pinned-pico-0.1.0-p-windows-x64-nostd-0123456789")
+    named_manifest = {"version": "0.1.0", "profile": "p", "preset": None, "target": ARCHES["x64"][0],
+                      "form": "single", "libraries": ["pinned_pico"], "built_from": {"commit": "0123456789abc"},
+                      "name": "pinned-pico-0.1.0-p-windows-x64-nostd-0123456789"}
+    expect("a package of another library bearing its own name everywhere has no name finding",
+           manifest_name(named_manifest) == named_manifest["name"]
+           and name_findings(named_manifest, named_manifest["name"], named_manifest["name"] + ".zip") == [])
+    wz_named = "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789"
+    expect("a package of another library under wz's name, in its directory or its zip, is a finding",
+           name_findings(named_manifest, wz_named) == [
+               f"its manifest makes it {named_manifest['name']}, and its directory is {wz_named}"]
+           and name_findings(named_manifest, named_manifest["name"], wz_named + ".zip") == [
+               f"its manifest makes it {named_manifest['name']}.zip, and its zip is {wz_named}.zip"]
+           and len(name_findings({**named_manifest, "name": wz_named}, named_manifest["name"])) == 1)
+    expect("a manifest that names no library is named after its form's first, wz's own",
+           manifest_name({k: v for k, v in named_manifest.items() if k != "libraries"}) == wz_named)
+    expect("a manifest that states no commit makes no name",
+           name_findings({**named_manifest, "built_from": {}}, named_manifest["name"])
+           == ["the manifest states no commit the package was built from"])
     expect("a manifest's form is read", form_of({"form": "split"}) == "split")
     for manifest in ({}, {"form": "double"}):
         try:
@@ -3141,14 +3208,16 @@ def selftest() -> int:
                 stdlib = differs.get("stdlib", STDLIBS[0])
                 preset = differs.get("preset")
                 word = "p" if preset is None else preset_word(preset)
-                name = differs.get("name") or package_name(version, word, arch, built["commit"], form)
+                libraries = differs.get("libraries") or list(FORMS[form])
+                name = differs.get("name") or package_name(version, word, arch, built["commit"], form, libraries[0])
                 stage = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / name
                 stage.mkdir()
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "profile": "p" if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
-                            "built_from": built, "files": file_rows(stage)}
+                            "built_from": built, "files": file_rows(stage),
+                            **({"libraries": libraries} if "libraries" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
@@ -3166,6 +3235,18 @@ def selftest() -> int:
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
         expect("a tag with a suffix names the version", release_findings(good, commit, "v0.1.0-rc1")[0] == [])
+        renamed_release = release_dir([(arch, "single", {"libraries": ["pinned_pico"]}) for arch in ARCHES])
+        findings, _ = release_findings(renamed_release, commit, "v0.1.0")
+        expect(f"a release of another library, each package named after it, is a release ({findings})",
+               findings == [] and all(p.name.startswith("pinned-pico-0.1.0-p-windows-")
+                                      for p in renamed_release.glob("*.zip")))
+        findings, _ = release_findings(release_dir(
+            [(arch, "single", {"libraries": ["pinned_pico"], "name": package_name("0.1.0", "p", arch, commit)})
+             for arch in ARCHES]), commit, "v0.1.0")
+        expect("packages of another library under wz's name are each a finding, in their manifest's name, "
+               "their directory and their zip",
+               len(findings) == 3 * len(ARCHES)
+               and all(": its manifest makes it pinned-pico-0.1.0-p-windows-" in f for f in findings))
         expect("a tag of another version is a finding",
                release_findings(good, commit, "v0.2.0")[0]
                == ["the tag `v0.2.0` does not name version 0.1.0 (v0.1.0 or v0.1.0-<suffix>)"])
@@ -3297,6 +3378,9 @@ def main(argv: list[str]) -> int:
             with tempfile.TemporaryDirectory() as tmp:
                 directory = extract_zip(target, pathlib.Path(tmp)) if target.is_file() else target
                 findings = verify_findings(directory)
+                if not findings:
+                    manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
+                    findings = name_findings(manifest, directory.name, target.name if target.is_file() else None)
             for finding in findings:
                 print(f"  pico-package verify: {finding}", file=sys.stderr)
             print(f"  pico-package verify: {target.name}: {'FAIL' if findings else 'OK'}")
