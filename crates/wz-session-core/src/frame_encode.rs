@@ -107,7 +107,6 @@ use alloc::vec::Vec;
         feature = "alloc",
         any(
             test,
-            feature = "tx-lend-only",
             all(feature = "storage-profile", feature = "session-unicast"),
             all(
                 feature = "session-multicast",
