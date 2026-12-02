@@ -143,18 +143,20 @@ not regenerated. The host keeps what the repository's split gives it (the docume
 ### 3.2 One window, one body
 
 In `wz_session_core::scouting_host` (the module keeps its name: `scripts/lib/capability_cost_gate.py`
-`COOP_SCOUT` and the ledger's `scout|hello` rule read it):
+`COOP_SCOUT` and the ledger's `scout|hello` rule read it), in three modules of it: `window`,
+`hello_table` and `hello_list`, which the old generic window lives beside until the last step
+deletes it, so every step builds alone and nothing is renamed after:
 
 ```text
-pub struct ScoutWindow {                 // concrete: one instance in a program
+pub struct ScoutWindow {                 // window: concrete, one instance in a program
     machine: ScoutingMachine<WindowActions>,
-    params: ScoutParams,
+    ignored: IgnoredCounts,
     started_ms: u64,
 }
 struct WindowActions {                   // plain values, 'static, no lock, no pointer
+    params: ScoutParams,
     scout: Option<ScoutFrame>,           // scout_emit stages it
-    trace: ScoutTrace,                   // record_hello counts what the window commits
-    ignored: IgnoredCounts,
+    trace: ScoutTrace,                   // record_hello marks the staged Hello taken
 }
 pub trait HelloRecord {                  // where a window keeps what it takes
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool;
@@ -164,12 +166,14 @@ pub trait HelloRecord {                  // where a window keeps what it takes
 }
 pub trait ScoutIo {                      // a host's sockets and clock
     fn send(&mut self, scout: &[u8]) -> bool;
-    fn recv(&mut self, buffer: &mut [u8]) -> Recv;   // Datagram(len) | Empty | Gone
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool;
+    fn gone(&self) -> bool;              // no socket left to read
     fn wait(&mut self, ms: u32);
     fn now_us(&self) -> u64;
 }
-pub fn run_window(io: &mut dyn ScoutIo, params: ScoutParams,
-                  record: &mut dyn HelloRecord, buffer: &mut [u8]);
+impl ScoutWindow {
+    pub fn run(&mut self, io: &mut dyn ScoutIo, record: &mut dyn HelloRecord, buffer: &mut [u8]);
+}
 ```
 
 - `ScoutWindow::{open, sent, datagram(record, bytes), tick, resolved}` are today's free
@@ -177,12 +181,12 @@ pub fn run_window(io: &mut dyn ScoutIo, params: ScoutParams,
   than held. `datagram` stages into the record, raises `hello.received` with the mode, and
   commits when `record_hello_and_emit` ran (its count moved): the action marks the staged Hello
   taken, as `scout_emit` stages the Scout the host sends.
-- `run_window` is the one pump: open, send by `io`, `sent` at the start rounded up to the
-  millisecond, then read every waiting datagram, tick, wait when nothing arrived, until the
+- `ScoutWindow::run` is the one pump: open, send by `io`, `sent` at the start rounded up to
+  the millisecond, then read every waiting datagram, tick, wait when nothing arrived, until the
   machine is back in `Idle` or `io` has no socket left. It replaces `wz_capi_coop::scout::pump`
   and `wz_capi_coop::scout_datagram::window`, which are the same loop twice.
 - The tokio host pumps the same `ScoutWindow` from its `select!` (`drive_scouting_until_resolved`
-  takes `&mut ScoutWindow` and `&mut dyn HelloRecord`), so every host runs one window type.
+  takes `&mut ScoutWindow` and the `HelloList` it records in), so every host runs one window type.
 - No `unsafe`: the window holds no borrow of its record and its actions reach nothing.
 
 ### 3.3 The record: the Hello's own bytes
@@ -197,9 +201,14 @@ keep today: at most `SCOUT_HELLO_LOCATORS`, each at most the `MAX_LOCATOR_LEN` t
 limits state, a longer one skipped and counted, never cut.
 
 - Bounds: `MAX_SCOUT_HELLOS` entries, and `MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES` bytes, where
-  `HELLO_RECORD_BYTES` is what a row holds today (header, version, role byte, a 16 B zid, the
-  count, `SCOUT_HELLO_LOCATORS` locators of `MAX_LOCATOR_LEN` and their lengths): 549 B on the
-  default limits, so the arena is 8,784 B against today's 10,504. No limit is added.
+  `HELLO_RECORD_BYTES` is the wire length of the largest Hello a row holds today (header, version,
+  role byte, a 16 B zid, the count, `SCOUT_HELLO_LOCATORS` locators of `MAX_LOCATOR_LEN` and
+  their lengths): 540 B on the default limits (3 + 16 + 1 + 8 x 65), so the arena is 8,640 B
+  against today's 10,504, and with the entries' ends and counts (152 B) and the read buffer
+  (2,048 B) the scout's static memory is 10,840 B. No limit is added.
+- The longest locator is read from the build's runtime limits (`RuntimeLimits::BUILD`), as rows
+  read it today: no caller states another (`HelloTable::limit_to` has none), so the table keeps
+  no quota of its own.
 - The table's all-zero bytes are an empty table, so its static is `.bss` built by `const`, and
   `init_in`, `empty_rows` and the placeholder zid go.
 - `HelloList` (the heap record of the tokio host and of tests) implements the same trait with
@@ -209,7 +218,7 @@ limits state, a longer one skipped and counted, never cut.
 
 - `z_scout` and `locators_by_scout` keep their reading of the config and the claim on the
   static table and buffer (`hold_table`). The coop window builds its `ScoutIo` (the host's
-  members, or one datagram socket with `scout-mcu`) and calls `run_window`.
+  members, or one datagram socket with `scout-mcu`) and calls `ScoutWindow::run`.
 - Delivery walks the arena's entries last first and lends each to the callback through a table
   of `SCOUT_HELLO_LOCATORS` views on the stack, filled in one loop. A coop build holds no Hello
   with more locators than that, so it has no copying branch and calls no allocator. The tokio
@@ -219,12 +228,13 @@ limits state, a longer one skipped and counted, never cut.
 
 ### 3.5 The host's sockets
 
-`ScoutMembers<S>` (`wz_runtime_posix::scouting`) implements `ScoutIo`: `send` from every
-asking member (at least one sent is sent), `recv` one datagram from the member at the cursor
-and on round the members, dropping a member whose read fails as today, `wait` over the set made
-with the members. The one-socket host of `scout_datagram` implements it over one
-`DatagramSocket`. Both are generic over the socket type, which an image has one of: the typed
-shell outside the non-generic window.
+`wz-capi-coop` implements `ScoutIo` twice, each a value of a socket type and the clock: over
+the host's `ScoutMembers<S>` (`wz_runtime_posix::scouting`, unchanged: `send` from every
+asking member, at least one sent is sent; `drain` from the cursor round the members, a member
+whose read fails dropped; `wait` over the set made with the members), and over one
+`DatagramSocket` for `scout-mcu` (a failed read leaves it with no socket, a datagram longer than
+the buffer read cut to it, as today). Both are generic over the socket type, which an image has
+one of: the typed shell outside the non-generic window.
 
 ## 4. What the change removes
 
@@ -246,7 +256,7 @@ shell outside the non-generic window.
 | body | today | target |
 |---|---:|---:|
 | `z_scout` | 2,719 | 1,000-1,200 |
-| the window path (`window_hellos`, the machine, `write_in`; after: members, `run_window`, `ScoutWindow`, the machine) | 3,804 | 2,250-2,750 |
+| the window path (`window_hellos`, the machine, `write_in`; after: members, `ScoutWindow::run`, the machine) | 3,804 | 2,250-2,750 |
 | `stage` (the decode stays inside) | 1,198 | 900-1,000 |
 | the row's read (`locator_views`, `kept_text`, `empty_rows`; after: the entry's walk) | 883 | 200-300 |
 | unchanged (`ScoutConfig::read`, `hold_table`, `z_hello_clone`, `config_number`, `KeptHello`'s drop, `parse_multicast_locator`, the hello doors) | 3,170 | 3,170 |
@@ -277,19 +287,35 @@ Section 6 names the one further saving that changes a behaviour.
   record in a small `unsafe` module (Miri-proven), the duty performed inside the action; it
   keeps an `unsafe` the chosen form does not need and a borrow across the tokio host's awaits.
 - **D2. The record is the Hello's bytes.** The bounds become `MAX_SCOUT_HELLOS` entries within
-  `MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES` bytes, read through the codec's view. One edge changes:
-  a Hello longer than a row (many or long locators) took one row and skipped its excess; it now
-  takes its bytes, so a window full of such Hellos records fewer of them, each refusal counted.
-  Alternative: keep decoded rows, built from the view; it keeps about 900 B of the target.
+  `MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES` bytes, read through the codec's view. zenoh-pico bounds
+  a Hello by nothing but its datagram and its heap: the decoder reads every locator the count
+  names (`src/protocol/codec/message.c` @ `*a_loc = _z_locator_array_make(len);`), the record
+  makes a vector of that many (`src/session/scout.c` @
+  `hello->_locators = _z_string_svec_make(locator_count);`) and copies each, and a locator it
+  cannot copy refuses the whole Hello (`_Z_CLEAN_RETURN_IF_ERR(ret, *hellos = _z_hello_slist_pop(*hellos));`),
+  never a part of it. A row that kept `SCOUT_HELLO_LOCATORS` of a Hello and dropped the rest was
+  a wz bound with no counterpart there; a record of the Hello's bytes keeps the Hello whole, and
+  the bounds apply only where wz lends from fixed storage: a delivery's views
+  (`SCOUT_HELLO_LOCATORS`) and the longest locator (`MAX_LOCATOR_LEN`), each locator not lent
+  counted on its Hello (`HelloSummary::skipped`). One edge changes: a Hello longer than a row
+  took one row and skipped its excess; it now takes its bytes, so a window full of such Hellos
+  records fewer of them, each one that does not fit counted (`HelloTable::refused`), as pico
+  counts nothing it cannot copy but returns its error. Alternative: keep decoded rows, built
+  from the view; it keeps about 900 B of the target.
 - **D3. A coop delivery lends from views alone** (§3.4): no heap copy in a no-heap image.
 - **D4. The tokio host moves onto the same window in this lane**, so no old window stays beside
   the new one (`wz-runtime-tokio` `scouting_glue`, `scouting_autoconnect`, `reconnect_scout`;
   `wz-capi-core` `scouting`, `scouting_node`; `wz-ap-demo`'s scout role and runner; their
   tests).
 - **D5. The claim stays.** The static table and buffer are claimed as today (another thread's
-  window waited for within the budget, a scout from a scout's callback refused). The further
-  saving not taken: a slot of the process pool in place of the mutex and condition variable
-  (about -450 B), which refuses a second concurrent scout instead of waiting for it.
+  window waited for within the budget, a scout from a scout's callback refused). zenoh-pico's
+  scout holds everything in its caller's frame and heap (`src/session/scout.c` @
+  `_z_scout_t scout;`, its read buffer `_z_zbuf_make(Z_BATCH_UNICAST_SIZE)`), with no lock, so
+  two threads' scouts run at once and each is answered: neither waits nor is refused. A second
+  scout that waits still gets every answer, later and within its own budget; one refused would
+  fail a call pico answers. Waiting is the nearer of the two, so the further saving, a slot of
+  the process pool in place of the mutex and condition variable (about -450 B), which refuses a
+  second concurrent scout, is not taken.
 - **D6. `scouting.scxml` is unchanged** and nothing is regenerated.
 
 ## 7. Steps
@@ -298,8 +324,8 @@ Each step builds alone; the old window is deleted in the last.
 
 | step | crates | what | tests |
 |---|---|---|---|
-| S1 | `wz-session-core` | `ScoutWindow`, `WindowActions`, `HelloRecord`, `ScoutIo`, `run_window`, the byte-arena `HelloTable`, `HelloList` on the trait | a scripted `ScoutIo`: Scout bytes, budget kept to the millisecond, failed send ends at once, every member gone ends, exit-on-first ends at the first, a locator-less Hello does not end the lookup and is recorded by the survey, undecodable and non-Hello counted, chain refused by the build's rule, count and byte bounds refused and counted, delivery last first, a locator over `MAX_LOCATOR_LEN` skipped and counted, ninth locator skipped |
-| S2 | `wz-runtime-posix`, `wz-capi-coop` | `ScoutMembers` and the one-socket host as `ScoutIo`; `run_scout`/`scout_first` over `run_window` | the members' tests kept; the coop window's tests over loopback responders kept |
+| S1 | `wz-session-core` | `ScoutWindow`, `WindowActions`, `HelloRecord`, `ScoutIo`, the byte-arena `HelloTable`, `HelloList` on the trait, in `scouting_host::{window, hello_table, hello_list}` beside the old window | a scripted `ScoutIo`: Scout bytes, budget kept to the millisecond, failed send ends at once, every member gone ends, exit-on-first ends at the first, a locator-less Hello does not end the lookup and is recorded by the survey, undecodable and non-Hello counted, chain refused by the build's rule, count and byte bounds refused and counted, delivery last first, a locator over `MAX_LOCATOR_LEN` skipped and counted, ninth locator skipped |
+| S2 | `wz-runtime-posix`, `wz-capi-coop` | `ScoutMembers` and the one-socket host as `ScoutIo`; `run_scout`/`scout_first` over `ScoutWindow::run` | the members' tests kept; the coop window's tests over loopback responders kept |
 | S3 | `wz-capi-pico` | the door over the arena; views-only lending in a coop build; `FirstHello` over the reader | the scout tests and `open_scouts_for_a_locator` kept; a Hello of `SCOUT_HELLO_LOCATORS` locators lent with no allocation |
 | S4 | `wz-runtime-tokio`, `wz-capi-core`, `wz-ap-demo` | the tokio drive over `ScoutWindow` and `HelloList` | `scouting_glue` tests, `scouting_multicast_loopback`, the C ABI's `scouting_open`/`scouting_ttl`/`scouting_autoconnect` kept |
 | S5 | `wz-session-core` and every user | the generic window deleted; `deploy/inline_copies.json` loses the `scouting_host::locator` rows; the census notes (`docs/zenoh-logic-as-sce-kinds/S1.md`, `S7.md`) name the new bodies | the crates' tests; the measured images |
@@ -316,7 +342,7 @@ Each commit is checked by the lane one crate at a time, with the feature sets it
 3. The receive's instructions do not grow: no file of the session's receive path changes, and the
    Ir reading of the receive lane is not higher.
 4. No old path beside the new: none of the names of section 4 remains in the tree, one pump
-   (`run_window`) and one window type serve every host, and one machine instance is linked in an
+   (`ScoutWindow::run`) and one window type serve every host, and one machine instance is linked in an
    image.
 5. The scout's static memory at most 10,900 B.
 6. Behaviour: the delivery order (after the window, last first), both arms of `exit_on_first`,
