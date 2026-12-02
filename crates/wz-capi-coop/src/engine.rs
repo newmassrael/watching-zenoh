@@ -1898,9 +1898,16 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     direct: direct::DirectRows<L, C>,
     /// The reading of the session's clock, in microseconds, its millisecond clock counts from: what
     /// a row's due word, in the links' milliseconds, is read on (`direct`'s
-    /// `DirectFace::wait_due_us`).
+    /// `DirectFace::word_due_us`).
     #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
     epoch_us: u64,
+    /// The session's timers over its face rows: the bound of the rows' dues a read waits for in
+    /// their place (`direct`'s `RowsTimers`).
+    #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+    timers: direct::RowsTimers,
+    /// The bound of the rows' link due words, lent with each word (`direct`'s `LinkTimers`).
+    #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+    link_timers: direct::LinkTimers,
     /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
     #[cfg(wz_face_places)]
     hold_marks: core::sync::atomic::AtomicUsize,
@@ -11551,6 +11558,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).epoch_us).write(due_epoch_us);
+            #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
+            #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).link_timers).write(direct::LinkTimers::new());
             #[cfg(wz_face_places)]
             {
                 addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
@@ -11660,6 +11671,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     direct: _,
                 #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
                     epoch_us: _,
+                #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+                    timers: _,
+                #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+                    link_timers: _,
                 #[cfg(wz_face_places)]
                     hold_marks: _,
                 #[cfg(wz_face_places)]

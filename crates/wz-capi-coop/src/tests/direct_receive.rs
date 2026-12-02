@@ -2152,14 +2152,13 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     });
 }
 
-/// What a read waits for is the earliest due of the faces as their rows hold it: the due is one
-/// column of each row's read half (`wz_session_core::face_read::FaceDue`), written by the holder
-/// of the face's slot and read with no lock, so a read of several faces need not hold them to
-/// wait, and the read of the one face, which holds its slot across the wait, reads it there. The
-/// session's link is up, so its pump is due at its keep-alive, never at no time. Turned red by a
-/// wait that reads a due other than its rows' (`CoopEngine::faces_due_us`,
-/// `CoopEngine::wait_due`) or hands the session another due than the one it read
-/// (`CoopEngine::link_wait`), or by a step that leaves its pump's due unwritten
+/// What a read waits for is never past the earliest due of the faces as their rows hold it: each
+/// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
+/// by the holder of the face's slot through the timers' bound, which a read of several faces waits
+/// for in their place, with no row held and none read. The session's link is up, so its pump is
+/// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
+/// no bound (`CoopEngine::arm_pump`), a wait that reads a due other than the bound
+/// (`CoopEngine::wait_due`), or a step that leaves its pump's due unwritten
 /// (`CoopEngine::pump_turn`).
 #[cfg(not(wz_round))]
 #[test]
@@ -2171,9 +2170,73 @@ fn a_read_waits_for_the_due_its_faces_hold() {
         for _ in 0..3 {
             let _ = SessionDrive::read(&*engine, false);
             let (waited, held) = engine.faces_due_waited_and_held();
-            assert_eq!(waited, held, "the due waited for is the due the rows hold");
+            assert!(
+                waited <= held,
+                "the due waited for ({waited}) is past a due the rows hold ({held})"
+            );
             assert_ne!(held, u64::MAX, "a link that is up is due at its keep-alive");
         }
+    });
+}
+
+/// A burst of records read on a steady face reads the session's clock only as the reads that hand
+/// it out do, at most once for each read's wait, its quiet pass and its look at the one face's
+/// life: no reading belongs to a record, whose step arms its face's pump through the timers' bound
+/// and reads no clock. Turned red by a step that reads the clock (`CoopEngine::pump_turn`,
+/// `CoopEngine::walk_pump`), or a pass that reads it again for each due it serves. The CONTROLs:
+/// every record of the burst is handed out, and the burst holds more records than its reads may
+/// read the clock.
+#[cfg(not(wz_round))]
+#[test]
+fn a_message_reads_no_clock() {
+    const BURST: u8 = 32;
+    // A read's wait, its quiet pass and its look at the face's life.
+    const READINGS_A_READ: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let got = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: {
+                        let got = got.clone();
+                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                            got.fetch_add(1, Ordering::SeqCst);
+                        })
+                    },
+                },
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let clock_before = engine.clock_reads();
+        router.send(Command::PushBatch("demo/in", BURST));
+        let reads = sim.reads_until(&engine, "the burst", || {
+            got.load(Ordering::SeqCst) >= usize::from(BURST)
+        });
+        assert_eq!(
+            got.load(Ordering::SeqCst),
+            usize::from(BURST),
+            "CONTROL: every record of the burst was handed out once"
+        );
+        assert!(
+            reads * READINGS_A_READ < usize::from(BURST),
+            "CONTROL: {reads} reads for a burst of {BURST} records"
+        );
+        let clocks = engine.clock_reads() - clock_before;
+        assert!(
+            clocks <= reads * READINGS_A_READ,
+            "{clocks} readings of the session's clock for {reads} reads of {BURST} records"
+        );
     });
 }
 

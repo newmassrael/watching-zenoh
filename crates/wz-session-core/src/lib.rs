@@ -1318,6 +1318,10 @@ pub mod due_word;
 // no_std and no_alloc.
 pub mod face_read;
 
+// A session's timers: the entries of its dues and the one bound its reads wait for in their
+// place. Unconditional, no_std and no_alloc.
+pub mod session_timers;
+
 // The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 // is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
 // [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No

@@ -76,7 +76,6 @@ use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPla
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
-use wz_session_core::face_read::FaceDue;
 #[cfg(feature = "group")]
 use wz_session_core::face_read::HandSink;
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -86,6 +85,9 @@ use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{look, LinkInput, Refused, SessionEnded};
 use wz_session_core::row_link::{RowGate, RowPlace};
+use wz_session_core::session_timers::RowTimers;
+#[cfg(any(feature = "listen", feature = "group"))]
+use wz_session_core::session_timers::{SessionTimers, NEVER};
 
 #[cfg(any(
     all(feature = "threads", any(feature = "listen", feature = "group")),
@@ -1568,6 +1570,58 @@ impl RowWordRead for core::cell::Cell<u64> {
     const UNLOCKED: bool = false;
 }
 
+/// The session's timers over its face rows (`wz_session_core::session_timers`): the bound of
+/// every row's entries (`ReadHalf::due`), which a wait reads in place of the rows
+/// (`CoopEngine::timers_due_us`), lowered by each arm (`CoopEngine::arm_life`,
+/// `CoopEngine::arm_pump`) and written anew where it came (`CoopEngine::settle_timers`). Where
+/// the dial role's face is the only face there is none: its one row is read whole.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub(super) struct RowsTimers(SessionTimers<ReadWord>);
+
+// SAFETY: as `ReadHalf`'s: without `threads` the word is a cell, and every reader and writer of it
+// runs on the one thread that steps the session.
+#[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+unsafe impl Sync for RowsTimers {}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl RowsTimers {
+    /// The bound of rows none of which is due.
+    pub(super) fn new() -> Self {
+        Self(SessionTimers::new())
+    }
+}
+
+/// The bound of the rows' link due words (`RowWord`), lent with each word
+/// (`wz_session_core::due_word::DueLend`): every write of a link that takes lowers it, so a wait
+/// walks the words, every row's once, only after one was written (`CoopEngine::links_due_us`).
+/// A word is read only once its link is established, and a link that comes up arms its lease
+/// monitor, a write of its word that takes: the bound comes down with it.
+/// In the word's form: a cell, the confined form's, is read and written under the session's lock
+/// alone, as the words are.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub(super) struct LinkTimers(SessionTimers<LinkWord>);
+
+// SAFETY: as `RowWord`'s: an atomic word is written and read from any thread, and a cell word, the
+// confined form's, under the session's lock alone.
+#[cfg(any(feature = "listen", feature = "group"))]
+unsafe impl Sync for LinkTimers {}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl LinkTimers {
+    /// The bound of words none of which is lent.
+    pub(super) fn new() -> Self {
+        Self(SessionTimers::new())
+    }
+}
+
+/// Whether a bound `due_us` came by a pass's reading `now_us`; a pass that read none
+/// (`None`) counts any bound with a due under it as come.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[inline(always)]
+fn bound_came(due_us: u64, now_us: Option<u64>) -> bool {
+    due_us != NEVER && now_us.is_none_or(|now_us| due_us <= now_us)
+}
+
 /// The session's own due beside its lock (`CoreLock`), where a read task reads the faces on the
 /// kept set of its waits: one word as a face row's due is (`RowWord`), in the links' milliseconds,
 /// in the one form of a due (`wz_session_core::due_word`). Every hold of the lock writes it as it
@@ -2688,7 +2742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
         drop_receive(read);
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
-        self.read.due.set_pump_us(u64::MAX);
+        self.read.due.pump.clear();
         // The lend of the row's due word ends with the link: whatever still holds the link's
         // halves writes the word no more. Under the slot, which the row's link is stepped under,
         // and in the confined form under the session's lock, as every reach of a link's values is.
@@ -2737,7 +2791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
     #[cfg(feature = "listen")]
     fn clear(&self, read: &mut RowRead<L, C>) -> SiteDebt<L, C> {
         let debt = self.let_go(read);
-        self.read.due.set_life_us(u64::MAX);
+        self.read.due.life.clear();
         debt
     }
 }
@@ -2898,7 +2952,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     /// the dial role's face reads the node its link reached too (`Self::read_node`), and a dial an
     /// attach began has its life looked at in this turn (`Self::wake_for_record_dial`). A face
     /// that holds no link and no dial reads the departure of the one it lost (`Self::departure_of`).
-    fn next_input(&self, core: &mut Core<L, C>, now_us: u64) -> LinkInput {
+    /// `timers`: the session's, which a dial so woken arms the life's entry through.
+    fn next_input(
+        &self,
+        core: &mut Core<L, C>,
+        now_us: u64,
+        #[cfg(feature = "listen")] timers: &RowsTimers,
+    ) -> LinkInput {
         let end = &self.end;
         // The face's record holds the link exactly while its parts hold the pump. The life reads
         // it: its establishment off the wire, its end off the flags the read and the link's end
@@ -2923,7 +2983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             Some(input) => input,
             #[cfg(feature = "listen")]
             None => {
-                self.wake_for_record_dial(core);
+                self.wake_for_record_dial(core, timers);
                 #[cfg(feature = "connectivity")]
                 let input = Self::departure_of(core, at);
                 #[cfg(not(feature = "connectivity"))]
@@ -2976,7 +3036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     /// not the face's read slot, so only a look here notes when the dial is next looked at and
     /// given up. A dial a look began has that time from the look that began it.
     #[cfg(feature = "listen")]
-    fn wake_for_record_dial(&self, core: &Core<L, C>) {
+    fn wake_for_record_dial(&self, core: &Core<L, C>, timers: &RowsTimers) {
         let due = &self.read.due;
         if due.life_us() == u64::MAX
             && core
@@ -2985,7 +3045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                 .face(self.at())
                 .is_some_and(|record| matches!(record.link, Link::Dialing(_)))
         {
-            due.set_life_us(0);
+            timers.0.arm(&due.life, 0);
         }
     }
 
@@ -3307,7 +3367,7 @@ impl wz_session_core::runtime_cell::WordCell for ReadAtomic {
 ///   the look and cleared by a step that ended the link or staged a chain, each with the slot
 ///   held.
 pub(super) struct ReadHalf {
-    due: FaceDue<ReadWord>,
+    due: RowTimers<ReadWord>,
     #[cfg(any(feature = "listen", feature = "group"))]
     marks: FaceMarks<ReadWord>,
 }
@@ -3426,7 +3486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
             addr_of_mut!((*at).read).write(ReadHalf {
-                due: FaceDue::never(),
+                due: RowTimers::never(),
                 #[cfg(any(feature = "listen", feature = "group"))]
                 marks: FaceMarks::new(
                     if row == 0 {
@@ -3461,24 +3521,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         self.up_at_take.load(Ordering::Relaxed) >= take
     }
 
-    /// When a read's wait for the face is to end, on the session's clock in microseconds: the due
-    /// of the row's read half (`ReadHalf::due`), or its link's due word (`Self::due_word`) where
-    /// that is earlier and the link is established. `epoch_us`: the reading the links'
-    /// milliseconds count from.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
-    fn wait_due_us(&self, epoch_us: u64) -> u64 {
-        let due_us = self.read.due.earliest_us();
-        if !<LinkWord as RowWordRead>::UNLOCKED {
-            return due_us;
-        }
-        due_us.min(self.word_due_us(epoch_us))
-    }
-
     /// When the row's link's due word says the link is next due, in microseconds from
     /// `epoch_us`, `u64::MAX` while the link is not established: what a link let go of left in
-    /// the word ends no wait. A cell word (`RowWordRead::UNLOCKED` false) is read under the
-    /// session's lock alone.
+    /// the word ends no wait. Read by the walk of the rows' words (`CoopEngine::links_due_us`)
+    /// and by the face's own turn (`CoopEngine::look_due`). A cell word
+    /// (`RowWordRead::UNLOCKED` false) is read under the session's lock alone.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn word_due_us(&self, epoch_us: u64) -> u64 {
@@ -4140,7 +4187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         resting &= face.read.marks.rests();
                         unsafe { self.read_slot(face) }.is_some()
                     }) {
-                        return self.held_elsewhere(self.faces_due_us(), most_ms);
+                        return self.held_elsewhere(self.timers_due_us(), most_ms);
                     }
                     look_owed = Some(resting);
                     None::<SlotHeld<'s, L, C>>
@@ -4429,8 +4476,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut read = Ok(());
         let mut jobs_due_ms = None;
         // The reading of the clock of the last face turned, which a group's row past it is
-        // stepped at.
-        #[cfg(feature = "group")]
+        // stepped at and the session's timers are settled at once the pass is done.
+        #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = core::cell::Cell::new(None::<u64>);
         #[cfg(feature = "listen")]
         let mut accepts = false;
@@ -4484,7 +4531,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 FacePass::Turned(Some(FaceStep::Quiet(own))) => {
                     kept.own(own, face.at());
-                    #[cfg(feature = "group")]
                     if let Some(pass) = pass.as_ref() {
                         read_us.set(Some(pass.now_us));
                     }
@@ -4503,13 +4549,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             }
             jobs_due_ms = turn.jobs_due_ms;
-            #[cfg(feature = "group")]
+            #[cfg(any(feature = "listen", feature = "group"))]
             read_us.set(Some(turn.now_us));
             #[cfg(feature = "listen")]
             {
                 accepts |= turn.accepts;
             }
         }
+        // What the pass served of the timers' entries is read past only where their bound came
+        // by the pass's reading, the open's passes among them.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.settle_timers(read_us.get());
         // The open hands nothing out, takes no connection and runs no job before its link is up:
         // it hands back the buffer no look handed back, and returns on its turn.
         if opening {
@@ -4617,6 +4667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 kept.turned_whole = true;
             }
         }
+        self.settle_timers(Some(pass.now_us));
         self.deliver();
         let steady = matches!(wait, Some(IdleWait::Input { .. }))
             && kept.steady(Some(&pass))
@@ -4945,10 +4996,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return ControlFlow::Continue(most_ms);
             }
             holds_input |= read.holds_input;
-            until_us = until_us
-                .min(quiet_until_us)
-                .min(face.wait_due_us(self.epoch_us));
+            until_us = until_us.min(quiet_until_us);
         }
+        // Every face's due, and every link's due word read with nothing held, through their bound.
+        until_us = until_us.min(self.timers_due_us());
         // A test may have every read find input held, as the gathered wait does
         // (`Self::faces_hold_input`); a read that finds it so waits for nothing, which it counts.
         #[cfg(test)]
@@ -5114,13 +5165,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let due_ms = core.quiet_due_ms();
         let owed = due_ms == wz_session_core::due_word::DUE_READ_ANEW || now_ms >= due_ms;
         // A link's due word that came is read by whole turns; a cell word, the confined form's,
-        // is read here, under the session's lock alone (an atomic one by each face's step).
+        // is read here, under the session's lock alone (an atomic one by each face's step), its
+        // bound walked where it came.
         let owed = owed
-            || (!<LinkWord as RowWordRead>::UNLOCKED
-                && self
-                    .direct
-                    .walked()
-                    .any(|face| face.word_due_us(self.epoch_us) <= now_us));
+            || (!<LinkWord as RowWordRead>::UNLOCKED && {
+                self.settle_links(Some(now_us));
+                self.links_due_us() <= now_us
+            });
         if owed {
             return None;
         }
@@ -5150,8 +5201,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             || face.end.over()
             || read.waits_for_buffer
             || !read.established
-            || pass.now_us >= face.read.due.pump_us()
-            || pass.now_us >= face.wait_due_us(self.epoch_us)
+            || pass.now_us >= face.read.due.earliest_us()
+            || (<LinkWord as RowWordRead>::UNLOCKED
+                && pass.now_us >= face.word_due_us(self.epoch_us))
     }
 
     /// The turn of a group's row `face`, `slot` the row's read slot, taken by a try before the
@@ -5626,11 +5678,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.wait_due(self.direct.dial())
     }
 
-    /// When the faces are next due, for a wait of a read that holds `_face`'s read slot: as the
-    /// rows' read halves hold it where a read may turn several faces.
+    /// When the faces are next due, for a wait of a read that holds `_face`'s read slot: the
+    /// bound of the session's timers where a read may turn several faces (`Self::timers_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn wait_due(&self, _face: &DirectFace<L, C>) -> u64 {
-        self.faces_due_us()
+        self.timers_due_us()
     }
 
     /// When the faces are next due, for a wait of a read that holds `face`'s read slot: as its
@@ -5714,10 +5766,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let established = established_of(slot);
         self.pump_turn(face, slot, turn.now_us, turn.now_ms);
+        let came_up = !established && established_of(slot);
         // A step that ended the pump made the life due at once (`Self::pump_turn`); one that
         // established the link's session is read by a look of the life.
-        let moved =
-            turn.now_us >= face.read.due.life_us() || (!established && established_of(slot));
+        let moved = turn.now_us >= face.read.due.life_us() || came_up;
         if !moved {
             return Some(FaceStep::Looked);
         }
@@ -5792,20 +5844,110 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             && self.live_on_link(|core, tx| self.turn_replay(core, at, turn.now_us, tx))
                 == Some(TurnEnd::EndsLink)
         {
-            face.read.due.set_life_us(turn.now_us);
+            self.arm_life(face, turn.now_us);
             turn.brought_up = false;
         }
     }
 
-    /// When the earliest face is next due by its life or its pump, as each row's read half holds
-    /// it (`DirectFace::wait_due_us`).
+    /// Have `face`'s life looked at no later than `at_us`: its row's entry armed through the
+    /// session's bound (`RowsTimers`), or, where the dial role's face is the only face, written
+    /// alone in its row, which a wait reads whole.
+    #[inline(always)]
+    fn arm_life(&self, face: &DirectFace<L, C>, at_us: u64) {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.timers.0.arm(&face.read.due.life, at_us);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        face.read.due.life.set_alone(at_us);
+    }
+
+    /// Have `face`'s pump stepped no later than `at_us`, as [`Self::arm_life`] arms its life.
+    #[inline(always)]
+    fn arm_pump(&self, face: &DirectFace<L, C>, at_us: u64) {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.timers.0.arm(&face.read.due.pump, at_us);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        face.read.due.pump.set_alone(at_us);
+    }
+
+    /// When the faces are next due, as a wait reads it with nothing of the session held: the
+    /// bound of the rows' entries (`RowsTimers`), and that of the rows' link due words where a
+    /// word is read with nothing held (`Self::links_due_us`); a cell word, the confined form's,
+    /// bounds the wait under the session's lock alone (`Self::link_wait`). Never past a due;
+    /// earlier where a due moved later since the last walk, which the pass the bound ends walks
+    /// (`Self::settle_timers`).
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn faces_due_us(&self) -> u64 {
-        self.direct
-            .walked()
-            .map(|face| face.wait_due_us(self.epoch_us))
-            .min()
-            .unwrap_or(u64::MAX)
+    fn timers_due_us(&self) -> u64 {
+        let due_us = self.timers.0.next_us();
+        if <LinkWord as RowWordRead>::UNLOCKED {
+            due_us.min(self.links_due_us())
+        } else {
+            due_us
+        }
+    }
+
+    /// When the rows' link due words are next due (`LinkTimers`): the bound the words' lend
+    /// lowers to at once at every write of a link that takes, the words walked anew, every row's
+    /// once, only where one was written since the last walk. A cell word is read under the
+    /// session's lock alone (`RowWord`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn links_due_us(&self) -> u64 {
+        let due_us = self.link_timers.0.next_us();
+        if due_us != wz_session_core::due_word::DUE_READ_ANEW {
+            return due_us;
+        }
+        self.walk_dues(true)
+    }
+
+    /// The one walk of the rows for their dues: the bound of their entries written anew from
+    /// them and, where `links`, the bound of their link due words from the words, which only a
+    /// reader of the words reads (`RowWord`); the words' bound as the walk leaves it. Each bound
+    /// is set to never before the rows are read and lowered after them, as
+    /// `SessionTimers::walk` writes one, so a due armed or a word written meanwhile lowers it
+    /// itself. Out of line: every walk of either bound is this body.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn walk_dues(&self, links: bool) -> u64 {
+        if links {
+            self.link_timers.0.begin_walk();
+        }
+        self.timers.0.begin_walk();
+        let mut rows_us = NEVER;
+        let mut words_us = NEVER;
+        for face in self.direct.walked() {
+            rows_us = rows_us.min(face.read.due.earliest_us());
+            if links {
+                words_us = words_us.min(face.word_due_us(self.epoch_us));
+            }
+        }
+        self.timers.0.lower(rows_us);
+        if links {
+            self.link_timers.0.lower(words_us);
+        }
+        self.link_timers.0.next_us()
+    }
+
+    /// The end of a pass that read the clock at `now_us` (`None`: a pass that turned no face):
+    /// where the bound of the rows' entries came by then, or a link due word's bound read with
+    /// nothing held, the rows walked once and each bound that came written anew. A bound that did
+    /// not come is not read past: a pass on a steady face walks no row.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn settle_timers(&self, now_us: Option<u64>) {
+        if bound_came(self.timers.0.next_us(), now_us) {
+            self.walk_dues(false);
+        }
+        if <LinkWord as RowWordRead>::UNLOCKED {
+            self.settle_links(now_us);
+        }
+    }
+
+    /// The links' half of [`Self::settle_timers`], for a cell word under the session's lock
+    /// (`RowWord`): the rows walked where the words' bound came by `now_us`.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn settle_links(&self, now_us: Option<u64>) {
+        if bound_came(self.link_timers.0.next_us(), now_us) {
+            self.walk_dues(true);
+        }
     }
 
     /// [`StepReport::next_due_ms`] as a read's wait reads it (`Self::link_wait`): 0 with input held,
@@ -5816,7 +5958,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return 0;
         }
         #[cfg(any(feature = "listen", feature = "group"))]
-        let due_us = self.faces_due_us();
+        let due_us = self.timers_due_us();
         // A slot another read holds is that read's to serve: nothing more is due here. Where
         // reads do not run beside each other the session's claim holds the slot.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -5836,10 +5978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let due_us = if <LinkWord as RowWordRead>::UNLOCKED {
             due_us
         } else {
-            self.direct
-                .walked()
-                .map(|face| face.word_due_us(self.epoch_us))
-                .fold(due_us, u64::min)
+            due_us.min(self.links_due_us())
         };
         held.0.left_ms(due_us)
     }
@@ -5893,10 +6032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let due_us = if <LinkWord as RowWordRead>::UNLOCKED {
             due_us
         } else {
-            self.direct
-                .walked()
-                .map(|face| face.word_due_us(self.epoch_us))
-                .fold(due_us, u64::min)
+            due_us.min(self.links_due_us())
         };
         // Input the link holds is read at once, so no deadline is gathered and the clock is not
         // read for a wait that would be none. What falls due meanwhile is served by the look at
@@ -6063,6 +6199,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let now_us = core.now_us();
         let now_ms = core.session_time.ms_at(now_us);
+        // A cell word, the confined form's, is walked under the session's lock alone, where its
+        // bound came by the look's reading.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if !<LinkWord as RowWordRead>::UNLOCKED {
+            self.settle_links(Some(now_us));
+        }
         // What the look changes of the face's send place and finds held by a send.
         let mut debt = SiteDebt::NONE;
         let input = self.look_input(
@@ -6282,9 +6424,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face.tell_facts(slot, mark, took);
         if ended {
             face.end.ended.store(true, Ordering::Release);
-            face.read.due.set_life_us(now_us);
+            self.arm_life(face, now_us);
         }
-        face.read.due.set_pump_us(due_us);
+        self.arm_pump(face, due_us);
     }
 
     /// The walk of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch), due at
@@ -6375,11 +6517,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // record: the wait-set entry is written from the answer, with no second ask of the life.
         match look(&mut face_look, input, now_us) {
             Ok(wake_us) => {
-                face.read.due.set_life_us(wake_us.unwrap_or(u64::MAX));
+                self.arm_life(face, wake_us.unwrap_or(u64::MAX));
                 Ok(())
             }
             Err(SessionEnded) => {
-                face.read.due.set_life_us(u64::MAX);
+                face.read.due.life.clear();
                 let refusal = face_look
                     .core
                     .transport
@@ -6477,7 +6619,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             return input;
         }
-        face.next_input(core, now_us)
+        face.next_input(
+            core,
+            now_us,
+            #[cfg(feature = "listen")]
+            &self.timers,
+        )
     }
 
     /// Begin the handshake of the link the last dial made: what the life is told of it. What the
@@ -6628,10 +6775,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // link it holds, and the word is written by the link it is lent to, as its form
                 // allows (`RowWord`); a link let go of may still have it read anew (a close's
                 // re-arm), which costs the next wait a read, and a read reads it only while the
-                // row's link is established (`DirectFace::word_due_us`).
+                // row's link is established (`DirectFace::word_due_us`). The words' bound lies
+                // in the engine, which outlives every link, and is written as the words are
+                // (`LinkTimers`).
                 #[cfg(any(feature = "listen", feature = "group"))]
                 due: Some(unsafe {
-                    wz_session_core::due_word::DueLend::new(NonNull::from(&face.due_word.0))
+                    wz_session_core::due_word::DueLend::new(
+                        NonNull::from(&face.due_word.0),
+                        Some(NonNull::from(&self.link_timers.0)),
+                    )
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
@@ -6684,7 +6836,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
-        face.read.due.set_pump_us(0);
+        self.arm_pump(face, 0);
         // SAFETY: the site lies in its face, which stays where it lies for the engine's life: in
         // its row of the faces' table, inline in the engine's fixed place or lent from the
         // session's arena (`FaceSlots`). The session's state, which holds this handle, reaches the
@@ -6822,7 +6974,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if let Some(place) = core.session.faces.get_mut(at) {
                     // A taken link's handshake asks for nothing of the session: its answer is
                     // when the life is next to be looked at.
-                    face.read.due.set_life_us(
+                    self.arm_life(
+                        face,
                         place
                             .row
                             .life
@@ -7371,7 +7524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .map(|face| face.read.due.earliest_us())
             .min()
             .unwrap_or(u64::MAX);
-        (self.faces_due_us(), held)
+        (self.timers_due_us(), held)
     }
 
     /// When the one face is next due, as a read's wait under its slot hands it the session, and

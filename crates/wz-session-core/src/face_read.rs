@@ -8,8 +8,8 @@
 //! read with a load, so no copy of any of them is kept anywhere else: a read of several faces
 //! waits on the rows themselves.
 //!
-//! - [`FaceDue`]: when the face's life and its pump are next due. Every face has it; a read
-//!   waits for the earliest of them.
+//! - The face's dues, its life's and its pump's, are entries of the session's timers
+//!   (`crate::session_timers::RowTimers`), which a read waits for through their one bound.
 //! - [`FaceMarks`]: what a walk of many rows reads to pass a row over: whether the row holds a
 //!   face or a group's session ([`RowKind`]), whether the face rests, and until when its last look
 //!   found it quiet. A table of one face, the dial role's, has nothing to pass over and keeps none.
@@ -28,55 +28,6 @@ use crate::runtime_cell::WordCell;
 mod walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub use walk::{FaceRead, FaceRx, HandSink, ReadInput, RecordHand, Walked};
-
-/// When a face is next due, on the session's clock in microseconds: by its life (the link's
-/// dial, handshake, departure and backoff, which a look at the life moves) and by its pump (the
-/// link's lease, keep-alive and batch deadlines, which a step of the pump moves). `u64::MAX` is
-/// never. Written by the holder of the face's read slot, read by any reader.
-pub struct FaceDue<W> {
-    life_us: W,
-    pump_us: W,
-}
-
-impl<W: WordCell> FaceDue<W> {
-    /// A face due at no time: no life to look at, no pump written.
-    pub fn never() -> Self {
-        Self {
-            life_us: W::new(u64::MAX),
-            pump_us: W::new(u64::MAX),
-        }
-    }
-
-    /// When the face's life is next to be looked at.
-    #[inline(always)]
-    pub fn life_us(&self) -> u64 {
-        self.life_us.load(Ordering::Relaxed)
-    }
-
-    /// Have the face's life looked at no later than `due_us`.
-    #[inline(always)]
-    pub fn set_life_us(&self, due_us: u64) {
-        self.life_us.store(due_us, Ordering::Relaxed);
-    }
-
-    /// When the face's pump is next due: 0 for a pump not stepped yet.
-    #[inline(always)]
-    pub fn pump_us(&self) -> u64 {
-        self.pump_us.load(Ordering::Relaxed)
-    }
-
-    /// Have the face's pump stepped no later than `due_us`.
-    #[inline(always)]
-    pub fn set_pump_us(&self, due_us: u64) {
-        self.pump_us.store(due_us, Ordering::Relaxed);
-    }
-
-    /// When the face is next due by its life or its pump: the earlier of the two.
-    #[inline(always)]
-    pub fn earliest_us(&self) -> u64 {
-        self.life_us().min(self.pump_us())
-    }
-}
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,34 +151,6 @@ impl<W: WordCell> FaceMarks<W> {
 mod tests {
     use super::*;
     use core::cell::Cell;
-
-    fn due_moves<W: WordCell>() {
-        let due = FaceDue::<W>::never();
-        assert_eq!(due.earliest_us(), u64::MAX, "a face never due");
-        due.set_pump_us(0);
-        assert_eq!(
-            due.earliest_us(),
-            0,
-            "a pump not stepped yet is due at once"
-        );
-        due.set_pump_us(700);
-        due.set_life_us(500);
-        assert_eq!(due.earliest_us(), 500, "the life's due where it is earlier");
-        assert_eq!((due.life_us(), due.pump_us()), (500, 700));
-        due.set_life_us(u64::MAX);
-        assert_eq!(
-            due.earliest_us(),
-            700,
-            "the pump's due once the life is due at no time"
-        );
-    }
-
-    #[test]
-    fn a_faces_due_is_the_earlier_of_its_life_and_its_pump() {
-        due_moves::<Cell<u64>>();
-        #[cfg(target_has_atomic = "64")]
-        due_moves::<core::sync::atomic::AtomicU64>();
-    }
 
     fn marks_keep_apart<W: WordCell>() {
         let dial = FaceMarks::<W>::new(RowKind::Face, false);

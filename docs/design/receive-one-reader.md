@@ -511,7 +511,8 @@ The lowering is one compare-exchange loop, one body generic over `WordCell`: an 
 | due | entry | written by | how an earlier one reaches the reader |
 |---|---|---|---|
 | a face's life: dial wake, handshake, departure, backoff | `Life(row)` | the look, under the session's lock | the arm lowers `next`; the look runs on the reader |
-| a link's lease and keep-alive (its held due word), batch flush, chain deadlines | `Pump(row)` | the reader after a step | a send on another thread that re-arms it lowers `next` and wakes the reader through the session's wake entry where it is earlier than the reader's bound |
+| batch flush, chain deadlines | `Pump(row)` | the reader after a step | the arm lowers `next` |
+| a link's lease and keep-alive (its held due word) | the row's lent word itself, under a bound of its own (`LinkTimers`) lent with the word | every write of the link that takes (`DueWord`'s re-arm, read, hold) | the write lowers the words' bound to at once, and the next wait walks the words; a write on another thread during a wait is read at the next wait, as before c3 |
 | the replay's pace, the ledger (links, gets), the periodic jobs, ports to ask, retractions | `Session` | every hold of the session's lock as it lets go | as the row above; "owed now" (ledger owed, counts moved) arms it at 0 rather than being read each pass |
 | a group's row (join beacon, members' leases, its batch) | one `Group(row)` entry | the group's step | until D2, the multicast design's step, replaces it with that design's own tick (4.7, `FaceRx::lease_tick`); the row is D2's to remove |
 
@@ -521,7 +522,10 @@ that bound. A clock the program moves with no wake is read by the read's one rea
 `next`.
 
 **Deleted.** c3a: `FaceDue`, `faces_due_us`, `wait_due_us` and `word_due_us` as scans of the rows
-(the due words become entries). c3b: `look_due`, `FaceMarks::quiet_until_us`, `quiet_until` and
+(a row's due word is read by the walk of the words and by its own face's turn alone). The words
+keep their own bound because their word kind is the link's (a cell under the session's lock in the
+confined form) and the rows' is the read half's; a session whose only face is the dial role's keeps
+no bound, its one row read whole. c3b: `look_due`, `FaceMarks::quiet_until_us`, `quiet_until` and
 `NotQuiet`, `look_owed` (the first face turned whole for the session's bookkeeping), the lock taken
 by `quiet_pass`. After c3b a face's life is looked at only where its `Life` entry came or its step
 told an event (ended, established, a change of its send place owed, a link opened); the session's
