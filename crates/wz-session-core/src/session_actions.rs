@@ -1084,11 +1084,19 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// `usize::MAX` is stored as `u64::MAX`.
     #[cfg(feature = "transport-fragmentation")]
     pub max_reassembly_bytes: AtomicU64,
-    /// How a send of the caller's own asks its link for room ([`RoomAsk`], stored as its `u8`):
-    /// written by the session's owner ([`SessionLinkActions::set_room_ask`]), read by each such
-    /// send.
+    /// Whether a send of the caller's own asks its link for room once, with no wait
+    /// ([`RoomAsk::Tries`] or [`RoomAsk::Spent`]): written by the session's owner
+    /// ([`SessionLinkActions::set_room_ask`]) under the lock it makes every send of the session
+    /// under, and read by each such send, which a session that waits answers from this flag
+    /// alone. A flag of the runtime's, as the close ordered for congestion that every send also
+    /// reads is: a cell where one task, or one owner's lock, holds the session, so a form whose
+    /// target has no atomics keeps none.
     #[cfg(feature = "tx-probe")]
-    room_ask: AtomicU8,
+    room_once: R::Flag,
+    /// Of a send that asks once, whether its wait was spent ([`RoomAsk::Spent`]), written and
+    /// read as `room_once` is.
+    #[cfg(feature = "tx-probe")]
+    room_spent: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -2866,11 +2874,10 @@ impl Probed {
 /// senders of every kind of message among them.
 #[cfg(feature = "tx-probe")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum RoomAsk {
     /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
     /// message that may not be dropped), and settle its congestion once the wait is spent.
-    Waits = 0,
+    Waits,
     /// Ask once, with no wait, as [`SessionLinkActions::try_send_network_message_qos`] asks: a
     /// message that finds no room is refused as [`SendWireError::NoRoom`], with nothing sent,
     /// minted, counted as a drop or closed, and is its caller's to send again. For an owner that
@@ -2878,23 +2885,11 @@ pub enum RoomAsk {
     ///
     /// A chain of fragments the link cannot take whole is sent as under [`Self::Waits`]: a send
     /// that may not wait cannot send one however much room the link has (`Unsent::Chain`).
-    Tries = 1,
+    Tries,
     /// Ask once, with no wait, for a send whose caller waited for room with nothing of the session
     /// held and spent the message's wait: a message that finds none is its congestion past its
     /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
-    Spent = 2,
-}
-
-#[cfg(feature = "tx-probe")]
-impl RoomAsk {
-    /// The way stored as `stored` (`RoomAsk as u8`).
-    const fn of(stored: u8) -> Self {
-        match stored {
-            1 => Self::Tries,
-            2 => Self::Spent,
-            _ => Self::Waits,
-        }
-    }
+    Spent,
 }
 
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
@@ -4223,7 +4218,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-fragmentation")]
                 max_reassembly_bytes: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "tx-probe")]
-                room_ask: AtomicU8::new(RoomAsk::Waits as u8),
+                room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "tx-probe")]
+                room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(all(
                     any(feature = "codec-init-body", feature = "codec-open-body"),
                     any(feature = "session-unicast-open", feature = "session-unicast-accept")
@@ -6425,7 +6422,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "tx-probe")]
     pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
         let before = self.room_ask();
-        self.room_ask.store(ask as u8, Ordering::Release);
+        crate::runtime_cell::FlagCell::store(
+            &self.room_spent,
+            ask == RoomAsk::Spent,
+            Ordering::Relaxed,
+        );
+        crate::runtime_cell::FlagCell::store(
+            &self.room_once,
+            ask != RoomAsk::Waits,
+            Ordering::Relaxed,
+        );
         before
     }
 
@@ -6433,7 +6439,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::set_room_ask`]).
     #[cfg(feature = "tx-probe")]
     pub fn room_ask(&self) -> RoomAsk {
-        RoomAsk::of(self.room_ask.load(Ordering::Acquire))
+        if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
+            RoomAsk::Waits
+        } else if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
+            RoomAsk::Spent
+        } else {
+            RoomAsk::Tries
+        }
     }
 
     /// R2238 (open-debt item 580) — declare how many more `T_MID_FRAGMENT`
