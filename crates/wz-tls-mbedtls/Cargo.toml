@@ -64,6 +64,8 @@ cmake = "0.1"
 cc = "1"
 # The source paths handed to CMake: not the verbatim `\\?\` form on Windows.
 dunce = "1"
+# The import libraries of the system functions the C side calls on Windows (`build.rs`).
+wz-cdylib-build = { path = "../wz-cdylib-build" }
 
 [dev-dependencies]
 # The host's TCP, for the dial against a peer in another thread.

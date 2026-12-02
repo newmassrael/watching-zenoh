@@ -370,7 +370,7 @@ SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
 # runtime's heap, and the string and stream functions the TLS link's C code calls (wz-tls-mbedtls
-# `src/ucrt.rs`), by the API sets the system exports them through, `advapi32` by the import library
+# `build.rs`, `UCRT_IMPORTS`), by the API sets the system exports them through, `advapi32` by the import library
 # the library's build writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
 # process's generator's (`ProcessPrng` in `bcryptprimitives.dll`, which `RtlGenRandom` draws from
 # too), so `bcrypt.dll`, which a call of `getrandom`'s `BCryptGenRandom` would load into the

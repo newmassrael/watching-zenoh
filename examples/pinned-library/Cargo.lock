@@ -1986,6 +1986,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "wz-cdylib-build",
  "wz-runtime-coop",
  "wz-session-core",
 ]

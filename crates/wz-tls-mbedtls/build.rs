@@ -11,11 +11,47 @@
 // against the Mbed TLS its platform carries, and links both.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use wz_cdylib_build::{import_library, links_without_sdk, Import, Machine};
 
 /// The libraries Mbed TLS's CMake installs, in link order: TLS, then X.509, then the crypto
 /// library both use.
 const LIBRARIES: [&str; 3] = ["mbedtls", "mbedx509", "tfpsacrypto"];
+
+/// The process's random number generator, which the C side's entropy source calls on Windows
+/// (`mbedtls_platform_get_entropy` in csrc/wz_tls.c). No import library of the Windows SDK has it,
+/// so every Windows link takes this one.
+const ENTROPY_IMPORTS: (&str, &[Import]) =
+    ("bcryptprimitives.dll", &[Import::system("ProcessPrng", 8)]);
+
+/// The system's C runtime (the UCRT) as the C side calls it, by the API sets the system exports it
+/// through: Mbed TLS's certificate and PEM readers compare and copy strings and format a
+/// certificate's names (`snprintf`, which the UCRT's `<stdio.h>` inlines into
+/// `__stdio_common_vsprintf`), and its arena's debug reports write to the error stream. A link by
+/// the toolchain's own linker with no library of Visual Studio or the SDK (the pico C library
+/// without `std`, `crates/.cargo/capi-nostd.toml`) takes these, so the DLL imports no C runtime DLL
+/// of Visual Studio's; another link takes the C runtime of its own. What the C side calls of Visual
+/// Studio's own runtime (`strchr`, `strstr`, the buffer security check, x86's 64-bit helpers)
+/// `wz-msvc-runtime` defines.
+const UCRT_IMPORTS: [(&str, &[Import]); 2] = [
+    (
+        "api-ms-win-crt-string-l1-1-0.dll",
+        &[
+            Import::c("strcmp"),
+            Import::c("strncmp"),
+            Import::c("strncpy"),
+        ],
+    ),
+    (
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        &[
+            Import::c("__acrt_iob_func"),
+            Import::c("__stdio_common_vfprintf"),
+            Import::c("__stdio_common_vsprintf"),
+        ],
+    ),
+];
 
 const TLS_CONFIG: &str = "wz_tls_mbedtls_config.h";
 const CRYPTO_CONFIG: &str = "wz_tls_crypto_config.h";
@@ -116,6 +152,7 @@ fn main() {
         channel.define("WZ_TLS_HOST", Some("1"));
     }
     channel.compile("wz_tls");
+    emit_system_imports(Path::new(&env::var("OUT_DIR").expect("set by cargo")));
 
     for lib_dir in ["lib", "lib64"] {
         let dir = dst.join(lib_dir);
@@ -129,6 +166,36 @@ fn main() {
     // The headers and configuration an image compiling against this build would need.
     println!("cargo:include={}", include.display());
     println!("cargo:config={}", config.display());
+}
+
+/// On an MSVC target, the import libraries of the system functions the C side calls, written to
+/// `out_dir` and linked by name. They are import libraries and not the compiler's `raw-dylib`
+/// imports because their callers are C: on x86 a C caller names a C function with the underscore
+/// C gives it (`__imp__strncpy`), which the import entry a `raw-dylib` declaration makes does not
+/// define, and an import library states that symbol and has the loader read the bare name
+/// (`wz_cdylib_build::import_library`).
+fn emit_system_imports(out_dir: &Path) {
+    println!("cargo:rerun-if-env-changed=RUSTC_LINKER");
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let machine = Machine::of_arch(&arch)
+        .unwrap_or_else(|| panic!("wz-tls-mbedtls: no import library is made for {arch}"));
+    let without_sdk = env::var("RUSTC_LINKER").is_ok_and(|linker| links_without_sdk(&linker));
+    let dir = out_dir.join("system-imports");
+    std::fs::create_dir_all(&dir).expect("the build's output directory is writable");
+    let ucrt: &[(&str, &[Import])] = if without_sdk { &UCRT_IMPORTS } else { &[] };
+    for (dll, functions) in std::iter::once(&ENTROPY_IMPORTS).chain(ucrt) {
+        let name = dll.strip_suffix(".dll").expect("a DLL's file name");
+        std::fs::write(
+            dir.join(format!("{name}.lib")),
+            import_library(machine, dll, functions),
+        )
+        .expect("the build's output directory is writable");
+        println!("cargo:rustc-link-lib=dylib={name}");
+    }
+    println!("cargo:rustc-link-search=native={}", dir.display());
 }
 
 /// `name` as a C string literal, the form `#include MBEDTLS_CONFIG_FILE` takes.

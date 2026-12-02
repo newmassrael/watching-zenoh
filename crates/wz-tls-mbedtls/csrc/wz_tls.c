@@ -57,9 +57,9 @@ void wz_tls_no_free(void *ptr)
 }
 
 #if defined(_WIN32) && defined(MBEDTLS_PSA_DRIVER_GET_ENTROPY)
-/* The process's random number generator (`bcryptprimitives.dll`), which no header of the Windows
- * SDK declares; the crate imports it by DLL name (`src/windows_entropy.rs`). Documented never to
- * fail. */
+/* The process's random number generator (`bcryptprimitives.dll`), which no header or import
+ * library of the Windows SDK has; the crate's `build.rs` writes its import library. Documented
+ * never to fail. */
 __declspec(dllimport) int __stdcall ProcessPrng(unsigned char *data, size_t len);
 
 /* PSA Crypto's entropy on Windows, where the configuration selects the program's source

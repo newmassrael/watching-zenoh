@@ -53,13 +53,9 @@ extern crate std;
 
 mod ffi;
 mod lock;
-// The system's C runtime the C side calls, imported by the pico C library without `std` on an
-// MSVC target (a build that does not unwind); every other build has it from its C library.
-#[cfg(all(windows, target_env = "msvc", panic = "abort", feature = "vendored"))]
-mod ucrt;
-// The process's random generator, imported for the entropy source the C side gives PSA Crypto on
-// Windows (`config/wz_tls_crypto_config.h` selects the program's source there).
-#[cfg(all(windows, feature = "vendored"))]
+// The tests of the entropy source the C side gives PSA Crypto on Windows
+// (`config/wz_tls_crypto_config.h` selects the program's source there, `csrc/wz_tls.c` defines it).
+#[cfg(all(test, windows, feature = "vendored"))]
 mod windows_entropy;
 mod wire;
 
