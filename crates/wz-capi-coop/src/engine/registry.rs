@@ -2465,6 +2465,75 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         set.peer.queries.pin_request(request, spaces, room, finals)
     }
 
+    /// A member's Interest of the group whose face is `face`, lent where its frame lies
+    /// (`record`), answered on the group as `answering` says from the session's tables
+    /// (`replay::answer_member`) and handed to no plane: the group keeps nothing of it, as
+    /// zenoh-pico's multicast answer keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_process_interest(`), and what is declared later reaches the group as
+    /// every declaration does. Only its CURRENT half is read. Its key is resolved through the
+    /// declarations of the member that sent it and the session's own; a key that names a
+    /// declaration of neither is answered with nothing, as the session core's planes drop one, and
+    /// a key past the bound with the `DeclareFinal` alone, as no row's key is longer. A face the
+    /// face table no longer holds answers nothing.
+    #[cfg(feature = "group")]
+    pub(super) fn answer_member<Q: wz_session_core::multicast_reply_sink::MulticastReplyEnqueue>(
+        &mut self,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        answering: super::group::Answering,
+        replies: &wz_session_core::multicast_reply_sink::MulticastReplySink<Q>,
+    ) {
+        if !answering.told.answers_interests() {
+            return;
+        }
+        let Some(interest) = record.interest().filter(|interest| interest.c()) else {
+            return;
+        };
+        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
+        else {
+            return;
+        };
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        );
+        let Some(set) = looked else {
+            return;
+        };
+        let tables = &self.state.app.tables;
+        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let mut asked = super::replay::MemberAsk {
+            id: interest.interest_id,
+            keyexprs: body.ke(),
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            key: None,
+        };
+        if let Some(wire) = &body.keyexpr {
+            let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
+            let spaces = set
+                .peer
+                .subscribers
+                .mapping_spaces_over(own)
+                .from_sender(record.sender());
+            match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
+                &wire.body,
+                spaces,
+                &mut composed,
+            ) {
+                Ok(Some(key)) => asked.key = Some(key),
+                Ok(None) => return,
+                Err(_) => asked = asked.reaching_nothing(),
+            }
+        }
+        super::replay::answer_member(tables, &asked, answering, replies);
+    }
+
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
     /// (`Self::claim_token`), to that snapshot's row, as [`Self::admit_reply`] admits a peer's
     /// reply: the call begun for it, to make once the session is let go of, or to offer the round.

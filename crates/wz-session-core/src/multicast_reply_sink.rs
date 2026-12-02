@@ -219,6 +219,15 @@ impl<Q> MulticastReplySink<Q> {
     }
 }
 
+impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
+    /// Send `reply` through the backing as a staged reply is sent: the door of an engine that
+    /// answers a member's Interest from its own tables rather than through an observer's staging.
+    #[inline(always)]
+    pub fn reply(&self, reply: MulticastReply<'_>) {
+        self.queue.enqueue_reply(reply);
+    }
+}
+
 // The queryable-reply drain (R311lq): the observer hands the sink each staged reply as
 // its parts and the terminal rid; the sink hands the backing the reply as its parts
 // (`MulticastReply::Parts`) and the terminal rid as its two numbers

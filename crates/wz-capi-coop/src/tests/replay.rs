@@ -481,7 +481,7 @@ fn peer_config(router: &Router, initial_interest: bool) -> CoopConfig {
 /// to a peer is lost and dialled again with the declarations paced as `pacing` says: the new
 /// peer and the session, as soon as the new link's first turn is sent. The CONTROL is that the
 /// first peer was told every subscriber and one Final.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, EngineHold<Engine>) {
     let first = peer_on(router_port());
     let port = first.port;
@@ -523,7 +523,7 @@ fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, Eng
 /// later is followed by no second Final. Turned red by a Final sent before the replay
 /// (the transfer's end told before its rows), not sent at all, or sent again by a later
 /// declaration.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
     let (router, engine) = reconnected_peer(&["g/1", "g/2"], None);
@@ -548,7 +548,7 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
 /// A paced replay sends the Final only in the turn that tells its last declaration: none while
 /// turns are owed, and one after the last. Turned red by a Final sent by the first turn of a
 /// paced replay.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
     // A build that reaches no pace replays in one lap whatever is stated.
@@ -579,7 +579,7 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 /// the switch on, told the Final beside it. Turned red by a Final sent without reading the switch
 /// (`config.initial_interest` in `owe_link_initial_final`) or the roles
 /// (`meets_remote_as_peer_hat`).
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
     let cases = [
@@ -638,7 +638,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
 /// `interest-answer` (`owe_link_initial_final` or the transfer's `Delta::Final` compiled into it).
-#[cfg(not(any(wz_interest_answer, feature = "listen")))]
+#[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
     let router = peer_on(router_port());

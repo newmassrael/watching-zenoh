@@ -179,8 +179,9 @@ pub(crate) trait RecordActions:
     fn sink(&self) -> &Self::Sink;
 
     /// Whether the face drops a peer's Interest unread: a link, in a build whose session core
-    /// answers Interests for its groups (`wz_interest_answer`) while the build answers none on
-    /// its links (`interest-answer` off), as zenoh-pico's unicast session answers none.
+    /// answers Interests (`wz_interest_answer`, which another crate of the graph can turn on)
+    /// while the build answers none on its links (`interest-answer` off), as zenoh-pico's unicast
+    /// session answers none.
     #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
     fn drops_interests(&self) -> bool;
 
@@ -948,9 +949,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         RecordHanded::Deliver
     }
 
-    /// An Interest: dropped unread, with the session not taken, by a face that answers none
-    /// (`RecordActions::drops_interests`), and otherwise dispatched to the planes that answer it.
+    /// An Interest: a group member's answered on the group from the session's tables under the
+    /// session's lock and handed to no plane (`Dispatch::answer_member`); a link's dropped unread,
+    /// with the session not taken, by a face that answers none (`RecordActions::drops_interests`),
+    /// and otherwise dispatched to the planes that answer it. A closed session answers nothing.
     fn hand_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        #[cfg(feature = "group")]
+        if let Some(group) = &self.group {
+            let (answering, replies) = group.notes.answering();
+            if let Some(mut held) = self.engine.live() {
+                held.0
+                    .hand()
+                    .answer_member(self.records.face, record, answering, &replies);
+            }
+            return RecordHanded::Done;
+        }
         if self.records.drops(record) {
             return RecordHanded::Done;
         }

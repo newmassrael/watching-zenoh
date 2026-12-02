@@ -213,7 +213,7 @@ it.
 |---|---|---|---|---|---|
 | K1 | a declaration is sent once to every destination that is up | yes (one send on the transport) | yes, by two fan-outs | yes, by one | none |
 | K2 | a unicast peer that comes up is told the state, then Final(0) | yes (`interest.c:194`) | yes (`tell_in_one_lap`) | yes (`transfer`) | none |
-| K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`interest.c:550`) | yes (group stage) | yes (`transfer`, filtered) | none |
+| K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`interest.c:550`) | yes (group stage) | in zenoh-pico's dialects, from the tables by the transfer's scan, filtered; nothing in zenoh's (section 4.1) | none |
 | K4 | a linked peer's Interest is answered | no (`interest.c:535`) | under `interest-answer` | the same, the filter of `transfer` and the `asked` factor | `interest-answer` (exists), off in the preset |
 | K5 | a FUTURE Interest filters later deltas | no | under `interest-future` | the `asked` factor | `interest-future` (exists), off |
 | K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | nothing undone in any build: the declaration stands at every other destination (the client: error, row removed); the refusing destination excluded where the switch is on, missed where it is off | `declaration-refusal-excludes`, off in the preset, on in wz's release profiles |
@@ -251,6 +251,54 @@ section 1), and lands with D4.4:
   value in each preset (zp n; the release profiles y), what breaks off (a peer that refused a
   delta keeps a stale or missing row until its lease ends) and the tests of each form;
 - the gate rows of section 8.4.
+
+### 4.1 A group member's Interest, by dialect
+
+A group's dialect (`wz_capi_port::GroupDeclarations`) is the preset of what the group replaces,
+and a member's Interest is answered exactly as that preset answers it
+(`GroupDeclarations::answers_interests`). There is no switch for a stronger answer in a zenoh
+dialect: it is added when a profile has a use for it.
+
+- **zenoh's dialects (`None`, `Subscribers`) send a member nothing**: no JOIN, no declaration,
+  no `DeclareFinal`. A member's Interest is answered through the face it came on
+  (`zenoh/src/net/routing/hat/peer/interests.rs` @ `&ctx.src_face.primitives,`), its Final too
+  (the same file, `fn send_declare_final(`, which sends through `hat_remote(dst).primitives`),
+  and a multicast member's face is made with `DummyPrimitives`
+  (`zenoh/src/net/routing/gateway.rs` @ `Arc::new(DummyPrimitives),`), which drops every
+  declaration handed to it (`zenoh/src/net/primitives/mod.rs` @
+  `fn send_declare(&self, _msg: &mut Declare) {}`). A zenoh dialect also refuses a CURRENT
+  Interest that is not for tokens alone
+  (`zenoh/src/net/routing/dispatcher/interests.rs` @
+  `"Current interests may only refer to tokens (illegal)"`), and a peer ignores AGGREGATE; this
+  is the contract of those dialects, which an answer of nothing meets for every Interest.
+- **zenoh-pico's dialects (`Entities`, `Mapped`) answer a CURRENT Interest**: a JOIN ahead of
+  the answer, so a member that has not yet seen the session admits it
+  (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`), then
+  the session's declarations that meet the Interest's kinds and key, in the group's dialect, then
+  its `DeclareFinal` (the same file @
+  `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). The answer is read from
+  the tables by the transfer's scan, in its order (`replay::answer_member`, key expressions
+  first, and only under `Mapped`, the one dialect that tells the group the session's keyexprs);
+  an entity is answered by the id the group is told it by (`GroupDeclarations::announced_id`),
+  so one of the session alone, or one a link set keeps from the group, is not.
+- **AGGREGATE is answered entity by entity.** zenoh-pico's answer reads no AGGREGATE flag
+  (`vendor/zenoh-pico/src/session/interest.c` @
+  `static z_result_t _z_interest_send_decl_subscriber(`), and the group keeps nothing of an
+  Interest: a declaration made for the aggregate would outlive the last entity it stood for,
+  while each entity's own retraction reaches the group.
+- **The FUTURE of a group is met by announce.** The contract: a group's FUTURE is met by its
+  announce, which may send wider than the restricting key, as a group always did. Every
+  declaration and retraction
+  reaches the group as a delta (section 3.3), so a member's FUTURE Interest needs no state of its
+  own; the group keeps none, with `interest-future` or without, as zenoh-pico's multicast answer
+  keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
+  `z_result_t _z_interest_process_interest(`). A delta is told the group whatever key the
+  Interest restricted, wider than the Interest asked.
+
+The answer is the engine's: the session core's transport (`session-multicast`) no longer brings
+its answer (`interest-answer`), and the engines that answer a group through the core's observer
+name it themselves (`wz-runtime-tokio` and `wz-session-lwip`'s `transport-multicast`,
+`wz-mcu-multicast-e2e`).
 
 ## 5. Alternatives rejected
 
@@ -309,7 +357,8 @@ base. The main session reads each with its readings helper.
 | D4.1 | `Delta` and `fan_out` over the unicast faces; the failure rule without exclusion: no undo, a key no link could carry refused at admission, a client's refused key expression its caller's error | `announce_on`, `retract_at`, `Declared`/`Retract` as two types, `OnRefusal` and the take-back of a key expression | D4.0 |
 | D4.2 | `transfer`, the one turn of a destination's transfer, a lap of a destination that joins and a paced burst alike: the replay plans the turn (its places, and the initial interest's `Final` as its end change once nothing else is owed), `transfer_rows` tells it by one scan of the tables in their order and one send, and the replay settles it; a change is its own `SendTo`, the one body `fan_out` sends too; the redeclare reaches it through `begin_replay` | `tell_in_one_lap`, `tell_lap`, `emit`, `declared_at`, the per-place search of the tables, `replay_turn`, `tell_turn`, `end_initial_interest`, `Delta::tell` and its per-caller send closures | D4.1 |
 | D4.3a | groups as destinations, in the coop engine alone: `GroupFace::tell`, the group's dialect as one body over a `Delta`, told by one walk of the groups beside `fan_out` (`Core::tell_groups`) for every declaration, ask and key expression change; a `Delta` carries what a group is told beside what a link is (an entity's `GroupDeclaration` and origin, a write filter's ask of the groups, which only its declaration names, `FilterAsk`, and which asks an Interest's end closes, `Asked`); a join again asks its liveliness subscribers by the same body | the group loops of section 3.3 but the entity's retraction, `announce_keyexpr`/`retract_keyexpr`/`ask_filter`/`end_filter`/`ask_liveliness`/`end_liveliness_ask` and `GroupFace::announce` as separate bodies, `replay::tell_group`, `Delta::tell_group` | D4.2 |
-| D4.3b | the rest of D4.3: an entity's retraction told the groups by the same walk after its row went, from the retraction the undeclaration hands back: D9's `Retracting<Key>` (`d9-entity-1202`, Change-Id `I4568597d324e4e8221a7a063949cf1434f235ddf`, on `I461d81c6e38476790b8c0ff5783deba66338af40`), which hands the entity's kind, origin, key, alias, retraction key and names by value, returned as they are by `undeclare_row`, `undeclare_listener` and `Undeclared.retraction`, an entity retracted by its id alone included; until it is on this branch `remove_row` reads it off the row before the row goes, through `replay::retract_from_group` and `GroupFace::retract`, the one group leg left outside the walk; a member's CURRENT Interest answered by `transfer` | `retract_from_group`, `with_group_entity`, `GroupFace::retract` as a body apart and `remove_row`'s group loop; the stage's CURRENT answer | D4.3a and D9's `Retracting<Key>`; built on D2's one transport where D2 has landed |
+| D4.3b | the rest of D4.3: an entity's retraction told the groups by the same walk after its row went, from the retraction the undeclaration hands back: D9's `Retracting<Key>` (`d9-entity-1202`, Change-Id `I4568597d324e4e8221a7a063949cf1434f235ddf`, on `I461d81c6e38476790b8c0ff5783deba66338af40`), which hands the entity's kind, origin, key, alias, retraction key and names by value, returned as they are by `undeclare_row`, `undeclare_listener` and `Undeclared.retraction`, an entity retracted by its id alone included; until it is on this branch `remove_row` reads it off the row before the row goes, through `replay::retract_from_group` and `GroupFace::retract`, the one group leg left outside the walk | `retract_from_group`, `with_group_entity`, `GroupFace::retract` as a body apart and `remove_row`'s group loop | D4.3a and D9's `Retracting<Key>`; built on D2's one transport where D2 has landed |
+| D4.3c | a member's CURRENT Interest answered by the engine from the tables, in the group's dialect (section 4.1): `replay::answer_member` by the transfer's scan, the JOIN ahead where the dialect answers; the session core's `session-multicast` without `interest-answer` | the group stage's CURRENT answer (`answer_asks`, the engine's use of `GroupKeyexprAnswers`) and the observer's answer to a coop group's member | D4.3a |
 | D4.4 | the rest of the failure rule of R1: the `excluded` factor behind `declaration-refusal-excludes`, a client's refused entity its caller's error with its row removed by the undeclaration's own body (`remove_row`, nothing of the entity told); the capability, its census row C75 and its gate row | a client's refused entity kept and reported made | D4.1 |
 | D4.5 | a linked peer's Interest and FUTURE as the filter and the `asked` factor | `settle_links` and the kept Interests' own reconcile walk | D4.2; judged on a wz profile with the switches on and on the preset (no change) |
 
@@ -381,7 +430,7 @@ Kept passing at every step, in `crates/wz-capi-coop/src/tests/`:
   client's and a peer's session, and a refusal failing a declaration whole in a client's session
   alone (D4.1: `entity_tables.rs` `a_key_expression_no_link_could_carry_is_not_declared`,
   `engine/replay.rs` `a_refusal_fails_a_declaration_whole_in_a_clients_session_alone`); a
-  member's CURRENT Interest answered with the matching rows and Final(id) (D4.3); a client's
+  member's CURRENT Interest answered with the matching rows and Final(id) in zenoh-pico's dialects and with nothing in zenoh's, an AGGREGATE one entity by entity, and a later declaration reaching a member under `interest-future` by announce (D4.3c: `tests/group.rs`); a client's
   refused entity returned as an error with its row gone, and a refusing destination excluded only
   under the capability (D4.4: `entity_tables.rs`
   `a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`,
@@ -406,6 +455,7 @@ each row with its step's commit.
 | `TELL_LAP` | `wz_capi_coop::engine::.*::(tell_lap\|tell_in_one_lap\|declared_at)\b`; definition `\bfn\s+(tell_lap\|tell_in_one_lap\|declared_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.2 |
 | `GROUP_DECLARATION_ARMS` | definition `\bfn\s+(announce_keyexpr\|ask_filter\|end_filter\|ask_liveliness\|end_liveliness_ask)\b`, and `\bfn\s+retract_keyexpr\b` in `crates/wz-capi-coop/src/engine/group.rs` (the engine's own `retract_keyexpr` is the walk of a key's retraction, which stays) | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.3a |
 | `GROUP_RETRACTION_BEFORE_ROW` | definition `\bfn\s+(retract_from_group\|with_group_entity)\b` | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.3b |
+| `GROUP_STAGE_ANSWER` | definition `\bfn\s+answer_asks\b` in `crates/wz-capi-coop/src/engine/group.rs` | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.3c |
 | `REFUSAL_EXCLUDES` | `wz_capi_coop::engine::.*::exclude_refusing\b` (`#[inline(never)]`) | forbid; require in pico-default, whose defaults turn the capability on | forbid: pico-api-coop-nostd, pico-client-coop-nostd | D4.4 |
 | `SETTLE_LINKS` | `LINK_INTEREST_ANSWER` and `KEPT_INTEREST_RECONCILE` move to `REMOVED` (definitions `\bfn\s+settle_links\b`, `\bfn\s+reconcile_face\b`) | `REMOVED` | every case of the engine | D4.5 |
 

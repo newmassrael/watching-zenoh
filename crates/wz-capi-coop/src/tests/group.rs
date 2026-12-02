@@ -4062,3 +4062,317 @@ mod link_slots {
         SessionDrive::close(&*engine);
     }
 }
+
+/// A member's Interest in what the session declares now, answered from the session's tables in
+/// the group's dialect: zenoh-pico's dialects answer it behind a JOIN, with each declaration it
+/// asks for and its `DeclareFinal`, and zenoh's answer nothing, as zenoh's router sends a group's
+/// member nothing. No read task runs: the test hands each datagram in and reads the session
+/// itself, so what the session answers is written before the read returns.
+mod member_interest {
+    use std::sync::Arc;
+
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::frame_encode::{encode_frame_with_interest, encode_frame_with_push};
+    use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+    use wz_session_core::interest_build::{
+        build_interest_exact, build_interest_kinds_with_aggregate, InterestKinds,
+    };
+    use wz_session_core::join_decode::join_message_len;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::transport_profile::owned::InterestOwned;
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    use super::in_place::{beacon, hand_in};
+    use super::{member_config, open_member, subscribe, CoopConfig, Engine, Network, GROUP};
+
+    /// The member that asks, known to the session by its beacon alone.
+    const ASKING: u8 = 7;
+
+    /// What the session sent on the group, as it reads: a JOIN, or a declaration of the kind
+    /// named, the `DeclareFinal` among them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Said {
+        Join,
+        Keyexpr,
+        Subscriber,
+        Final,
+        Other,
+    }
+
+    /// A session of member 1 that tells the group as `told`.
+    fn open_told(network: &Arc<Network>, told: GroupDeclarations) -> super::EngineHold<Engine> {
+        let mut config: CoopConfig = member_config(1, GROUP);
+        config.groups[0].declarations = told;
+        open_member(network, 1, config).expect("the member joins")
+    }
+
+    /// Hand the session the asking member's beacon with `interest` behind it, its first frame.
+    fn ask(network: &Network, interest: InterestOwned) {
+        let mut datagram = beacon(ASKING);
+        datagram.extend_from_slice(&encode_frame_with_interest(0, interest, true));
+        hand_in(network, 1, ASKING, &datagram);
+    }
+
+    /// Read the session until `done`, at most 200 reads.
+    fn read_until(session: &Engine, what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            SessionDrive::read(session, false).expect("the session reads");
+        }
+        assert!(done(), "{what}");
+    }
+
+    /// What member 1 sent from datagram `since` on: each JOIN, and each declaration whose
+    /// interest id is `interest` (`None`, a declaration that answers no Interest).
+    fn said(network: &Network, since: usize, interest: Option<u64>) -> Vec<Said> {
+        let datagrams = network.datagrams.lock().unwrap();
+        let mut said = Vec::new();
+        for (_, datagram) in datagrams[since..].iter().filter(|(from, _)| *from == 1) {
+            let mut rest = datagram.as_slice();
+            while let Some(head) = rest.first() {
+                if head & 0x1f == T_MID_JOIN {
+                    said.push(Said::Join);
+                    let Some(len) = join_message_len(rest) else {
+                        break;
+                    };
+                    rest = &rest[len..];
+                    continue;
+                }
+                let Ok((InboundFrame::Frame { payload, .. }, _)) = parse_inbound_consuming(rest)
+                else {
+                    break;
+                };
+                let messages = parse_frame_payload(&payload).expect("a frame the session wrote");
+                for message in messages {
+                    let NetworkMessage::Declare(declare) = message else {
+                        continue;
+                    };
+                    if declare.interest_id != interest {
+                        continue;
+                    }
+                    said.push(match &declare.body {
+                        DeclareVariantIn::CodecZenohDeclKexpr(_) => Said::Keyexpr,
+                        DeclareVariantIn::CodecZenohDeclSubscriber(_) => Said::Subscriber,
+                        DeclareVariantIn::CodecZenohDeclFinal(_) => Said::Final,
+                        _ => Said::Other,
+                    });
+                }
+                // A frame's records run to the end of its datagram.
+                break;
+            }
+        }
+        said
+    }
+
+    /// The declarations of `said` but the JOINs.
+    fn declarations(said: &[Said]) -> Vec<Said> {
+        said.iter()
+            .copied()
+            .filter(|said| *said != Said::Join)
+            .collect()
+    }
+
+    /// A CURRENT Interest in subscribers on `key`, of id `id`, asking for exactly that.
+    fn subscribers_on(id: u64, key: &str) -> InterestOwned {
+        build_interest_exact(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            Some((0, Some(key))),
+        )
+        .expect("an Interest")
+    }
+
+    /// In zenoh-pico's dialects a member's Interest is answered behind a JOIN of the session, with
+    /// the one subscriber whose key meets the Interest's and the Interest's `DeclareFinal` last.
+    /// Turned red by an answer that reads no key (`MemberAsk::meets`: two subscribers), one that
+    /// sends no JOIN ahead (`owes_join_ahead`), or one that ends with no Final
+    /// (`replay::answer_member`).
+    #[test]
+    fn a_members_interest_is_answered_from_the_tables_behind_a_join() {
+        const INTEREST: u64 = 5;
+        for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
+            let network = Arc::new(Network::default());
+            let session = open_told(&network, told);
+            let _asked = subscribe(&session, "demo/answer/a");
+            let _other = subscribe(&session, "demo/other/b");
+            let since = network.datagrams.lock().unwrap().len();
+            ask(&network, subscribers_on(INTEREST, "demo/answer/**"));
+            read_until(&session, "the answer's Final", || {
+                said(&network, since, Some(INTEREST)).contains(&Said::Final)
+            });
+            let said = said(&network, since, Some(INTEREST));
+            assert_eq!(
+                declarations(&said),
+                [Said::Subscriber, Said::Final],
+                "{told:?}: the one subscriber the key meets, then the Final"
+            );
+            let first = said.iter().position(|said| *said == Said::Subscriber);
+            assert!(
+                said.iter().position(|said| *said == Said::Join) < first,
+                "{told:?}: a JOIN ahead of the answer, {said:?}"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
+
+    /// In zenoh's dialects a member's Interest is answered with nothing, no declaration and no
+    /// Final, as zenoh's router sends a group's member nothing. CONTROL: a put the asking member
+    /// sends behind its Interest reaches the session's subscriber, so the Interest was read.
+    /// Turned red by an answer in a dialect that answers none
+    /// (`GroupDeclarations::answers_interests`).
+    #[test]
+    fn a_members_interest_is_answered_with_nothing_in_zenohs_dialects() {
+        const INTEREST: u64 = 6;
+        for told in [GroupDeclarations::None, GroupDeclarations::Subscribers] {
+            let network = Arc::new(Network::default());
+            let session = open_told(&network, told);
+            let heard = subscribe(&session, "demo/answer/a");
+            let since = network.datagrams.lock().unwrap().len();
+            ask(&network, subscribers_on(INTEREST, "demo/answer/**"));
+            let put = encode_frame_with_push(
+                1,
+                build_push_literal("demo/answer/a", b"after").expect("a put"),
+                true,
+            );
+            hand_in(&network, 1, ASKING, &put);
+            read_until(&session, "CONTROL: the put behind the Interest", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            for _ in 0..4 {
+                SessionDrive::read(&*session, false).expect("the session reads");
+            }
+            assert_eq!(
+                declarations(&said(&network, since, Some(INTEREST))),
+                [],
+                "{told:?}: nothing answers the Interest"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
+
+    /// An AGGREGATE Interest is answered entity by entity: each subscriber the key meets, then the
+    /// Final, as zenoh-pico's answer reads no AGGREGATE flag. Turned red by one declaration made
+    /// for the aggregate.
+    #[test]
+    fn an_aggregate_interest_is_answered_entity_by_entity() {
+        const INTEREST: u64 = 7;
+        let network = Arc::new(Network::default());
+        let session = open_told(&network, GroupDeclarations::Entities);
+        let _first = subscribe(&session, "demo/agg/a");
+        let _second = subscribe(&session, "demo/agg/b");
+        let since = network.datagrams.lock().unwrap().len();
+        let interest = build_interest_kinds_with_aggregate(
+            INTEREST,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            true,
+            0,
+            Some("demo/agg/**"),
+        )
+        .expect("an Interest");
+        ask(&network, interest);
+        read_until(&session, "the answer's Final", || {
+            said(&network, since, Some(INTEREST)).contains(&Said::Final)
+        });
+        assert_eq!(
+            declarations(&said(&network, since, Some(INTEREST))),
+            [Said::Subscriber, Said::Subscriber, Said::Final]
+        );
+        SessionDrive::close(&*session);
+    }
+
+    /// A member that asks for keyexprs is answered with the session's held keys only where the
+    /// group is told them (`GroupDeclarations::Mapped`), ahead of the entities; with `Entities`
+    /// the keys are not answered and the entities are. Turned red by keys answered in a dialect
+    /// that tells the group none (`GroupDeclarations::declares_keyexprs` not read), or after
+    /// the entities.
+    #[test]
+    fn keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them() {
+        const INTEREST: u64 = 8;
+        for (told, answered) in [
+            (
+                GroupDeclarations::Mapped,
+                &[Said::Keyexpr, Said::Subscriber, Said::Final][..],
+            ),
+            (
+                GroupDeclarations::Entities,
+                &[Said::Subscriber, Said::Final][..],
+            ),
+        ] {
+            let network = Arc::new(Network::default());
+            let session = open_told(&network, told);
+            let held = session
+                .acquire_keyexpr("demo/keys/k")
+                .expect("a session with ids left declares a keyexpr");
+            let _subscriber = subscribe(&session, "demo/keys/s");
+            let since = network.datagrams.lock().unwrap().len();
+            let interest = build_interest_exact(
+                INTEREST,
+                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                true,
+                false,
+                Some((0, Some("demo/keys/**"))),
+            )
+            .expect("an Interest");
+            ask(&network, interest);
+            read_until(&session, "the answer's Final", || {
+                said(&network, since, Some(INTEREST)).contains(&Said::Final)
+            });
+            assert_eq!(
+                declarations(&said(&network, since, Some(INTEREST))),
+                answered,
+                "{told:?}"
+            );
+            held.release(&*session);
+            SessionDrive::close(&*session);
+        }
+    }
+
+    /// A group keeps nothing of a member's FUTURE Interest: a subscriber declared after the answer
+    /// reaches the member as every declaration reaches the group, announced, and not as an answer
+    /// to the Interest. It holds with `interest-future` and without it. Turned red by a later
+    /// declaration that leaves no announcement on the group (`Core::tell_groups`), or by one sent
+    /// as an answer of the Interest.
+    #[test]
+    fn a_members_future_interest_is_met_by_the_announcement_of_a_later_declaration() {
+        const INTEREST: u64 = 9;
+        let network = Arc::new(Network::default());
+        let session = open_told(&network, GroupDeclarations::Entities);
+        let interest = build_interest_exact(
+            INTEREST,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            true,
+            Some((0, Some("demo/later/**"))),
+        )
+        .expect("an Interest");
+        let since = network.datagrams.lock().unwrap().len();
+        ask(&network, interest);
+        read_until(&session, "CONTROL: the answer's Final", || {
+            said(&network, since, Some(INTEREST)).contains(&Said::Final)
+        });
+        let announced = declarations(&said(&network, since, None)).len();
+        let _later = subscribe(&session, "demo/later/x");
+        read_until(&session, "the later subscriber announced", || {
+            declarations(&said(&network, since, None)).len() > announced
+        });
+        assert_eq!(
+            declarations(&said(&network, since, None))[announced..],
+            [Said::Subscriber]
+        );
+        assert_eq!(
+            declarations(&said(&network, since, Some(INTEREST))),
+            [Said::Final],
+            "nothing of the later subscriber answers the Interest"
+        );
+        SessionDrive::close(&*session);
+    }
+}

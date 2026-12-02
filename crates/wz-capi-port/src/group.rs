@@ -110,6 +110,18 @@ impl GroupDeclarations {
         matches!(self, Self::Entities | Self::Mapped)
     }
 
+    /// Whether a member's Interest in what the session declares now is answered on the group: with
+    /// [`Self::Entities`] and [`Self::Mapped`], as zenoh-pico answers one on its multicast
+    /// transport, a JOIN first, then each declaration it reaches and the `DeclareFinal`
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`).
+    /// zenoh sends a member nothing, neither a declaration nor a final: a member's face sends
+    /// through `DummyPrimitives` (`zenoh/src/net/routing/gateway.rs` @
+    /// `Arc::new(DummyPrimitives),`), which drops every declaration handed to it
+    /// (`zenoh/src/net/primitives/mod.rs` @ `fn send_declare(&self, _msg: &mut Declare) {}`).
+    pub fn answers_interests(self) -> bool {
+        matches!(self, Self::Entities | Self::Mapped)
+    }
+
     /// The id the group is told an entity of kind `what` and id `id` by, or `None` when it is
     /// told nothing of it: zenoh announces its subscribers alone, each as id 0, and zenoh-pico
     /// every subscriber, queryable and token by its entity id. An entity that takes its own
@@ -254,16 +266,25 @@ mod tests {
 
     /// Each rule over every way a session tells a group of its declarations: zenoh-pico's two
     /// (`Entities` at its default, `Mapped` with its declarations switch) are asked queries and
-    /// asked for liveliness, only `Mapped` is told keyexprs and asked by a write filter, and
-    /// zenoh's two (`Subscribers`, and `None` where it announces nothing) are asked none of it.
+    /// asked for liveliness and answer a member's Interest, only `Mapped` is told keyexprs and asked
+    /// by a write filter, and zenoh's two (`Subscribers`, and `None` where it announces nothing)
+    /// are asked none of it and answer nothing.
     #[test]
     fn each_rule_answers_for_every_way_a_group_is_told() {
-        for (told, queries, liveliness, keyexprs, filters) in [
-            (GroupDeclarations::None, false, false, false, false),
-            (GroupDeclarations::Subscribers, false, false, false, false),
-            (GroupDeclarations::Entities, true, true, false, false),
-            (GroupDeclarations::Mapped, true, true, true, true),
+        for (told, queries, liveliness, keyexprs, filters, answers) in [
+            (GroupDeclarations::None, false, false, false, false, false),
+            (
+                GroupDeclarations::Subscribers,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            (GroupDeclarations::Entities, true, true, false, false, true),
+            (GroupDeclarations::Mapped, true, true, true, true, true),
         ] {
+            assert_eq!(told.answers_interests(), answers, "{told:?}");
             assert_eq!(told.asks_queries(), queries, "{told:?}");
             assert_eq!(told.asks_for_liveliness(), liveliness, "{told:?}");
             assert_eq!(told.declares_keyexprs(), keyexprs, "{told:?}");

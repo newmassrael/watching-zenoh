@@ -62,7 +62,7 @@ use wz_runtime_coop::faces::FaceWire;
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::LendsSession;
 use wz_runtime_coop::ClockSource;
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_restriction::{FaceLink, RowLinks};
@@ -73,8 +73,14 @@ use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::declare_form::GroupDeclaration;
 #[cfg(feature = "group")]
 use wz_session_core::locality::Locality;
+#[cfg(feature = "group")]
+use wz_session_core::multicast_reply_sink::{
+    MulticastReply, MulticastReplyEnqueue, MulticastReplySink,
+};
+#[cfg(feature = "group")]
+use wz_session_core::multicast_tx::DeclarationReply;
 use wz_session_core::named_key::NamedKey;
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
 #[cfg(feature = "liveliness")]
@@ -187,7 +193,7 @@ pub(super) struct Replay {
     /// Whether the peer is owed the `DeclareFinal` of the initial interest once it has been told
     /// everything: set when the link comes up, taken by the turn that finishes the replay, and
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     initial_final: bool,
     /// Whether the destination refused a change and left the view: no later change reaches it, and
     /// its link is ended, so its return is a join whose transfer repairs what it missed. Set only
@@ -204,7 +210,7 @@ impl Replay {
             next_turn_ms: 0,
             last_progress_ms: 0,
             lap_owed: false,
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(wz_initial_final)]
             initial_final: false,
             #[cfg(feature = "declaration-refusal-excludes")]
             excluded: false,
@@ -227,7 +233,7 @@ impl Replay {
 
     /// The link has just come up: whether its peer is owed the `DeclareFinal` of the initial
     /// interest after its replay.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     fn owe_initial_final(&mut self, owed: bool) {
         self.initial_final = owed;
     }
@@ -235,7 +241,7 @@ impl Replay {
     /// The end of the transfer, taken once by the turn that leaves nothing owed
     /// ([`Self::plan`]): the `DeclareFinal` of the initial interest when the link owes it.
     fn take_end(&mut self) -> Option<Delta<'static>> {
-        #[cfg(any(wz_interest_answer, feature = "listen"))]
+        #[cfg(wz_initial_final)]
         if core::mem::take(&mut self.initial_final) {
             return Some(Delta::Final(INITIAL_INTEREST_ID));
         }
@@ -297,7 +303,7 @@ impl Replay {
         } else {
             TurnEnd::Kept
         };
-        #[cfg(any(wz_interest_answer, feature = "listen"))]
+        #[cfg(wz_initial_final)]
         if turn.end.is_some() && done.stopped.is_some() && end == TurnEnd::Kept {
             self.initial_final = true;
         }
@@ -363,7 +369,7 @@ impl Replay {
         {
             self.excluded = false;
         }
-        #[cfg(any(wz_interest_answer, feature = "listen"))]
+        #[cfg(wz_initial_final)]
         {
             self.initial_final = false;
         }
@@ -498,7 +504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// everything when the session's config ends a push so and the two meet as the peer hat's
     /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
     /// none.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     pub(super) fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
         let owed = self.config.initial_interest && peer_hat == Some(true);
         if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
@@ -735,7 +741,7 @@ pub(super) enum Delta<'t> {
     Unnamed,
     /// The declarations answering the Interest of this id are all told: its `DeclareFinal`, the
     /// end of a transfer.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     Final(u64),
     /// The key expression declaration of this mapping id is retracted.
     KeyexprGone(ExprId),
@@ -790,7 +796,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
                 history,
             } => super::liveliness::ask(actions, id, key, form, history),
             Self::Unnamed => false,
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(wz_initial_final)]
             Self::Final(id) => {
                 actions.send_declare_final_reply(id);
                 true
@@ -978,6 +984,151 @@ fn with_group_entity(
         retraction: retraction.as_ref(),
         allowed_origin: declaration.origin,
     });
+}
+
+/// What a group member's Interest asks of the session's declarations (`answer_member`): the kinds
+/// it names, and the key it restricts them to, `None` for every key.
+#[cfg(feature = "group")]
+pub(super) struct MemberAsk<'k> {
+    pub(super) id: u64,
+    pub(super) keyexprs: bool,
+    pub(super) subscribers: bool,
+    pub(super) queryables: bool,
+    pub(super) tokens: bool,
+    pub(super) key: Option<&'k str>,
+}
+
+#[cfg(feature = "group")]
+impl MemberAsk<'_> {
+    /// This ask with no kind: what an Interest whose key is past the bound asks, as no row's key
+    /// is longer and so none meets it.
+    pub(super) fn reaching_nothing(self) -> Self {
+        Self {
+            keyexprs: false,
+            subscribers: false,
+            queryables: false,
+            tokens: false,
+            ..self
+        }
+    }
+
+    /// Whether it asks for the entities a group is told as `what`.
+    fn names(&self, what: GroupDeclaration) -> bool {
+        match what {
+            GroupDeclaration::Subscriber => self.subscribers,
+            GroupDeclaration::Queryable { .. } => self.queryables,
+            GroupDeclaration::Token => self.tokens,
+        }
+    }
+
+    /// Whether `key` meets the key it asks about.
+    fn meets(&self, key: &str) -> bool {
+        self.key
+            .is_none_or(|asked| wz_session_core::keyexpr_match::keyexpr_intersects(asked, key))
+    }
+}
+
+/// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
+/// the transfer's one scan of the tables in [`ORDER`] ([`Scan`]), each row the group's links
+/// reach that the Interest asks for, in the group's dialect, then the Interest's `DeclareFinal`,
+/// as zenoh-pico answers a CURRENT Interest on its multicast transport
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). An entity is answered by
+/// the id the group is told it by and its key (`GroupDeclarations::announced_id`), so one of the
+/// session alone, or of a kind the dialect tells the group nothing of, is not; a key expression
+/// only where the group is told the session's keyexprs. An AGGREGATE Interest is answered entity
+/// by entity, as zenoh-pico's answer reads no AGGREGATE flag
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `static z_result_t _z_interest_send_decl_subscriber(`): the group keeps nothing of an Interest,
+/// so a declaration made for the aggregate would stay with the member after the last entity it
+/// stood for went, while each entity's own retraction reaches the group.
+#[cfg(feature = "group")]
+pub(super) fn answer_member<Q: MulticastReplyEnqueue>(
+    tables: &super::CoopTables,
+    asked: &MemberAsk<'_>,
+    answering: super::group::Answering,
+    replies: &MulticastReplySink<Q>,
+) {
+    let told = answering.told;
+    let interest_id = asked.id;
+    let mut scan = Scan::new(tables);
+    let mut place = 0;
+    while let Some(declared) = scan.at(place) {
+        place = place.saturating_add(1);
+        let Some(declared) = declared.filter(|declared| {
+            super::link_sets::reaches_group(tables.links_of(*declared), answering.row)
+        }) else {
+            continue;
+        };
+        match declared_value(tables, declared, None) {
+            Some(Delta::Keyexpr(id, key))
+                if asked.keyexprs && told.declares_keyexprs() && asked.meets(key) =>
+            {
+                if let Some(mapping_id) = core::num::NonZero::new(id) {
+                    replies.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
+                        interest_id,
+                        mapping_id,
+                        keyexpr: key,
+                    }));
+                }
+            }
+            Some(Delta::Entity {
+                id,
+                key,
+                what,
+                origin,
+                ..
+            }) if asked.names(what) && asked.meets(key.text()) => {
+                let reply = told
+                    .announced_id(what, id, origin)
+                    .and_then(|announced| entity_reply(what, announced, key.text(), interest_id));
+                if let Some(reply) = reply {
+                    replies.reply(reply);
+                }
+            }
+            _ => {}
+        }
+    }
+    replies.reply(MulticastReply::Declaration(DeclarationReply::Final {
+        interest_id,
+    }));
+}
+
+/// The answer to Interest `interest_id` that declares the entity a group is told as `what`, by
+/// `id` on `keyexpr`: `None` for a kind this build keeps no row of.
+#[cfg(feature = "group")]
+fn entity_reply(
+    what: GroupDeclaration,
+    id: u64,
+    keyexpr: &str,
+    interest_id: u64,
+) -> Option<MulticastReply<'_>> {
+    match what {
+        GroupDeclaration::Subscriber => {
+            Some(MulticastReply::Declaration(DeclarationReply::Subscriber {
+                interest_id,
+                subscriber_id: id,
+                keyexpr,
+            }))
+        }
+        #[cfg(feature = "queryable")]
+        GroupDeclaration::Queryable { complete } => {
+            Some(MulticastReply::Declaration(DeclarationReply::Queryable {
+                interest_id,
+                queryable_id: id,
+                keyexpr,
+                complete,
+            }))
+        }
+        #[cfg(feature = "liveliness")]
+        GroupDeclaration::Token => Some(MulticastReply::Token {
+            token_id: id,
+            keyexpr,
+            interest_id,
+        }),
+        #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+        _ => None,
+    }
 }
 
 /// Where a change lies in the replay's order, and which way it moves a face's replay.
@@ -1605,7 +1756,7 @@ mod tests {
     }
 
     /// What a turn did when the link took every change it was sent.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     const TAKEN: Transferred = Transferred {
         told: true,
         stopped: None,
@@ -1613,7 +1764,7 @@ mod tests {
 
     /// What a turn did when its first change was not taken: `refused` by the link, or with no wire
     /// to go through.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     fn stopped_at_once(refused: bool) -> Transferred {
         Transferred {
             told: false,
@@ -1623,7 +1774,7 @@ mod tests {
 
     /// Whether the next turn of `replay` at `now_ms` would send the Final of the initial interest,
     /// which planning the turn takes.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     fn takes_final(replay: &mut Replay, now_ms: u64, pacing: Option<ReplayPacing>) -> bool {
         replay
             .plan(now_ms, pacing)
@@ -1668,7 +1819,7 @@ mod tests {
     /// The Final of the initial interest is the end of the turn that finishes the replay and of no
     /// other: not while a declaration is still owed, once when none is, and not again by a replay
     /// begun anew over the same link. Turned red by a Final taken before the last turn, or twice.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     #[test]
     fn the_initial_final_is_taken_once_by_the_turn_that_finishes_the_replay() {
         let pace = ReplayPacing::new(2, 10);
@@ -1701,7 +1852,7 @@ mod tests {
     /// is a link that comes up owing none, which is sent none, beside one that owes it. Turned red
     /// by a Final sent over a link whose replay was given up on, carried to the next link, or lost
     /// with a turn that could not send it.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     #[test]
     fn a_link_that_ends_drops_the_owed_initial_final() {
         let mut replay = Replay::idle();

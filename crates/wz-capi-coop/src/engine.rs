@@ -5191,7 +5191,7 @@ struct UpFacts {
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
     /// initial interest, which a build that listens or answers Interests sends.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     peer_hat: Option<bool>,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
@@ -5238,7 +5238,7 @@ impl UpFacts {
         Self {
             peer: actions.peer_session_zid(),
             whatami: actions.peer_whatami_wire(),
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(wz_initial_final)]
             peer_hat: actions.meets_remote_as_peer_hat(),
             #[cfg(feature = "queryable")]
             generation: 0,
@@ -6710,7 +6710,7 @@ impl Drop for Gated<'_> {
 const UNLENT: &str = "a task of the session dispatched outside a pass that lends its registry";
 
 /// Whether `event` is a peer's Interest lent where its frame lies, which a link drops unread where
-/// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
+/// the session core answers Interests (`wz_interest_answer`) and the build does not
 /// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
 #[cfg(all(wz_round, wz_interest_answer, not(feature = "interest-answer")))]
@@ -8765,32 +8765,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn settle_faces(&mut self, tx: LinkTxOf<'_, C, L>) {
         // A build that does not answer its links' Interests dropped each unread
         // (`lent_interest`), so no link holds one to settle.
+        // A group's member is answered once, from the tables, and kept nothing of: what is
+        // declared later reaches the group as every declaration does (`Core::tell_groups`).
         #[cfg(feature = "interest-answer")]
         self.settle_links(tx);
         #[cfg(not(feature = "interest-answer"))]
         let _ = tx;
-        // What a group's records owe its members is sent through its stage at once, by the drain
-        // a read settles every face's records by: where the read steps each face itself, a group's
-        // sink is handed as the one type the read answers a face's records through, so the drain
-        // is one body for links and groups.
-        #[cfg(feature = "group")]
-        for (_, group) in wz_runtime_coop::transport::GroupRows::placed(&self.transport.groups)
-            .filter(|(_, group)| !group.has_ended())
-        {
-            #[cfg(not(wz_round))]
-            let replies =
-                &wz_session_core::response_sink::FaceSink::<&LinkActions<C, SinkOf<L>>, _>::Group(
-                    group.replies(),
-                );
-            #[cfg(wz_round)]
-            let replies = group.replies();
-            Dispatch::over(&mut self.session)
-                .settle(HeldFace::new(group.at(), group.id()), replies);
-            // What the settle queued, finding the group's row's send place held by this operation,
-            // is sent through that hold.
-            #[cfg(not(wz_round))]
-            through_group::<L, C>(group, tx, |push| group.send_queued(push));
-        }
     }
 
     /// The links' part of [`Self::settle_faces`]: out of line, so a build that answers no link's
@@ -8876,7 +8856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // with the row its facts keep.
         #[cfg(feature = "connectivity")]
         let told = facts.row.is_some() && self.session.faces_watched();
-        #[cfg(any(wz_interest_answer, feature = "listen"))]
+        #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
         if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
@@ -8887,7 +8867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.transport.links.establish(&self.session.faces, at);
-        #[cfg(any(wz_interest_answer, feature = "listen"))]
+        #[cfg(wz_initial_final)]
         self.owe_link_initial_final(at, peer_hat);
         #[cfg(wz_round)]
         if self.begin_replay(at, now_us / 1000, core::marker::PhantomData) == TurnEnd::EndsLink {
@@ -9118,6 +9098,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         row: usize,
     ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
         let joining = self.group_joining(face, row)?;
+        let answering = group::Answering {
+            row,
+            told: joining.declarations,
+        };
         #[cfg(feature = "queryable")]
         let generation = joining.generation;
         #[cfg(feature = "queryable")]
@@ -9127,12 +9111,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let dispatch = group::dispatch::<SinkOf<L>, C, GroupOf<L>, _>(
             self.registry_lend.clone(),
             face,
+            answering,
             unsafe { self.session.plane.share() },
             generation,
         );
         #[cfg(not(feature = "queryable"))]
-        let dispatch =
-            group::dispatch::<SinkOf<L>, C, GroupOf<L>, _>(self.registry_lend.clone(), face);
+        let dispatch = group::dispatch::<SinkOf<L>, C, GroupOf<L>, _>(
+            self.registry_lend.clone(),
+            face,
+            answering,
+        );
         let group = GroupFace::join(&self.local, joining, dispatch, L::hold_group)
             .map_err(OpenError::NoTask)?;
         self.run_tasks();
@@ -19049,7 +19037,7 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(wz_initial_final)]
             peer_hat: None,
             #[cfg(feature = "queryable")]
             generation: 0,
