@@ -924,7 +924,9 @@ mod tests {
             // SAFETY: a live struct of its size whose report is a live struct of its size.
             unsafe { WriteStatements::read(&options) }
         };
-        let cases: [(&dyn Fn(&WriteStatements), ZResult, zext_send_outcome_t); 6] = [
+        // What the write does, what its door answers, and what the report then says.
+        type Case<'a> = (&'a dyn Fn(&WriteStatements), ZResult, zext_send_outcome_t);
+        let cases: [Case<'_>; 6] = [
             (&|_| {}, Z_OK, ZEXT_SEND_SENT),
             (&|_| {}, Z_ERR_NULL, ZEXT_SEND_REFUSED),
             (&|stated| stated.held_back(), Z_OK, ZEXT_SEND_HELD_BACK),
