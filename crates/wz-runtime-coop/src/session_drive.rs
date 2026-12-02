@@ -445,6 +445,24 @@ pub trait LinkWaits: Send + Sync {
     fn wake(&self) -> Option<StackWake> {
         None
     }
+
+    /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
+    /// by another stack beside these links ends for their input and room as for its own
+    /// (`crate::either_links::BothWaits`). `true` once it does; `false` for a stack that
+    /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        let _ = waker;
+        false
+    }
+
+    /// Whether an entry of `on` that names a link of this stack's has what it waits for now,
+    /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
+    /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not
+    /// asked. The provided form answers `true`: a stack that cannot tell is looked at again.
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        let _ = on;
+        true
+    }
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
@@ -1603,6 +1621,64 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     ) -> Result<Self::Group, LinkOpenError> {
         let _ = (endpoint, group);
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::begin_initiator`] at `to`, the next address of the host a dial that began as
+    /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
+    /// more than one. The provided form is [`Self::begin_initiator`].
+    fn begin_initiator_as(
+        &self,
+        earlier: &Self::Dial,
+        to: Locator,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        let _ = earlier;
+        self.begin_initiator(to)
+    }
+
+    /// The dial of `endpoint` (`crate::dial`) over the stack a link stated to ride `carrier`
+    /// rides (`link-settings`). The provided form dials over these links whatever is stated: a
+    /// stack of one network carries every link of its session, and the open refused a statement
+    /// that names another (`crate::either_links::EitherLinks::Both` routes each).
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    fn begin_dial_on(
+        &self,
+        endpoint: &str,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    where
+        Self: Sized,
+    {
+        let _ = carrier;
+        crate::dial::begin::<N, Self>(endpoint, self)
+    }
+
+    /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
+    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    #[cfg(all(feature = "link-settings", feature = "alloc"))]
+    fn open_listener_on(
+        &self,
+        at: Locator,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        let _ = carrier;
+        self.open_listener(at)
+    }
+
+    /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
+    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    #[cfg(all(feature = "link-settings", feature = "alloc"))]
+    fn open_group_on(
+        &self,
+        endpoint: &str,
+        group: &wz_session_core::group_locator::GroupLocator,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<Self::Group, LinkOpenError> {
+        let _ = carrier;
+        self.open_group(endpoint, group)
     }
 }
 

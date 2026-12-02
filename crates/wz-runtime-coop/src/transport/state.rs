@@ -24,7 +24,7 @@ use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
 #[cfg(feature = "link-settings")]
-use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -639,7 +639,17 @@ impl<T: TransportFaces> TransportState<T> {
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
     pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
-        self.links.begin_dial(endpoint)
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        {
+            self.links
+                .begin_dial_on(endpoint, self.carrier_of(endpoint))
+        }
+        #[cfg(not(feature = "link-settings"))]
+        {
+            self.links.begin_dial(endpoint)
+        }
     }
 
     /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
@@ -770,6 +780,15 @@ impl<T: TransportFaces> TransportState<T> {
             .of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
     }
 
+    /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
+    /// config's where it has none (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
+        self.link_settings
+            .of(Some(endpoint))
+            .map_or(LinkCarrier::Config, |stated| stated.carrier)
+    }
+
     /// Spawn the task of a link's session on `local`. The link's fragmented messages are staged
     /// by the session's one Router, which its links share, keyed by their peers, in buffers of the
     /// session's one table: a chain claims one when its first fragment arrives and gives it back
@@ -825,11 +844,16 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(never)]
     pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
         let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
-        let mut transport = self
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        let joined = self
             .links
             .links()
-            .open_group(endpoint, &group)
-            .map_err(Refusal::Link)?;
+            .open_group_on(endpoint, &group, self.carrier_of(endpoint));
+        #[cfg(not(feature = "link-settings"))]
+        let joined = self.links.links().open_group(endpoint, &group);
+        let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
         // is joined with its two halves apart, as every stack of this engine gives them.
@@ -929,9 +953,15 @@ impl<T: TransportFaces> TransportState<T> {
             let named = Some(row);
             #[cfg(not(any(feature = "shared-key-ids", feature = "link-settings")))]
             let named = None;
-            self.links
-                .listen(at, row, named)
-                .map_err(|why| refused(Refusal::Link(why)))?;
+            // Over the stack its endpoint states, where the links hold more than one.
+            #[cfg(feature = "link-settings")]
+            let listened = {
+                let carrier = self.carrier_of(endpoint);
+                self.links.listen_on(at, row, named, carrier)
+            };
+            #[cfg(not(feature = "link-settings"))]
+            let listened = self.links.listen(at, row, named);
+            listened.map_err(|why| refused(Refusal::Link(why)))?;
         }
         #[cfg(not(feature = "listen"))]
         if self.endpoints.listens() > 0 {

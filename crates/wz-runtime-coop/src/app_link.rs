@@ -147,12 +147,14 @@ mod wait_parked {
 
     use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
-    /// The count of the wakes a link has had, the condition variable its waiters wait on, and
-    /// whether the stack's wake was woken since a wait last took it.
+    /// The count of the wakes a link has had, the condition variable its waiters wait on,
+    /// whether the stack's wake was woken since a wait last took it, and the wake of another
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]).
     struct LinkWake {
         wakes: Mutex<u64>,
         changed: Condvar,
         woken: AtomicBool,
+        beside: Mutex<Option<Waker>>,
     }
 
     /// The stack's wake ([`Waits::stack_waker`]): it marks itself woken before it wakes the
@@ -181,6 +183,9 @@ mod wait_parked {
             *wakes = wakes.wrapping_add(1);
             drop(wakes);
             self.changed.notify_all();
+            if let Some(beside) = self.beside.lock().as_ref() {
+                beside.wake_by_ref();
+            }
         }
     }
 
@@ -264,6 +269,7 @@ mod wait_parked {
                 wakes: Mutex::new(0),
                 changed: Condvar::new(),
                 woken: AtomicBool::new(false),
+                beside: Mutex::new(None),
             });
             let waker = Waker::from(Arc::clone(&wake));
             Self { wake, waker }
@@ -280,6 +286,17 @@ mod wait_parked {
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
             self.wake.woken.swap(false, Ordering::AcqRel)
+        }
+
+        /// The waker every wait on these hands the program's calls.
+        pub(super) fn waker(&self) -> Option<&Waker> {
+            Some(&self.waker)
+        }
+
+        /// Wake `waker` as well at every wake of these from now on, in place of any named before.
+        pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
+            *self.wake.beside.lock() = Some(waker.clone());
+            true
         }
 
         /// How many wakes the link has had: read before `pending` is asked, so a wake that comes
@@ -358,6 +375,16 @@ mod wait_turns {
 
         /// Never woken: an image makes no wake.
         pub(super) fn take_woken(&self) -> bool {
+            false
+        }
+
+        /// None: an image's wait hands the program's calls no waker.
+        pub(super) fn waker(&self) -> Option<&Waker> {
+            None
+        }
+
+        /// No wake to chain another to: an image's wait looks and returns.
+        pub(super) fn wake_beside(&self, _waker: &Waker) -> bool {
             false
         }
 
@@ -798,6 +825,22 @@ impl LinkWaits for AppWaits {
             on: WaitOn::Wake(0),
             waker: self.wake.stack_waker()?,
         })
+    }
+
+    // Every wait on the transport's links hands the table the one waker of the transport's wake,
+    // so the program's call that brings a link input or room wakes `waker` through it.
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        self.wake.wake_beside(waker)
+    }
+
+    // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
+    // first, and each link asked that has nothing keeps the transport's waker.
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        self.transport.settle();
+        let waker = self.wake.waker();
+        on.iter()
+            .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+            .any(|wait| self.ready(*wait, waker))
     }
 }
 
@@ -3491,6 +3534,136 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a wake that came before the wait began ends it"
+        );
+    }
+
+    /// A wake of another stack's that a test parks on: the system's of a session over both stacks,
+    /// which a wait naming it waits on until it is woken or the time is up, and which the wait
+    /// that finds it woken takes.
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    struct ParkedWake {
+        woken: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    impl alloc::task::Wake for ParkedWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            *self.woken.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The system's waits beside the transport's: no socket of their own, and the wake above.
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[derive(Clone)]
+    struct Parked(Arc<ParkedWake>);
+
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    const PARKED: WaitOn = WaitOn::Wake(41);
+
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    impl LinkWaits for Parked {
+        fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+            if !on.contains(&LinkWait::input(PARKED)) {
+                return;
+            }
+            let woken = self.0.woken.lock().unwrap();
+            let (mut woken, _) = self
+                .0
+                .changed
+                .wait_timeout_while(
+                    woken,
+                    std::time::Duration::from_millis(timeout_ms.into()),
+                    |woken| !*woken,
+                )
+                .unwrap();
+            *woken = false;
+        }
+
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+
+        fn wake(&self) -> Option<StackWake> {
+            Some(StackWake {
+                on: PARKED,
+                waker: core::task::Waker::from(Arc::clone(&self.0)),
+            })
+        }
+    }
+
+    /// One wait over the links of both stacks parks on the system's wake, which the program's
+    /// datagram wakes through the transport's own wake; a link of the program's that still holds
+    /// its datagram is found without a park; and the system's wake ends the wait as well. Before
+    /// anything comes, the wait sleeps its time. Turned red by a transport whose wake does not
+    /// wake the one beside it (`wake_beside`), by a wait over both that parks on the system's
+    /// entries alone, or by one that parks while a link of the program's has input.
+    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[test]
+    fn one_wait_over_both_stacks_ends_for_either_stack() {
+        use crate::either_links::BothWaits;
+        use std::time::{Duration, Instant};
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+        let system = Parked(Arc::new(ParkedWake {
+            woken: Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+        }));
+        let both = BothWaits::new(system, waits.clone());
+        let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
+        let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
+        let started = Instant::now();
+        both.wait(&set, 50);
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "CONTROL: nothing came for either stack"
+        );
+        let handle = socket.held.handle;
+        let handing = {
+            let transport = Arc::clone(&transport);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                transport
+                    .received(handle, b"d", Some("udp/198.51.100.3:50000"))
+                    .unwrap();
+            })
+        };
+        let started = Instant::now();
+        both.wait(&set, 10_000);
+        let waited = started.elapsed();
+        handing.join().expect("the program's thread");
+        assert!(
+            waited < Duration::from_secs(5),
+            "the program's datagram woke the system's wake: {waited:?}"
+        );
+        let started = Instant::now();
+        let found = both.wait_ready(&mut set, 10_000);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a link of the program's with input is found without a park"
+        );
+        assert!(found >= 1);
+        assert_eq!(set[0], program, "found first");
+        let mut buf = [0u8; 8];
+        assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
+        let waker = both.wake().expect("the system's wake").waker;
+        let waking = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            waker.wake();
+        });
+        let started = Instant::now();
+        both.wait(&set, 10_000);
+        let waited = started.elapsed();
+        waking.join().expect("the waking thread");
+        assert!(
+            waited < Duration::from_secs(5),
+            "the system's wake ended the wait: {waited:?}"
         );
     }
 
