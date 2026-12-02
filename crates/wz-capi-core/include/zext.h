@@ -2316,6 +2316,44 @@ void zext_transport_drop(zext_moved_transport_t *this_);
 void zext_internal_transport_null(zext_owned_transport_t *this_);
 bool zext_internal_transport_check(const zext_owned_transport_t *this_);
 
+/* The local binding of a group link, read for the program's stack. The
+ * program's open of a ZEXT_LINK_GROUP is handed the group's locator, whose
+ * keys state where the link binds (bind=, the sending side's address) and on
+ * which interface it joins (iface=, the receiving side's, by name or by an
+ * address). zext_group_binding reads them with the session's own reader of a
+ * group endpoint, the one it joins a group on the system's sockets by, so the
+ * program's stack binds the link as the sockets would. Nothing is stored and
+ * nothing allocated. */
+#define ZEXT_LINK_ADDRESS_NONE 0
+#define ZEXT_LINK_ADDRESS_IPV4 4
+#define ZEXT_LINK_ADDRESS_IPV6 6
+
+typedef struct zext_link_address_t {
+  uint8_t family;      /* ZEXT_LINK_ADDRESS_* */
+  uint8_t reserved;    /* zero */
+  uint16_t port;       /* host order; 0 where none is stated */
+  uint32_t scope_id;   /* the IPv6 scope, 0 otherwise */
+  uint8_t address[16]; /* network order; an IPv4 address in the first four */
+} zext_link_address_t;
+
+typedef struct zext_group_binding_t {
+  size_t struct_size;          /* sizeof, set by the program; set to the bytes written */
+  zext_link_address_t group;   /* the group's address and port */
+  zext_link_address_t send;    /* bind=: the sending side's address; NONE if absent */
+  zext_link_address_t receive; /* iface= naming an address, port 0; NONE otherwise */
+  const char *interface;       /* iface= as written, into locator; NULL if absent */
+  size_t interface_len;        /* its bytes, no terminator; 0 if absent */
+} zext_group_binding_t;
+
+/* Read the binding of the group locator names into out, no further than its
+ * struct_size; interface points into locator and is valid as long as it is.
+ * Z_OK; Z_ERR_NULL for a NULL locator or out; Z_EINVAL for a struct_size
+ * under the struct, nothing written; Z_ERR_INVALID for a locator that is not
+ * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the
+ * build does not read (bind= without the multicast-locator-keys capability)
+ * and for a group of a kind other than UDP. Nothing is written on a refusal. */
+z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
+
 /* ================================================ why a link went
  *
  * zenoh-pico's link event has no room for a cause, and pico's link events

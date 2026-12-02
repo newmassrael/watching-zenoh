@@ -425,7 +425,11 @@ mod advanced_block;
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
+// The local binding of a group link read for the program's stack: a wz door (`zext.h`) of the
+// program's transport.
 pub mod bytes;
+#[cfg(feature = "app-transport")]
+pub mod group_binding;
 // The width of pico's C enums in the structs a C program allocates, read from the target's C ABI.
 pub mod c_enum;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
@@ -656,6 +660,7 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "app-transport",
     feature = "link-event-cause",
     feature = "object-pool",
     feature = "session-memory",

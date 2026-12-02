@@ -493,8 +493,9 @@ mod cooperative {
 
     /// A group joined over the program's transport with a width and an origin stated for its
     /// endpoint: its JOIN states the width and the origin as each channel's next number, and its
-    /// first frame is numbered with it. Turned red by a group whose conduits start where the
-    /// session would start them.
+    /// first frame is numbered with it; the program's `open` of the group reads its binding with
+    /// `zext_group_binding`. Turned red by a group whose conduits start where the session would
+    /// start them, or a binding door that cannot read the locator `open` is handed.
     #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
     #[test]
     fn a_group_joins_with_the_width_and_origin_its_endpoint_states() {
@@ -503,6 +504,7 @@ mod cooperative {
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
             zext_transport_new, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
+        use wz_capi_pico::group_binding::{zext_group_binding, zext_group_binding_t};
         use wz_capi_pico::Z_CONFIG_MODE_KEY;
 
         /// The group, which the program carries. Synthetic.
@@ -510,12 +512,31 @@ mod cooperative {
 
         type Sent = Mutex<Vec<Vec<u8>>>;
 
+        /// What the program's `open` read of the group's binding: the door's answer and the
+        /// interface it named.
+        static BOUND: Mutex<Option<(i8, String)>> = Mutex::new(None);
+
         unsafe extern "C" fn open(
             _context: *mut std::ffi::c_void,
             _link: zext_link_t,
             kind: zext_link_kind_t,
             locator: *const std::ffi::c_char,
         ) -> zext_link_result_t {
+            if kind == ZEXT_LINK_GROUP {
+                let mut binding: zext_group_binding_t = std::mem::zeroed();
+                binding.struct_size = std::mem::size_of::<zext_group_binding_t>();
+                let code = zext_group_binding(locator, &mut binding);
+                let named = if binding.interface.is_null() {
+                    String::new()
+                } else {
+                    let bytes = std::slice::from_raw_parts(
+                        binding.interface.cast::<u8>(),
+                        binding.interface_len,
+                    );
+                    String::from_utf8_lossy(bytes).into_owned()
+                };
+                *BOUND.lock().unwrap() = Some((code, named));
+            }
             if kind == ZEXT_LINK_GROUP && CStr::from_ptr(locator) == GROUP {
                 ZEXT_LINK_OK
             } else {
@@ -610,5 +631,10 @@ mod cooperative {
                 "the first frame is numbered from it"
             );
         }
+        assert_eq!(
+            BOUND.lock().unwrap().clone(),
+            Some((Z_OK, "lan9".to_owned())),
+            "the program's open reads the group's binding by the session's reader"
+        );
     }
 }
