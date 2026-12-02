@@ -8204,6 +8204,40 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     assert_eq!(subscriber.id, 1, "no id spent");
 }
 
+/// Tables that keep no kind but the subscribers' reach the subscribers' column alone: a subscriber
+/// is read by its handle with its kind and its id, its slot named as a liveliness subscriber's
+/// names no row, and a walk for rows whose last call ended finds none. The CONTROL is the
+/// subscriber read by its handle. Turned red by a kind the tables keep none of read off a slot or
+/// answered from a column.
+#[test]
+fn tables_that_keep_subscribers_alone_reach_no_other_kinds_column() {
+    let rows = small_rows();
+    let mut lent = arena(SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
+    let declared = tables
+        .declare_subscriber("s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let (kind, head) = tables
+        .subscribers()
+        .entity(declared.handle)
+        .expect("CONTROL: the subscriber read by its handle");
+    assert_eq!((kind, head.id()), (ListenerKind::Samples, declared.id));
+    assert_eq!(
+        tables.subscribers().kind_of(declared.handle),
+        Some(ListenerKind::Samples)
+    );
+    let word = DeclaredRow {
+        table: DeclaredTable::LivelinessSubscribers,
+        row: DeclaredRow::of(declared.handle).row,
+    };
+    assert!(
+        tables.entity_row(word).is_none(),
+        "named as a liveliness subscriber, no row"
+    );
+    assert!(tables.release_drained_subscriber(&mut 0).is_none());
+    assert!(tables.subscribers().contains(declared.handle));
+}
+
 /// An entity takes the hold of each declaration its key names once, as it is declared: one refused
 /// before its holds are taken leaves the count as it was; a row declared keeps its hold; a
 /// declaration that is both the key's prefix and its own is held once; and a refusal for one full

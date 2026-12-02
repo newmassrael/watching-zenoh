@@ -1988,7 +1988,7 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
 
     /// The kind of the live row `handle` names, of any kind, read off its slot.
     pub fn kind_of(&self, handle: SubscriberHandle) -> Option<ListenerKind> {
-        ListenerKind::of_index(self.slots.kind_of(handle)?)
+        ListenerKind::of_index(self.slots.kind_of(handle)?).filter(|kind| Self::keeps(*kind))
     }
 
     /// What the live row `handle` names keeps of its entity, with its kind, read from the column
@@ -1999,18 +1999,29 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
     }
 
     /// What the live row `handle` names keeps of its entity, a row of `kind`.
+    // Out of line: the one read of a row's head by its handle, which every lookup by handle calls;
+    // a walk that holds a row's place already reads its column inline.
+    #[inline(never)]
     fn head(&self, handle: SubscriberHandle, kind: ListenerKind) -> Option<&EntityHead<P::Key>> {
         self.head_at(kind, self.slots.place_of(handle, kind.rows(), false)?)
     }
 
     // Each kind's column reached by the kind as data: the only code a row's type reaches. Every
     // walk and every change of the relation is one body of no row type that calls these.
+    // A kind the tables keep no row of reaches no column: each answers it as an empty column
+    // would, so a build that keeps the subscribers alone lays out their column's reads alone.
+
+    /// Whether the relation holds rows of `kind` at all, as the tables that hold it keep them
+    /// (`SessionTables::keeps`).
+    const fn keeps(kind: ListenerKind) -> bool {
+        SessionTables::<F, P>::keeps(kind)
+    }
 
     /// What the row at `place` of `kind`'s column keeps of its entity.
-    // Out of line: the one read of a row's head by its kind, which every walk and lookup of the
-    // relation calls; the kind picks a column's descriptor and one read serves every kind.
-    #[inline(never)]
     fn head_at(&self, kind: ListenerKind, place: u16) -> Option<&EntityHead<P::Key>> {
+        if !Self::keeps(kind) {
+            return None;
+        }
         self.heads(kind).get(place)
     }
 
@@ -2027,6 +2038,9 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
     /// Retire the callback of the row at `place` of `kind`'s column ([`RowCallback::retire`]):
     /// whether no call of it runs, with what the row keeps of its entity.
     fn retire_at(&self, kind: ListenerKind, place: u16) -> Option<(bool, &EntityHead<P::Key>)> {
+        if !Self::keeps(kind) {
+            return None;
+        }
         Some(match kind {
             ListenerKind::Samples => {
                 let row = self.samples.row(place)?;
@@ -2054,6 +2068,9 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
         kind: ListenerKind,
         place: u16,
     ) -> Option<<SubscriberCallback<F> as RowCallback>::Call> {
+        if !Self::keeps(kind) {
+            return None;
+        }
         match kind {
             ListenerKind::Samples => self
                 .samples
@@ -2136,6 +2153,9 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
     /// Whether the last call of the row at `place` of `kind`'s column has ended
     /// ([`RowCallback::drained`]).
     fn drained_at(&self, kind: ListenerKind, place: u16) -> bool {
+        if !Self::keeps(kind) {
+            return false;
+        }
         match kind {
             ListenerKind::Samples => self
                 .samples
@@ -2158,6 +2178,9 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
 
     /// Take the row at `place` out of `kind`'s column, as a row of any kind.
     fn take_at(&mut self, kind: ListenerKind, place: u16) -> Option<Subscriber<F, P>> {
+        if !Self::keeps(kind) {
+            return None;
+        }
         Some(match kind {
             ListenerKind::Samples => self.samples.give(place)?.map_callback(Listener::Samples),
             ListenerKind::Tokens => self.tokens.give(place)?.map_callback(Listener::Tokens),
@@ -2168,6 +2191,9 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
 
     /// The place in `kind`'s column of the row that lies over the address `at`, if one does.
     fn place_over(&self, kind: ListenerKind, at: *const u8) -> Option<u16> {
+        if !Self::keeps(kind) {
+            return None;
+        }
         match kind {
             ListenerKind::Samples => self.samples.place_over(at),
             ListenerKind::Tokens => self.tokens.place_over(at),
@@ -3820,15 +3846,22 @@ impl<P: Storage> EntityAdmission<'_, P> {
         let handle = slots
             .take_slot(kind.index(), place)
             .ok_or(refused(RegisterError::TableFull))?;
-        let Some(id) = ids.take() else {
-            slots.give_slot(handle);
-            return Err(refused(RegisterError::IdsExhausted));
+        // An id, then the holds: either refused gives the slot back at the one place it is given.
+        let minted = ids.take().ok_or(refused(RegisterError::IdsExhausted));
+        let held = minted.and_then(|id| match take_holds(admitted.holds) {
+            Ok(()) => Ok(id),
+            Err(kept) => {
+                ids.give_back(id);
+                Err((RegisterError::KeyexprHoldsFull, kept))
+            }
+        });
+        let id = match held {
+            Ok(id) => id,
+            Err(why) => {
+                slots.give_slot(handle);
+                return Err(why);
+            }
         };
-        if let Err(kept) = take_holds(admitted.holds) {
-            ids.give_back(id);
-            slots.give_slot(handle);
-            return Err((RegisterError::KeyexprHoldsFull, kept));
-        }
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
         }
