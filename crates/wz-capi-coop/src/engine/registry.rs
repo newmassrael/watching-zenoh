@@ -2800,8 +2800,11 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(delivery: &RoundDelivery) -> crate::engine::DeclWatchesOf {
-        crate::engine::decl_watch::DeclWatches::under(&SessionLimits::defaults(), &delivery.round)
-            .expect("the defaults admit the build's watches")
+        crate::engine::decl_watch::DeclWatches::under(
+            &wz_session_core::limits::SessionLimits::defaults(),
+            &delivery.round,
+        )
+        .expect("the defaults admit the build's watches")
     }
 
     /// The declaration watches a test's session holds beside its registry.
@@ -2817,8 +2820,10 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
-        crate::engine::decl_watch::DeclWatches::under(&SessionLimits::defaults())
-            .expect("the defaults admit the build's watches")
+        crate::engine::decl_watch::DeclWatches::under(
+            &wz_session_core::limits::SessionLimits::defaults(),
+        )
+        .expect("the defaults admit the build's watches")
     }
 
     /// No declaration watch: the build watches none.
