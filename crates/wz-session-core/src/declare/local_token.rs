@@ -72,11 +72,8 @@
 //! emits them through the sink. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 
-use crate::bounded::{
-    Arena, BoundedVec, CapacityFull, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
-};
+use crate::bounded::{BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
-use crate::key_arena::{KeySpace, LentKeys};
 use crate::keyexpr_match::keyexpr_intersects;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
@@ -239,19 +236,6 @@ impl LocalTokenRegistry<Profile> {
     /// when wz holds no matching token.
     pub fn new() -> Self {
         Self::default()
-    }
-}
-
-impl LocalTokenRegistry<Lent> {
-    /// An empty registry whose tokens are `rows` rows lent from `arena`, at most
-    /// `MAX_LOCAL_TOKENS`, their keys kept in `keys`, the session's key arena: a session's, at
-    /// its open. Refused, taking nothing, past that ceiling or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            tokens: arena.lend(rows)?,
-            keys: LentKeys::from(keys),
-            ..Self::default()
-        })
     }
 }
 

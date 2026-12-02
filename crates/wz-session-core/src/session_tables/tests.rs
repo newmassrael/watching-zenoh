@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{BoundedVec, Static, ARENA_ALIGN};
+use crate::bounded::{BoundedVec, Static};
+use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
@@ -61,14 +62,13 @@ impl RowCallbacks for Latched {
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
-/// The tables of the lent policy, whose rows lie in the arena, with latched callbacks.
-type LatchedTables = SessionTables<Latched, Lent>;
+/// The tables of the region policy, whose rows lie beside them in the region, with latched
+/// callbacks.
+type LatchedTables = SessionTables<Latched, Region>;
 
-/// Latched tables lent every table at the build's bound.
+/// Latched tables placed every table at the build's bound.
 fn latched_tables() -> LatchedTables {
-    let rows = rows();
-    let mut arena = arena(LatchedTables::arena_bytes(&rows).unwrap());
-    LatchedTables::lent(&mut arena, keys(4096), &rows).unwrap()
+    placed(&rows(), PLACED_KEY_BYTES).0
 }
 
 /// End `call`, begun on a row of `R`'s that has not moved since.
@@ -2525,25 +2525,54 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// One block of an arena's memory, aligned as an arena's spans start.
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Block([u8; ARENA_ALIGN]);
+/// The most bytes of keys a test's placed tables keep.
+pub(crate) const PLACED_KEY_BYTES: usize = 4096;
 
-/// An arena over `bytes` bytes the test process leaks, so it outlives every table lent from it.
-fn arena(bytes: usize) -> Arena {
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least `bytes`
-    // bytes, and is leaked, so nothing else uses it and it outlives every lent table.
-    unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
+/// A session's tables of the region policy, their rows and their key arena, in a block of their
+/// own.
+struct Placed<F: RowCallbacks> {
+    tables: SessionTables<F, Region>,
+    rows: SessionRows<F>,
+    keys: crate::key_arena::KeyArena<PLACED_KEY_BYTES>,
 }
 
-/// A key arena of `bytes` bytes of blocks, lent from an arena of its own.
-fn keys(bytes: usize) -> KeySpace {
-    arena(KeySpace::span_bytes(bytes).unwrap())
-        .lend_keys(bytes, SessionLimits::defaults().max_keyexpr_bytes_held())
-        .unwrap()
+// SAFETY: every field is `ZeroEmpty`.
+unsafe impl<F: RowCallbacks> ZeroEmpty for Placed<F> {}
+
+/// Tables of the region policy placed by their description in a zeroed block the test process
+/// leaks, held to `rows` and keeping at most `key_bytes` of keys, with their key arena's space:
+/// what a region of the build's shape opens, the tables moved out of the block.
+pub(crate) fn placed<F: RowCallbacks>(
+    rows: &TableRows,
+    key_bytes: usize,
+) -> (SessionTables<F, Region>, KeySpace) {
+    let layout = std::alloc::Layout::new::<Placed<F>>();
+    // SAFETY: the layout is of a type of some bytes.
+    let block = unsafe { std::alloc::alloc_zeroed(layout) };
+    let region = NonNull::new(block).expect("the test allocator answers");
+    let session = block.cast::<Placed<F>>();
+    // SAFETY: the zeroed block is a `Placed`, every field of which is `ZeroEmpty`; the block is
+    // leaked, so the key arena neither moves nor is given back, and it is reached by this one
+    // reference, made before any key exists and not used after `space`.
+    let space = unsafe {
+        (*core::ptr::addr_of_mut!((*session).keys)).space_of(
+            key_bytes,
+            SessionLimits::defaults().max_keyexpr_bytes_held(),
+        )
+    };
+    let lines = SessionTables::<F, Region>::places(
+        core::mem::offset_of!(Placed<F>, tables),
+        core::mem::offset_of!(Placed<F>, rows),
+    );
+    // SAFETY: the description is the block's own, its lines naming the tables' columns and handle
+    // in it and the rows beside them, which nothing else reaches; the key arena stays in the
+    // leaked block.
+    unsafe { crate::key_arena::place_region(region, space, &lines) };
+    // SAFETY: the tables' rows and keys lie beside them in the block, not in them, so the tables
+    // moved out reach them where they were placed; the block's copy is never read or dropped again.
+    let mut tables = unsafe { core::ptr::read(core::ptr::addr_of!((*session).tables)) };
+    tables.limit_to(rows);
+    (tables, space)
 }
 
 fn small_rows() -> TableRows {
@@ -2563,13 +2592,12 @@ fn small_rows() -> TableRows {
     }
 }
 
+/// Placed tables held to fewer rows than their build's bound hold those rows and refuse the next.
+/// Turned red by `limit_to` leaving a table at its bound.
 #[test]
-fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent() {
+fn placed_tables_hold_the_rows_they_are_limited_to() {
     let rows = small_rows();
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let mut arena = arena(bytes);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
-    assert_eq!(arena.high_water(), bytes);
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();
@@ -2589,7 +2617,7 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
 }
 
 /// The subscribers and the liveliness subscribers are rows of one table, each kind held to its own
-/// bound there: lent two subscribers' rows and one liveliness subscriber's, the table refuses a
+/// bound there: held to two subscribers' rows and one liveliness subscriber's, the table refuses a
 /// third subscriber while a row stands free, and a second liveliness subscriber while a
 /// subscriber's row stands free. A sample reaches no liveliness subscriber's row. The CONTROL is
 /// each kind declared up to its bound. Turned red by `subscriber_kind_has_room` counting the other
@@ -2600,12 +2628,11 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
 fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     use crate::pubsub::LocalSubscribers;
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     assert_eq!(
         tables.subscribers().capacity(),
         rows.entity_rows(),
-        "one table is lent every kind's rows"
+        "one table holds every kind's rows"
     );
     for (n, key) in [(1, "a/b"), (2, "a/c")] {
         tables
@@ -2662,8 +2689,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2698,7 +2724,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
@@ -2734,8 +2760,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
 #[test]
 fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let first = tables
         .declare_subscriber("k/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2826,8 +2851,7 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
 #[test]
 fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("q/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2863,14 +2887,14 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let fired = OwnQueryables::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -2966,8 +2990,7 @@ fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_a
 #[test]
 fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(16), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 16);
     let long = "k".repeat(64);
     let refused = tables
         .declare_subscriber(&long, Locality::Any, KeyForm::default(), 1)
@@ -2990,9 +3013,7 @@ fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
 #[test]
 fn rows_of_one_text_share_its_block() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let space = keys(256);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, space, &rows).unwrap();
+    let (mut tables, space) = placed::<Calls>(&rows, 256);
     tables.declare_keyexpr("a/shared").unwrap();
     let one = space.counts().used;
     tables
@@ -3019,9 +3040,7 @@ fn rows_of_one_text_share_its_block() {
 #[test]
 fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let space = keys(256);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, space, &rows).unwrap();
+    let (mut tables, space) = placed::<Calls>(&rows, 256);
     let before = space.counts().used;
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w/k", false)
@@ -3055,25 +3074,9 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
     assert_ne!(again.handle, filter.handle);
 }
 
-#[test]
-fn lent_tables_past_a_build_bound_are_refused() {
-    // The one table of entities is bound by the rows of every kind it holds together; each kind's
-    // own bound is held as a row of it is declared (`subscriber_kind_has_room`).
-    let rows = TableRows {
-        subscribers: SUBSCRIBER_ROWS + 1,
-        ..small_rows()
-    };
-    let mut arena = arena(1 << 16);
-    assert!(matches!(
-        SessionTables::<Calls, Lent>::lent(&mut arena, keys(64), &rows),
-        Err(LendRefused::OverCeiling { .. })
-    ));
-}
-
 /// The gets' table holds a row for each query and, where the build asks for liveliness snapshots,
-/// each snapshot pending at once (`PENDING_GET_ROWS`), and refuses a row past them. Turned red by
-/// a table bound to the queries alone, which refuses the snapshots' rows of a build that asks for
-/// them.
+/// each snapshot pending at once (`PENDING_GET_ROWS`), and no row past them. Turned red by a table
+/// bound to the queries alone, which refuses the snapshots' rows of a build that asks for them.
 #[test]
 fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
     #[cfg(feature = "liveliness-get")]
@@ -3089,18 +3092,22 @@ fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
         ..small_rows()
     };
     assert_eq!(within.pending_gets(), PENDING_GET_ROWS);
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&within).unwrap();
-    let mut whole = arena(bytes);
-    assert!(SessionTables::<Calls, Lent>::lent(&mut whole, keys(64), &within).is_ok());
+    let gets = |rows: &TableRows| {
+        placed::<Calls>(rows, 64)
+            .0
+            .kept_pending_gets()
+            .map(|gets| gets.capacity())
+    };
+    assert_eq!(gets(&within), Some(PENDING_GET_ROWS));
     let past = TableRows {
         pending_snapshots: within.pending_snapshots + 1,
         ..within
     };
-    let mut refused = arena(1 << 16);
-    assert!(matches!(
-        SessionTables::<Calls, Lent>::lent(&mut refused, keys(64), &past),
-        Err(LendRefused::OverCeiling { .. })
-    ));
+    assert_eq!(
+        gets(&past),
+        Some(PENDING_GET_ROWS),
+        "no row past the build's bound"
+    );
 }
 
 /// Each kind of get is held to its own bound in the one table of them, whatever room the other
@@ -3228,26 +3235,6 @@ fn a_build_without_snapshots_holds_no_snapshot() {
     assert_eq!(refused.why, RegisterError::TableFull);
 }
 
-/// A table refused past its build bound leaves the tables after it rowless: the arena keeps the
-/// key expressions' table lent before the refusal, and lends nothing after it. The CONTROL is the
-/// same rows within the bound, which take every table's span.
-#[test]
-fn a_refused_table_leaves_the_tables_after_it_unlent() {
-    let within = small_rows();
-    let past = TableRows {
-        subscribers: SUBSCRIBER_ROWS + 1,
-        ..small_rows()
-    };
-    let before = <Keyexprs<Lent>>::arena_bytes(past.keyexprs).unwrap();
-    let mut refused = arena(1 << 16);
-    assert!(SessionTables::<Calls, Lent>::lent(&mut refused, keys(64), &past).is_err());
-    assert_eq!(refused.high_water(), before);
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&within).unwrap();
-    let mut whole = arena(bytes);
-    SessionTables::<Calls, Lent>::lent(&mut whole, keys(64), &within).unwrap();
-    assert_eq!(whole.high_water(), bytes, "CONTROL: every table is lent");
-}
-
 /// The rows of a session that keeps no queryable.
 struct NoQueryables;
 
@@ -3264,23 +3251,18 @@ impl RowCallbacks for NoQueryables {
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
-/// Tables that keep no queryable lend the one table of entities no queryable's rows, find none
+/// Tables that keep no queryable hold the one table of entities to no queryable's rows, find none
 /// and refuse one, handing its callback back. The CONTROL is the same rows on tables that keep
-/// queryables, whose one table is lent their rows too and takes the declaration. Turned red by a
-/// table lent a queryable's rows its tables keep none of, or a declaration admitted there.
+/// queryables, whose one table holds their rows too and takes the declaration. Turned red by a
+/// table holding a queryable's rows its tables keep none of, or a declaration admitted there.
 #[test]
-fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
+fn tables_that_keep_no_queryable_hold_none_and_refuse_one() {
     let rows = small_rows();
-    let kept = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let absent = SessionTables::<NoQueryables, Lent>::arena_bytes(&rows).unwrap();
-    let mut lent = arena(absent);
-    let mut tables =
-        SessionTables::<NoQueryables, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(lent.high_water(), absent);
+    let (mut tables, _) = placed::<NoQueryables>(&rows, 256);
     assert_eq!(
         tables.subscribers().capacity(),
         rows.entity_rows() - rows.queryables,
-        "the one table of entities is lent no queryable's rows"
+        "the one table of entities holds no queryable's rows"
     );
     assert!(tables.queryables().iter().next().is_none());
     let refused = tables
@@ -3296,8 +3278,7 @@ fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
         },
         "q"
     ));
-    let mut whole = arena(kept);
-    let mut control = SessionTables::<Calls, Lent>::lent(&mut whole, keys(256), &rows).unwrap();
+    let (mut control, _) = placed::<Calls>(&rows, 256);
     assert_eq!(control.subscribers().capacity(), rows.entity_rows());
     assert!(
         control
@@ -3305,64 +3286,6 @@ fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
             .is_ok(),
         "CONTROL: tables that keep queryables take one"
     );
-}
-
-/// The bytes the table of held replies takes of an arena for `rows`.
-#[cfg(feature = "storage-profile")]
-fn held_arena_bytes(rows: usize) -> usize {
-    crate::reply_hold::HeldReplies::<PendingGetHandle, Lent>::arena_bytes(rows).unwrap()
-}
-
-/// None: a build without `storage-profile` holds no reply back.
-#[cfg(not(feature = "storage-profile"))]
-fn held_arena_bytes(_rows: usize) -> usize {
-    0
-}
-
-/// Lent tables are lent through their description, the one a region places the same tables by:
-/// each table's rows lie at the offset the plan's count of the lines before it says and hold the
-/// count of its line, no two tables' rows meet, every sequence lies inside the tables and no two
-/// share a place, and the arena took what `arena_bytes` counted. The region's description of the
-/// same tables states the same lines but for where they lie. Turned red by a line of
-/// `SessionTables::places` at another table's offset or outside the tables, by a count slot other
-/// than its table's limit, or by `arena_bytes` counting what the lend does not take.
-#[test]
-fn lent_tables_lie_where_their_description_counts_them() {
-    let rows = small_rows();
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let mut lent = arena(bytes);
-    let tables = SessionTables::<Calls, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(
-        lent.high_water(),
-        bytes,
-        "the lend took what the plan counted"
-    );
-    let lines = SessionTables::<Calls, Lent>::places(0, 0);
-    let region = SessionTables::<Calls, Region>::places(0, 0);
-    let counts = SessionTables::<Calls, Lent>::row_counts(&rows);
-    assert_eq!(lines.seq_lines().len(), region.seq_lines().len());
-    for (line, placed) in lines.seq_lines().iter().zip(region.seq_lines()) {
-        assert_eq!(
-            (line.stride, line.room, line.count),
-            (placed.stride, placed.room, placed.count),
-            "one description for both forms"
-        );
-        assert_ne!(
-            line.count,
-            RowCount::Bound,
-            "every table is held to its limit"
-        );
-    }
-    // SAFETY: the lines are the lent tables' own description, read and not written.
-    let laid = unsafe {
-        crate::bounded::assert_lent_as_described(
-            NonNull::from(&tables).cast::<u8>(),
-            core::mem::size_of::<SessionTables<Calls, Lent>>(),
-            lines.seq_lines(),
-            &counts,
-        )
-    };
-    assert_eq!(laid, bytes, "the lines are every byte the plan counts");
 }
 
 /// The rows of a session that keeps none of the kinds a build may leave out.
@@ -3381,21 +3304,31 @@ impl RowCallbacks for NoneKept {
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
 }
 
-/// Tables that keep none of the kinds a build may leave out lend the key expressions, the
-/// subscribers and the reply hold alone, and refuse a token, a liveliness subscriber, a write
-/// filter and a get, finding none of them. The CONTROL is the same rows on tables that keep every
-/// kind, which take each declaration.
+/// Tables that keep none of the kinds a build may leave out are described by the key
+/// expressions', the subscribers' and the reply hold's lines alone, and refuse a token, a
+/// liveliness subscriber, a write filter and a get, finding none of them. The CONTROL is the same
+/// rows on tables that keep every kind, which take each declaration. Turned red by a line of a
+/// kind the tables keep none of, or a declaration of one admitted.
 #[test]
-fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
+fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    let none = SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap();
-    let kept_alone = <Keyexprs<Lent>>::arena_bytes(rows.keyexprs).unwrap()
-        + <Subscribers<Calls, Lent>>::arena_bytes(rows.subscribers).unwrap()
-        + held_arena_bytes(rows.held_replies);
-    assert_eq!(none, kept_alone, "the optional kinds take no byte");
-    let mut lent = arena(none);
-    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(lent.high_water(), none);
+    // Two lines of each table's columns, and one of the held replies where the build holds any.
+    let held = usize::from(cfg!(feature = "storage-profile"));
+    assert_eq!(
+        SessionTables::<NoneKept, Region>::places(0, 0)
+            .seq_lines()
+            .len(),
+        2 + 2 + held,
+        "the optional kinds take no line"
+    );
+    assert_eq!(
+        SessionTables::<Calls, Region>::places(0, 0)
+            .seq_lines()
+            .len(),
+        5 * 2 + held,
+        "CONTROL: every kind kept takes its lines"
+    );
+    let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     assert_eq!(
         tables
             .declare_token("t", KeyForm::default())
@@ -3434,8 +3367,7 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     );
     assert_eq!(tables.tokens_for("t").count(), 0);
     assert_eq!(tables.next_get_deadline(), None);
-    let mut whole = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut control = SessionTables::<Calls, Lent>::lent(&mut whole, keys(256), &rows).unwrap();
+    let (mut control, _) = placed::<Calls>(&rows, 256);
     assert!(
         control.declare_token("t", KeyForm::default()).is_ok(),
         "CONTROL: tables that keep tokens take one"
@@ -4805,10 +4737,9 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
 fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     use crate::pubsub::LocalSubscribers;
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
-    // A row read in place lies in the arena.
+    // A row read in place lies apart from the tables, in the region.
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Sinks, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Sinks, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Sinks>(&rows, 256);
     let sub = tables
         .declare_subscriber("a/x", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
@@ -5909,42 +5840,6 @@ fn a_planes_write_filters_are_held_to_its_own_bound() {
             .is_ok(),
         "CONTROL: tables given no bound hold a plane to the table's alone"
     );
-}
-
-/// The bytes the tables take are what a build whose limits are fixed lays out when it compiles:
-/// the same evaluated in a const as at run time, less where a kind is left out, and none past the
-/// address space. Turned red by `arena_bytes` no longer a const fn, by a kind left out still
-/// counted, or by a table past the address space answered as a size.
-#[test]
-fn the_tables_bytes_are_the_same_in_a_const_as_at_run_time() {
-    const ROWS: TableRows = TableRows {
-        keyexprs: 2,
-        subscribers: 3,
-        queryables: 1,
-        tokens: 1,
-        liveliness_subscribers: 1,
-        publishers: 2,
-        queriers: 1,
-        matching_listeners: 1,
-        key_listeners: 1,
-        pending_queries: 2,
-        pending_snapshots: 0,
-        held_replies: 2,
-    };
-    const AT_BUILD: Option<usize> = SessionTables::<Calls, Lent>::arena_bytes(&ROWS);
-    const NONE_KEPT: Option<usize> = SessionTables::<NoneKept, Lent>::arena_bytes(&ROWS);
-    let rows = ROWS;
-    assert_eq!(
-        AT_BUILD,
-        SessionTables::<Calls, Lent>::arena_bytes(core::hint::black_box(&rows))
-    );
-    assert!(AT_BUILD.is_some_and(|bytes| bytes > 0));
-    assert!(NONE_KEPT.is_some() && NONE_KEPT < AT_BUILD);
-    let past = TableRows {
-        subscribers: usize::MAX,
-        ..ROWS
-    };
-    assert_eq!(SessionTables::<Calls, Lent>::arena_bytes(&past), None);
 }
 
 /// A plain way kept on a write filter carries the Put's head for the declaration that names its
@@ -8096,8 +7991,7 @@ fn each_entity_table_names_its_kind_and_is_named_back() {
 #[test]
 fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     let rows = small_rows();
-    let mut lent = arena(SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     let refused = tables
         .declare_entity("t", KeyForm::default(), EntityAsk::Token)
         .unwrap_err();

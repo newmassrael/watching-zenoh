@@ -16,7 +16,7 @@
 //!
 //! # Keys
 //!
-//! A row keeps its key as the policy keeps one (the session's key arena on the lent policy). An
+//! A row keeps its key as the policy keeps one (the session's key arena on the region policy). An
 //! entity that names a key expression declaration of the session's holds that declaration's row
 //! ([`KeyForm::prefix`]) instead of a copy of its id and suffix: its wire form is read off both
 //! ([`SessionTables::wire_of`]), and the declaration is retracted when its last holder goes. Each
@@ -66,13 +66,11 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    seq_bytes, Arena, ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept,
-    LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace,
-    Storage, TableLender, ZeroEmpty,
+    ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept, LaidOut, Profile,
+    Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
-use crate::key_arena::{KeySpace, LentKeys};
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{keyexpr_intersects, KeyFacts};
 use crate::link_restriction::{FaceLink, RowLinks};
@@ -3403,9 +3401,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Tables of no rows, each holding at most the build's bound. On the lent policy tables made
-    /// so were lent no rows and refuse every declaration; [`SessionTables::lent`] makes the ones a
-    /// session holds.
+    /// Tables of no rows, each holding at most the build's bound. On the region policy tables made
+    /// so are placed no rows and refuse every declaration; a region's description
+    /// ([`SessionTables::places`]) places the ones a session holds.
     pub fn new() -> Self {
         Self::of(
             Default::default(),
@@ -5960,53 +5958,6 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
     }
 }
 
-impl<F: RowCallbacks> SessionTables<F, Lent> {
-    /// The description of tables of the lent policy, the region's of the same tables: the lines
-    /// [`Self::lent`] lends and [`Self::arena_bytes`] counts, from the tables' start.
-    const LINES: RegionLines<SESSION_TABLE_LINES> = Self::places(0, 0);
-
-    /// Tables of no rows and no key arena, each refusing what is asked of it until a walk of a
-    /// description that holds their lines ([`Self::lent`]'s, or one of what holds the tables) lends
-    /// them their rows where they lie. A table whose rows are lent at the open remembers no key:
-    /// each slot of the cache would be rows of its own, which only the arena could give it.
-    pub fn rowless() -> Self {
-        Self::of(LentKeys::default(), MatchMemo::new(0))
-    }
-
-    /// The tables of a session, `rows` of each lent from `arena` in the order of their description
-    /// ([`SessionTables::places`]), their keys kept in `keys`, the session's key arena, and each
-    /// held to its rows. Refused past the build's bound of a table or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: &TableRows) -> Result<Self, LendRefused> {
-        let mut tables = Self::rowless();
-        // Lent whole and given up whole: a refused table leaves the ones after it rowless, and
-        // the set goes at once, not one table at a time behind each refusal.
-        let mut lend = TableLender::new(arena);
-        // SAFETY: the description is this type's: each line names a sequence of `tables`, which
-        // holds no value, and states the bytes of its rows (`SeqPlace::of`), and its key line the
-        // tables' handle, which holds no key; `tables` is reached by nothing else during the call,
-        // and `keys` is the session's, which outlives them.
-        unsafe {
-            crate::key_arena::lend_region(
-                core::ptr::NonNull::from(&mut tables).cast::<u8>(),
-                keys,
-                &Self::LINES,
-                &Self::row_counts(rows),
-                &mut lend,
-            );
-        }
-        lend.finish()?;
-        tables.limit_to(rows);
-        Ok(tables)
-    }
-
-    /// The bytes [`Self::lent`] takes of an arena for `rows`: its description's lines summed. `None`
-    /// past the address space. A const fn, so a build whose limits are fixed lays its session's
-    /// arena out when it compiles.
-    pub const fn arena_bytes(rows: &TableRows) -> Option<usize> {
-        seq_bytes(Self::LINES.seq_lines(), &Self::row_counts(rows))
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
     /// The tables of a session, each of at most the rows `rows` gives it, under the build's bound,
@@ -6112,8 +6063,7 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
     /// `rows`: a line for each column of each table the build keeps and one for the held replies,
     /// each lent the count of [`TableRows`] that holds it, and the tables' handle to the region's
     /// key arena. What [`place_region`](crate::key_arena::place_region) reads to make a region's
-    /// zeroed tables a session's, and what the lent policy's open lends and counts
-    /// ([`SessionTables::lent`]).
+    /// zeroed tables a session's.
     pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
@@ -6795,4 +6745,4 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

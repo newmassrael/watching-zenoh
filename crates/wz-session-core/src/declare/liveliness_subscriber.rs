@@ -87,9 +87,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 use super::remote::DeclKind;
 #[cfg(feature = "storage-profile")]
 use super::remote::RemoteDeclPeer;
-use crate::bounded::{
-    Arena, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Static, Storage,
-};
+use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, Static, Storage};
 
 /// The kind a peer's token is among its remote declarations: the slot its row is lent.
 #[cfg(feature = "storage-profile")]
@@ -97,7 +95,6 @@ const TOKEN: DeclKind = DeclKind::Token;
 use crate::caps;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
-use crate::key_arena::{KeySpace, LentKeys};
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
@@ -1203,20 +1200,6 @@ impl<C: LivelinessSampleSink> LivelinessSubscriberTable<C, Profile> {
     /// profile. No slots.
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-impl<C: LivelinessSampleSink> LivelinessSubscriberTable<C, Lent> {
-    /// An empty table whose subscribers are `rows` rows lent from `arena`, at most
-    /// `MAX_LIVELINESS_SUBSCRIPTIONS`, their patterns kept in `keys`, the session's key arena: a
-    /// session's, at its open. Refused, taking nothing, past that ceiling or past what the arena
-    /// has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            slots: arena.lend(rows)?,
-            keys: LentKeys::from(keys),
-            ..Self::default()
-        })
     }
 }
 

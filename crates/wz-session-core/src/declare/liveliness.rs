@@ -48,9 +48,9 @@ use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 /// matches zenoh-pico's structural separation and lets consumers
 /// reason about each surface independently.
 ///
-/// `P` is the storage of the observer lists: the build's [`Profile`], or
-/// [`Lent`](crate::bounded::Lent) for the lists a session's arena lent at its open
-/// ([`SlotObserverOf::lent`](crate::slot_observer::SlotObserverOf::lent)).
+/// `P` is the storage of the observer lists: the build's [`Profile`], or the policy of the
+/// region that places them by their description
+/// ([`SlotObserverOf::places`](crate::slot_observer::SlotObserverOf::places)).
 pub struct LivelinessRegistry<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     /// R311gb (Track 2) — shared 2-list observer machinery composed from
     /// [`crate::decl_sink::DeclObserverPair`] (SSOT across the three
