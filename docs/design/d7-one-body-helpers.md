@@ -64,16 +64,25 @@ reference reads `&*field`; an assignment writes `*field`. A type with `..Default
 updates or moves out of its fields (`WireKey`) cannot take the pattern without changing those
 sites, and was left as it is.
 
-## 5. The collections' core, not generic (next step)
+## 5. The collections' core, not generic
 
-Section 3's first row is the reason the collections need more than an outline: `slot_map` and
-the row pools are generic over the row type, and every instance's `find` and `next_place` are
-compiled with the row's stride and the table's capacity as constants. The design is the one the
-breakdown's S7 names: one core over `(base, stride, count)`, not generic, compiled once, that
-finds a slot and the next place by bytes and generation words; a thin typed wrapper over it,
-inlined, that turns a slot into a reference of its row. The wrapper holds the type; the core holds
-the walk. Acceptance for that step is section 6's check plus a reading that the instances of
-`find` and `next_place` in the twin fall to one body each and the `.text` falls.
+Section 3's first row is why outlining alone does not pay: every instance's `find` and
+`next_place` is compiled with its row's stride and its table's capacity as constants. The shape
+that does pay is one core over `(base, stride, count)`, compiled once, that finds a slot and the
+next place by bytes and generation words, under a thin typed wrapper, inlined, that turns a slot
+into a reference to its row.
+
+Read on 2026-12-02 (twin at `de3e25d85d`, client at `d827769569`), the collections these two presets
+build already have that shape:
+
+- the slot map: `Core::find`, `take_free`, `retire` and `pin`; `RawSlots::take` and `remove`;
+  `find_lent_row`, `next_lent_row`, `take_lent_slot` and `add_free_lent_slot`;
+- the lent table (`LentSeq`): `take_row_erased`, `remove_erased`, `retain_erased`,
+  `drop_tail_erased` and `drop_rows`, each over the table's stride.
+
+Each is one body in both libraries, and the one-body table holds them (`e354014689`). What is
+left of the generic cost has two parts. The std vectors that grow are section 9's. The typed
+shells at each call site are section 10's.
 
 ## 6. Zero overhead for the presets
 
@@ -138,7 +147,211 @@ To be measured one by one, and kept only where the reading falls:
 - the drop glue of `LinkCells` and `SiteDebt`, about 1,000 together, though `DirectParts`, which
   holds `LinkCells`, read worse in one body (section 3);
 - `RowTextOf<64>`'s glue in arrays, 571;
-- `wz_session_core::session_tables`'s `get` and `next_in` per row kind (the collections of
-  section 5), about 3,000;
+- `wz_session_core::session_tables`'s `get` and `next_in` per row kind, about 3,000, which are
+  section 10's and are not outlined;
 - `LiveCore`'s glue, 88 copies of 16 bytes on average, which is a call's size and is not a
   candidate.
+
+## 9. What a no-heap image must not grow: the std vectors
+
+The twin's `RawVec::grow_one` (8 element types, 590 bytes past the largest) and
+`RawVecInner::finish_grow` (7 copies, one per crate that grows a vector, 926 bytes past the
+largest) are not a collection's core to make generic over nothing. They are the cost of eight
+vectors that grow while the session runs. In a system of this class every table is placed when
+the session opens and sized from what the open knows, and nothing grows in steady state; the
+region open of D5 and U1 is that structure. So each site becomes a column placed at open, sized
+from the bound it already has, and the std vector leaves. Each site is an `alloc` vector today,
+so a preset without an allocator cannot hold the path it is on.
+
+| site, where it grows | element | the bound it has today | the placed column |
+|---|---|---|---|
+| `wz-session-core/src/multicast_member_scope.rs:70` (`MemberDeclarations::held`, inserted at :182) | `u64`, a raw id under its kind's rank | a member's declared subscribers, queryables and tokens; no per-member limit is stated (its keyexprs have one, `MAX_MEMBER_KEYEXPRS`) | a per-member limit to state, under `MAX_REMOTE_DECLS` |
+| `wz-session-core/src/multicast_dispatch.rs:952` (`departed`, pushed at :1607) | `MemberDeclarations` | the members that left owing retractions: at most the group's member rows, `MAX_GROUP_MEMBERS` (the dispatcher's `N`) | `MAX_GROUP_MEMBERS` rows |
+| `wz-session-core/src/multicast_reply_sink.rs:378` (`GroupKeyexprAnswers::declared`, inserted at :417) | `(ExprId, String)`, the text a heap value too | the keyexprs the session declared to its group, `MAX_DECLARED_KEYEXPRS` | `MAX_DECLARED_KEYEXPRS` rows holding the key arena's `KeyRef` |
+| the same file, :379 (`owed`, pushed at :477) | `OwedKeyexprs`: an interest id, a restriction `Option<String>`, whether it ends | the CURRENT interests asking for keyexprs that one turn of the group delivers before the answers go out; not stated | `MAX_GROUP_MEMBERS` times `MAX_INBOUND_SUB_INTERESTS`, or a limit of its own; the restriction a `KeyRef` |
+| `wz-capi-coop/src/engine/query.rs:412` (`ANSWERING`, pushed at :427) | `(ThreadId, usize, u64, RequestId)` | the threads answering a query at once, times the nesting of a callback that answers another session's query from inside its own; one set for the process | a static table of the threads the image runs times the nesting it allows, refused past it |
+| `wz-ext-pubsub/src/advanced_subscriber/state.rs:2239` (`periodic_requests`, pushed at :2250) | `RecoveryRequest` | one for each sequenced source with no query pending, at most `MAX_ADVANCED_SOURCES`; a vector made and dropped every period | none: the requests handed to the caller one at a time, or a column of `MAX_ADVANCED_SOURCES` rows the subscriber holds |
+| `wz-runtime-coop/src/faces.rs:2565` (`LinkSupervisor::listeners`, pushed at :2837) | `Listening<L::Listener>` | the listen endpoints the session's configuration names, known at open | the configuration's listen rows, counted at open |
+| `wz-capi-port/src/ext_listeners.rs:218` (`blocks`, pushed at :338) | `Box<[Row]>` | `EXT_LISTENER_ROWS`, `MAX_ADVANCED_SUBSCRIBERS` times `MAX_SAMPLE_MISS_LISTENERS`, grown one subscriber's block at a time | `EXT_LISTENER_ROWS` rows placed at open (the table's own place holds them already where it does not grow) |
+
+The sites were read from the call sites of each `grow_one` body in the twin's library, so they are
+the twin's; the client grows no vector (no `grow_one`), and its three `finish_grow` copies are the
+reserves of its texts. The list goes to the lanes of U1 (`docs/design/u1-r1-region-open.md`,
+the region open) and PO, which place the columns. The acceptance is the one-body gate's: in the
+commit that takes the last growing vector out of a preset, that preset's case gets the rows
+`<alloc::raw_vec::RawVec>::grow_one` and `<alloc::raw_vec::RawVecInner>::finish_grow` at 0
+bodies, and its duplicate figure falls by their bytes.
+
+## 10. The typed shells: acceptance rows of the entity relation (D2)
+
+What a slot map's caller still compiles once per row kind is its shell: the choice of the column's
+form, the handle split into place and generation, the call of the one core, and the check of the
+row's `Option`. The inline-instance reading of the twin at `b62cc1f25b` (DWARF, an estimate that
+ranks and is not the build's figure) names the largest:
+
+| shell | copies | bytes |
+|---|---:|---:|
+| `SlotMap::get` of the write filters | 21 | 1,107 |
+| `SlotMap::get` of the subscribers | 20 | 1,060 |
+| `session_tables`' `next_in` of the subscribers | 17 | 1,036 |
+| `SlotMap::next_place` of the subscribers | 17 | 948 |
+| `SlotMap::find` of the write filters | 21 | 743 |
+| `SlotMap::get` of the keyexprs | 14 | 698 |
+
+They are not taken out of line: section 3 measured +1,172 for that, since each copy folds its
+table's constants. They fall with the number of row kinds and of the sites that name one, which is
+D2's design: one relation of entities keyed by kind, so a lookup names the relation and not one of
+its kinds. These rows are that design's acceptance. The same reading, after D2, shows fewer
+copies and fewer bytes for each row, and no new body of a slot map in the one-body table.
+
+## 11. Request to SCE: one interpreter over descriptor tables
+
+This section is written to be forwarded to the SCE session as it stands. It restates SR7 of
+`docs/design/codec-parity.md`, which asked for tables only where a codec's table form is smaller
+than its printed form, in the terms of a design that has no per-codec code at all.
+
+### 11.1 What the codec costs today
+
+The bytes are each line's, given to the source file its line table names, with the runtime's and
+the language's lines given to the body's own file (scratch attribution of this lane). The twin is
+`pico-api-coop-nostd`'s features at `de3e25d85d`; the client is `pico-client-coop-nostd`'s
+features at `d827769569`. Both are built with the `capi-nostd` profile and its configuration, with
+line tables, and without the size cases' preset limits. The size ledger's codec job reads more
+(63,994 and 32,328 at `def2719abe`, `docs/design/codec-parity.md` section 1) because it also counts
+the language runtime inlined into the codec bodies. The main session's ledger run is the reading
+the acceptance is judged on.
+
+| part | twin | client |
+|---|---:|---:|
+| generated codecs (`out/wz-codecs`) | 20,370 | 11,256 |
+| forge runtime (`backends/rust/forge-runtime`), inlined | 7,975 | 4,850 |
+| wz's readers and writers over them (`ext_admit`, `lent_*`, `inbound`, `network_message`, ...) | 26,447 | 13,761 |
+| total | 54,792 | 29,867 |
+
+The generated part by kind of message:
+
+| kind | twin | client |
+|---|---:|---:|
+| query, reply, response | 6,073 | 0 |
+| data: push, put, del | 3,747 | 2,801 |
+| declarations | 3,678 | 3,329 |
+| transport (init, open, join, close, keep-alive, oam, frame header) | 2,756 | 1,968 |
+| extension entries | 1,696 | 1,492 |
+| shared fields | 1,196 | 677 |
+| interest | 988 | 989 |
+| scouting | 236 | 0 |
+
+and by file, those of 400 bytes or more in either:
+
+| generated file | twin | client |
+|---|---:|---:|
+| `msg_put` | 2,264 | 1,588 |
+| `response` | 1,873 | 0 |
+| `declare` | 1,744 | 1,675 |
+| `request` | 1,416 | 0 |
+| `ext_entry` | 1,280 | 1,109 |
+| `push` | 991 | 913 |
+| `init_body` | 983 | 827 |
+| `interest` | 839 | 844 |
+| `reply` | 680 | 0 |
+| `query_ext_entry` | 629 | 0 |
+| `msg_del` | 492 | 300 |
+| `join` | 476 | 0 |
+| `query` | 447 | 0 |
+| `encoding` | 438 | 197 |
+| `decl_token` | 432 | 192 |
+| `decl_kexpr` | 420 | 270 |
+| `decl_subscriber` | 192 | 441 |
+
+The per-kind bodies that repeat one rule, read from the symbol table (a row counts the bodies of
+one method name over the codecs' types, and the bytes past the largest):
+
+| body | twin | client |
+|---|---|---|
+| `<..View>::read_with` | 9 bodies, 5,628 B, 3,380 past the largest | 6, 3,790, 1,542 |
+| `<..In>::read_into` | 8, 1,543, 1,129 | 6, 1,079, 665 |
+| `<..Wire>::write_envelope` | 5, 1,192, 931 | 2, 494, 231 |
+| `<..Wire>::write_source` | 4, 1,876, 647 | 2, 389, 105 |
+| `<..Wire>::write_source_in` | 5, 857, 572 | 3, 432, 286 |
+| `<ExtEntryWire>::write_parts_in` | 2, 400, 187 | 2, 385, 187 |
+
+These are not generic instances of one body: each is a different codec's printed read or write,
+which is why only the generator can share them.
+
+### 11.2 Why the tables of ADR 0155 read worse
+
+`docs/design/codec-parity.md` (C4, measured) built the cold codecs as ADR 0155's tables: the
+client's codec job went from 32,316 to 38,635 bytes and the twin's from 64,308 to 75,629. Two causes
+were read. First, the walker (`read_table` 2,549, `write_table` 2,093) is a fixed cost every
+image that uses one cold codec links whole. Second, each table brought code of its own that was
+larger than the printed body it replaced: a `TableSource` is four row matches (`number`,
+`present`, `said`, `write`) per codec and per source type, and its nested writes went through
+`DynSink`, a second instance of every nested writer. The tables were data plus a trait
+implementation per codec, and the implementation cost more than the data saved.
+
+### 11.3 The target: upb's shape
+
+upb (the protobuf runtime in C) keeps no code per message. A message's layout is a table in
+read-only data: one row per field with its number, its kind, its offset in the message's struct,
+its presence (a has-bit or a oneof's case word) and, for a nested message, the index of its
+table. One decoder and one encoder, each a single function for every message, read and write a
+field by its row: the offset says where the value lies, the kind which wire form it has. A new
+message costs its table's rows and no instruction. For the fields read most, a per-message
+dispatch table of a few dozen entries, keyed by the tag's low bits, hands each field to a parse
+function specialised by wire form and shared by every message (its fast table).
+
+Asked of SCE, for the codecs of a set that are not hot (11.4):
+
+1. **The table addresses the value, not a source.** The generated owned and view types are laid
+   out `repr(C)`, and each row holds the offset of its field in them
+   (`core::mem::offset_of!`), its wire form (u8, ZInt of a width, VLE, a length and its bytes, a
+   nested codec by its table's index, an extension chain by its rule, a variant's arms, SR1), its
+   presence (the flag bit in an earlier row) and its bound (SR2). The tables are `static` data.
+2. **One reader and one writer, generic over nothing.** `decode(table, &mut SceReader, out:
+   NonNull<u8>)` and `encode(table, value: NonNull<u8>, &mut dyn SceSink)`, `#[inline(never)]`,
+   one body each per image. There is no trait implementation per codec and no second instance of a
+   nested writer: a nested codec is a row that names a table, and the walker recurses on it.
+3. **A sender's parts are the value.** wz's writers that send from parts (`lent_*`) fill the
+   codec's owned type where it lies, or a parts type that is `repr(C)` with a table of its own, so
+   the writer reads the value through the table as the decoder writes it.
+4. **A chain and its admission are rows** (SR4, SR5): one chain walk reads a chain's rule and its
+   admission from data, for every chain.
+
+The difference from 11.2 is that a codec contributes rows and no code. The walker is the only code,
+and it is paid once.
+
+### 11.4 What stays printed: the hot messages, chosen by a measured Ir row
+
+The receive of a Push (the frame header, the frame, the push, and what their bodies read: the put,
+the del, the extension entry, the timestamp, the encoding, the wire expression) and the write of a
+Put into its frame stay the straight-line bodies the generator prints today (ADRs 0139, 0140; the
+hot roots of `xtask`'s `HOT_DECODE_CODECS`). A codec leaves the table for a printed body only
+where the Ir rows below show it: each regeneration that moves a codec to the table is read on those
+rows, and a codec whose move raises a row is printed again. The query plane's per-reply reads (the
+response, the reply, the request, the query) are held hot today by `docs/win-budget/codec-scale.md`
+section 5; they stay hot only if the get's row says so.
+
+### 11.5 Acceptance rows
+
+Bytes, read by the size ledger's codec job on each case, with the walker counted:
+
+| row | today | accepted |
+|---|---|---|
+| `pico-api-coop-nostd` codec job | the ledger's reading at the step's base | lower, and lower than with the codecs printed |
+| `pico-client-coop-nostd` codec job | the same | at or under today's, and under zenoh-pico's 35,440 (its locked WIN) |
+| a codec moved to the table | its printed bytes | its rows' bytes plus nothing; a codec whose table reads larger than its printed body stays printed (SR7) |
+| the walker | none | `decode` and `encode` one body each in every case's one-body table |
+| 11.1's per-kind rows (`read_with`, `read_into`, `write_*`) | the counts above | no body for a codec moved to the table |
+
+Instructions, read by the perf matrix's harnesses on the shipped nostd form, each at or under
+today's:
+
+| row | today (wz) | source |
+|---|---:|---|
+| a received put, the subscriber's window, net | 4,836.7 | `docs/win-budget/ir-receive.md` section 1 (main `cf6ca0963`) |
+| stage 3, the batch and the frame header | 223 | the same, section 2 |
+| stage 4, the record's decode | 620 | the same, section 2 |
+| a put sent, 8 bytes, the caller | 2,195.1 | `docs/win-budget/ir-send-query.md` section 1 |
+
+The rows of the cold operations (declare and retract, open and close) are read and printed with
+each step, and are not gated: a table costs a few instructions a field once per entity.
