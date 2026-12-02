@@ -60,7 +60,7 @@ What a door does today beyond those four, and where it goes:
 | a kind's place filled with per-kind state (`fill_subscriber_place`, `TokenState`, `PublisherState`) | the row's handle and its key loan, nothing else, once the core owns the row (U1 K1, E3) | D1, D2 |
 | a closure adopted per closure type (`adopt_sample_closure`, the queryable's and the reply's copies) | one adoption of the three words every closure is (`abi::ClosureBlock`) | D1 |
 | the open's request, the region's assembly, the scout window | the open a region plan built where it lies (U1 R1), the window a table of the core (B12) | S1, S2 |
-| the port's per-door forwarding (`impl SessionEngine for CoopEngine`, the lodge) | the core's inherent method behind the session's one lock (U1 P1) | U1 |
+| the port's per-door forwarding (`impl SessionEngine for CoopEngine`, the lodge) | the core's inherent method behind the session's one lock (U1 P1), reached through `SessionApi` (`docs/design/d3-one-call-path.md` D3-8) | D3 |
 | a callback table entered around each call (`ffi::callback_table`) | the row's callback (P11) | X1 |
 
 ## 3. The family table format

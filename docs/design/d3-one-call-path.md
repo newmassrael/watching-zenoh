@@ -396,7 +396,8 @@ leaves the pico crate graph with phase P5 of `docs/c-abi-engine-and-memory.md` (
 
 The rule (Stroustrup's zero-overhead principle, 3.2, made a criterion by the coordinator on 12-02): a
 generality that a preset does not use leaves no byte in that preset's image, and the absence is read off
-the image (criterion 9), not promised. D3 keeps four generalities and removes the rest outright. Each kept
+the image (criterion 9), not promised. D3 keeps two generalities (G1, G2), places one contract once (G3),
+chooses one detection by the build's threading arm (G4), and removes the rest outright. Each kept
 one is paid for at compile time (a type parameter instantiated once, or a `cfg`), never at run time in
 the zenoh-pico preset's image. The one run-time erasure left is the C function pointer of a closure, which
 is the ABI's own and which zenoh-pico has too (3.6).
@@ -405,8 +406,8 @@ is the ABI's own and which zenoh-pico has too (3.6).
 |---|---|---|---|---|---|---|
 | G1 | a second engine behind the doors | the tokio C libraries until P5 | `SessionApi`, a type parameter of the doors instantiated once, each method `#[inline(always)]` forwarding to L3's inherent one (4.2) | `cfg(feature = "engine-tokio")`, refused beside `os-host` / `os-zephyr` by `src/lib.rs`; P5 deletes it (D3-9) | `TOKIO_ENGINE` (held today); new `as [a-z_:]*SessionApi>::`: an out-of-line forwarder is a body the trait costs, and none may exist; new `as wz_capi_port::`: no port trait has a body in the image (D3-8) | `capic-client` requires `TOKIO_ENGINE` today; a case that links a port trait body is the second pattern's control until P5 (D3-0 reads which); after D3-8 and P5 none, and the patterns move to `REMOVED` |
 | G2 | callbacks of one shape shared by several ABIs (the erased sinks) | the Rust ABI, the zenoh-c ABI, the tokio engine | L3's `AbiCallbacks`: `Session<A>`'s callback column is `A`'s types; the erased set is one `A` | the type parameter: the pico library instantiates `Session<PicoCallbacks>` alone (D3-3) | new `wz_capi_port::(query::)?(SubscriberSink\|QueryableSink\|LivelinessSink\|MatchingSink\|ReplyCallback\|PlainCallback)\b`, path-qualified because `wz-session-core` and `wz-capi-core` hold namesakes; if D3-3 moves the shared set to another crate the pattern follows it in that commit | a case of the Rust or zenoh-c ABI that D3-0 reads a body of the pattern in; else a `CONTROL_PENDING` row saying why |
-| G3 | the synchronous undeclaration (K1) | the zenoh-c and Rust presets, `host-peer-ext` | the latch in L3 (`arch-l3-rows.md` D6) | switch `undeclare-waits`, off in `host-peer` (the zenoh-pico preset) and in the client (D3-10) | the latch's wait, a cold body (once per undeclaration, never per delivery) kept out of line by `#[inline(never)]` as the gate's other witnesses are, its name the L3 lane's; and today's door wait `wz_capi_pico::ffi::.*::wait_(none\|at_most)` | a case built from `host-peer-ext`, which D3-10 adds; `capic-default` |
-| G4 | the registry of threads inside a callback (K5) | G3's wait, which must not wait for its own callback (`ffi.rs`, `wait_at_most` returns at once when `InCallback::here()`), and `zext_interface_run_in_callback` | `ffi::callback_table` | switch `callback-thread-registry`, implied by `undeclare-waits` and by the `zext` interface door; off in the zenoh-pico preset (D3-10) | `wz_capi_pico::ffi::callback_table::`; the export `zext_callbacks_refused` (the client's pinned export count falls by one) | the `host-peer-ext` case of D3-10 |
+| G3 | where the join of an undeclaration lives (K1, every build's contract) | every preset | L3's one join (D1.6) | not cut: the join is zenoh-pico's; what goes is the door's second copy of it | the door's own wait (`wz_capi_pico::ffi` `wait_none`, `wait_at_most`) leaves the source in every build and goes to `REMOVED` in D3-10, path-qualified | none (removed) |
+| G4 | the per-thread registry that knows a thread's own call (K5's detection) | the multi-threaded arm, where several threads deliver and call | `ffi::callback_table`, behind the hook L3's join asks (D1.6) | `multi-thread` (the single-threaded and cooperative arms know their own call by the session's one-byte delivering mark); `zext_callbacks_refused` by the `zext` interface door's features | `wz_capi_pico::ffi::callback_table::` and the export `zext_callbacks_refused` in `pico-client-coop-nostd` (single-threaded; its pinned export count falls by one); `zext_callbacks_refused` in `pico-api-coop-nostd`, which builds no `zext` door | the registry: `pico-api-coop-nostd` (multi-threaded, `THREADED` required); the export: a case with a `zext` door (`host-peer-ext`'s) |
 
 What D3 removes rather than keeps (the port's second holders and second steps, section 2's tables) is no
 generality any preset uses, so it has no switch: each name goes into the gate's `REMOVED` table in the
@@ -451,11 +452,11 @@ are proposed as rows of `docs/c-abi-migration/contract-switches.md` where they a
 
 | | contract | zenoh-pico's | wz today | after D3 | switch |
 |---|---|---|---|---|---|
-| K1 | **an undeclaration returns after the last running call of its callback returned and its drop ran** (P11) | the delivery copies the matching rows by count under the session mutex and calls them after it (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_cache_data_t sub_infos = _z_subscription_cache_data_null();`); `_z_unregister_subscription` drops the session's count (@ `_z_subscription_rc_drop(sub);`), so the closure's drop runs when the last count goes, possibly after the undeclaration returned and on the delivering thread | waits (L3's latch, `arch-l3-rows.md` D6) | the latch is L3's; the door holds no part of it | **new: `undeclare-waits`**, off in the zenoh-pico preset (the row's end is deferred to its last holder, zenoh-pico's count form), on in `host-peer-ext` and the Rust/zenoh-c presets (upstream zenoh's undeclare waits for its callbacks). Built in the L3 lane that owns the latch; D3 only stops the door from depending on it. |
+| K1 | **an undeclaration returns after the last running call of its callback returned and its drop ran** (P11) | yes: the undeclaration waits on the entity's callback-drop group until no notifier is alive (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`; `src/collections/sync_group.c` @ `while (!state->is_closed && !__unsafe_z_sync_group_has_no_alive_notifiers(sync_group)) {`), and the notifier is dropped by `_z_subscription_clear` right after the closure's dropper (`src/session/subscription.c` @ `_z_sync_group_notifier_drop(&sub->_subscriber_callback_drop_notifier);`), at the last count, which a delivery in flight holds. An undeclaration from inside the entity's own callback therefore waits for itself (the multi-threaded arm) or is refused with `_Z_ERR_GENERIC` (the single-threaded arm) | waits (L3's latch, `arch-l3-rows.md` D6), except for the calling thread's own call (K5) | the latch is L3's (D1's `JoinWait`); the door holds no part of it | **none: every build** (ruling of 12-02, 11.2). The draft of this note read zenoh-pico as not waiting; at the pin it waits, so the join is zenoh-pico's own contract and no switch: the proposed `undeclare-joins-calls` is withdrawn, and D1.6 makes the one join as cheap as zenoh-pico's (a count of calls in flight on the row's pin, not a wait table) |
 | K2 | a stale handle is refused | the session's weak upgrade only (`Z_FEATURE_SESSION_CHECK`) | generation-checked (C30) | unchanged; the door checks the generation once (3.4) | C30, already the owner's row |
 | K3 | a refused declaration drops the closure once | yes (`_z_subscription_clear` on each error arm) | yes, by the port's sink drop | yes, by L3, once | none: equal |
 | K4 | a callback may call the session, from any thread | yes in the threaded build (callbacks called outside the mutex) | yes | yes | none: equal |
-| K5 | the library knows which threads run a callback (`ffi::callback_table`, 668 B `enter` in the twin) and offers `zext_interface_run_in_callback` | no such registry | compiled into every build with callbacks | compiled only where a reader is built: K1's wait (which returns at once inside a callback, so as not to wait for itself) and the `zext` interface door; with it off no callback is ever refused for a full table, which is zenoh-pico's contract (it runs every callback) | **new: `callback-thread-registry`**, implied by `undeclare-waits` and by the `zext` interface door; off in the zenoh-pico preset |
+| K5 | the library knows which threads run a callback (`ffi::callback_table`, 668 B `enter` in the twin) and offers `zext_interface_run_in_callback` | no such registry | compiled into every build with callbacks | the self case (an undeclaration from inside the entity's own callback returns, its row ended by that call's end) kept in every build; what the build chooses is how the calling thread's own call is known: the per-thread registry in the multi-threaded arm, the session's one-byte delivering mark in the single-threaded and cooperative arms (one thread delivers there), never a table; `zext_callbacks_refused` exported only where the `zext` interface door is built | **none: every build** (ruling of 12-02, 11.2): zenoh-pico's self-undeclare deadlocks (threads) or errs (one thread), a defect and not a contract, as `contract-switches.md` C68 rules of a hazard; the proposed `callback-thread-registry` is withdrawn. The detection form follows `multi-thread` (zenoh-pico's `Z_FEATURE_MULTI_THREAD`), and each form's size is an acceptance row of the step that builds it |
 | K6 | the advanced plane is one neutral host over both engines (C20) | the plane calls the library's own doors | yes, over the port | unchanged until U4 | C20, the owner's row |
 | K7 | the pico ABI runs on the tokio engine (`engine-tokio`) | n/a | yes, through the trait | through the contract trait until P5 | P5 deletes it; no switch |
 
@@ -470,17 +471,17 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 
 | step | change | depends on | prediction (api / client, estimate) |
 |---|---|---|---|
-| **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment by `--toggle-collect` on the entry; two door cells added: `z_put` (one call) and `z_declare_subscriber`+`z_undeclare_subscriber` (one pair), each by toggle-collect on the export; stack bound; MCU footprint; the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), and the line-table check of criterion 9 added to the size ledger's reading | the ruler's reference build (owner's step 7 of 12-02) | 0 |
+| **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment; the doors' cells of criterion 5 (`scripts/pico-compare.sh opprofile put declare-sub`, already in the tree); stack bound; MCU footprint; static RAM; the coordinator takes every reading (section 11); the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), with its selftest; the amendments of section 8 that do not wait on 11.2 | the ruler's reference build (owner's step 7 of 12-02) | 0 |
 | **D3-1** | Plain data at the seam: `Refusal` `#[repr(u8)]` and payload-free; `Declared`, `EntityRow`, `KeyView` `Copy`; no value crossing the seam implements `Drop` in the pico build (the sinks' drops move to the row's end) | none | -3 to -8 KB / -1 to -2 KB (drop glue and `Option` inlined into door bodies) |
 | **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration` | D3-1; U1 K1 (one entity row table) | -2 to -4 KB / -1 to -2 KB |
 | **D3-3** | Callbacks typed by the ABI (F7a, F7b of `arch-l4-facade.md` 4.7): `AbiCallbacks` in L3, `PicoCallbacks` in L4, the port's sinks only in the shared set | D3-1 | -1 to -3 KB / -0.3 to -0.8 KB; receive Ir -2 to -8 a subscriber |
 | **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
 | **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
-| **D3-6** | The port's stores into L3 rows: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab` | U1 K1, D3-2 | -3 to -6 KB / -0.5 to -1.5 KB |
+| **D3-6** | The port's stores into L3 rows, in the row layout D5 owns: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab`; D5 is told which stores move, in one message, before the step | U1 K1, D3-2, D5.2 | -3 to -6 KB / -0.5 to -1.5 KB |
 | **D3-7** | The platform out of the port: `os`, `sync`, `time_base`, `tls_material`, `runtime_limits` to L0 | none | 0 (structure) |
 | **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
 | **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
-| **D3-10** | K1 `undeclare-waits` and K5 `callback-thread-registry` as switches (rows of `contract-switches.md`; K1's code in the L3 latch's lane) | owner's ruling of K1, K5 | K1 off: to measure; K5 off: about -1 KB api |
+| **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection behind the hook D1.6 declares, the registry in the multi-threaded arm and the delivering mark in the others; `zext_callbacks_refused` behind the `zext` door's features | D1.6 | the client: the registry and one export out, a byte of mark in; the api twin: to measure |
 
 The doc amendments of section 8 land with D3-0, before code. Each step's absence patterns (4.3) land in
 the step's own commit, so criterion 9 judges the step by the claim it makes.
@@ -504,8 +505,12 @@ harness, one host, one toolchain (fat LTO; figures deterministic, no tolerance):
    one received message, divided by the messages: not higher.
 3. **Open.** The same for one handshake: not higher.
 4. **Fragmented message.** The same for one fragmented message: not higher.
-5. **The doors' own cells** (new in D3-0): one `z_put` and one declare/undeclare pair, toggle-collected on
-   the export: not higher.
+5. **The doors' own cells**: `scripts/pico-compare.sh opprofile`'s `put` (a publisher's put) and `declare-sub`
+   (a subscriber declared and undeclared), the whole process's instructions per operation, the larger count
+   less the smaller over the extra operations, both arms in one run: not higher. Not a toggle on the export:
+   under fat LTO callgrind keeps one symbol of several source files as several nodes, so a toggle on it
+   turns collection off inside the cell (`scripts/host-bench/op_stages.py`, its module doc); the stages of
+   `op_stages.py read` are a reading aid beside the line, as there.
 6. **Stack.** The image's stack bound (`deploy/stack_call_contracts.json`'s gate): not higher.
 7. **MCU.** The firmware ruler (`deploy/upstream_parity.json`, the linked small-app image's text, rodata
    and data): not higher.
@@ -551,11 +556,11 @@ are the logic itself).
 | same | 4, row "`wz-capi-port` trait objects between doors and engine" | "no trait object exists; the port's values, stores and second steps go to L3, its platform modules to L0" | the row names a cost the build does not have |
 | same | 5, step 5 | points to D3's steps | one plan for the step |
 | same | P10 | `Refusal` is one byte with no payload | 3.8 |
-| same | P11 | the synchronous undeclaration is the switch `undeclare-waits` (K1), off in the zenoh-pico preset | the contract ruling of 12-02 |
+| same | P11 | its parenthetical on zenoh-pico reads the pin: the undeclaration waits on the entity's callback-drop group (K1); the self case is kept in every build, known by the threading arm's cheapest mark (K5) | the pin read and the ruling of 12-02 (11.2) |
 | `docs/c-abi-migration/arch-l4-facade.md` | 3.5, 4.7 | F7 is carried as D3-3, F8 as D3-4/D3-5, F10 as D3-2/D3-8, F11 as D3-9 | one owner per step |
 | `docs/design/u1-one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
 | `docs/design/u2-doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
-| `docs/c-abi-migration/contract-switches.md` | 3 | rows K1 `undeclare-waits` and K5 `callback-thread-registry` | section 5 |
+| `docs/c-abi-migration/contract-switches.md` | 4 | the join and the self case recorded as kept in every build, with the pin's evidence (K1, K5); no row of section 3, since neither is a switch | the ruling of 12-02 (11.2) |
 
 ## 9. Alternatives considered and rejected
 
@@ -587,5 +592,54 @@ are the logic itself).
 - Whether each control of 4.3 exists today (a Rust or zenoh-c case that links the shared sinks, a case
   that links a port trait body) is read at D3-0, not here; a missing one is a `CONTROL_PENDING` row with
   its reason, as the gate already requires.
-- K1's cost when off is not estimated: the latch is L3's and its off form (a deferred end) has not been
-  designed to the line.
+- The size of each detection form of the self case (the registry, the delivering mark) is not estimated;
+  it is an acceptance row of D3-10, the step that builds it (11.2).
+
+## 11. The ruling of 2026-12-02 and the settlements under it
+
+The coordinator ruled this design GO on 80a44d7e25, with the settlements below. They take precedence
+over any earlier sentence of this note that they contradict, and the rows above are written to them.
+
+### 11.1 Settled
+
+- **G1 to G4 and criterion 9.** Accepted. Each cut has a forbidden pattern in both pico cases and a
+  presence control, as section 4.3 lists them.
+- **The gate change of D3-0.** Accepted: a `REMOVED` row may name the file or directory its definition
+  is read in (`Removed.within`, `removed_sources`), with its selftest. The lane cannot run a gate (guard
+  C4); the coordinator runs the gate and its selftest on the commit.
+- **The seam with D5.** D5 owns the layout of L3's rows (inline rows, the session's image). D3-6 lands
+  after D5.2 and puts the port's stores into rows in D5's layout; the lane tells D5 which stores move, in
+  one message, before D3-6.
+- **Measurements.** The coordinator takes every reading: the size ledger's explain per area,
+  `nm -S -C`, callgrind receive, open and fragment, the doors' cells, the stack bound, the MCU footprint
+  and static RAM. The lane sends a step's code commit. The lane then records the readings the coordinator
+  leaves for that commit, as a docs-only commit on top of the step.
+- **The baseline.** D3 and D1 share one baseline reading (M0), taken at main `0e84586930`, which this
+  branch merged before D3-0's code.
+- **The forbid pattern with D1.** Settled with D1 in one exchange (D1's `receive-one-reader.md` at
+  `9ba34a77bd`): the door's own wait leaves the source in D3's commit and goes to `REMOVED` there. L3's
+  join asks the per-thread record through a hook L3 declares and the library implements, since which
+  calls a thread is inside is a fact of the thread, not of the row.
+
+### 11.2 The undeclaration and the self case
+
+At the pin, zenoh-pico's undeclaration waits for the calls in flight and for the closure's dropper
+(K1's evidence). The draft of this note, and D1's C3, read it as not waiting. That premise was wrong.
+The coordinator ruled on the corrected reading:
+
+1. The join of an undeclaration is zenoh-pico's contract. It is therefore not a stronger guarantee and
+   not a switch: it holds in every build. The proposed `undeclare-joins-calls`
+   (`CONFIG_WZ_CAP_UNDECLARE_JOINS_CALLS`) is withdrawn, and so is its forbidden pattern. D1.6 makes the
+   one join as cheap as zenoh-pico's, by a count of calls in flight on the row's pin rather than a wait
+   table.
+2. An undeclaration from inside the entity's own callback returns in every build, again with no switch.
+   zenoh-pico's form deadlocks in the multi-threaded arm and errs in the single-threaded one; that is a
+   defect, not a contract a preset reproduces (`contract-switches.md` C68).
+   - What the build chooses is how the thread's own call is known. The multi-threaded arm may keep the
+     per-thread registry; the single-threaded and cooperative arms use the session's one-byte delivering
+     mark, never a table.
+   - `zext_callbacks_refused` stays only where the `zext` interface door is built.
+   - The size of each detection form is an acceptance row of the step that builds it (D3-10).
+
+Both are recorded in `docs/c-abi-migration/contract-switches.md` as kept in every build, with this
+evidence.

@@ -291,6 +291,24 @@ does too, or which are not behaviours:
 - **`feat-threads.md` section 3, K3** (the undeclare's wait for the calls in flight, the read task
   and its doors, the timers beside the read): at parity, zenoh-pico has each
   (`src/collections/sync_group.c`, its executor's tasks). K1 is C26 and C27 with section 2.1's proposal; K2 is C27.
+- **The undeclaration's join, and the undeclaration from the entity's own callback** (the
+  coordinator's ruling of 2026-12-02; `docs/design/d3-one-call-path.md` 11.2, K1 and K5): kept in
+  every build, no row and no switch.
+  - The join is zenoh-pico's contract. Its undeclaration waits on the entity's callback-drop group
+    (`src/net/primitives.c` @ `z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`,
+    the queryable's alike) until no notifier is alive (`src/collections/sync_group.c` @
+    `while (!state->is_closed && !__unsafe_z_sync_group_has_no_alive_notifiers(sync_group)) {`). The
+    notifier goes after the closure's dropper, at the last count
+    (`src/session/subscription.c` @ `_z_sync_group_notifier_drop(&sub->_subscriber_callback_drop_notifier);`),
+    which a delivery in flight holds. A switch whose off form returned at once would be weaker than
+    zenoh-pico, so the proposed `undeclare-joins-calls` is withdrawn.
+  - The self case: an undeclaration from the entity's own callback waits for itself in zenoh-pico's
+    multi-threaded arm and errs in its single-threaded one. wz returns, in every build: a defect is
+    not a contract a preset reproduces (C68's reasoning). The build chooses only how a thread's own
+    call is known: the per-thread registry in the multi-threaded arm (`multi-thread`), the session's
+    one-byte delivering mark in the others; `zext_callbacks_refused` only where the `zext` interface
+    door is built. The proposed `callback-thread-registry` is withdrawn, and each detection form's size
+    is an acceptance row of the step that builds it.
 
 ## 5. How a lane adds a row
 

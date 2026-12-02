@@ -229,6 +229,12 @@ methods or the trait's is then a question of structure alone, answered here with
 pair, not by a step of its own; the bytes this section's deletions free are the lodge's (P2) and
 the drive's (S3).
 
+`docs/design/d3-one-call-path.md` settles the receiver. The door names the compile-time contract
+`SessionApi` over L3's types, and the pico release instantiates it once with the cooperative session,
+whose methods forward inline to the core's inherent ones (D3-8). What crosses is L3's plain data, not
+the port's vocabulary. The door is thereby written once for both engines until P5, and the pico image
+pays neither a dispatch nor a translation.
+
 ### 3.6 The open as a const region plan
 
 The twin opens on the lent policy (`wz-capi-coop/build.rs` @ `fn table_policy()`: `listen` or `group`
