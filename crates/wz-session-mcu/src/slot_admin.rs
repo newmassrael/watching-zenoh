@@ -240,6 +240,10 @@ where
 
     /// Report every established session, accepted and dialled, and every written endpoint with
     /// where it stands, as the heap node does.
+    // One body of its own: the tick inlines into the task entry, and the rows built here and
+    // moved into the status (a session row is a few hundred bytes) would otherwise be slots of
+    // the entry's frame, under every chain of the task.
+    #[inline(never)]
     fn report<'s>(&self, accepted: impl Iterator<Item = &'s SlotSession<C, T::Driver>>, now_ms: u64)
     where
         C: 's,
