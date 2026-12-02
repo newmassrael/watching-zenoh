@@ -11,20 +11,33 @@
 //!
 //! The seat is the first of the session's ranked locks ([`HoldRank::Seat`]), taken before any
 //! face's read slot, and a reader takes each face's read slot under it.
+//!
+//! What the reader owns stays where the seat holds it; sitting marks the seat taken and lends it
+//! there, so no sit or stand-up moves it or drops what it held. A build of one thread marks the
+//! seat with a flag, as its session's lock is one (`crate::form`): the sitter is then on the
+//! calling thread, a read from inside a callback the only other, and it is refused at once.
 
-use core::mem::ManuallyDrop;
+use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
+#[cfg(not(feature = "threads"))]
+use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "threads")]
 use wz_platform::os::{self, Mutex};
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
 
-/// The seat of a session's one reader, holding `T`, what the reader owns, while nobody sits in it.
+/// The seat of a session's one reader, holding `T`, what the reader owns, in place.
 pub(crate) struct ReaderSeat<T> {
-    /// What the reader owns: here while the seat is free, the sitter's while it sits.
-    own: Mutex<Option<T>>,
-    /// Where a read that found the seat taken waits for it to come free. A build of one thread
-    /// has no other reader to wait for.
+    /// What the reader owns, reached through the one [`Seated`] that marked the seat taken.
+    own: UnsafeCell<T>,
+    /// Whether a reader sits in the seat.
+    #[cfg(feature = "threads")]
+    taken: Mutex<bool>,
+    /// Whether a reader sits in the seat, read and written with loads and stores.
+    #[cfg(not(feature = "threads"))]
+    taken: AtomicBool,
+    /// Where a read that found the seat taken waits for it to come free.
     #[cfg(feature = "threads")]
     freed: os::Condvar,
     /// The longest a read waits for the seat: the session's bound of a read's wait
@@ -32,6 +45,13 @@ pub(crate) struct ReaderSeat<T> {
     #[cfg(feature = "threads")]
     bound_ms: u32,
 }
+
+// SAFETY: `own` is reached only through a `Seated`, and one is made only by a sit that found the
+// seat free and marked it taken, under the seat's lock (`threads`) or on the one thread a build
+// without it is called from; the stand-up clears the mark after the last reach, under the lock or
+// with a release store a sit's acquire load reads, so each sitter's reach is ordered after the one
+// before it, on whichever thread.
+unsafe impl<T: Send> Sync for ReaderSeat<T> {}
 
 impl<T> ReaderSeat<T> {
     /// A free seat holding `own`, a read waiting for it at most `bound_ms` milliseconds, made in
@@ -46,13 +66,17 @@ impl<T> ReaderSeat<T> {
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).own)), |place| {
-                place.write(Some(own))
-            });
+            addr_of_mut!((*at).own).write(UnsafeCell::new(own));
             #[cfg(feature = "threads")]
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).freed)));
-            #[cfg(feature = "threads")]
-            addr_of_mut!((*at).bound_ms).write(bound_ms);
+            {
+                os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).taken)), |place| {
+                    place.write(false)
+                });
+                os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).freed)));
+                addr_of_mut!((*at).bound_ms).write(bound_ms);
+            }
+            #[cfg(not(feature = "threads"))]
+            addr_of_mut!((*at).taken).write(AtomicBool::new(false));
         }
         #[cfg(not(feature = "threads"))]
         let _ = bound_ms;
@@ -60,9 +84,9 @@ impl<T> ReaderSeat<T> {
 
     /// Sit in the seat: at once where it is free, else once another reader stands up, waiting for
     /// at most `ms` milliseconds and the seat's bound; `None` where it is still taken, at once for
-    /// `0`. A wake that
-    /// comes early ends the wait too: the read reads nothing, as it would at its bound. A build
-    /// of one thread waits for nothing, since the seat's sitter is then on the calling thread.
+    /// `0`. A wake that comes early ends the wait too: the read reads nothing, as it would at its
+    /// bound. A build of one thread waits for nothing, since the seat's sitter is then on the
+    /// calling thread.
     // Out of line: the read, the read task, the open, the close and a step sit through this one
     // body, where a copy at each was measured larger.
     #[inline(never)]
@@ -75,21 +99,30 @@ impl<T> ReaderSeat<T> {
         } else {
             crate::form::rank_tried(HoldRank::Seat)
         };
-        let mut own = self.own.lock();
         #[cfg(feature = "threads")]
-        if own.is_none() && ms > 0 {
-            own = self
-                .freed
-                .wait_timeout_ms(own, u64::from(ms.min(self.bound_ms)))
-                .0;
+        {
+            let mut taken = self.taken.lock();
+            if *taken && ms > 0 {
+                taken = self
+                    .freed
+                    .wait_timeout_ms(taken, u64::from(ms.min(self.bound_ms)))
+                    .0;
+            }
+            if *taken {
+                return None;
+            }
+            *taken = true;
         }
         #[cfg(not(feature = "threads"))]
-        let _ = ms;
-        let taken = own.take()?;
-        drop(own);
+        {
+            let _ = ms;
+            if self.taken.load(Ordering::Acquire) {
+                return None;
+            }
+            self.taken.store(true, Ordering::Relaxed);
+        }
         Some(Seated {
             seat: self,
-            own: ManuallyDrop::new(taken),
             _rank: rank,
         })
     }
@@ -105,17 +138,18 @@ impl<T> ReaderSeat<T> {
     }
 
     /// Whether a reader sits in the seat now.
-    #[cfg(all(test, feature = "std", feature = "threads"))]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn taken(&self) -> bool {
-        self.own.lock().is_none()
+        #[cfg(feature = "threads")]
+        return *self.taken.lock();
+        #[cfg(not(feature = "threads"))]
+        return self.taken.load(Ordering::Acquire);
     }
 }
 
-/// A reader sitting in its seat, which owns what the seat holds until it stands up as it drops.
+/// A reader sitting in its seat, which reaches what the seat holds until it stands up as it drops.
 pub(crate) struct Seated<'s, T> {
     seat: &'s ReaderSeat<T>,
-    /// Put back in the seat once, in the drop.
-    own: ManuallyDrop<T>,
     /// Dropped after the seat is free again.
     _rank: RankHeld,
 }
@@ -125,32 +159,37 @@ impl<T> Deref for Seated<'_, T> {
 
     #[inline]
     fn deref(&self) -> &T {
-        &self.own
+        // SAFETY: this sitter marked the seat taken and no other is made until it stands up.
+        unsafe { &*self.seat.own.get() }
     }
 }
 
 impl<T> DerefMut for Seated<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        &mut self.own
+        // SAFETY: as for `deref`, and the one sitter's reach is through `self` alone.
+        unsafe { &mut *self.seat.own.get() }
     }
 }
 
 impl<T> Drop for Seated<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: taken once, here, and never read after.
-        let own = unsafe { ManuallyDrop::take(&mut self.own) };
-        *self.seat.own.lock() = Some(own);
         #[cfg(feature = "threads")]
-        self.seat.freed.notify_all();
+        {
+            *self.seat.taken.lock() = false;
+            self.seat.freed.notify_all();
+        }
+        #[cfg(not(feature = "threads"))]
+        self.seat.taken.store(false, Ordering::Release);
     }
 }
 
-#[cfg(all(test, feature = "std", feature = "threads"))]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     extern crate std;
 
     use std::boxed::Box;
+    #[cfg(feature = "threads")]
     use std::time::{Duration, Instant};
 
     use super::ReaderSeat;
@@ -180,9 +219,23 @@ mod tests {
         assert_eq!(*seat.sit(0).expect("free again"), 8, "the next sitter's");
     }
 
+    /// A seat of a build of one thread that is taken is refused at once, whatever the read's wait,
+    /// as its sitter is on the calling thread; the stand-up frees it. Turned red by a seat given
+    /// twice, or by a wait on a seat no other thread can free.
+    #[cfg(not(feature = "threads"))]
+    #[test]
+    fn a_taken_seat_of_one_thread_is_refused_at_once() {
+        let seat = seat(5, 60_000);
+        let held = seat.sit(0).expect("CONTROL: a free seat is sat in");
+        assert!(seat.sit(u32::MAX).is_none(), "a taken seat is not given");
+        drop(held);
+        assert_eq!(*seat.sit(u32::MAX).expect("freed by the stand-up"), 5);
+    }
+
     /// A taken seat is not given: at once with no time to wait, and after the seat's bound to a
     /// read of no bound of its own. Turned red by a seat given twice, or a wait that outlives the
     /// seat's bound.
+    #[cfg(feature = "threads")]
     #[test]
     fn a_taken_seat_is_refused_within_the_wait_bound() {
         let seat = seat(0, 50);
@@ -209,6 +262,7 @@ mod tests {
 
     /// A read waiting for the seat sits in it as the sitter stands up, long before its bound.
     /// Turned red by a stand-up that wakes no waiting read, which then waits out its bound.
+    #[cfg(feature = "threads")]
     #[test]
     fn a_read_waiting_for_the_seat_sits_once_it_is_freed() {
         let seat = seat(3, 60_000);
