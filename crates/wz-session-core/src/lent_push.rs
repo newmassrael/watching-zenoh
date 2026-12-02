@@ -697,10 +697,10 @@ pub struct PutHead {
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
 
-/// The room a [`PutHead`] and the longest length of a payload take together: the head's eight
-/// bytes and a `u32`'s five.
+/// The room a [`PutHead`] and the length of a payload take together: the head's eight bytes and
+/// the room an integer is encoded in, which a `u32`'s five bytes fill only in part.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const PUT_ROOM: usize = 13;
+const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
@@ -773,9 +773,12 @@ impl PutHead {
         if let (Some(to), Some(from)) = (out.get_mut(..head_len), self.bytes.get(..head_len)) {
             to.copy_from_slice(from);
         }
-        let length_len = out.get_mut(head_len..).map_or(0, |rest| {
-            wz_codecs::vle::encode_zint(rest, u64::from(length))
-        });
+        let length_len = out
+            .get_mut(head_len..)
+            .and_then(<[u8]>::first_chunk_mut)
+            .map_or(0, |rest| {
+                wz_codecs::vle::encode_zint(rest, u64::from(length))
+            });
         sink.write_bytes(
             out.get(..head_len.saturating_add(length_len))
                 .unwrap_or(&out),
