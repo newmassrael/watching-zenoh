@@ -249,8 +249,8 @@ typedef struct zext_group_binding_t {
   zext_link_address_t group;      /* the group's address and port */
   zext_link_address_t send;       /* bind=: the address the sending side binds; family 0 if none */
   zext_link_address_t receive;    /* iface= when it is an address: the receiving side's interface */
-  const char *interface;          /* iface= as written, in the locator handed; NULL if none */
-  size_t interface_len;
+  const char *iface;              /* iface= as written, in the locator handed; NULL if none */
+  size_t iface_len;
 } zext_group_binding_t;
 
 z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);

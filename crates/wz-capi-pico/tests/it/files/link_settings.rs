@@ -527,13 +527,11 @@ mod cooperative {
                 let mut binding: zext_group_binding_t = std::mem::zeroed();
                 binding.struct_size = std::mem::size_of::<zext_group_binding_t>();
                 let code = zext_group_binding(locator, &mut binding);
-                let named = if binding.interface.is_null() {
+                let named = if binding.iface.is_null() {
                     String::new()
                 } else {
-                    let bytes = std::slice::from_raw_parts(
-                        binding.interface.cast::<u8>(),
-                        binding.interface_len,
-                    );
+                    let bytes =
+                        std::slice::from_raw_parts(binding.iface.cast::<u8>(), binding.iface_len);
                     String::from_utf8_lossy(bytes).into_owned()
                 };
                 *BOUND.lock().unwrap() = Some((code, named));

@@ -2684,12 +2684,12 @@ typedef struct zext_group_binding_t {
   zext_link_address_t group;   /* the group's address and port */
   zext_link_address_t send;    /* bind=: the sending side's address; NONE if absent */
   zext_link_address_t receive; /* iface= naming an address, port 0; NONE otherwise */
-  const char *interface;       /* iface= as written, into locator; NULL if absent */
-  size_t interface_len;        /* its bytes, no terminator; 0 if absent */
+  const char *iface;           /* iface= as written, into locator; NULL if absent */
+  size_t iface_len;            /* its bytes, no terminator; 0 if absent */
 } zext_group_binding_t;
 
 /* Read the binding of the group locator names into out, no further than its
- * struct_size; interface points into locator and is valid as long as it is.
+ * struct_size; iface points into locator and is valid as long as it is.
  * Z_OK; Z_ERR_NULL for a NULL locator or out; Z_EINVAL for a struct_size
  * under the struct, nothing written; Z_ERR_INVALID for a locator that is not
  * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the

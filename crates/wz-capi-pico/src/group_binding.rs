@@ -107,9 +107,9 @@ pub struct zext_group_binding_t {
     /// when it names an interface by name or is absent.
     pub receive: zext_link_address_t,
     /// `iface=` as written, pointing into the locator the program passed; NULL when absent.
-    pub interface: *const c_char,
-    /// The bytes `interface` names, without a terminator; 0 when absent.
-    pub interface_len: usize,
+    pub iface: *const c_char,
+    /// The bytes `iface` names, without a terminator; 0 when absent.
+    pub iface_len: usize,
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -156,8 +156,8 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
             .bind()
             .map_or(zext_link_address_t::NONE, zext_link_address_t::of_socket),
         receive,
-        interface: iface.map_or(core::ptr::null(), |iface| iface.as_ptr().cast()),
-        interface_len: iface.map_or(0, str::len),
+        iface: iface.map_or(core::ptr::null(), |iface| iface.as_ptr().cast()),
+        iface_len: iface.map_or(0, str::len),
     })
 }
 
@@ -211,8 +211,8 @@ mod tests {
             group: zext_link_address_t::NONE,
             send: zext_link_address_t::NONE,
             receive: zext_link_address_t::NONE,
-            interface: core::ptr::null(),
-            interface_len: 0,
+            iface: core::ptr::null(),
+            iface_len: 0,
         };
         // SAFETY: a NUL-terminated locator and a whole struct.
         let code = unsafe { zext_group_binding(locator.as_ptr(), &mut out) };
@@ -220,10 +220,10 @@ mod tests {
     }
 
     fn interface(binding: &zext_group_binding_t) -> Option<&str> {
-        (!binding.interface.is_null()).then(|| {
-            // SAFETY: the door points into the locator the test holds, for `interface_len` bytes.
+        (!binding.iface.is_null()).then(|| {
+            // SAFETY: the door points into the locator the test holds, for `iface_len` bytes.
             let bytes = unsafe {
-                core::slice::from_raw_parts(binding.interface.cast::<u8>(), binding.interface_len)
+                core::slice::from_raw_parts(binding.iface.cast::<u8>(), binding.iface_len)
             };
             core::str::from_utf8(bytes).unwrap()
         })
@@ -247,14 +247,14 @@ mod tests {
         assert_eq!(binding.receive, zext_link_address_t::NONE);
         assert_eq!(interface(&binding), Some("lan7"));
         let start = locator.as_ptr() as usize;
-        let at = binding.interface as usize;
+        let at = binding.iface as usize;
         assert!(
-            at > start && at + binding.interface_len < start + locator.to_bytes().len() + 1,
+            at > start && at + binding.iface_len < start + locator.to_bytes().len() + 1,
             "the interface points into the locator"
         );
         let (code, bare) = read(c"udp/239.7.7.7:7447");
         assert_eq!(code, Z_OK);
-        assert_eq!((interface(&bare), bare.interface_len), (None, 0));
+        assert_eq!((interface(&bare), bare.iface_len), (None, 0));
     }
 
     /// An interface named by its address is the receiving side's address; an IPv6 group keeps its
@@ -308,7 +308,7 @@ mod tests {
             let (answer, binding) = read(locator);
             assert_eq!(answer, code, "{locator:?}");
             assert_eq!(binding.group, zext_link_address_t::NONE, "{locator:?}");
-            assert!(binding.interface.is_null(), "{locator:?}");
+            assert!(binding.iface.is_null(), "{locator:?}");
         };
         untouched(c"tcp/192.0.2.1:7447", Z_ERR_INVALID);
         untouched(c"udp/192.0.2.1:7447", Z_ERR_INVALID);
@@ -347,8 +347,8 @@ mod tests {
                 group: zext_link_address_t::NONE,
                 send: zext_link_address_t::NONE,
                 receive: zext_link_address_t::NONE,
-                interface: core::ptr::null(),
-                interface_len: 0,
+                iface: core::ptr::null(),
+                iface_len: 0,
             },
             past: [0xA5; 8],
         };
