@@ -3989,8 +3989,12 @@ z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
  * a new one. A program can lend a cache bytes of its own instead, sized for
  * that publisher's depth, and choose what a full cache does with a new
  * sample. It can also set the clock one session's history stamps are read
- * from. Part of the unstable surface, in a library built with the advanced
- * capability.
+ * from. An advanced subscriber holds the samples its recovery and its history
+ * wait for in a span the library keeps for each subscriber
+ * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
+ * bytes of its own for them instead, sized for that subscriber, with the same
+ * choice of what full bytes do with a new sample. Part of the unstable
+ * surface, in a library built with the advanced capability.
  *
  * LENT BYTES. bytes is on ZEXT_HISTORY_STORAGE_ALIGN and len is at least
  * zext_history_storage_size(1, 0); zext_history_storage_size(n, b) is what
@@ -3998,9 +4002,11 @@ z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
  * bytes together. The library zeroes them and owns them from the door's call
  * until it calls release(release_context, bytes), once, on every path once
  * the struct was read: before the door returns when it refuses, and during
- * the publisher's undeclare otherwise, after any answer still reading them
- * finished. release may be NULL. A NULL struct, or one whose struct_size the
- * library refuses, is not read and not released.
+ * the publisher's or the subscriber's undeclare otherwise, after any answer
+ * or hand-out still reading them finished. release may be NULL. A NULL
+ * struct, or one whose struct_size the library refuses, is not read and not
+ * released. A subscriber's bytes are at least
+ * zext_advanced_subscriber_storage_size(1, 0).
  *
  * OVERFLOW. ZEXT_HISTORY_EVICT_OLDEST lets the oldest samples go for a new
  * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
@@ -4027,6 +4033,13 @@ typedef struct zext_history_storage_t {
  * sample_bytes together; 0 when the size overflows. */
 size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
 
+/* The bytes an advanced subscriber's hold-back takes to hold samples samples
+ * (one at least) whose key, payload, encoding schema and attachment take at
+ * most sample_bytes together, with the queue of what it stages to hand on;
+ * 0 when the size overflows. */
+size_t zext_advanced_subscriber_storage_size(size_t samples,
+                                             size_t sample_bytes);
+
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
 /* ze_declare_advanced_publisher whose cache keeps its samples in the bytes
@@ -4041,6 +4054,31 @@ z_result_t zext_declare_advanced_publisher_in(
     const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
     const z_loaned_keyexpr_t *keyexpr,
     const ze_advanced_publisher_options_t *options,
+    const zext_history_storage_t *storage);
+#endif
+
+#if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+/* ze_declare_advanced_subscriber that holds the samples its recovery and its
+ * history wait for in the bytes storage lends, and the queue of what it
+ * stages to hand on beside them. A sample the bytes have no room for, under
+ * ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what its source holds is
+ * delivered first, in order, each hole given up told to the miss listeners,
+ * and then it. Under ZEXT_HISTORY_REFUSE_NEW it is neither held nor
+ * delivered and what is held stays: a sequenced source's sample is then a
+ * hole its recovery asks for again, or tells the miss listeners of once
+ * given up; a timestamped source's is lost.
+ *
+ * Z_OK; what ze_declare_advanced_subscriber answers; Z_ERR_NULL for a NULL
+ * storage or bytes; Z_EINVAL for a struct_size refused, an unknown overflow,
+ * bytes off their alignment or fewer than
+ * zext_advanced_subscriber_storage_size(1, 0); ZEXT_ERR_UNSUPPORTED for a
+ * longer struct with a field this build lacks. The callback is consumed on
+ * every path once sub and callback are not NULL. */
+z_result_t zext_declare_advanced_subscriber_in(
+    const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *sub,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    ze_advanced_subscriber_options_t *options,
     const zext_history_storage_t *storage);
 #endif
 
