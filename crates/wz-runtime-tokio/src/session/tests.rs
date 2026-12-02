@@ -18079,6 +18079,7 @@ fn a_driver_refusal_charges_n_dropped_and_no_sent_counter() {
         LinkDropCause::Oversize,
         LinkDropCause::WriterGone,
         LinkDropCause::NoTxSlot,
+        LinkDropCause::NoRoom,
     ] {
         let (actions, driver) = crate::test_fixtures::refusing_actions(cause);
         actions
@@ -18271,13 +18272,19 @@ fn a_writer_gone_refusal_closes_the_f2_send_gate() {
 /// this frame at this moment (the lend-only profile's refusal of a send whose
 /// slot pool is dry) refills its pool as frames are written, so the next send
 /// finds a slot, and closing the gate on it would turn a dry pool into a dead
-/// session. Both causes run through the one body.
+/// session. [`LinkDropCause::NoRoom`] is the third: a datagram the link had no
+/// room for now is lost, and the link takes the next once it has room. The
+/// causes run through the one body.
 #[cfg(feature = "codec-push")]
 #[test]
 fn an_oversize_refusal_leaves_the_f2_send_gate_open() {
     use wz_session_core::link::LinkDropCause;
 
-    for cause in [LinkDropCause::Oversize, LinkDropCause::NoTxSlot] {
+    for cause in [
+        LinkDropCause::Oversize,
+        LinkDropCause::NoTxSlot,
+        LinkDropCause::NoRoom,
+    ] {
         let (actions, driver) = crate::test_fixtures::refusing_actions(cause);
 
         for attempt in ["first", "second"] {

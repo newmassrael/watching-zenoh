@@ -147,6 +147,15 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether `error`, from a send, lost that datagram alone: the socket had no room for it now
+    /// and takes the next once it has ([`LinkDropCause::NoRoom`]). Any other refused send ends
+    /// the link's writer ([`LinkDropCause::WriterGone`]). The provided answer is no, as a socket
+    /// that cannot tell a full buffer from a failed send answers.
+    fn lost_datagram(error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
+
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
     /// call: `Ok(None)` when the timeout ran out, else its length and source. Only for a socket
     /// whose [`Self::times_out`] is true: without the timeout the read would block for ever.
@@ -775,6 +784,9 @@ where
         };
         match self.socket.send_to(peer, bytes) {
             Ok(()) => LinkSendOutcome::Sent,
+            Err(error) if S::lost_datagram(&error) => {
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            }
             Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
         }
     }
@@ -1774,6 +1786,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         }
     }
 
+    fn lost_datagram(error: &Self::Error) -> bool {
+        match error {
+            PortPeerError::Socket(error) => S::lost_datagram(error),
+            PortPeerError::Unbound => false,
+        }
+    }
+
     fn bind(_at: SocketAddr) -> Result<Self, Self::Error> {
         Err(PortPeerError::Unbound)
     }
@@ -2758,10 +2777,16 @@ mod tests {
         arms: core::cell::RefCell<Vec<c_int>>,
         /// The address the socket names as its own; `None` is [`LOCAL`].
         local: Option<SocketAddr>,
+        /// What every send is refused with while set.
+        refusing: Cell<Option<Refused>>,
     }
 
+    /// Why the test socket refused a call: a send it had no room for now (`Full`), or any other.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Refused;
+    enum Refused {
+        Failed,
+        Full,
+    }
 
     impl Loop {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
@@ -2787,8 +2812,15 @@ mod tests {
         }
 
         fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+            if let Some(why) = self.refusing.get() {
+                return Err(why);
+            }
             self.sent.borrow_mut().push((to, bytes.to_vec()));
             Ok(())
+        }
+
+        fn lost_datagram(error: &Refused) -> bool {
+            *error == Refused::Full
         }
 
         fn wait_readable(&self, _timeout_ms: c_int) {
@@ -2901,6 +2933,45 @@ mod tests {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
+    }
+
+    /// A send the socket had no room for loses that datagram alone: the driver answers it as
+    /// `LinkDropCause::NoRoom`, which leaves the session's send gate open, and the next datagram
+    /// goes once the socket takes it; any other refused send is the writer's end. The CONTROL is
+    /// the send before the refusal. Turned red by a `send_datagram` that answers every refused
+    /// send as `WriterGone`, and by one that reads a failed send as a full buffer.
+    #[test]
+    fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on() {
+        let link = driver(Loop::default());
+        assert_eq!(
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "CONTROL: a send the socket takes"
+        );
+        link.socket.refusing.set(Some(Refused::Full));
+        assert_eq!(
+            link.send_blocking(b"full", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+        );
+        link.socket.refusing.set(None);
+        assert_eq!(
+            link.send_blocking(b"after", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "the link goes on once the socket has room"
+        );
+        link.socket.refusing.set(Some(Refused::Failed));
+        assert_eq!(
+            link.send_blocking(b"failed", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        let sent: Vec<Vec<u8>> = link
+            .socket
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, bytes)| bytes.clone())
+            .collect();
+        assert_eq!(sent, [b"first".to_vec(), b"after".to_vec()]);
     }
 
     #[test]

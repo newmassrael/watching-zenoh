@@ -959,14 +959,15 @@ impl From<SendWireError> for PublishError {
             // folds into the two classes this type already distinguishes, as the codec's and
             // the reassembly slot's bounds do above, rather than adding a variant that only one
             // feature of this crate defines: an engine in another crate matches this type
-            // exhaustively and cannot name that feature. A dry pool and a gone writer are
-            // moments the same send may get past (the pool refills, the session re-establishes);
-            // a frame past the link's budget is a message that can never be sent as it is.
+            // exhaustively and cannot name that feature. A dry pool, a full buffer and a gone
+            // writer are moments the same send may get past (the pool refills, the buffer drains,
+            // the session re-establishes); a frame past the link's budget is a message that can
+            // never be sent as it is.
             #[cfg(feature = "tx-lend-only")]
             SendWireError::LinkRefused(cause) => match cause {
-                crate::link::LinkDropCause::NoTxSlot | crate::link::LinkDropCause::WriterGone => {
-                    PublishError::TransportUnavailable
-                }
+                crate::link::LinkDropCause::NoTxSlot
+                | crate::link::LinkDropCause::NoRoom
+                | crate::link::LinkDropCause::WriterGone => PublishError::TransportUnavailable,
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
