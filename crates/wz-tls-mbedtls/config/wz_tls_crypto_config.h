@@ -63,9 +63,16 @@
 #endif
 
 /* PSA Crypto itself, with its random generator: a CTR_DRBG seeded from the platform's entropy
- * (the operating system's on a host, as the kit's is its TRNG). */
+ * (the operating system's on a host, as the kit's is its TRNG). On Windows the library's own
+ * source calls `BCryptGenRandom`, which loads `bcrypt.dll`; there the channel's C side supplies the
+ * source instead (`mbedtls_platform_get_entropy` in `csrc/wz_tls.c`): the process's generator,
+ * `ProcessPrng`, that the library's other randomness draws from with no layer between. */
 #define MBEDTLS_PSA_CRYPTO_C
+#if defined(_WIN32)
+#define MBEDTLS_PSA_DRIVER_GET_ENTROPY
+#else
 #define MBEDTLS_PSA_BUILTIN_GET_ENTROPY
+#endif
 #define MBEDTLS_CTR_DRBG_C
 
 /* The key and certificate encodings the channel reads and writes. */

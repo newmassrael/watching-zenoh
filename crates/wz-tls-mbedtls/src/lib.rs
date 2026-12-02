@@ -57,6 +57,10 @@ mod lock;
 // MSVC target (a build that does not unwind); every other build has it from its C library.
 #[cfg(all(windows, target_env = "msvc", panic = "abort", feature = "vendored"))]
 mod ucrt;
+// The process's random generator, imported for the entropy source the C side gives PSA Crypto on
+// Windows (`config/wz_tls_crypto_config.h` selects the program's source there).
+#[cfg(all(windows, feature = "vendored"))]
+mod windows_entropy;
 mod wire;
 
 pub mod channel;

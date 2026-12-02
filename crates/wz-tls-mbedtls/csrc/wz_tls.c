@@ -56,6 +56,34 @@ void wz_tls_no_free(void *ptr)
 	(void)ptr;
 }
 
+#if defined(_WIN32) && defined(MBEDTLS_PSA_DRIVER_GET_ENTROPY)
+/* The process's random number generator (`bcryptprimitives.dll`), which no header of the Windows
+ * SDK declares; the crate imports it by DLL name (`src/windows_entropy.rs`). Documented never to
+ * fail. */
+__declspec(dllimport) int __stdcall ProcessPrng(unsigned char *data, size_t len);
+
+/* PSA Crypto's entropy on Windows, where the configuration selects the program's source
+ * (`wz_tls_crypto_config.h`): `ProcessPrng`, which the library's own source reaches through
+ * `BCryptGenRandom` and `bcrypt.dll`, and which the pico C library's other randomness draws from
+ * directly. Each byte is a full byte of entropy. Should the generator report a failure all the same,
+ * the library is told the source failed rather than handed a buffer that was not filled. */
+int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *estimate_bits,
+				 unsigned char *output, size_t output_size)
+{
+	if (flags != PSA_DRIVER_GET_ENTROPY_FLAGS_NONE) {
+		return PSA_ERROR_NOT_SUPPORTED;
+	}
+	if (output_size > (size_t)-1 / 8) {
+		return PSA_ERROR_INSUFFICIENT_ENTROPY;
+	}
+	if (!ProcessPrng(output, output_size)) {
+		return PSA_ERROR_INSUFFICIENT_ENTROPY;
+	}
+	*estimate_bits = 8 * output_size;
+	return 0;
+}
+#endif
+
 int wz_tls_start(unsigned char *arena, size_t len)
 {
 	if (started) {
