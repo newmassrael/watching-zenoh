@@ -4271,7 +4271,7 @@ struct OnThisThread<T>(T);
 
 // SAFETY: a carrier is moved only into a closure run by the making of a link's parts
 // (`FaceHeld::gather`), a lend of them (`FaceHeld::lend`) or of its session
-// (`LendsSession::try_session`, the send of `send_on` among them), each of which runs its closure on
+// (`LendsSession::try_session`, the lend of `lend_on` among them), each of which runs its closure on
 // the calling thread and returns before it returns: what is carried in or out never reaches
 // another thread. A handle on a cell of the link made in such a lend is kept in the parts, as the
 // parts' contract asks (`direct::DirectParts`), and what is carried in keeps none of the session's
@@ -5705,7 +5705,9 @@ type FaceLink<C, L> = <L as HeldLink<C>>::Wire;
 /// which nothing holds then; where the faces share the session's lock as their one place
 /// (`wz_one_send_place`), it tries every face's place on the one thread of the form, which holds
 /// none of them while it holds the session. A debug build of either fails on it; a release build
-/// owes the send's debt, as any other form does.
+/// owes the send's debt, as any other form does. A question the take that decides a publish asks
+/// of the faces' links, which holds no face's place, is no send and may find one held
+/// (`ask_through`).
 #[inline(always)]
 fn found_held<U>(lent: &Lend<U>) {
     #[cfg(not(wz_round))]
@@ -5725,19 +5727,29 @@ fn found_held<U>(lent: &Lend<U>) {
 /// (`OnThisThread`). `Some` with whether the link took it; `None` while the link holds no
 /// session. A step of the link that answers yes or no (a batch's, or how the link names a key) is
 /// lent through it too.
-// Out of line and over `dyn`: one body lends a link for every send of the session.
-#[inline(never)]
+#[inline(always)]
 fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     send: &dyn SendTo<C, D>,
 ) -> Option<bool> {
-    let send = OnThisThread(send);
-    let lent = wire.try_session(move |session| send.get().send_to(&session.actions));
+    let lent = lend_on(wire, send);
     found_held(&lent);
     match lent {
         Lend::Lent(took) => Some(took),
         Lend::Held | Lend::Empty => None,
     }
+}
+
+/// The lend of the session of the link `wire` holds to `send`, by a try that waits for nothing
+/// ([`LendsSession::try_session`]): what `send_on` and `ask_through` read their answer from.
+// Out of line and over `dyn`: one body lends a link for every send of the session.
+#[inline(never)]
+fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    wire: &impl LendsSession<Session = LinkSession<C, D>>,
+    send: &dyn SendTo<C, D>,
+) -> Lend<bool> {
+    let send = OnThisThread(send);
+    wire.try_session(move |session| send.get().send_to(&session.actions))
 }
 
 /// How the session of a face's link ends where the read steps the one link itself: as the read's
@@ -6278,6 +6290,39 @@ fn send_through<C: ClockSource + 'static, D: ?Sized + DynSink>(
     send: &dyn SendTo<C, D>,
 ) -> Option<bool> {
     send_on(wire, send)
+}
+
+/// Ask `ask` of the link of the face whose record holds `wire` where the caller may hold none of
+/// the faces' places: the take that decides a publish (`CoopEngine::put_on_faces`) asks every
+/// face's link how it names the put's key while a leg of another put may hold that face's place,
+/// sending on it. Through the held face's wire in `tx` where the caller holds that face's place,
+/// else by a try of the place (`lend_on`). `None` while the face's place holds no wire or
+/// another holds it: the question goes unanswered, and nothing may be decided on it.
+#[cfg(all(feature = "shared-key-ids", not(wz_round)))]
+fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    wire: &direct::DirectWire<L, C>,
+    tx: LinkTxOf<'_, C, L>,
+    ask: &dyn SendTo<C, SinkOf<L>>,
+) -> Option<bool> {
+    match tx.held_wire(wire) {
+        Some(held) => held.map(|held| ask.send_to(&held.actions)),
+        None => match lend_on(wire, ask) {
+            Lend::Lent(answer) => Some(answer),
+            Lend::Held | Lend::Empty => None,
+        },
+    }
+}
+
+/// See the read's form: where each face's record holds its link, the session's lock the caller
+/// holds is the only hold of it, so the ask is a send's (`send_through`).
+#[cfg(all(feature = "shared-key-ids", wz_round))]
+#[inline(always)]
+fn ask_through<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    wire: &impl LendsSession<Session = LinkSession<C, D>>,
+    tx: LinkTx<'_, C, D>,
+    ask: &dyn SendTo<C, D>,
+) -> Option<bool> {
+    send_through(wire, tx, ask)
 }
 
 /// `f` on the actions of the link `wire` holds, lent by a try of its session that waits for
@@ -14383,12 +14428,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Where a link names a key its own way, each link up is asked how it names this one, and
         // the way is planned only when every one names it as the session does. Without the shared
         // key ids every link names every key as the session does (`key_on_link`), so what is left
-        // to check is the row's own: no link is asked.
+        // to check is the row's own: no link is asked. A link whose face's place another put's leg
+        // holds goes unasked (`ask_through`), and the way is left for a later put to plan.
         #[cfg(feature = "shared-key-ids")]
         if !core.up_wires_at().all(|(_, wire)| {
             #[cfg(all(test, feature = "std"))]
             core.engine.plan_links.set(core.engine.plan_links.get() + 1);
-            send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+            ask_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
                 key_on_link(actions, named).wire() == named.wire()
             }) == Some(true)
         }) {
