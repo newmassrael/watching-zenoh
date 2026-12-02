@@ -2852,11 +2852,17 @@ pub enum LinkEvent {
     Lost { cause: LostCause },
 }
 
+pub use wz_link_cause::{LinkCause, LinkCauseKind};
+
+/// Why a link's session lost its link, as its driver saw it. What a face's departure tells a
+/// program of it is [`Self::link_cause`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostCause {
     PeerClosed,
     Timeout,
-    OsError,
+    /// The stack failed the link, with the host's own number for it (`errno`, a Winsock code);
+    /// `0` when the stack gave none.
+    OsError(i32),
     /// R2608 — `close_link_on_expiration` tore this link down because the
     /// PEER'S CERTIFICATE CHAIN reached its earliest `not_after`, not because
     /// anything went wrong on the wire.
@@ -2896,11 +2902,67 @@ pub enum LostCause {
     /// that reopens the session also redoes the declaration sync the lost
     /// frames may have carried.
     ReliableGap,
+    /// The stack that carries the link said why it went: a transport the program supplies, which
+    /// names the kind and its own number (`zext_transport_failed`).
+    Stated(LinkCause),
+}
+
+impl LostCause {
+    /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
+    /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused) as
+    /// `Other`, there being no number of a stack for it.
+    pub fn link_cause(self) -> LinkCause {
+        match self {
+            Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
+            Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::OsError(code) => LinkCause::of_os_error(code),
+            Self::CertificateExpired | Self::UnknownPriority | Self::ReliableGap => {
+                LinkCause::new(LinkCauseKind::Other, 0)
+            }
+            Self::Stated(cause) => cause,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each loss is told as its kind: the peer's close and a timeout as theirs, a host's number by
+    /// its kind with the number kept, a failure with no number and this side's own teardowns as
+    /// `Other`, and what a stack stated as it stated it. Turned red by a loss told as another
+    /// kind, or a number dropped.
+    #[test]
+    fn a_loss_is_told_as_its_kind() {
+        assert_eq!(
+            LostCause::PeerClosed.link_cause(),
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+        );
+        assert_eq!(
+            LostCause::Timeout.link_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+        assert_eq!(
+            LostCause::OsError(0).link_cause(),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+        assert_eq!(
+            LostCause::OsError(42).link_cause(),
+            LinkCause::of_os_error(42)
+        );
+        assert_eq!(LostCause::OsError(42).link_cause().native, 42);
+        for own in [
+            LostCause::CertificateExpired,
+            LostCause::UnknownPriority,
+            LostCause::ReliableGap,
+        ] {
+            assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
+        }
+        let stated = LinkCause::new(LinkCauseKind::Refused, -7);
+        assert_eq!(LostCause::Stated(stated).link_cause(), stated);
+    }
 
     /// The locator a reader writes from a link's ends is the one the kind's table gives for the
     /// address's `Display` text, for every kind and both address families, scope included, and

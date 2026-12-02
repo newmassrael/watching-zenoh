@@ -33,8 +33,8 @@ use alloc::vec::Vec;
 
 use wz_host_sync::OnceLock;
 
-use wz_capi_port::os::Mutex;
-use wz_capi_port::tls_material::CapiTlsConfig;
+use wz_platform::os::Mutex;
+use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;

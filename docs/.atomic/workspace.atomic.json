@@ -11451,6 +11451,328 @@
       "carry_forward_bullets": [
         "the 6 tcp thr cells still lost need the desktop processes kept off the pinned CPUs for a run, or a quieter host: an owner choice"
       ]
+    },
+    "Round 4838": {
+      "decision_summary": "Keep debt-coop-entity-link-restriction-tokio-only open and state in it what the entity link set lane leaves owed, so the lane can stop: links named by configured id, the zext/entity-links rows, and the cooperative engine taking a group's slot from GroupJoin::slot; all three wait for the multicast group branch mgroup-1201.",
+      "changes_bullets": [
+        "debt-coop-entity-link-restriction-tokio-only: the reason names the landings that paid it (d7be0aec5a, 108c0910c6) and lists the three owed parts, each waiting for mgroup-1201; status stays active."
+      ],
+      "verification_bullets": [
+        "mnemosyne-cli validate-workspace before and after the change: T1 orphan 14 (+0), T3 warn 4, T4 info 15, ledger entries 4830 and sections 266 unchanged."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "When mgroup-1201 lands: implement zext_link_set_from_ids, zext_config_link_name, zext/link_names and zext/entity-links, make wz-capi-coop link_sets::group read GroupJoin::slot, then close debt-coop-entity-link-restriction-tokio-only."
+      ]
+    },
+    "Round 4839": {
+      "decision_summary": "Take the session's lock out of the batch doors of a session whose one transport is a group, as zenoh-pico's batch on a multicast transport takes none of its session's, and read the Windows multicast round trip again on the zenoh-pico preset package built at that change. Each of zp_batch_start and zp_batch_stop took the session twice before it touched the group (has_transport through live, and batch_all through live to read faces where none is up), eight takes and releases a batched round trip more than an unbatched one. has_transport now answers a group-joined session from joins_groups and the closed word, and batch_all takes the session only where a face is up. A batched put on a group-only session takes the session once, for the put; on Linux a multicast put costs 2,388 Ir against 2,526 before. On Windows x64 (3 repetitions) the multicast rtt p50 loses in one row of six (on 1024 B, 1.008) where the reading before it lost in four, but the minimum with batching on is still 2.3 to 5.0 us above zenoh-pico's, so the fixed cost of a batched round trip on Windows is not this; debt-pico-multicast-round-trip-and-receive-cost stays open with the reading and the next step (count the batched round trip's system calls and context switches in each arm).",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: has_transport answers a group-joined session with no take of its lock",
+        "crates/wz-capi-coop/src/engine.rs: batch_all takes the session only where a face is up",
+        "crates/wz-capi-coop/src/tests/group.rs: a batch window around a group put takes the session once",
+        "docs/design/multicast-rtt-windows-2.md: second reading of the Windows round trip and the reading after B1",
+        "inventory debt-pico-multicast-round-trip-and-receive-cost: reason carries the reading after B1"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop group-host,query,queryable,app-transport,listen,liveliness lib tests::group: 58 passed",
+        "cargo clippy -p wz-capi-coop --all-targets group-host,query,queryable,app-transport,listen,threads -D warnings: clean",
+        "cargo test -p wz-capi-pico: 624 passed",
+        "Windows x64 perf matrix, preset package at the change, multicast rtt 3 reps: 36 measured, 0 lost",
+        "mnemosyne-cli validate-workspace: T1 orphans 14 (delta 0), T3 warn 4, entries 4830, sections 266"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "the batching-on fixed cost of a Windows multicast round trip: count system calls and context switches per batched round trip in both arms",
+        "the group test of a Final owed while the place is held fails about 1 in 10 at origin/main: its own lane is open"
+      ]
+    },
+    "Round 4840": {
+      "decision_summary": "Owner 2026-12-02 (close the session, register what remains as debt): four debts are registered for the work this coordinating session leaves open, the size ruler ruling of 2026-12-02, the wz readings SCE ADR 0168's stages wait on, Layer Fm, and the main CI runs that end cancelled; the counting rule debt-pico-api-size-bar-per-job-parity left open is marked decided.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-pico-size-ruler-delivery-form (shared library = stripped SHF_ALLOC non-NOBITS against zenoh-pico exporting its API only; firmware image; RAM = static + peak heap + peak stack; order of the four steps), debt-sce-compiled-machines-0168-stages-unmeasured (four stages, none read on the wz side), debt-formal-models-not-judged-in-ci (Layer Fm written on branch formal-lane, waits on SCE's judge), debt-hosted-main-ci-runs-cancelled-unjudged (run 46700106111 at 38d57dad6c the last that ended, 19 cancelled after it); debt-pico-api-size-bar-per-job-parity's reason states the decided counting rule."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after; T3 reject 0, warn 4.",
+        "gh run list --workflow CI --branch main --created >=2026-12-01T17:11Z: 19 cancelled, 2 not ended, none success or failure."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The size ruler work is taken by the session that owns Layer C1cs's ceiling; the ADR 0168 readings need a wz session when SCE gives each stage's commit."
+      ]
+    },
+    "Round 4841": {
+      "decision_summary": "Owner 2026-12-02 (clear the C ABI freeze blockers first): the zext ABI lane that sized every zext struct, carried a link's end cause and put the zext doors behind features, unclaimed since 2026-12-01, is landed onto main with its commits' names kept; the sized-struct and old-engine-facts debts are paid, the link cause debt keeps the log.",
+      "changes_bullets": [
+        "25 commits of zext-abi-1201 cherry-picked onto main with their Change-Ids: sized zext structs (crates/wz-capi-pico/src/sized.rs, the call tables and options read no further than struct_size), link end cause (crates/wz-link-cause, session core, tokio, posix, cooperative engine, pico doors, link events listener), zext doors behind features, regenerated declarations.",
+        "Conflicts resolved toward main: docs/periodic-run-api.md kept main's app-driven facts; crates/wz-capi-coop/src/engine/direct.rs reads the end cause through a free function end_cause_of beside established_of, as main reads the row; Cargo.lock entries joined; examples/pinned-library/Cargo.lock refreshed; generated declarations rewritten by scripts/lib/wz_config.py --write.",
+        "docs/.atomic/workspace.atomic.json: debt-zext-callback-tables-not-extensible and debt-zext-header-states-old-engine-facts paid; debt-app-transport-error-cause-not-carried narrowed to the log; debt-capi-pico-liveliness-token-clone-missing closed as not a gap (zenoh-pico 1.10.2 defines neither function it declares)."
+      ],
+      "verification_bullets": [
+        "cargo check, one crate at a time through bx: wz-link-cause, wz-session-core, wz-runtime-posix, wz-runtime-coop, wz-runtime-tokio, wz-capi-core, wz-capi-coop, wz-capi-pico: all 0.",
+        "cargo clippy --all-targets -D warnings, one crate at a time: wz-link-cause, wz-capi-coop, wz-runtime-coop, wz-capi-pico, wz-session-core, wz-runtime-tokio, wz-runtime-posix: all 0.",
+        "cargo test: wz-capi-pico --lib 624 passed; wz-capi-pico --features switch-doors link_sets:: door_links:: 6 passed; wz-session-core --features app-link,storage-profile (app_link_table and the cause tests) 69 passed; wz-link-cause 3 passed; wz-capi-coop cause/departed 1 passed.",
+        "The values another session asked to keep stand: CONFIG_WZ_CAP_SWITCH_DOORS=y in host-peer-ext.conf, the with-switch-doors ceilings 9086 and 11357.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "debt-app-transport-error-cause-not-carried: the library log records no link end cause yet.",
+        "debt-capi-surface-not-frozen still waits on the extension-surface debts and the pinning-repository build debts."
+      ]
+    },
+    "Round 4842": {
+      "decision_summary": "Let a group member's read task wait for its group's send place only when its own beacon is due, not each time it reads another member's JOIN. GroupPump::owes_sends answered that a step owes a send whenever the group's due was to be read again (held_due_ms None), and reading a member's JOIN (its acceptance or its renewal) rearms that due, so after each beacon of another member the next step waited behind whatever thread held the group's place, sends owed or not, and read no datagram meanwhile. The group test of a Final owed while the group's place is held hit it (6 of 60 runs before B1, 1 of 60 after, 4 of 60 under gdb, every failure with the read thread in step_group at face.group_place()). GroupStep::owes_beacon now answers what step writes a JOIN for (the due come and the join interval passed since the last JOIN), and owes_sends uses it; the test keeps its member's own beacon, whose wait is designed and fixed by its own test, out of the window it holds.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/group_step.rs: owes_beacon, the beacon's due read in one place",
+        "crates/wz-capi-coop/src/engine/group.rs: owes_sends waits for the place only for a beacon owed",
+        "crates/wz-capi-coop/src/tests/group.rs: the Final-owed test holds its member's beacon out of the window",
+        "crates/wz-session-core/src/group_step.rs: test that a member's JOIN between two beacons owes none"
+      ],
+      "verification_bullets": [
+        "the Final-owed group test, 40 runs: 40 passed (before: 6 of 60 failed at the parent of B1)",
+        "cargo test -p wz-capi-coop lib, group-host,query,queryable,app-transport,listen,liveliness: 677 passed",
+        "cargo test -p wz-capi-coop lib: 389 passed; cargo test -p wz-capi-pico: 624 passed",
+        "cargo test -p wz-session-core lib, session-multicast feature set: 2251 passed",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings; cargo check -p wz-session-mcu --all-targets: clean"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "the Final-owed test takes 7 to 8 s when it passes: not read"
+      ]
+    },
+    "Round 4843": {
+      "decision_summary": "Move the session slot record of both admin node images by the 8 bytes that 6d6226ac96 added. That commit keeps the first end cause of a session's link on the session (end_cause, an AtomicU64 in session_actions.rs) to repay debt-app-transport-error-cause-not-carried, and the field is the contract the item meant to add, so the record follows the measurement rather than the field going away. The record was left at 39024 and 39016 bytes, so session_slot_bytes.py --check (run-ci Q.0s) failed on main from a770e5724a on.",
+      "changes_bullets": [
+        "deploy/session_slot_bytes.json: mcu-admin-node slot_bytes 39024 to 39032, zephyr-admin-node 39016 to 39024"
+      ],
+      "verification_bullets": [
+        "session_slot_bytes.py --check at a770e5724a: FAIL, recorded 39024/39016, measured 39032/39024",
+        "session_slot_bytes.py --write on origin/main a7f32f5648: rc 0, the two slot_bytes above and nothing else moved",
+        "the 8 bytes read in the source: session_actions.rs end_cause: AtomicU64, added by 6d6226ac96"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 4844": {
+      "decision_summary": "Repay the Qzk reds of the Zephyr kit images. The admin node's declare and report each run through one body of their own (64f1347643, 13cd6e10f2): AdminCore::report leaves wz_app_main (3824 to 2614 B) for one out-of-line body of 1178 B, which takes 1600 B off the worst direct-call chain (10416 to 8816) and 1016 B off the static bound (11316 to 10300). The main stack follows the overlay's own rule, a quarter free over the bound in units of 64, from 15104 to 13760 bytes, so the image holds 1344 bytes less RAM. The other rows move with what their commits changed: the clock rule's anchor (3fc3740817), the config pattern written by the writer's own type (5430c1b73d), the forge runtime rows with the chain walk (fdc0f57a8e), read-only data counted in the moved codec rows (b84003b00a), and the text owners, where wz_session_mcu gains and C wz_ loses the report body. On main a7f32f5648 the four client images and the admin image bound 8 bytes less than on the branch's old base, so their rows move by that.",
+      "changes_bullets": [
+        "crates/wz-session-mcu/src/slot_admin.rs: declare and report through one body each",
+        "crates/wz-admin/src/admin_config_space.rs: the config pattern written by the writer's own type",
+        "deploy/resource_budget.json: bound and chain rows of the kit images (admin 10292, clients 2712/2712/2736/2984)",
+        "deploy/text_budget.json: text owner figures, wz_session_mcu 30632 and C wz_ 7848 for the admin image",
+        "deploy/stack_call_contracts.json: the clock rule anchored where the clock is read",
+        "scripts/lib/stack_frame_gate.py: the admin image's chain peak 9832 to 8816",
+        "deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf: CONFIG_MAIN_STACK_SIZE 15104 to 13760"
+      ],
+      "verification_bullets": [
+        "run-ci.sh --layer Qzk on the branch rebased onto origin/main a7f32f5648: pass (154 s)",
+        "symbol diff of zephyr-admin-fixed-tls ELFs at fdc0f57a8e and de49296449: exactly two symbols change, wz_app_main -1210 and AdminCore::report +1178",
+        "stack chain fdc0f57a8e 10416, de49296449 8816; stack bound 10292 on main's base"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the main stack's RAM drop of 1344 bytes is not held by any RAM or bss row of the admin image; none exists to move"
+      ]
+    },
+    "Round 4845": {
+      "decision_summary": "Record in the open-debt register what this session leaves in flight when it hands its lanes over, so the next owner reads the state from the store. debt-coop-session-turns-size names branch turns-size2-1202 (the turns counted in the lock word, tests and clippy passing, gate size readings not read yet); debt-pico-rss-above-zenoh-pico names branch rss-text-1202 (the cause of the resident library text: a run-text list made from another build's v0 names, and what is left to measure). A new entry, debt-windows-package-build-needs-libclang-path, records that the Windows pico package build fails on a clean target on the Windows verification host unless LIBCLANG_PATH is set by hand.",
+      "changes_bullets": [
+        "inventory debt-coop-session-turns-size: the branch in flight and what is left to read",
+        "inventory debt-pico-rss-above-zenoh-pico: the branch in flight, the cause read and the steps left",
+        "inventory debt-windows-package-build-needs-libclang-path: new, OPEN"
+      ],
+      "verification_bullets": [
+        "mnemosyne-cli validate-workspace before and after: T1 orphans 14 (delta 0), T3 warn 4, entries 4836, sections 266"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the two branches are handed to another session with their remaining steps"
+      ]
+    },
+    "Round 4846": {
+      "decision_summary": "Owner 2026-12-02: the C interface is fixed first, and behaviour and size debts are repaid against the fixed interface. debt-capi-surface-not-frozen now waits only on what would change an existing door; the behaviour and size debts stay release-blocking on their own rows. The ABI baseline gate holds every pico arm on x86_64-linux, aarch64-linux and x86_64-windows (the catalogue gained the Windows platform the DLL ships on) and runs in Layer C0 and the pre-push hook with a hash-pinned zig. Three zext result structs that a later field could not grow are now headed by size_t struct_size (ABI revision 7), the zext link event listener is named apart from the transport's event, and the reds found on the way are repaid: a client profile that no longer resolved, Windows jobs that could not check out the SCE submodule, and gate lints that four new scripts, a new crate, new doors and two moved names left failing.",
+      "changes_bullets": [
+        "debt-capi-surface-not-frozen: reason rewritten to the interface-only blockers (owner 2026-12-02).",
+        "scripts/lib/capi_abi_baseline_gate.py, docs/abi/capi-pico/ (11 baselines, revision 7), docs/design/capi-abi-baseline.md, scripts/provision-zig.sh: the gate, its baselines and its pinned compiler, in Layer C0 and the pre-push hook.",
+        "deploy/wz-config.toml, scripts/lib/wz_config.py: platform windows-x86_64-msvc and libc msvc.",
+        "crates/wz-capi-core/include/zext.h, crates/wz-capi-pico: zext_link_event_with_cause_t; zext_session_step_report_t, zext_decl_event_t and zext_stream_loss_t headed by size_t struct_size; WZ_CAPI_PICO_ABI_REVISION 7.",
+        "configs/profiles/host-client-tcp-query.conf: redeclare off, so the profile resolves with kconfiglib present.",
+        ".github/workflows/platform.yml, release.yml, scripts/lib/windows_longpaths_gate.py: the longpaths step in the two Windows jobs that lacked it, and a gate that holds every Windows job to it; Platform paths cover crates/wz-link-cause.",
+        ".githooks/pre-push, provenance headers: the library shipping gates run in the hook and cite their round and debt; docs/release-proof-pico-windows.md row E27 claims the link-event-cause doors; prose-name pins follow two moved names."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --check: PASS revision 7, 11 baselines, 0 deferred; --selftest PASS; deferral and WZ_C0_REQUIRE failure observed with zig and kconfiglib absent.",
+        "wz_config --selftest 581/581, --check current; wz_package --selftest OK (both failed on main before the profile fix).",
+        "clippy wz-capi-pico --all-targets -D warnings with link-event-cause,e2e-supervision,replay-cache,message-catalog,object-pool: 0; tests --test it ran=6, --lib ran=27: pass.",
+        "windows_longpaths_gate, round_fed_gate_reach, gate_provenance_lint, armed_skip_guard, release_proof_ledger_gate, prose_named_identifier_gate, platform_trigger_paths_gate, drop_in_header_gate, abi_stamp_gate selftest, reason_citation_gate, gate_reason_claims: pass.",
+        "validate-workspace before and after the store change: T1 orphan total 14, new +0."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The freeze itself: mark the baselines frozen once the extension lanes in flight are judged (an extension that only adds doors does not block it).",
+        "debt-capi-package-library-name-fixed closes when the Platform job package-windows-pinned-library runs green.",
+        "Platform reds not repaid here: the C ABI jobs (windows, macos), the C ABI examples (windows, ubuntu) and the four Windows package builds fail in their own steps."
+      ]
+    },
+    "Round 4847": {
+      "decision_summary": "Repay two reds on main that refuse other lanes' commits. The prose-features gate failed on a60d2172d6's selftest line, which shows the command for a leg of a fictional package no workspace metadata holds; it is declared with that reason. examples/pinned-library/Cargo.lock missed wz-link-cause in wz-runtime-tokio's dependencies after the link-cause series, so pre-commit Layer L refused any merge that stages that lock.",
+      "changes_bullets": [
+        "scripts/lib/prose_feature_gate.py: UNRESOLVED_DECLARED row for the leg planner's selftest fixture",
+        "examples/pinned-library/Cargo.lock: cargo update --workspace --offline adds wz-link-cause"
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --selftest and --check: pass (FAIL on origin/main 254e179897)",
+        "the lock regenerated by cargo offline; the only change is the one dependency line"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 4848": {
+      "decision_summary": "Owner 2026-12-02 ruled that the C ABI interface is fixed before size and feature work, by the most long-term-correct structure. The surface is frozen the way semantic versioning and libabigail freeze an ABI: every shipped target is judged, including the 32-bit Windows package (x86-windows, ILP32, MSVC i686 layout, on the new windows-x86-msvc platform row), every enum of the shipped headers is declared open (each is a zenoh protocol or zenoh-pico API domain that upstream has extended, as congestion control gained BLOCK_FIRST), and the baselines are marked frozen at revision 7. Extensions in flight only add doors, so they land after the freeze as additions that move the revision. debt-capi-surface-not-frozen is paid.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: target x86-windows; OPEN_ENUMS with undeclared_enums() findings; --freeze, refused unless --check passes with every pair judged; selftest cases for the enum declaration.",
+        "deploy/wz-config.toml: platform row windows-x86-msvc (i686-pc-windows-msvc).",
+        "docs/abi/capi-pico: 14 baselines (3 new x86-windows) at revision 7, open_enums recorded, frozen.",
+        "docs/design/capi-abi-baseline.md: the x86 target, the open-enum rule, the freeze at revision 7.",
+        "Store: debt-capi-surface-not-frozen deprecated as PAID."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --selftest PASS; --check PASS revision 7, 14 baseline(s), 0 deferred.",
+        "Negative check after the freeze: changing ZEXT_ERR_UNSUPPORTED from -3 to -99 made --check FAIL on every baseline and --write refuse with \"break(s) of a frozen ABI\"; the header was restored and --check passes again.",
+        "x86-windows layout read as ILP32 (zext_session_step_report_t size 20).",
+        "wz_config --check: 7 platforms agree with rustc. round_fed_gate_reach, gate_provenance_lint, armed_skip_guard, release_proof_ledger_gate, drop_in_header_gate pass.",
+        "validate-workspace before and after the store change: T1 orphan 14, new +0; entries 4839, sections 266."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Extension lanes (chan, pubopt, linkset, keyroute) land after the freeze as additions: each moves WZ_CAPI_PICO_ABI_REVISION and rewrites the baselines with --write; their door design is reviewed before landing, since a door freezes when it lands.",
+        "debt-capi-package-library-name-fixed closes when the Platform job package-windows-pinned-library runs green.",
+        "Platform reds not repaid here: the C ABI jobs (windows, macos), the C ABI examples (windows, ubuntu) and the Windows package builds fail in their own steps."
+      ]
+    },
+    "Round 4849": {
+      "decision_summary": "Hosted Platform jobs C ABI (windows, macos) failed on programs::every_test_of_the_files_opens_with_its_programs_permit: two link-cause tests held their program permit inside a shared helper and the step report test took it after its local items. The convention is that a test's first line is its permit, so the permit moves into each test.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/tests/it/files/app_transport_doors.rs: each link-cause test opens with its permit; the helper states the caller holds it.",
+        "crates/wz-capi-pico/tests/it/files/session_step_door.rs: the permit is the first line of the step report test."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-capi-pico --features object-pool --test it -- programs:: a_step_report_is_written: 4 passed (ran=4), the permit scan included.",
+        "With app-transport,peer,query,queryable,link-event-cause: the datagram link-cause test passes; the stream one fails 2 runs in 4 with cause 255 on the far end on main as well, a race carried to its own lane (link-cause-race-1202)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "link_cause::each_end_of_a_failed_stream_is_told_why_it_went fails 2 in 4 (far end told cause 255): lane link-cause-race-1202.",
+        "Release lanes in flight: stab-oom, drop-expiry, retry-gap, connect-all, ship-build, ext-hist, ext-obs, ext-memtopo, ext-chan/pubopt/linkset/keyroute."
+      ]
+    },
+    "Round 4850": {
+      "decision_summary": "Land lane U6c (branch u6c-1201): a query's Final and route are held in the query row from arrival, the one model of a Final in every engine (the separate Final stage and its plane are dropped, a query row is sixteen bytes and counts its refusals in two u16s); a peer's queries are held in the session's rows; get legs, link replies and Finals, lent declarations and the three pico reply doors each go through one body; a kept query is one counted object copied into one block. A request its dispatch leaves unanswered is caught. Gated pico .text closes U6-3 at -2,592 B.",
+      "changes_bullets": [
+        "crates/wz-session-core: query rows own their Final and route; FinalStage removed; one-body get legs, link reply/Final, lent declaration dispatch; unanswered-request catch; quiet drop of an arrival while a panic unwinds.",
+        "crates/wz-capi-coop: answer a query at the place its row kept; a face's tables lend no Final rows; departed-face token set kept until its tokens go; on-use test helpers gated by listen.",
+        "crates/wz-capi-pico: kept query cloned as one counted object in one block; three reply doors through one body; accepted keys read only where asked.",
+        "crates/wz-runtime-tokio, crates/wz-admin: each query's Final held in the session's rows.",
+        "docs/design: query row as the one model of a Final, its commit order, U6-3 closed."
+      ],
+      "verification_bullets": [
+        "Lane, through bx on 8211031f0f and on the merge 0c417bfc7f before it, all rc 0: clippy --all-targets -D warnings on wz-session-core, wz-capi-port, wz-capi-coop, wz-capi-pico, wz-session-mcu, wz-runtime-tokio, wz-admin, wz-session-lwip by default, wz-capi-coop in five feature sets, wz-session-core with storage-profile,peer-row-pools.",
+        "Tests: wz-session-core 2081 lib and all targets; wz-capi-coop 389 default, 528 tables-on-use+listen set, 533 group set; wz-capi-pico lib 633; wz-runtime-tokio lib session 423; wz-capi-port 119; wz-session-mcu 29 and admin 5+4; wz-admin admin_reply_fits 3; wz-session-lwip session_peer_tables 5.",
+        "Coordinator: git merge-tree of origin/main and the tip is clean (9 commits behind); no submodule pointer moves."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "wz-capi-pico tests/it and crates above the ones listed were not run by the lane; the integrator's hook and hosted CI judge them.",
+        "D3-7 (wz-platform L0 crate, wz-node-time, process_limits) continues on a branch from origin/main."
+      ]
+    },
+    "Round 4851": {
+      "decision_summary": "Step 2 of debt-pico-rss-above-zenoh-pico: the run-text list that lays out the pico ABI library's executed code is made again from the current build (it named the v0 symbols of another build, so 32 of 739 lines matched and .text.run held 6,447 B). The branch rss-text-1202 handed over by another session matches v0 names by path, lays the shared code first and each role's after it, puts the C runtime's load-time code beside the segment head and says when the list no longer lays out the build. Its regeneration could not finish on a shared host: a traced run (perf_matrix.py --trace-text) was rerun six times and once more whenever the pinned CPUs were busy, though nothing judges a traced run's figures, so the pass outlasted its 4 h job; a traced run now stands at once, and a traced reference that lost puts is not searched to a no-drop rate. Separately, subprofile now prints the reads and waits a received message beside Ir per message, because two runs of one tree read 3,911 and 3,718 Ir a message at 0.98 and 0.91 loop turns a message: Ir per message compares code only where those agree.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/link/run-text.ld: made again; 291 lines place 179,049 B, every line names a function of the build.",
+        "scripts/host-bench/perf_matrix.py: run_stands and searches_no_drop, with selftest rows.",
+        "scripts/pico-compare.sh: callgrind_entries, reads and waits a received message in subprofile, with a selftest row.",
+        "Branch rss-text-1202 (e93ce5e96d to ab7b997591): v0 name matching, layout order, load-time code placement, run-text-check, docs/design/rss-parity.md section 6."
+      ],
+      "verification_bullets": [
+        "perf_matrix.py --selftest 233/233; pico-compare.sh selftest passed, including the callgrind_entries row.",
+        "pico-compare.sh run-text on this host: exit 0 in 1,453 s; run-text-check: 291 of 291 lines name a function of the library.",
+        "capability_cost_gate.py --measure pico-client-coop-nostd: wz text 230,161 against zenoh-pico 329,664, verdict win."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The resident set is not yet read: bx --command pico-perf-tcp with PERF_SMAPS=1 is in flight; a run on a shared host lost 11 of 12 cells to foreign CPU use.",
+        "The debt is paid only when no rss_kib row of the matrix loses on Linux and Windows, multicast included."
+      ]
+    },
+    "Round 4852": {
+      "decision_summary": "Three consumer claims on the dissection documents, answered in wz vocabulary. (1) A carried entry whose key travelled as a declared id now says so when the id resolved too: keyexpr_wire_id, keyexpr_wire_suffix and keyexpr_mapping (sender or receiver, the WireExpr M flag) on every entry, null for a whole key or no reference; keyexpr_id and keyexpr_suffix keep their miss-only meaning (fields 89, row_facts 29). (2) The sequence-number verdict gains reordered: each conduit keeps its open holes in a fixed array of eight runs, no heap, and a late frame inside one is judged reordered with the hole's number, the SN it filled and what the hole still lacks; gap rows name their hole, and the flow accounting adds reordered, unfilled, pending and untracked, missing unchanged (fields 90, row_facts 30, summary 12, health 8). (3) Classic pcap files joined end to end read as one capture of several sections in every one-buffer door, replay and follow, with no new export: a file header at a record boundary (a magic, version 2.4, thiszone and sigfigs zero) opens the next section, packet numbers run on, and capture_interfaces lists each classic section with section_first_packet (fields 91, row_facts 31); a pcapng joined to a classic pcap is refused by name. The integration batch also repaid main's reds it met in C1g and C1bz.",
+      "changes_bullets": [
+        "crates/wz-capture: payload_decode WireKey and KeyMapping, fields_json wire key cells and sn hole cells, pcap.rs sections and joined-file walk, pcapng section index, doc_revision fields 89-91, row_facts 29-31, summary 12, health 8.",
+        "crates/wz-session-core: passive SnVerdict::Reordered and Gap.hole, passive/sn_holes.rs (bounded hole runs), passive_messages row class 7; query/pinned.rs test hands of_link finals to its second pin (E0277 since 69a59f9f0d).",
+        "crates/wz-capi-dissect: wz_dissect.h documents the new keys, words and joined classic pcap; tests/joined_pcap.rs; c_abi_consumer.c pins 91. crates/wz-analyze rereads each classic section under its own link type.",
+        "scripts/lib/json_integer_cell_gate.py: five new integer cells. scripts/run-ci.sh C1g: slot_observer legs take session-unicast, record_walk control 8, lent_control 19."
+      ],
+      "verification_bullets": [
+        "On the integration tree (rebased on 8a8f6cd664): wz-capture --features dissect 1979 passed; wz-capi-dissect 291 unit and 4 handle-memory passed; wz-analyze 73 and 74 passed; wz-session-core passive 157 passed; wz-session-core clippy --all-targets --all-features clean; cargo doc wz-capture --all-features with -D warnings clean.",
+        "Layer C1bo passed. json_integer_cell_gate, reason_review_pin_gate and prose_named_identifier_gate passed.",
+        "Layer C1g reached 21 of 26 guards after the repairs above (it stopped at its first guard on main); C1bz still counts broken links in other crates, none in wz-capture."
+      ],
+      "impact_refs": [
+        "wire-spec-subset--watching-zenoh-mvp/5-network-routing-layer",
+        "wire-spec-subset--watching-zenoh-mvp/4-2-data-carrying-framing",
+        "wire-spec-subset--watching-zenoh-mvp/6-zenoh-payload-layer",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1g stops at a clippy leg of narrow session-core feature sets: HeldAnswer, OpenAckAdmission and seed_rx_sn in session_actions.rs are dead code there; five guards after it are unread.",
+        "C1bz: broken doc links in wz-session-core, wz-capi-pico, wz-capi-c and others, not from this round.",
+        "A classic pcap file with nonzero thiszone or sigfigs joined to another reads as records, by the rule's design; more than eight open SN hole runs per direction are counted untracked."
+      ]
     }
   },
   "inventory_entries": {
@@ -11720,7 +12042,7 @@
     "debt-app-transport-error-cause-not-carried": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a program transport can report only CONNECTED, CLOSED and WRITABLE and answer OK, WOULD_BLOCK, CLOSED or FAILED, so why a link failed (refused, reset, timed out, unreachable) and the stack own error number cannot reach the session, the link event listeners or a log. Paid when a door carries a cause code and the native number, and the session hands them to link_events_listeners and the log."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release), PARTLY PAID 2026-12-02 (the zext-abi-1201 lane): a program states why a link failed with zext_link_cause_t (a kind and the native number, crates/wz-link-cause the one table of kinds for both engines), the session keeps the first end cause of a link until a reopen, the tokio and cooperative engines keep a socket errno as the cause, and wz link events listener (zext_declare_link_events_listener) is handed the cause beside zenoh-pico event. What remains: the library log carries no link end cause. Paid when the log records each link end with its kind and number."
     },
     "debt-app-transport-formal-proof-incomplete": {
       "status": "active",
@@ -11754,6 +12076,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN (M): the four y653 assertions PIN A POLICY. Rewriting them to \"a live viewer wants the first frame of a flow\" reds by design, which is the signal to spend a round on it. A marker more than a debt."
+    },
+    "debt-c11-lane-bc-unjudged-at-pin": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: Layer Bc (scripts/c11-lane.sh, CI job `codegen verify (Layers B + B2 + Bc)`) failed in the last three finished CI runs of main (46609730668 at b1377b6227, 46636710805 at 3131944149, 46700106111 at 38d57dad6c), each at an SCE pin older than 11214628035: the C11 generation of the set exits 7 because sources/codecs/query.scxml imports codec_zenoh_query_ext_entry, whose `<sce:variant tag=\"header\" tag-except=\"header.Z\">` (6675e4b89d, 2026-11-30) the C11 backend refused. The pin main moved to in e57c8e2f20 (11214628035) carries SCE 1c887ecae2, which prints a C11 masked tag, and no finished run has judged Bc on it yet. That pin also carries SCE 12beccdad58, which refuses a statechart its deployment does not place, while deploy/codec_node.yaml on main places none; 0cd7c5010a on branch formal-lane places the ten machines the lane generates. Paid when that topology is on main and a finished hosted run reads Layer Bc green at the pin, with the C11 footprint recorded."
     },
     "debt-c1ay-router-forward-count-drift": {
       "status": "deprecated",
@@ -11815,9 +12142,9 @@
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the Windows package (scripts/lib/pico_windows_package.py) names the library wz_capi_pico in 15 places, and the package carries the header wz_capi_pico.h and a README in wz terms, so a product cannot ship the same checked package under its own library and header names. Renaming the built file afterwards is not a fix: the import library records the DLL name the loader looks for. Paid when the package build and its checks (imports, exports, layout, size ceilings, examples) take the library name and the header set as inputs, a non-default name builds and passes them, and the default stays wz_capi_pico."
     },
     "debt-capi-pico-liveliness-token-clone-missing": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02: the C ABI must cover zenoh-pico's behaviour and the extension surface a product compares against before it is frozen; see debt-capi-surface-not-frozen): zenoh-pico 1.10.2 declares z_liveliness_token_clone and z_liveliness_token_take_from_loaned (its liveliness.h through the owned-functions macros), and the pico C ABI library exports neither (crates/wz-capi-pico/src/liveliness.rs exports null, check, loan, loan_mut, move, take, drop and undeclare). Paid when both are exported with zenoh-pico's behaviour and a test uses them."
+      "reason": "CLOSED, NOT A GAP (2026-12-02, the day it was filed): zenoh-pico 1.10.2 declares z_liveliness_token_clone and z_liveliness_token_take_from_loaned through _Z_OWNED_FUNCTIONS_DEF (api/liveliness.h:35) but its library defines neither: src/api/liveliness.c:51 uses _Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL, whose body (api/olv_macros.h:115-130) defines null, take, check, loan, loan_mut and drop only. A program that calls either fails to link against zenoh-pico itself, and the pico C ABI library answers the same, so the drop-in contract holds. The parity check had read the declaration alone."
     },
     "debt-capi-pointer-tables-pay-relocations": {
       "status": "active",
@@ -11830,9 +12157,9 @@
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
     },
     "debt-capi-surface-not-frozen": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02: the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): nothing yet declares the shipped C surface (zenoh-pico.h as zenoh-pico states it, zext.h) frozen, and no gate holds a frozen surface: no baseline of exported symbols, struct layouts and header text that a later commit is compared against. It may be frozen only after the release-blocking debts that change the surface or its behaviour are paid: debt-zext-callback-tables-not-extensible (a size in every callback table), debt-pico-stability-put-refused-out-of-memory, debt-coop-bare-drop-put-waits-other-builds, debt-coop-reads-no-retry-or-gap-reconnect, debt-tx-expiry-loses-answered-samples, debt-pico-connect-keeps-one-endpoint, debt-pico-rss-above-zenoh-pico, debt-pico-api-size-bar-per-job-parity, and the three that keep a pinning repository from building the library (debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths), and the extension-surface gaps a product's parity check found on 2026-12-02 (debt-capi-pico-liveliness-token-clone-missing, debt-capi-ext-link-settings-per-link, debt-capi-ext-channels-in-caller-memory, debt-capi-ext-publication-options, debt-capi-ext-history-options, debt-capi-ext-session-observability, debt-capi-ext-key-routes-and-closed-declarations, debt-capi-ext-memory-and-topology-doors). Paid when those are paid, the ABI baseline is committed and a gate fails any change to it that is not an addition the size field covers."
+      "reason": "PAID 2026-12-02: every ABI baseline under docs/abi/capi-pico (4 targets incl. x86-windows, 14 arm-target pairs) is frozen at revision 7 by capi_abi_baseline_gate.py --freeze; the gate refuses every break and every enum is declared open. Adapters are written against revision 7; later doors land as additions."
     },
     "debt-capic-default-acl-verdict-door-cost": {
       "status": "active",
@@ -12215,6 +12542,11 @@
       "status": "deprecated",
       "reason": "PAID 2026-12-01: docs/link-policy-effects.md carries the table of rows R0-R5 against S0-S5 in client and peer mode, three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls, at commit b1377b6227, with the command that reproduced it. What it could not measure is owed elsewhere: held-publish-drop on two faces (S4 on wz) by debt-pico-connect-keeps-one-endpoint, publisher-admission-retry and reliable-gap-reconnect on the release library by debt-coop-reads-no-retry-or-gap-reconnect, and the departure the table found by debt-tx-expiry-loses-answered-samples."
     },
+    "debt-conn-events-wider-inductive-unanswered": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: docs/formal/conn-events/models.json on main declares the inductive run of IndInv at ConnEvents_wider.cfg (a pool of 3 places and the dial's, 3 listeners, 3 threads, 6 changes) as holding, but only its base has answered: Apalache's step had not answered after two hours on 2026-11-29 and implies was not reached. Once Layer Fm judges every manifest on each landing (debt-formal-models-not-judged-in-ci), that run holds the layer without end. ca71fb29e3 on branch formal-lane takes the run out of models.json and says in the README that it is run by hand; SCE's formal judge refuses a .cfg beside a manifest that no run declares, so before that commit lands ConnEvents_wider.cfg also moves to docs/formal/conn-events/apalache/. Paid when step and implies at that size are answered and recorded, the run back in models.json with its time, or when the owner rules that size a by-hand run only."
+    },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
       "source": "open-debt register",
@@ -12232,7 +12564,7 @@
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy was read by the tokio engine alone; the release DLL runs the cooperative engine. PAID in part: the cooperative engine honours a set on unicast faces (d7be0aec5a) and on groups, slot 32 + its row (this landing), the pico ABI states a set by slot through zext_link_set_from_slots and the zext_*_on_links doors on both engines, a publisher's set kept by its write filter, and the release profile carries them (configs/profiles/host-peer-ext.conf, CONFIG_WZ_CAP_SWITCH_DOORS; size budget 9,086 and 11,357 bytes, owner 2026-12-01). Still owed: naming links by configured id (zext_link_set_from_ids, zext_config_link_name, zext/link_names) and the configuration rows zext/entity-links, which wait for the multicast group work's LinkNames and its config reader (branch mgroup-1201)."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy was read by the tokio engine alone; the release DLL runs the cooperative engine. PAID: the cooperative engine honours a set on unicast faces (d7be0aec5a) and on groups, slot 32 + the group's configured row (108c0910c6); the pico ABI states a set by slot through zext_link_set_from_slots and the zext_*_on_links doors on both engines, a publisher's set kept by its write filter; the release profile carries them (configs/profiles/host-peer-ext.conf, CONFIG_WZ_CAP_SWITCH_DOORS; size budget 9,086 and 11,357 bytes, owner 2026-12-01). OWED, all three waiting for the multicast group work (branch mgroup-1201, not on main on 2026-12-02), which brings LinkNames, GroupJoin::slot and the zext member reader of crates/wz-capi-pico/src/config_policy.rs: (1) links named by configured id: zext_link_set_from_ids, zext_config_link_name and the member zext/link_names; (2) the configuration rows zext/entity-links, read as one more zext member with its own document field and policy accessor; (3) the cooperative engine taking a group's slot from GroupJoin::slot instead of computing 32 + row in wz-capi-coop engine/link_sets.rs group(), so one place numbers a group for both engines. Closes when the three are on main with tests on both engines."
     },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",
@@ -12256,7 +12588,7 @@
     "debt-coop-session-turns-size": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session lock taken in turns (Round 4811, the fix for reliable puts lost on a busy host) grew the size ledger's sessions area of the pico-api-coop-nostd case by 1,918 bytes (C1cs and scripts/lib/size_ledger_gate.py --measure, f0c4f4d77f against fa699854a4; client +172, peer +142), an area already over its ratchet (4.0833). The next round keeps each lock site's wait for its turn to one call (Mutex::lock_by rebuilds the guard where the lock is held, InTurns holds the turn logic in one out-of-line body, CoreLock::lock_called serves thirteen sites off the message path): 829 bytes back on the same base (feb11aee31: 244,045 to 243,216), a put unchanged at 2,335 Ir. 1,089 bytes of the turns stay. Paid when the sessions area of that case carries no byte of the turns beyond the one out-of-line body, measured on one base before and after."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session lock taken in turns (Round 4811, the fix for reliable puts lost on a busy host) grew the size ledger's sessions area of the pico-api-coop-nostd case by 1,918 bytes (C1cs and scripts/lib/size_ledger_gate.py --measure, f0c4f4d77f against fa699854a4; client +172, peer +142), an area already over its ratchet (4.0833). The next round keeps each lock site's wait for its turn to one call (Mutex::lock_by rebuilds the guard where the lock is held, InTurns holds the turn logic in one out-of-line body, CoreLock::lock_called serves thirteen sites off the message path): 829 bytes back on the same base (feb11aee31: 244,045 to 243,216), a put unchanged at 2,335 Ir. 1,089 bytes of the turns stay. Paid when the sessions area of that case carries no byte of the turns beyond the one out-of-line body, measured on one base before and after. In flight 2026-12-02, not landed: branch turns-size2-1202 (935b992d21, 48250addab on 3cbdc3c97f) keeps the count of a lock's waiting takes in the lock's own word (wz-host-sync RawTurnLock and TurnMutex) and takes SessionTurns out of the engine; a .text read on the case's feature set, not the gate's build, reads 688 bytes below main and 85 below a build with no turns, beside one 159-byte out-of-line wait body. The wz-host-sync, wz-capi-port, wz-capi-coop and wz-capi-pico tests and clippy pass on it. Its C1cs, size-ledger and inline-copies readings beside its base on one machine are not read yet."
     },
     "debt-d-m5": {
       "status": "active",
@@ -12298,6 +12630,11 @@
       "source": "carry of Round 4385",
       "reason": "CLOSED (c7 integration round): wz_dissect_live_field_values_since_window bounds a values call by max_rows with the fields window's ceiling and hands the next cursor back as window.through_seq; capi-dissect ABI 59. The bound is a work ceiling on the document, not on the selector fold, as the header states."
     },
+    "debt-formal-models-not-judged-in-ci": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: no hosted layer judges the TLA+ models under docs/formal (conn-events, app-transport and the others a models.json declares); they are checked by hand. Layer Fm, which runs SCE's formal judge (`sce-codegen formal models --manifest <dir>/models.json`) over every manifest, records the counts and shards the layer, is written (006a5ef31e and a9c0abe7ef, 2026-11-29) on a branch formal-lane that is not on main: it waits on a heap fix of SCE's formal judge, owned by the SCE sessions, and on a pin that carries it. Paid when Layer Fm is on main and a hosted run reads every run of every models.json as its manifest declares, witness runs included."
+    },
     "debt-group-inline-write-floor-only": {
       "status": "active",
       "source": "open-debt register",
@@ -12318,6 +12655,11 @@
       "source": "open-debt register",
       "reason": "OPEN: the hosted jobs retry the network step of the package install and not the one before it. The macOS job Checkout (with submodules) failed with Failed to connect to github.com:443 while fetching the zenoh-pico submodule (run 42607295839, acknowledged in docs/hosted-red-acks.md as red-0265-macos-checkout) and the interop step behind it then found no router built. The apt step has a retry since ledger round 4465 (scripts/lib/apt-install.sh); the checkout has none, and actions/checkout offers no retry input, so a retry is a second checkout attempt gated on the first one failing, or a wrapper step. Two hosted heads in a row were red for network reasons alone (this one and the apt 404 of run 42755847834), and each cost a whole job and an acknowledgement row."
     },
+    "debt-hosted-main-ci-runs-cancelled-unjudged": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: no hosted CI run of main has finished since run 46700106111 at 38d57dad6c (2026-12-01 17:10 UTC), which failed 45 jobs and has no row in docs/hosted-red-acks.md. The 19 CI runs of main created after it were cancelled, each replaced by the run of the next landing before it ended, so every head landed since has no hosted verdict, the previous-run gate has nothing new to read, and the conditions that wait on consecutive green main runs (L22 of docs/release-proof-pico-windows.md, which W03 makes a gate after two; debt-vtsan-soft-step-hides-reds) cannot be met. Paid when a CI run of main finishes, its reds are read job by job and attributed (a row in docs/hosted-red-acks.md for each not repaid), and the cancellation rule lets some head of main be judged to the end at a bounded interval while landings continue."
+    },
     "debt-job-budget-binding": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -12337,6 +12679,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (c7 integration round): the port trait takes the stated set (and the other three statements: admission retry, all-or-none, target peer) and every engine decides; the tokio registry honours them, the router engine, the cooperative engine and a C router-node session refuse each by name (StatementNotHonoured / LinksNotHonoured, Z_EUNAVAILABLE in C); none ignores a stated value."
+    },
+    "debt-machine-properties-branch-unjudged": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: branch props-1129 (56194b61c9 to 9e350f18ad, 2026-11-29, not on main) states what twelve machines promise their hosts as SCE property and exploration documents under sources/properties/ (app_link, clock_quality, multicast_peer, peer_connection, reassembly_slot, replay_round, replay_serving, session_fsm_multicast, session_fsm_unicast, stream_activation, supervision, unicast_link) and lists each machine's documents, variant and verdict, read at an SCE pin before the settled arrival (SCE fbbb1fdcc4f) and the feature variant its guarantees need; scouting has none because its guards read _event.data. The pin on main (11214628035) carries the settled arrival. Paid when the branch is judged again on a pin that carries both, its verdicts recorded, and it lands, or when it is abandoned on the record (bx-wt abandon)."
     },
     "debt-main-tip-red-pico-coop-builds-271f": {
       "status": "active",
@@ -12383,7 +12730,7 @@
     "debt-pico-api-size-bar-per-job-parity": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). Also open: whether no-heap cells count when zenoh-pico's libc malloc does not (16-31K on the api). Paid when both builds measure at or under their bars on main with the counting rule decided, each job budgeted top-down from its zenoh-pico counterpart."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). The counting rule was decided 2026-12-02 (debt-pico-size-ruler-delivery-form): in this like-for-like case no-heap cells count (16-31K on the api), and the bars are rebased on zenoh-pico built at its best. Paid when both builds measure at or under their bars on main on the ruler of debt-pico-size-ruler-delivery-form, each job budgeted top-down from its zenoh-pico counterpart."
     },
     "debt-pico-config-file-e2e-member": {
       "status": "active",
@@ -12417,7 +12764,7 @@
     "debt-pico-multicast-round-trip-and-receive-cost": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's. PARTLY PAID by the lane that lands in the round after Round 4811 (a group read waits in its receive beside the session wake, a waiting read asks its turn off the due word unlocked, a group step keeps its hold across events no plane reads and across a member Push, a frame owing no drain ends under the hold, pinned delivery calls left unwritten): a received message costs 3,372 Ir against 3,527 (0.96) with one recvfrom a message, and on the Linux matrix of that tree (host alone, 255 of 288 cells before its time ran out) no multicast rtt row reads LOSS (points 0.78 to 1.19, every interval across 1). Paid in full when the Windows x64 and x86 matrices of a package built after that landing read no multicast rtt LOSS. Windows release DLL at 6c7c1fb1e1 (host-peer-ext, 3 repetitions): multicast rtt p50 still loses by 0.4 to 1.1 percent (x64 off 1024 B 1.007, on 8 B 1.008, on 64 B 1.011, on 1024 B 1.005 with pong cpu 1.052; x86 off 64 B 1.004, on 64 B 1.007, on 1024 B 1.004), both arms near 265 us; the system calls a datagram costs are the same as zenoh-pico's, and the package carries 59 features the zenoh-pico build does not, so the next reading is the zenoh-pico preset package beside it. Read beside it 2026-12-02 (main 3517e6a31b, the zenoh-pico preset package with udp-listen, x64, 3 repetitions): the p50 still loses in four rows by 0.5 to 1.0 percent while pong cpu ties in every row and rss wins (0.78), so the release package's extra features are not the cause; what is left is a wake-up delay of about 1 to 2 us, not CPU."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's. PARTLY PAID by the lane that lands in the round after Round 4811 (a group read waits in its receive beside the session wake, a waiting read asks its turn off the due word unlocked, a group step keeps its hold across events no plane reads and across a member Push, a frame owing no drain ends under the hold, pinned delivery calls left unwritten): a received message costs 3,372 Ir against 3,527 (0.96) with one recvfrom a message, and on the Linux matrix of that tree (host alone, 255 of 288 cells before its time ran out) no multicast rtt row reads LOSS (points 0.78 to 1.19, every interval across 1). Paid in full when the Windows x64 and x86 matrices of a package built after that landing read no multicast rtt LOSS. Windows release DLL at 6c7c1fb1e1 (host-peer-ext, 3 repetitions): multicast rtt p50 still loses by 0.4 to 1.1 percent (x64 off 1024 B 1.007, on 8 B 1.008, on 64 B 1.011, on 1024 B 1.005 with pong cpu 1.052; x86 off 64 B 1.004, on 64 B 1.007, on 1024 B 1.004), both arms near 265 us; the system calls a datagram costs are the same as zenoh-pico's, and the package carries 59 features the zenoh-pico build does not, so the next reading is the zenoh-pico preset package beside it. Read beside it 2026-12-02 (main 3517e6a31b, the zenoh-pico preset package with udp-listen, x64, 3 repetitions): the p50 still loses in four rows by 0.5 to 1.0 percent while pong cpu ties in every row and rss wins (0.78), so the release package's extra features are not the cause; what is left is a wake-up delay of about 1 to 2 us, not CPU. After B1 (the batch doors of a session whose one transport is a group take no session lock; docs/design/multicast-rtt-windows-2.md sections 2 and 6), the same preset package built at that change (x64, 3 repetitions): the p50 loses in one row, on 1024 B 1.008 [1.006, 1.018], the other five tie, but the minimum with batching on is still 2.3 to 5.0 us above zenoh-pico's, as before B1, so the fixed cost of a batched round trip on Windows is still unattributed; the next reading counts the system calls and context switches of one batched round trip in each arm."
     },
     "debt-pico-open-zeroes-unused-storage": {
       "status": "active",
@@ -12431,12 +12778,17 @@
     "debt-pico-rss-above-zenoh-pico": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release-shaped pico ABI library (zenoh-pico preset, cooperative engine, no_std) holds more resident memory than zenoh-pico 1.10.2 built with the same switches. Linux host performance matrix at e359527c85, host held alone, 3 repetitions: every rss_kib row LOSES, 21 of 21, cost ratio 1.068 to 1.093 (W about 5,230-5,290 KiB, P about 4,836-4,856 KiB, two processes summed). Per process, from /proc/self/smaps (PERF_SMAPS=1): the main thread stack is 140 KiB resident against 24 KiB, the library text 480 KiB against 272 KiB (read-only data 44 against 132), and a wz-only anonymous mapping of 156 KiB has 92 KiB resident. Paid when the matrix (scripts/pico-compare.sh perf, docs/pico-perf-matrix.md) reads no rss_kib row as LOSS on Linux and Windows, with the smaps parts that moved named in the round that pays it. Step 1 landed in Round 4806 (face-table peer rows lent apart): the main stack reads 20 to 28 KiB against 20 to 24 and rss_kib 1.033 to 1.039; what remains is the library text, 480 KiB resident against 272 (docs/design/rss-parity.md section 4). Re-read 2026-12-01 on the Linux matrix with the multicast lane (host alone): rss_kib still LOSES, 1.029 to 1.060 over tcp and multicast rows; on Windows x86 (dff81b9d55) tcp rows lose 1.006 to 1.016 while multicast rows win 0.885 to 0.892."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release-shaped pico ABI library (zenoh-pico preset, cooperative engine, no_std) holds more resident memory than zenoh-pico 1.10.2 built with the same switches. Linux host performance matrix at e359527c85, host held alone, 3 repetitions: every rss_kib row LOSES, 21 of 21, cost ratio 1.068 to 1.093 (W about 5,230-5,290 KiB, P about 4,836-4,856 KiB, two processes summed). Per process, from /proc/self/smaps (PERF_SMAPS=1): the main thread stack is 140 KiB resident against 24 KiB, the library text 480 KiB against 272 KiB (read-only data 44 against 132), and a wz-only anonymous mapping of 156 KiB has 92 KiB resident. Paid when the matrix (scripts/pico-compare.sh perf, docs/pico-perf-matrix.md) reads no rss_kib row as LOSS on Linux and Windows, with the smaps parts that moved named in the round that pays it. Step 1 landed in Round 4806 (face-table peer rows lent apart): the main stack reads 20 to 28 KiB against 20 to 24 and rss_kib 1.033 to 1.039; what remains is the library text, 480 KiB resident against 272 (docs/design/rss-parity.md section 4). Re-read 2026-12-01 on the Linux matrix with the multicast lane (host alone): rss_kib still LOSES, 1.029 to 1.060 over tcp and multicast rows; on Windows x86 (dff81b9d55) tcp rows lose 1.006 to 1.016 while multicast rows win 0.885 to 0.892. In flight 2026-12-02, not landed: branch rss-text-1202 (e93ce5e96d to ab7b997591 on 2ba62534de, docs/design/rss-parity.md section 6) reads the cause: crates/wz-capi-pico/link/run-text.ld names the v0-mangled symbols of another build, so 32 of its 739 lines match and .text.run holds 6,447 bytes; the branch matches v0 names by path, lays the shared code first and then each role's, puts the C runtime's load-time code in .text.load, and adds perf_matrix.py run-text-check. A page model reads 234 to 266 KiB resident text for the tcp roles against 272 for zenoh-pico once the list is made again from the current build, 326 for multicast. Left: make the list again (scripts/pico-compare.sh run-text) and commit it, the matrix with PERF_SMAPS=1, capability_cost_gate.py --measure pico-client-coop-nostd and pico-compare.sh selftest."
     },
     "debt-pico-session-groups-unexposed": {
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): both engines hold several multicast groups a session (crates/wz-capi-coop/src/engine/group.rs) but the pico C ABI and its config state one group, the listen key, as zenoh-pico 1.10.2 holds one transport a session. Paid when zext_config_group, zext/groups and several group locators in listen/endpoints land (design ed8496dd9a, branch mgroup-1201) with named links, per-group options, the same-port refusal measured on Linux and on Windows, and the app transport rule that each group link carries only its group."
+    },
+    "debt-pico-size-ruler-delivery-form": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02): wz against zenoh-pico is judged per delivery form on every byte the loader maps, against zenoh-pico built at its best, and neither the gate nor the size ledger reads it that way yet. Layer C1cs reads size(1) text (every read-only ALLOC section) of deploy/pico_host_ceiling.json against a zenoh-pico library that exports every symbol, whose dynamic symbol and string tables and PLT are about 99 KB of the client case's 339 KB (2026-11-29, the 15 Linux cases read section by section: 13 wins on that reading, all 15 losses on .text alone), and the size ledger counts text symbols only. The ruling: (1) a shared library (.so, DLL) is the stripped file's SHF_ALLOC non-NOBITS sections, as SCE ADR 0168 measures; (2) the reference zenoh-pico exports its public API only and is built with the same compiler, opt level, LTO and gc-sections as wz, the export-all reading kept only as a history column; (3) firmware is the linked small-app MCU image's text+rodata+data (deploy/upstream_parity.json), libc malloc inside it; (4) RAM is static (.data+.bss) plus peak heap plus peak stack under the same workload, the definition debt-pico-rss-above-zenoh-pico reads; (5) no-heap cells count in the like-for-like pico preset case (on-use storage, system allocator) and are contract cost under a ratchet in the release profiles; (6) .text alone is a diagnostic column. Paid in this order: zenoh-pico built at its best and every Linux and Windows case remeasured; verdicts reassigned, each flipped cell given a structural lane at once; the 2026-11-30 bars (api 280,287 B, client 170,500 B) rebased on the new reference; the gate, deploy/pico_host_ceiling.json and the docs changed in one commit, each ratchet row moved to the reading of the commit that set it, remeasured on the new ruler (a change of unit, not a loosening)."
     },
     "debt-pico-stability-put-refused-out-of-memory": {
       "status": "active",
@@ -12502,6 +12854,11 @@
       "status": "active",
       "reason": "Round 1994's open item 468, the half `scripts/lib/sce-codegen-oracle.sh` answers for: an untracked build oracle must record WHAT it was built from, not merely that it exists (Layers B/B2 SKIP-green) or when it was built (R114's mtime, which a backwards pin defeats). The sce-codegen instance is closed and gated; the item stays open for the oracles that still carry no provenance record at all -- `target/zenohd`, `target/zenoh-pico-cli`, the capture fixtures, and `binary_freshness_lint.py`, which grades the sibling class by mtime."
     },
+    "debt-sce-compiled-machines-0168-stages-unmeasured": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: SCE ADR 0168 (Proposed, after ADR 0159 was rejected: every static document an image ships is printed as its own transitions, and the tables stay as the interpreter and the oracle) is adopted only on measured dominance on six axes, size read as the stripped file's SHF_ALLOC non-NOBITS sections and static RAM not higher. Its stages are (1) the three transport machines with O4 (docs/c-abi-migration/open-next.md section 6), (2) the seven host machines, (3) the parallel and history class, (4) C11 and the other backends. No stage has a wz consumer reading yet: each needs, on its SCE commit against the pin on main, the pico C ABI cases on that ruler, static RAM, and the receive, handshake and fragmented-message Ir. Paid when the four readings are filed and sent to the SCE session, which decides each stage. debt-sce-compiled-machines-m9-unmeasured is the same reading for the earlier prototype."
+    },
     "debt-sce-compiled-machines-m9-unmeasured": {
       "status": "active",
       "source": "open-debt register",
@@ -12551,6 +12908,11 @@
       "source": "open-debt register",
       "reason": "OPEN: the Platform workflow job C ABI (windows-latest) fails the same test at f1dc5fa4f, 1eb3817e7 and dc898a1e1 (runs 45184042866, 45312531140, 45329750154): files::fragmentation_roundtrip::a_chain_up_to_the_largest_message_sent_arrives_whole panics at crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs:345 with 4000000 bytes never arrived whole at the subscriber; 126 other tests pass. The four pico library package jobs of the same workflow are red on the same heads and were not read. Nothing registers either, and the Platform runs are not part of the land queue's verdict. Closes when the 4 MB chain arrives whole on Windows (read on pc3-win, the Windows verification host) and the package jobs are read and attributed."
     },
+    "debt-windows-package-build-needs-libclang-path": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: on the Windows verification host, scripts/lib/pico_windows_package.py --build fails on a clean crates target. bindgen in the zenoh-pico-sys build script cannot find libclang ('Unable to find libclang', cargo build -p exit 101). It works only once LIBCLANG_PATH names the LLVM bin directory of Visual Studio 2022. A build whose target still held the earlier build output passed, which hid this. The script neither finds the compiler's own libclang nor names the requirement before it builds. Read 2026-12-02 building the zenoh-pico preset package at 845704a7e1. Paid when a package build on a clean target passes on that host with no variable set by hand, or the script refuses before building and names what to set."
+    },
     "debt-windows-perf-unicast-throughput-unmeasured": {
       "status": "active",
       "source": "open-debt register",
@@ -12592,14 +12954,14 @@
       "reason": "OPEN: the pinned upstream zenoh 1.10.2 (and the zenoh-c built from it, the oracle wz is measured against) can panic in its TLS link when the receive and transmit halves run at once, because the stream is shared rather than split. Upstream fixed it in eclipse-zenoh/zenoh pull request 2910, merged to main as 169d9182cb on 2026-11-09, and no release carries it yet (newest release 1.10.2, checked 2026-11-24). wz's own TLS link (wz-runtime-tokio tls_pipeline.rs) splits the stream and does not have the defect. The pin is not moved to a patched build on purpose: the oracle is the bytes upstream released, pinned by sha256, and a patched build would break that contract and leave a revert. Closes when the pin (UPSTREAM_VERSION in scripts/lib/upstream_feature_census.py, with the zenoh-c and zenoh-pico pins) moves to the first upstream release that carries the fix, and the consumer that reported the panic is told the landing commit."
     },
     "debt-zext-callback-tables-not-extensible": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): zext_transport_t (crates/wz-capi-core/include/zext.h, the program transport) and the other callback tables of the same shape carry no size or version, and the library copies them whole, so a callback added later makes a program built against the older header hand a shorter struct that the library reads past. Paid when every such table carries a size the caller fills, the library reads only what that size covers, refuses a size below the first version, and tests open both an old-size and a new-size table. Must be in the header before it is first handed out."
+      "reason": "PAID 2026-12-02 (the zext-abi-1201 lane, landed by the C ABI freeze round): every zext struct carries struct_size: the call tables zext_transport_t (base ends after close) and zext_time_base_t (base ends after now_ns) and every options struct are read no further than their size into a zeroed struct, a size short of the base is refused with Z_EINVAL and a longer one with a non-zero tail with ZEXT_ERR_UNSUPPORTED (crates/wz-capi-pico/src/sized.rs); the structs handed to callbacks state the bytes filled. Tests: app_transport the_table_is_read_no_further_than_its_size and the_tables_base_ends_after_close, time_base the_table_is_read_no_further_than_its_size, sized an_older_struct_has_only_its_own_fields_written, a_struct_of_this_size_or_larger_has_every_field_written and a_struct_short_of_the_base_is_refused, the options tests of instance_key and segment_sender; wz-capi-pico --lib 624 passed. Design: docs/design/zext-abi-extensibility.md."
     },
     "debt-zext-header-states-old-engine-facts": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): crates/wz-capi-core/include/zext.h says a group over a program transport needs the multicast transport \"which the cooperative engine has not\", and docs/periodic-run-api.md says that on Windows a session runs on the tokio engine; the release DLL runs the cooperative engine with groups. Paid when both texts state what the release build does, checked against the build."
+      "reason": "PAID 2026-12-02: zext.h no longer says a group over a program transport needs a multicast transport the cooperative engine lacks, and docs/periodic-run-api.md states that the cooperative engine is the C library engine on every host, Windows included (the release DLL, configs/profiles/host-peer-ext.conf), with zext_session_step for a session the application drives."
     },
     "debt-zext-no-log-delivery": {
       "status": "active",

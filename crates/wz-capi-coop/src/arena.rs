@@ -183,8 +183,6 @@ use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
 #[cfg(wz_face_spans)]
-use crate::engine::departed_row_bytes;
-#[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
 #[cfg(all(feature = "group", wz_face_spans))]
@@ -286,7 +284,6 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    OwedTokens,
     CacheRingFlag,
     CacheRing,
     LinkCellFlags,
@@ -370,7 +367,6 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::OwedTokens => ("owed tokens", "SESSION_MAX_REMOTE_DECLS"),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
             Self::LinkCellFlags => ("link cell flags", LINK_BASIS),
@@ -496,15 +492,6 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
 /// whose tables take their memory on use takes them at its first member.
 const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
-/// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
-/// arena lends them: put only for a session whose faces share their pools, so counted where a build
-/// shares them at all. A session whose tables take their memory on use counts its relation of
-/// them instead.
-const OWED_ROWS: usize = (cfg!(all(
-    wz_face_spans,
-    feature = "liveliness",
-    any(feature = "listen", feature = "group")
-)) && SHARES_ROWS) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 6 + ROW_GATE_ROWS;
@@ -579,7 +566,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
     + FACE_PEER_ROWS
-    + OWED_ROWS
     + CELL_ROWS
     + HANDLE_ROWS
     + ENTITY_PLACE_ROWS
@@ -1424,18 +1410,6 @@ impl FacePeers {
             1
         } else {
             sets
-        }
-    }
-
-    /// The rows of the table of what the faces that went still owe the liveliness subscribers
-    /// (the registry's tokens owed): one for each row of the session's token pool, as a face owes
-    /// apart only while its tokens hold a row of the pool at least, so the faces owing at once
-    /// are never more. None for a session of its dial role's face alone, which never goes.
-    pub const fn owed_tokens(&self) -> usize {
-        if self.sets() > 1 {
-            self.pools.remote_decls
-        } else {
-            0
         }
     }
 }
@@ -2613,15 +2587,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let directory = self.sized(pools.directory_bytes());
             self.put(ArenaPart::PeerRowDirectory, 1, directory);
         }
-        // A region whose faces come and go lends the same table after its head, its one line's rows
-        // in one span (`Departed::lent`).
-        #[cfg(wz_face_spans)]
-        if let Some(owed_bytes) = departed_row_bytes() {
-            let owed = self.session.peers.owed_tokens();
-            if owed > 0 {
-                self.put(ArenaPart::OwedTokens, owed, owed_bytes);
-            }
-        }
         self.session.held_queries = if cfg!(feature = "queryable") {
             self.lent_to::<{ caps::MAX_PENDING_FINALS }>(
                 ArenaLimit::MaxPendingFinals,
@@ -3616,14 +3581,9 @@ const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
         )),
         replies: 0,
         reply_bytes: 0,
-        finals: if cfg!(feature = "queryable") {
-            tried!(lent::<{ caps::MAX_PENDING_FINALS }>(
-                ArenaLimit::MaxPendingFinals,
-                limits.max_pending_finals(),
-            ))
-        } else {
-            0
-        },
+        // A peer's queries owe their Finals in the rows of the queryables' plane, one table for the
+        // session (`query::FinalHolds`): its tables stage none.
+        finals: 0,
     })
 }
 

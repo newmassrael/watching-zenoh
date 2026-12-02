@@ -2224,8 +2224,9 @@ fn document_selected<W: DocOut>(
     // Revision 76 — the IGMP and MLD membership messages the capture carried,
     // capture-wide because a multicast group is not one flow's.
     write_membership(d.control(), out);
-    // Revision 77 — the interfaces a flow's `network.interface_ids` name.
-    write_capture_interfaces(capture, out);
+    // Revision 77 — the interfaces a flow's `network.interface_ids` name, and
+    // since revision 91 which packets each one's section holds.
+    write_capture_interfaces(capture, first_packet, out);
     // Revision 80 — the name lookups, capture-wide because a lookup precedes
     // the flow it names, and when it fails there is no flow.
     write_dns(d.dns(), &tcp_openings(d), out);
@@ -4636,7 +4637,46 @@ fn push_keyexpr_read<W: DocOut>(
     // `id_and_suffix`), on a resolved reference as on a miss, so a reader of a
     // row without its tree can still tell. `null` when there is no reference.
     out.key("keyexpr_carriage");
-    out.opt_text(reference.map(|reference| reference.carriage.word()));
+    out.opt_text(reference.map(|reference| reference.carriage().word()));
+    push_keyexpr_wire(reference.map(|reference| &reference.wire), out);
+}
+
+/// The `keyexpr_wire_id`, `keyexpr_wire_suffix` and `keyexpr_mapping` keys of
+/// one `carried` entry, after `keyexpr_carriage` (revision 89): the
+/// `WireExpr` as the wire wrote it, on a resolved reference as on a miss.
+///
+/// New keys rather than a wider `keyexpr_id` and `keyexpr_suffix`: those two
+/// say what the tables did NOT answer and are `null` on a resolved entry
+/// (revisions 24 and 58), and a reader that tells a miss by them keeps doing so.
+/// The `wire` infix names the difference, the value written rather than the
+/// value missed; `keyexpr_mapping` is the `M` flag, under zenoh's own name
+/// for it (`Mapping`), and its words are zenoh's (`sender`, `receiver`).
+///
+/// * `keyexpr_wire_id` is the scope id whenever the reference named a declared
+///   id, resolved or not, not remapped between the two tables; `null` for a
+///   whole key (scope 0) and where there is no reference. It takes the shared
+///   integer door, as `keyexpr_id` does.
+/// * `keyexpr_wire_suffix` is the suffix verbatim whenever the reference wrote
+///   a non-empty one: the text after the id, or the whole key at scope 0.
+/// * `keyexpr_mapping` is whose table the id is an entry of, `null` when
+///   `keyexpr_wire_id` is, and `null` for the key a `DeclareKeyExpr`
+///   declares, whose header carries no `M` flag.
+///
+/// All three are read off the same `keyexpr` node the key is resolved from, in
+/// the same walk, so they move with nothing a table learns.
+fn push_keyexpr_wire<W: DocOut>(wire: Option<&crate::payload_decode::WireKey<'_>>, out: &mut W) {
+    out.key("keyexpr_wire_id");
+    match wire.and_then(|wire| wire.declared_id()) {
+        Some(id) => out.uint_exact(id),
+        None => out.null(),
+    }
+    out.key("keyexpr_wire_suffix");
+    out.opt_text(wire.and_then(|wire| wire.suffix));
+    out.key("keyexpr_mapping");
+    out.opt_text(
+        wire.and_then(|wire| wire.id_mapping())
+            .map(|mapping| mapping.word()),
+    );
 }
 
 fn push_keyexpr_miss<W: DocOut>(miss: Option<&crate::payload_decode::UnresolvedRef>, out: &mut W) {
@@ -4961,6 +5001,8 @@ struct SnRow {
     verdict: SnVerdictWord,
     /// `Some` only for [`SnVerdictWord::Gap`].
     missing: Option<u64>,
+    /// The hole of a gap and of a late frame that fills one.
+    hole: SnHole,
     direction: Direction,
     priority: wz_session_core::qos::Priority,
     reliable: bool,
@@ -4991,6 +5033,16 @@ struct ChainRow {
     displaced: Option<DisplacedWord>,
 }
 
+/// What a row says about the hole a gap left: the hole a `gap` row opens,
+/// and the hole a `reordered` row fills with the SN it carries and what that
+/// hole still lacks after it. Every field `None` on every other row.
+#[derive(Clone, Copy, Default)]
+struct SnHole {
+    hole: Option<u64>,
+    filled_sn: Option<u64>,
+    remaining: Option<u64>,
+}
+
 /// The one word per `SnVerdict` variant this document writes under
 /// `sn.verdict`.
 ///
@@ -5004,21 +5056,43 @@ enum SnVerdictWord {
     Duplicate,
     Gap,
     OutOfWindow,
+    Reordered,
     WithoutResolution,
 }
 
 impl SnVerdictWord {
     /// Exhaustive over the session's enum, so a verdict added there fails to
     /// compile here rather than reaching a consumer under no word.
-    fn of(verdict: &wz_session_core::passive::SnVerdict) -> (Self, Option<u64>) {
+    fn of(verdict: &wz_session_core::passive::SnVerdict) -> (Self, Option<u64>, SnHole) {
         use wz_session_core::passive::SnVerdict;
+        let none = SnHole::default();
         match *verdict {
-            SnVerdict::WithoutResolution => (Self::WithoutResolution, None),
-            SnVerdict::Baseline => (Self::Baseline, None),
-            SnVerdict::Continuous => (Self::Continuous, None),
-            SnVerdict::Gap { missing } => (Self::Gap, Some(missing)),
-            SnVerdict::Duplicate => (Self::Duplicate, None),
-            SnVerdict::OutOfWindow => (Self::OutOfWindow, None),
+            SnVerdict::WithoutResolution => (Self::WithoutResolution, None, none),
+            SnVerdict::Baseline => (Self::Baseline, None, none),
+            SnVerdict::Continuous => (Self::Continuous, None, none),
+            SnVerdict::Gap { missing, hole } => (
+                Self::Gap,
+                Some(missing),
+                SnHole {
+                    hole: Some(hole),
+                    ..none
+                },
+            ),
+            SnVerdict::Duplicate => (Self::Duplicate, None, none),
+            SnVerdict::OutOfWindow => (Self::OutOfWindow, None, none),
+            SnVerdict::Reordered {
+                hole,
+                sn,
+                remaining,
+            } => (
+                Self::Reordered,
+                None,
+                SnHole {
+                    hole: Some(hole),
+                    filled_sn: Some(sn),
+                    remaining: Some(remaining),
+                },
+            ),
         }
     }
 
@@ -5029,6 +5103,7 @@ impl SnVerdictWord {
             Self::Duplicate => "duplicate",
             Self::Gap => "gap",
             Self::OutOfWindow => "out_of_window",
+            Self::Reordered => "reordered",
             Self::WithoutResolution => "without_resolution",
         }
     }
@@ -5040,7 +5115,8 @@ impl SnVerdictWord {
             Self::Continuous => Self::Duplicate,
             Self::Duplicate => Self::Gap,
             Self::Gap => Self::OutOfWindow,
-            Self::OutOfWindow => Self::WithoutResolution,
+            Self::OutOfWindow => Self::Reordered,
+            Self::Reordered => Self::WithoutResolution,
             Self::WithoutResolution => return None,
         })
     }
@@ -5361,10 +5437,11 @@ fn sn_row(frame: &PassiveFrame) -> Option<SnRow> {
         // absence rather than guessed.
         _ => return None,
     };
-    let (word, missing) = SnVerdictWord::of(verdict);
+    let (word, missing, hole) = SnVerdictWord::of(verdict);
     Some(SnRow {
         verdict: word,
         missing,
+        hole,
         direction: frame.direction,
         priority,
         reliable,
@@ -5389,6 +5466,15 @@ fn push_session_row<W: DocOut>(row: &SessionRow, out: &mut W) {
                 Some(n) => out.uint_exact(n),
                 None => out.null(),
             }
+            // Revision 90. The hole is a count of the direction's gaps and
+            // stays a bare number; the SN filled and what the hole still lacks
+            // are wire values as wide as the ring, and take the integer door.
+            out.key("hole");
+            out.opt_uint(sn.hole.hole);
+            out.key("filled_sn");
+            push_hole_integer(sn.hole.filled_sn, out);
+            out.key("hole_remaining");
+            push_hole_integer(sn.hole.remaining, out);
             out.key("conduit");
             out.open_map();
             out.key("direction");
@@ -5452,6 +5538,16 @@ fn push_session_row<W: DocOut>(row: &SessionRow, out: &mut W) {
 /// ring, which can pass 2^53.
 fn push_chain_sn<W: DocOut>(sn: u64, out: &mut W) {
     out.uint_exact(sn);
+}
+
+/// One of the two wire integers of a row's `sn` that a hole gives it (`filled_sn`
+/// and `hole_remaining`), `null` where the row fills no hole: through the integer
+/// door, one writer.
+fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
+    match value {
+        Some(n) => out.uint_exact(n),
+        None => out.null(),
+    }
 }
 
 /// The captured packet holding a row's FIRST BYTE, and the link
@@ -6509,22 +6605,33 @@ fn write_dns<W: DocOut>(
 ///
 /// ```text
 /// "capture_interfaces":[{"section":0,"id":0,"link_type":1,"name":"eth0",
-///                        "ts_resolution":6,"ts_offset_s":0}]
+///                        "ts_resolution":6,"ts_offset_s":0,"comments":[],
+///                        "section_first_packet":0}]
 /// ```
 ///
 /// `section` counts Section Header Blocks from 0, and `id` restarts in each, so
 /// the pair names an interface. `name` is `if_name`, `null` when unstated.
 /// `ts_resolution` is the raw `if_tsresol` byte (a power of ten, or of two with
 /// the high bit set; 6 is microseconds), `ts_offset_s` the `if_tsoffset`
-/// seconds every timestamp of the interface is shifted by. Empty for a classic
-/// pcap, whose one interface is the file's own link type.
+/// seconds every timestamp of the interface is shifted by.
 ///
 /// Revision 81 adds `comments`, the IDB's `opt_comment` values in order, each
 /// as [`crate::report::write_comment`] writes it; `[]` when it has none.
-fn write_capture_interfaces<W: DocOut>(capture: &[u8], out: &mut W) {
+///
+/// Revision 91 lists a classic pcap too, as the sections its file headers open
+/// ([`crate::pcap`]): one entry per file header, `id` 0, its link type, `name`
+/// `null`, `ts_resolution` 6 or 9 as its magic says microseconds or
+/// nanoseconds, `ts_offset_s` 0 and `comments` `[]`. A single file is one
+/// entry, and files joined end to end one per file. It adds
+/// `section_first_packet` to every entry: the number the first packet of the
+/// entry's section takes in the rows' numbering, or `null` while that section
+/// holds no packet. A row's packet is in the section with the greatest
+/// `section_first_packet` not above it.
+fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out: &mut W) {
     out.key("capture_interfaces");
     out.open_array();
-    for i in crate::pcapng::interface_descriptions(capture) {
+    let firsts = section_first_packets(capture);
+    for i in capture_interfaces(capture) {
         out.open_map();
         out.key("section");
         out.uint(i.section as u64);
@@ -6544,9 +6651,59 @@ fn write_capture_interfaces<W: DocOut>(capture: &[u8], out: &mut W) {
             crate::report::write_comment(comment, out);
         }
         out.close_array();
+        out.key("section_first_packet");
+        out.opt_uint(
+            firsts
+                .iter()
+                .find(|&&(section, _)| section == i.section)
+                .map(|&(_, packet)| (first_packet + packet) as u64),
+        );
         out.close_map();
     }
     out.close_array();
+}
+
+/// The interfaces a capture's headers describe, in file order: a pcapng's
+/// IDBs, or one per file header of a classic pcap, as
+/// [`write_capture_interfaces`] lists them.
+fn capture_interfaces(capture: &[u8]) -> Vec<crate::pcapng::InterfaceDescription> {
+    if crate::pcapng::looks_like_pcapng(capture) {
+        return crate::pcapng::interface_descriptions(capture);
+    }
+    crate::pcap::section_headers(capture)
+        .into_iter()
+        .map(|header| crate::pcapng::InterfaceDescription {
+            section: header.section,
+            id: 0,
+            link_type: header.link_type,
+            name: None,
+            // The `if_tsresol` byte that says the same unit.
+            ts_resol: match header.timestamp_unit {
+                crate::pcap::TimestampUnit::Microseconds => 6,
+                crate::pcap::TimestampUnit::Nanoseconds => 9,
+            },
+            ts_offset: 0,
+            comments: Vec::new(),
+        })
+        .collect()
+}
+
+/// `(section, packet)` for every section of `capture` that holds a packet, in
+/// order: the number its first packet takes in the container. Read by the walk
+/// every door reads packets by, to where the container stops reading.
+fn section_first_packets(capture: &[u8]) -> Vec<(usize, usize)> {
+    let mut firsts: Vec<(usize, usize)> = Vec::new();
+    // A container that stops reading part way still holds the sections before
+    // the stop, which is what is listed.
+    let _ = crate::CaptureCursor::new().walk(capture, |event| {
+        if let crate::CaptureEvent::Frame(frame) = event {
+            if firsts.last().map(|&(section, _)| section) != Some(frame.section) {
+                firsts.push((frame.section, frame.index));
+            }
+        }
+        core::ops::ControlFlow::Continue(())
+    });
+    firsts
 }
 
 /// The document's `membership` member (revision 76): the IGMP and MLD messages
@@ -10481,6 +10638,18 @@ mod tests {
                 sn: Some(SnRow {
                     verdict: word,
                     missing: matches!(word, SnVerdictWord::Gap).then_some(1),
+                    hole: match word {
+                        SnVerdictWord::Gap => SnHole {
+                            hole: Some(1),
+                            ..SnHole::default()
+                        },
+                        SnVerdictWord::Reordered => SnHole {
+                            hole: Some(1),
+                            filled_sn: Some(2),
+                            remaining: Some(0),
+                        },
+                        _ => SnHole::default(),
+                    },
                     direction: Direction::A,
                     priority: Priority::from_wire(band),
                     reliable: true,
@@ -10496,6 +10665,7 @@ mod tests {
                 sn: Some(SnRow {
                     verdict: SnVerdictWord::Continuous,
                     missing: None,
+                    hole: SnHole::default(),
                     direction: Direction::B,
                     priority: Priority::from_wire(band),
                     reliable: false,
@@ -10670,11 +10840,17 @@ mod tests {
                 }));
             }
         }
-        // Revision 77 — a pcapng capture's interfaces, which a classic pcap
-        // fixture leaves an empty list.
+        // Revision 77 — a pcapng capture's interfaces; revision 91, the packet
+        // each one's section begins at.
         {
             let pcapng = crate::pcapng::write(&[(crate::link::LINKTYPE_ETHERNET, 6)], &[]);
-            arms.push(members(|out| write_capture_interfaces(&pcapng, out)));
+            arms.push(members(|out| write_capture_interfaces(&pcapng, 0, out)));
+            let classic = [
+                crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[(1, 0, &[1][..])]),
+                crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[]),
+            ]
+            .concat();
+            arms.push(members(|out| write_capture_interfaces(&classic, 0, out)));
         }
         // Revision 81 — a comment object, which a capture whose packets carry
         // no comment never opens.
@@ -10968,6 +11144,47 @@ mod tests {
                 crate::doc_revision::envelope(crate::doc_revision::FIELDS)
             )),
             "and the document says the revision the table declares: {doc}"
+        );
+    }
+
+    /// A LATE FRAME INTO A GAP'S HOLE IS `reordered` AND NAMES THE GAP'S HOLE.
+    ///
+    /// The gap row names the hole its skipped SNs make, each late frame names
+    /// the same hole with the SN it filled and what the hole still lacks, a
+    /// second copy of a filled SN is `out_of_window`, and every other row
+    /// carries the three keys as `null`. The second hole is past the exact
+    /// integer line, so its SN and its remainder are strings. Asserted on the
+    /// raw text, so the key order and the integer door are both held.
+    #[test]
+    fn a_late_frame_into_a_gaps_hole_is_a_reordered_row_naming_the_hole() {
+        let wide = 1u64 << 60;
+        let (d, file) =
+            crate::datagram_tests::wide_sn_dissection_with_file(&[1, 4, 2, 3, 3, 1 + wide, wide]);
+        let doc = fields_json(&d, &file, None, None);
+        for row in [
+            r#""verdict":"baseline","missing":null,"hole":null,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"gap","missing":2,"hole":1,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"reordered","missing":null,"hole":1,"filled_sn":2,"hole_remaining":1"#,
+            r#""verdict":"reordered","missing":null,"hole":1,"filled_sn":3,"hole_remaining":0"#,
+            r#""verdict":"out_of_window","missing":null,"hole":null,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"reordered","missing":null,"hole":2,"filled_sn":"1152921504606846976","hole_remaining":"1152921504606846971""#,
+        ] {
+            assert!(doc.contains(row), "{row} in {doc}");
+        }
+        let health = d.framing_health();
+        assert_eq!(
+            (
+                health.sn_reordered,
+                health.sn_out_of_window,
+                health.sn_pending
+            ),
+            (3, 1, wide - 5),
+            "{health:?}"
+        );
+        assert_eq!(
+            health.sn_missing,
+            health.sn_reordered + health.sn_unfilled + health.sn_pending + health.sn_untracked,
+            "the parts of missing add up to it: {health:?}"
         );
     }
 
@@ -12322,6 +12539,75 @@ mod tests {
         assert_eq!(doc.matches("\"packet_comments\":[]").count(), 2, "{doc}");
     }
 
+    /// Revision 91 — A CLASSIC PCAP LISTS ITS SECTIONS, AND EVERY SECTION SAYS
+    /// WHERE ITS PACKETS BEGIN. Classic files joined end to end are one entry
+    /// per file header, each with its own link type and clock; a file that
+    /// holds no packet says `null`; the numbers follow the container's first
+    /// packet; a pcapng's second section begins where its first ends.
+    #[test]
+    fn capture_interfaces_list_each_section_and_the_packet_it_begins_at() {
+        fn entry(section: usize, link_type: u32, resolution: u8, first: Option<usize>) -> String {
+            let first = first.map_or(String::from("null"), |p| alloc::format!("{p}"));
+            alloc::format!(
+                "{{\"section\":{section},\"id\":0,\"link_type\":{link_type},\"name\":null,\
+                 \"ts_resolution\":{resolution},\"ts_offset_s\":0,\"comments\":[],\
+                 \"section_first_packet\":{first}}}"
+            )
+        }
+        fn listed(capture: &[u8], first_packet: usize) -> String {
+            members(|out| write_capture_interfaces(capture, first_packet, out))
+        }
+        let single = crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1, 2][..])]);
+        assert_eq!(
+            listed(&single, 0),
+            alloc::format!(
+                ",\"capture_interfaces\":[{}]",
+                entry(0, LINKTYPE_ETHERNET, 6, Some(0))
+            )
+        );
+
+        let joined = [
+            crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1][..]), (2, 0, &[2][..])]),
+            crate::pcap::write(LINKTYPE_ETHERNET, &[]),
+            crate::pcap::write_as(
+                true,
+                crate::pcap::TimestampUnit::Nanoseconds,
+                101,
+                &[(3, 0, &[3][..])],
+            ),
+        ]
+        .concat();
+        for first_packet in [0, 10] {
+            assert_eq!(
+                listed(&joined, first_packet),
+                alloc::format!(
+                    ",\"capture_interfaces\":[{},{},{}]",
+                    entry(0, LINKTYPE_ETHERNET, 6, Some(first_packet)),
+                    entry(1, LINKTYPE_ETHERNET, 6, None),
+                    entry(2, 101, 9, Some(first_packet + 2)),
+                ),
+                "first packet {first_packet}"
+            );
+        }
+
+        let sections = [
+            crate::pcapng::write(
+                &[(LINKTYPE_ETHERNET, 6)],
+                &[(0, 1, &[1][..]), (0, 2, &[2][..])],
+            ),
+            crate::pcapng::write(&[(LINKTYPE_ETHERNET, 6)], &[(0, 3, &[3][..])]),
+        ]
+        .concat();
+        assert_eq!(
+            listed(&sections, 0),
+            alloc::format!(
+                ",\"capture_interfaces\":[{},{}]",
+                entry(0, LINKTYPE_ETHERNET, 6, Some(0)),
+                entry(1, LINKTYPE_ETHERNET, 6, Some(2)),
+            )
+        );
+    }
+
     /// Revision 85 — A COMMENTED PACKET THAT CARRIES NO ROW'S FIRST BYTE IS
     /// CARRIED ON ITS FLOW. A bare acknowledgement and the segment holding only
     /// a message's length prefix are the flow's `unrowed_comments`, in packet
@@ -12803,7 +13089,7 @@ mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 116] = [
+        let live: [(&str, &str, Vec<&'static str>); 117] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -13045,6 +13331,16 @@ mod tests {
                 crate::payload_decode::KeyCarriage::ALL
                     .iter()
                     .map(|c| c.word())
+                    .collect(),
+            ),
+            // Revision 89 — whose table the wire id is an entry of: the
+            // reference's own enum, read off the `M` flag.
+            (
+                rev::FIELDS,
+                "keyexpr_mapping",
+                crate::payload_decode::KeyMapping::ALL
+                    .iter()
+                    .map(|m| m.word())
                     .collect(),
             ),
             // The values document's revision 2 carries the same three words
@@ -13954,6 +14250,11 @@ mod tests {
         let (compressed_d, compressed_file) =
             crate::datagram_tests::compressed_session_dissection_with_file();
         let compressed_fields = fields_json(&compressed_d, &compressed_file, None, None);
+        // Revision 89 — `keyexpr_mapping` over both its words: a session whose
+        // two sides declare the same id and reference it under each `M` bit.
+        // Every capture above references ids in the sender's table only.
+        let (two_sided_d, two_sided_file) = mapping_and_direction::two_sided_session();
+        let two_sided_fields = fields_json(&two_sided_d, &two_sided_file, None, None);
         // The five families revision 14 added, each word rendered
         // from its own type; see `session_arms`.
         arms.extend(session_arms());
@@ -13985,6 +14286,7 @@ mod tests {
             &v6_fields,
             &multilink_fields,
             &compressed_fields,
+            &two_sided_fields,
             &where_hit,
             &where_miss
         ];
@@ -15260,6 +15562,8 @@ mod tests {
             chain.contains(&alloc::format!(
                 "\"keyexpr_cause\":null,\"keyexpr_id\":null,\"keyexpr_suffix\":null,\
                  \"keyexpr_source\":\"wire\",\"keyexpr_carriage\":\"whole_key\",\
+                 \"keyexpr_wire_id\":null,\"keyexpr_wire_suffix\":\"demo/sensor\",\
+                 \"keyexpr_mapping\":null,\
                  \"payload\":{{\"start\":{start},\"end\":{end},\
                  \"encoding\":\"zenoh/bytes\",\"shm_descriptor\":false,\
                  \"span_of\":\"payload\"}},\
@@ -15397,7 +15701,8 @@ mod tests {
             doc.contains(&alloc::format!(
                 "\"keyexpr\":null,\"keyexpr_cause\":\"no_session\",\"keyexpr_id\":7,\
                  \"keyexpr_suffix\":null,\"keyexpr_source\":null,\
-                 \"keyexpr_carriage\":\"id\",\
+                 \"keyexpr_carriage\":\"id\",\"keyexpr_wire_id\":7,\
+                 \"keyexpr_wire_suffix\":null,\"keyexpr_mapping\":\"sender\",\
                  \"payload\":{{\"start\":{start},\"end\":{end},\
                  \"encoding\":\"zenoh/bytes\",\"shm_descriptor\":false,\
                  \"span_of\":\"payload\"}},\
@@ -16936,8 +17241,13 @@ mod tests {
         /// 10 low   push <30>     M=1
         /// 11 low   push <5>/n    M=1
         /// ```
-        fn two_sided_session() -> (Dissection, Vec<u8>) {
-            let records: Vec<(bool, Vec<u8>)> = vec![
+        pub(super) fn two_sided_session() -> (Dissection, Vec<u8>) {
+            session_of(&two_sided_records())
+        }
+
+        /// The records [`two_sided_session`] carries, so a test can extend them.
+        fn two_sided_records() -> Vec<(bool, Vec<u8>)> {
+            vec![
                 (true, declare_kexpr(5, 0, "x/space")),
                 (false, declare_kexpr(5, 0, "y/space")),
                 (true, declare_kexpr(20, 0, "x/only")),
@@ -16950,12 +17260,16 @@ mod tests {
                 (false, push(sender_space(21, None), b"e")),
                 (true, push(sender_space(30, None), b"f")),
                 (true, push(sender_space(5, Some("/n")), b"g")),
-            ];
+            ]
+        }
+
+        /// The two Inits and then one Frame per record, `true` for the low end.
+        fn session_of(records: &[(bool, Vec<u8>)]) -> (Dissection, Vec<u8>) {
             let mut packets: Vec<Vec<u8>> = vec![
                 datagram(true, &init_wire(ZID_LOW)),
                 datagram(false, &init_wire(ZID_HIGH)),
             ];
-            for (from_low, record) in &records {
+            for (from_low, record) in records {
                 packets.push(datagram(*from_low, &frame_carrying(record)));
             }
             let capture = file_of(&packets);
@@ -17144,6 +17458,117 @@ mod tests {
                 Some("no_declaration"),
                 "nothing bound id 30, because its declaration was refused"
             );
+        }
+
+        /// The raw `(keyexpr_id, keyexpr_suffix, keyexpr_wire_id,
+        /// keyexpr_wire_suffix, keyexpr_mapping)` of every `carried` entry
+        /// that names a `Declare` or a `Push`, in document order, with
+        /// `"<absent>"` for a key that is not there.
+        fn wire_cells(doc: &str) -> Vec<[&str; 5]> {
+            crate::doc_revision::object_scopes(doc)
+                .into_iter()
+                .filter(|scope| {
+                    scope
+                        .iter()
+                        .any(|(k, v)| *k == "message" && (*v == "\"Declare\"" || *v == "\"Push\""))
+                })
+                .filter(|scope| scope.iter().any(|(k, _)| *k == "keyexpr_carriage"))
+                .map(|scope| {
+                    let get = |key: &str| {
+                        scope
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map_or("<absent>", |(_, v)| *v)
+                    };
+                    [
+                        get("keyexpr_id"),
+                        get("keyexpr_suffix"),
+                        get("keyexpr_wire_id"),
+                        get("keyexpr_wire_suffix"),
+                        get("keyexpr_mapping"),
+                    ]
+                })
+                .collect()
+        }
+
+        /// THE `WireExpr` AS WRITTEN IS ON EVERY ENTRY, RESOLVED OR NOT
+        /// (revision 89), and the miss cells keep their meaning.
+        ///
+        /// `keyexpr_id` and `keyexpr_suffix` say what the tables did not
+        /// answer, so a resolved `x/space` said nothing of the id `5` it was
+        /// written as, or of whose table that `5` is: here the same number is
+        /// `x/space` in one table and `y/space` in the other. The session is
+        /// [`two_sided_session`]'s and one more push, `<5>/r` with `M=0`
+        /// from the low end, so every combination is one record:
+        ///
+        /// * a whole key (the declarations at scope 0) writes no id and no
+        ///   mapping, and the key itself as the wire suffix;
+        /// * a declaration's scoped key has an id and a suffix and NO mapping,
+        ///   because a `DeclareKeyExpr` header carries no `M` flag;
+        /// * a resolved id alone and an id with a suffix, under `sender`
+        ///   (`M=1`) and under `receiver` (`M=0`), write the id, the
+        ///   suffix and the side, and `null` miss cells;
+        /// * a miss writes the same id in both, and its mapping.
+        #[test]
+        fn the_wire_id_suffix_and_mapping_are_written_whether_the_key_resolved_or_not() {
+            let mut records = two_sided_records();
+            records.push((true, push(receiver_space(5, Some("/r")), b"h")));
+            let (d, capture) = session_of(&records);
+            let doc = fields_json(&d, &capture, None, None);
+            let keys = carried_keys(&doc);
+            assert_eq!(
+                keys[12].1.as_deref(),
+                Some("y/space/r"),
+                "the added push resolves in the receiver's table: {doc}"
+            );
+            let sender = "\"sender\"";
+            let receiver = "\"receiver\"";
+            assert_eq!(
+                wire_cells(&doc),
+                [
+                    ["null", "null", "null", "\"x/space\"", "null"],
+                    ["null", "null", "null", "\"y/space\"", "null"],
+                    ["null", "null", "null", "\"x/only\"", "null"],
+                    ["null", "null", "20", "\"/leaf\"", "null"],
+                    ["5", "\"/amb\"", "5", "\"/amb\"", "null"],
+                    ["null", "null", "5", "null", sender],
+                    ["null", "null", "5", "null", receiver],
+                    ["null", "null", "5", "null", sender],
+                    ["null", "null", "5", "null", receiver],
+                    ["null", "null", "21", "null", sender],
+                    ["30", "null", "30", "null", sender],
+                    ["null", "null", "5", "\"/n\"", sender],
+                    ["null", "null", "5", "\"/r\"", receiver],
+                ],
+                "the miss cells and the wire cells of each record, in capture \
+                 order: {doc}"
+            );
+        }
+
+        /// The three wire cells are on EVERY `carried` entry, `null` on an
+        /// entry that references no key: the `Frame` entries that wrap the
+        /// records here, and the transport messages of the handshake.
+        #[test]
+        fn an_entry_that_references_no_key_writes_the_wire_cells_null() {
+            let (d, capture) = two_sided_session();
+            let doc = fields_json(&d, &capture, None, None);
+            let mut keyless = 0;
+            for scope in crate::doc_revision::object_scopes(&doc) {
+                let get = |key: &str| scope.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                if get("keyexpr_carriage").is_none() {
+                    continue;
+                }
+                for key in ["keyexpr_wire_id", "keyexpr_wire_suffix", "keyexpr_mapping"] {
+                    assert!(get(key).is_some(), "an entry has no `{key}`: {scope:?}");
+                }
+                if get("keyexpr_carriage") == Some("null") {
+                    keyless += 1;
+                    for key in ["keyexpr_wire_id", "keyexpr_wire_suffix", "keyexpr_mapping"] {
+                        assert_eq!(get(key), Some("null"), "{key} of {scope:?}");
+                    }
+                }
+            }
+            assert!(keyless > 0, "no entry without a key was written: {doc}");
         }
 
         /// One side's InitSyn then the other's InitAck, and one Push each way

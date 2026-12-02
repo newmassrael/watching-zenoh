@@ -169,7 +169,7 @@ against zenoh-pico's 3,900: the stream and the datagram drivers, their storage a
 
 The twin's `wz_host_sync` lines (11,076 B over 89 bodies, with `::in_place` 3,570 over 83 and the
 critical section `wz_runtime_coop::cs` 2,003) are the in-line take and release of one lock type:
-the engine's form lock is the same `wz_capi_port::os::Mutex` (`crates/wz-capi-coop/src/form.rs @
+the engine's form lock is the same `wz_platform::os::Mutex` (`crates/wz-capi-coop/src/form.rs @
 type Lock<T> = Mutex<T>;`) as every door's, and `RawLock::lock` is `try_lock` in line with the wait
 out of line (`crates/wz-host-sync/src/lib.rs @ pub fn lock(&self) {`), about 35 B a take and release.
 The largest bodies are the receive's own (`deliver::{closure#0}` 853, `drive_link` 537,

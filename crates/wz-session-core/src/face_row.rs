@@ -186,7 +186,7 @@ impl<P: LaidOut, R> FaceRow<P, R> {
     /// The description of a row at `at`: its peer's tables' lines over their rows at `peer_rows`
     /// (a [`PeerTableRows`](crate::peer_tables::PeerTableRows) in a region) and, where the session
     /// answers its peer's queries, the line of their Finals over `finals_rows` (a
-    /// [`FinalStageRows`](crate::reply_stage::FinalStageRows) in a region). A plan keeps no rows
+    /// [`FinalHoldRows`](crate::query_rows::FinalHoldRows) in a region). A plan keeps no rows
     /// and lends each line the arena's next span, so it reads neither offset.
     pub const fn places(
         at: usize,

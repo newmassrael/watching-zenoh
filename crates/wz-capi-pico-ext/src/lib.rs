@@ -103,6 +103,24 @@ pub mod replay_subscriber;
 ))]
 #[path = "../../wz-capi-pico/src/sized.rs"]
 mod sized;
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-payload",
+    feature = "replay-cache"
+))]
+#[path = "../../wz-capi-pico/src/sized_in.rs"]
+mod sized_in;
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-payload",
+    feature = "replay-cache"
+))]
+#[path = "../../wz-capi-pico/src/sized_options.rs"]
+mod sized_options;
 #[cfg(feature = "e2e-supervision")]
 #[path = "../../wz-capi-pico/src/stream_supervision.rs"]
 pub mod stream_supervision;

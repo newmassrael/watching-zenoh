@@ -22,7 +22,7 @@ use core::ops::Deref;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
 
-use wz_capi_port::os::{Mutex, MutexGuard};
+use wz_platform::os::{Mutex, MutexGuard};
 use wz_runtime_coop::sync::{Confined, ConfinedOwner, HoldRank, LockKind, RankHeld};
 use wz_session_core::row_callback::{OneThread, ThreadForm, Threads};
 
@@ -129,7 +129,7 @@ impl LockForm for Threads {
     #[inline]
     unsafe fn init_lock_at<T>(place: NonNull<Mutex<T>>) -> NonNull<T> {
         // SAFETY: the caller's contract is `mutex_place_in`'s.
-        unsafe { wz_capi_port::os::mutex_place_in(place) }
+        unsafe { wz_platform::os::mutex_place_in(place) }
     }
 
     #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]

@@ -722,7 +722,7 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    guarded(|| declare_on_filter(querier_filter(querier), Some(listener), callback))
+    guarded(|| declare_on_filter(querier_filter(querier), listener, callback))
 }
 
 /// Declare a session-lifetime querier matching listener with no handle (pico
@@ -732,8 +732,9 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
     querier: *const z_loaned_querier_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    // The listener has no handle; the querier's write filter retracts it with the querier.
-    guarded(|| declare_on_filter(querier_filter(querier), None, callback))
+    // The listener has no handle; the querier's write filter retracts it with the querier. pico's
+    // background door is its handle door with a null slot, one body for both.
+    z_querier_declare_matching_listener(querier, core::ptr::null_mut(), callback)
 }
 
 /// The write filter a querier's matching listener is declared on — its own, as pico

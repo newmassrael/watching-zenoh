@@ -116,12 +116,15 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, FinalStage, PartsBody, PartsKind, ReplyParts, ReplyStage, StagesReplies,
+    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
 };
-// The staging methods that take an owned hint (the timestamp) and the `Final` table's
-// trait are the heap profile's: a build with no allocator stages through `ReplyParts`.
+// The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::reply_stage::{FinalStaging, TimestampParts};
+use crate::reply_stage::Arrival;
+// The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
+// with no allocator stages through `ReplyParts`.
+#[cfg(all(feature = "codec-request", feature = "alloc"))]
+use crate::reply_stage::TimestampParts;
 // `CodecError` is referenced only by `into_response`, which lives in the
 // `all(codec-response, alloc)` impl block (ResponseOwned is alloc-backed),
 // so the import must carry the same gate — otherwise a
@@ -3810,13 +3813,20 @@ impl QueryPeer {
     /// [`Self::dispatch_request`]; they do not enqueue a Final
     /// either.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages<'a, L: LocalQueryables, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages<
+        'a,
+        L: LocalQueryables,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: ResponderSink,
     {
@@ -3832,14 +3842,22 @@ impl QueryPeer {
 
     /// [`Self::dispatch_messages`], each matched row asked through `cx` ([`QueryDelivered`]).
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages_with<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages_with<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -3887,12 +3905,14 @@ impl QueryPeer {
                 // Final can follow leaves the requester's `get` open until its own
                 // timeout, and the handler's work would answer nobody. Only a
                 // Query body can owe one, so only it is refused.
-                if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_))
-                    && !pending_final_rids.make_room()
-                {
-                    pending_final_rids.refuse_request();
-                    continue;
-                }
+                let arrival = if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_)) {
+                    match Arrival::of(&mut *pending_final_rids, req.rid) {
+                        Some(arrival) => arrival,
+                        None => continue,
+                    }
+                } else {
+                    Arrival::untaken(&mut *pending_final_rids, req.rid)
+                };
                 let outcome = self.dispatch_request_with(
                     queryables,
                     cx,
@@ -3900,11 +3920,15 @@ impl QueryPeer {
                     peer_keyexpr_table,
                     pending_replies,
                 );
-                if outcome.owes_final(self.answers_unresolved_queries()) {
-                    // R2595 — the terminator carries the QUERY's QoS, as every
-                    // reply before it does: upstream stamps it on the final from
-                    // the same `QueryInner::qos` the replies came from.
-                    pending_final_rids.owe(req.rid, crate::declare_ext_qos::read_request_qos(req));
+                // R2595 — the terminator carries the QUERY's QoS, as every
+                // reply before it does: upstream stamps it on the final from
+                // the same `QueryInner::qos` the replies came from.
+                let owes = outcome
+                    .owes_final(self.answers_unresolved_queries())
+                    .then(|| crate::declare_ext_qos::read_request_qos(req));
+                match owes {
+                    Some(qos) => arrival.owe_final(qos),
+                    None => arrival.close(),
                 }
             }
         }
@@ -3916,14 +3940,22 @@ impl QueryPeer {
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
-    pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_record<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -4303,6 +4335,17 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 ))]
 mod tests {
     use super::*;
+
+    /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+    /// rows lie, as a caller does once the replies are sent.
+    #[cfg(feature = "storage-profile")]
+    fn owed<P: crate::bounded::Storage>(
+        rows: &mut crate::query_rows::FinalHolds<P>,
+    ) -> Vec<(crate::wire_id::RequestId, QosLevel)> {
+        let mut owed = Vec::new();
+        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        owed
+    }
 
     /// A face that proved no requester reads none, also at all zero bytes of its requester; one
     /// proved reads it back, and a zid of zero bytes is none. Turned red by `QueryPeer::requester`
@@ -6592,18 +6635,18 @@ mod tests {
             NetworkMessage::Request(Box::new(request_query(12, 0, Some("garden/temp")))),
         ];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
 
         assert_eq!(replies.len(), 2, "two matched Queries produce two Replies");
         assert_eq!(
-            finals
+            owed(&mut finals)
                 .iter()
                 .map(|(rid, _)| *rid)
                 .collect::<Vec<crate::wire_id::RequestId>>(),
@@ -6612,6 +6655,46 @@ mod tests {
              but matched nobody, and a query that reached the table still owes \
              its requester the terminator"
         );
+    }
+
+    /// A queryable's callback that panics while its request's arrival is open unwinds out of the
+    /// dispatch with its own panic: the arrival dropped as the panic unwinds does not panic a
+    /// second time, which would abort the process, and the request is still owed a Final, so its
+    /// requester is answered. The CONTROL is the payload caught, the callback's own. Turned red by
+    /// an arrival whose drop asserts while a panic unwinds (the test process aborts), or one that
+    /// leaves the request unanswered.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_callback_that_panics_with_an_arrival_open_unwinds_and_its_request_is_answered() {
+        let mut reg = QueryableRegistry::new();
+        reg.register("home/temp", |_q, _responder| {
+            panic!("the callback's own panic");
+        })
+        .expect("no quota is stated on this table");
+        let messages = vec![NetworkMessage::Request(Box::new(request_query(
+            9,
+            0,
+            Some("home/temp"),
+        )))];
+        let mut replies = ReplyStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            QueryPeer::default().dispatch_messages(
+                &mut reg,
+                &messages,
+                &HashMap::new(),
+                &mut replies,
+                &mut finals.of_link(1, 0),
+            );
+        }));
+        let payload = caught.expect_err("the callback's panic unwinds out of the dispatch");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the callback's own panic"),
+            "CONTROL: the panic caught is the callback's"
+        );
+        assert_eq!(finals.forgotten(), 1, "the arrival dropped as it unwound");
+        assert_eq!(owed(&mut finals), [(9, QosLevel::DEFAULT)]);
     }
 
     #[test]
@@ -6643,17 +6726,17 @@ mod tests {
             Some("garden/humid"),
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "nothing matched, so nothing replied");
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(7, QosLevel::DEFAULT)][..],
             "a resolvable query that matched NOBODY still owes exactly one \
              Final -- zenoh's Drop<QueryInner> and pico's qle_nb==0 branch both \
@@ -6687,20 +6770,20 @@ mod tests {
             .expect("build AllComplete request"),
         ))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(
             replies.is_empty(),
             "AllComplete filtered the incomplete queryable out, so it never fired"
         );
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(9, QosLevel::DEFAULT)][..],
             "the query DID reach the table, so it owes a Final even though the \
              completeness filter left nothing to fire"
@@ -6720,13 +6803,13 @@ mod tests {
             99, 99, None,
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty());
         assert!(
@@ -6773,13 +6856,13 @@ mod tests {
             };
             assert_eq!(peer.answers_unresolved_queries(), answers, "{}", value.id());
             let mut replies = ReplyStage::new();
-            let mut finals = FinalStage::new();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             peer.dispatch_messages(
                 &mut reg,
                 &messages,
                 &HashMap::new(),
                 &mut replies,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             );
             assert!(
                 replies.is_empty(),
@@ -6787,7 +6870,7 @@ mod tests {
             );
             if answers {
                 assert_eq!(
-                    &finals[..],
+                    &owed(&mut finals)[..],
                     &[(77, QosLevel::DEFAULT)][..],
                     "empty-final: the asker is told at once that nothing will come"
                 );
@@ -6854,13 +6937,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "a MsgPut body fires no queryable");
         assert!(
@@ -6889,13 +6972,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert_eq!(invocations.load(Ordering::SeqCst), 0);
         assert!(replies.is_empty());

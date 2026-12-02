@@ -209,7 +209,7 @@ use crate::stream_link::sleep_until_unix;
 /// ⚠ MEASURED, and named because it is a real divergence: quinn maps a closed
 /// connection to `io::ErrorKind::NotConnected`
 /// (`quinn-0.11.11/src/recv_stream.rs` @ `ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,`),
-/// so the link is lost with `LostCause::OsError` rather than a cause naming
+/// so the link is lost with `LostCause::OsError(0)` rather than a cause naming
 /// expiry. The link DOES die, which is the behaviour the key promises; the
 /// cause is coarser than upstream's dedicated `expire()` path.
 ///
@@ -632,7 +632,7 @@ fn read_datagrams(connection: Connection) -> Arrivals {
                 // The connection ended: the cause a stream reader gives the
                 // same end, quinn's `NotConnected`.
                 Err(_) => LinkEvent::Lost {
-                    cause: LostCause::OsError,
+                    cause: LostCause::OsError(0),
                 },
             };
             Some((Arrival::Event(event), connection))

@@ -659,7 +659,7 @@ impl<T, K> Answering<T, K> {
 
     /// As `Slot::fill_answering`, the value and what is kept written by `write` and `write_kept`
     /// in the places where they stay: what a value holding a lock is made in, its lock made there
-    /// ([`wz_capi_port::os::mutex_in`]).
+    /// ([`wz_platform::os::mutex_in`]).
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for it and holds none; `write` leaves a valid

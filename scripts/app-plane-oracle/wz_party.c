@@ -390,7 +390,7 @@ static int make_sender(zext_owned_e2e_sender_t *sender) {
     char *profile = read_file("profile.json");
     char *values = read_file("values.json");
     if (profile == NULL || values == NULL) return refused("profile.json or values.json", _Z_ERR_GENERIC, NULL);
-    zext_e2e_sender_options_t options;
+    zext_e2e_sender_options_t options = {.struct_size = sizeof(zext_e2e_sender_options_t)};
     zext_e2e_sender_options_default(&options);
     options.first_counter = param_u64("first_counter", 0);
     z_owned_string_t reason;
@@ -618,7 +618,7 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
     size_t held_len = 8 * (4 + held_cell);
     held_store = malloc(held_len);
     if (held_store == NULL) return refused("held store", _Z_ERR_GENERIC, NULL);
-    zext_replay_subscriber_options_t options;
+    zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
     zext_replay_subscriber_options_default(&options);
     options.slots = replay_slots;
     options.slot_count = sizeof replay_slots / sizeof replay_slots[0];
@@ -786,7 +786,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     z_result_t rc = z_declare_publisher(session, &publisher, z_view_keyexpr_loan(&ke), NULL);
     if (rc != Z_OK) return refused("publisher", rc, NULL);
 
-    zext_replay_shape_t shape;
+    zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
     shape.frame_max = longest == 0 ? 1 : longest;
     shape.depth = (uint32_t)param_u64("depth", plan_count);
     shape.instances = 1;
@@ -810,7 +810,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
         if (rc != Z_OK) status = refused("record", rc, NULL);
     }
     if (status == 0) {
-        zext_replay_serve_options_t options;
+        zext_replay_serve_options_t options = {.struct_size = sizeof(zext_replay_serve_options_t)};
         zext_replay_serve_options_default(&options);
         if (segmented) {
             options.segment_profile = segment_profile;

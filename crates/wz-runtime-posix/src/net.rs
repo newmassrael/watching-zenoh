@@ -97,6 +97,32 @@ pub enum PosixNetError {
     Write(c_int),
 }
 
+impl PosixNetError {
+    /// The `errno` the call left, for a failure of a call that left one.
+    pub const fn errno(&self) -> Option<c_int> {
+        match *self {
+            Self::Socket(errno)
+            | Self::ReceiveTimeout(errno)
+            | Self::Bind(errno)
+            | Self::NonBlocking(errno)
+            | Self::ReuseAddr(errno)
+            | Self::ReusePort(errno)
+            | Self::Membership(errno)
+            | Self::MulticastOption(errno)
+            | Self::Listen(errno)
+            | Self::SockName(errno)
+            | Self::Send(_, errno)
+            | Self::Poll(errno)
+            | Self::Recv(errno)
+            | Self::Connect(errno)
+            | Self::NoDelay(errno)
+            | Self::PeerName(errno)
+            | Self::Write(errno) => Some(errno),
+            Self::InterfaceFamily | Self::NoPortChosen => None,
+        }
+    }
+}
+
 wz_runtime_coop::with_heap_link_seams! {
 /// What a wait on a socket asks `poll` for: input, and room as well when `room`.
 fn wait_events(room: bool) -> libc::c_short {

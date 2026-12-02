@@ -12,8 +12,8 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use wz_capi_port::os::{self, ThreadId};
-use wz_capi_port::sync::Lock;
+use wz_platform::os::{self, ThreadId};
+use wz_platform::sync::Lock;
 use wz_session_core::wire_id::RequestId;
 
 /// A query a callback answers: its engine (by address), the generation of its link, and its

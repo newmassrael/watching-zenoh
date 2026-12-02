@@ -1192,7 +1192,7 @@ where
         .await
         .is_err()
     {
-        return MulticastOutcome::LinkLost(LostCause::OsError);
+        return MulticastOutcome::LinkLost(LostCause::OsError(0));
     }
     if !dispatcher.is_running() {
         return MulticastOutcome::Stopped;
@@ -3328,7 +3328,7 @@ mod tests {
             .wait_for(&MulticastOutcome::LinkLost(LostCause::PeerClosed))
             .expect("a lost link is re-joined");
         let second = rejoin
-            .wait_for(&MulticastOutcome::LinkLost(LostCause::OsError))
+            .wait_for(&MulticastOutcome::LinkLost(LostCause::OsError(0)))
             .expect("a second loss is re-joined too");
         assert_eq!(first, 1000, "zenoh's shipped period_init_ms");
         assert!(
@@ -3575,7 +3575,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "a link that never came up is a lost link, not a stop or a budget"
         );
         assert!(

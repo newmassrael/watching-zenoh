@@ -83,6 +83,13 @@ pub trait FaceSession {
     /// The reason of the Close the link's peer sent, once it sent one.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
+    /// provided form tells nothing: a handle that reads its link's facts apart from its session
+    /// leaves the cause to the read that steps the session.
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        wz_session_core::link::LinkCause::UNSTATED
+    }
+
     /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
     /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
     /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
@@ -506,6 +513,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.session.close_reason()
+    }
+
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.session.end_cause()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]

@@ -392,6 +392,8 @@ transport-link-ws,object-pool|--test-target=it"
     "wz-capi-pico|hook|e2e-supervision,object-pool|--test=stream_supervision_doors"
     "wz-capi-pico|hook|time-base,object-pool|--test=time_base_accept"
     "wz-capi-pico|hook|session-memory,object-pool|--test=session_memory_door"
+    # wz's link events listener, whose events tell why a link left: its delivery and its doors.
+    "wz-capi-pico|hook|link-event-cause,app-transport|cause_tests::"
     # The tests of the tokio engine alone beside a door the two whole-crate legs above do not
     # name. The crate's default build is the cooperative engine's (`os-host`), so a leg of the
     # door over the default features builds none of them: each is named here over the tokio
@@ -735,9 +737,7 @@ files::decl_watch_doors::"
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
     # What those doors do, once, in the port both C ABIs and both engines share
     # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
-    # `time-base` joins: the time base made from a door's C calls (`time_base::`), its read and the
-    # program's drop with the last hold.
-    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot,time-base|"
+    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
     # How an Interest names its key on a link of each key-wire form, the rule both engines take
     # from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
     "wz-capi-port|hook|shared-key-ids|link_form_tests::"
@@ -764,11 +764,11 @@ files::decl_watch_doors::"
     # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
     # `advanced-miss-self-retract` names): the retraction inside and outside a call.
     "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
-    # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
-    # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
-    # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
-    # end, the condition variable's wake and the mutex's try.
-    "wz-capi-port|hook|os-sys|os::sys::tests::"
+    # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
+    # library without `std` runs its read task and holds its locks on: a test build with `std`
+    # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
+    # identity and end, the condition variable's wake and the mutex's try.
+    "wz-platform|hook|os-sys|os::sys::tests::"
     # The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
     # `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
     # way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
@@ -1234,9 +1234,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
     # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
     # stamps and one that does not, the two full-ring policies, producers on four threads).
-    # `time-base` joins: the time base a program supplies and its seven tests (a reading held
+    # `time-base` joins: the time base a program supplies and its tests (among them a reading held
     # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
-    # let go with the last hold, a thread let go by the word, a reference of an earlier lease).
+    # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a
+    # time base made of a C program's calls whose drop runs with the last hold).
     "wz-node-time|hook|clock-source,codec-push,event-ring,pubsub-timestamp,pubsub-ts-stack,time-base,time-hlc|"
     # Open-debt item 913 -- the in-memory group every group test of the workspace runs over
     # (`multicast_bus`) holds a member's place while a send half of its link lives, as a socket

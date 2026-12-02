@@ -16,7 +16,7 @@ use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_capi_port::os::{self, Mutex};
+use wz_platform::os::{self, Mutex};
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
 
 /// The seat of a session's one reader, holding `T`, what the reader owns, while nobody sits in it.

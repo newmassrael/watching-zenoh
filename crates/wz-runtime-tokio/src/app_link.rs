@@ -152,6 +152,24 @@ pub async fn listen_stream(
     })
 }
 
+/// The end of a stream link the program said the cause of, as the error its read fails with:
+/// what the link's loss is told as (`crate::lost_of_io`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatedEnd(pub(crate) wz_link_cause::LinkCause);
+
+impl core::fmt::Display for StatedEnd {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the program ended the link: kind {}, number {}",
+            self.0.kind.code(),
+            self.0.native
+        )
+    }
+}
+
+impl std::error::Error for StatedEnd {}
+
 /// One link the session holds, released when the last of its halves goes.
 pub struct AppLinkGuard {
     transport: Arc<AppTransport>,
@@ -171,6 +189,13 @@ impl AppLinkGuard {
     /// The link's handle in its transport.
     pub fn handle(&self) -> LinkHandle {
         self.handle
+    }
+
+    /// What the link's end is told as: the cause the program said, else the peer's close.
+    fn end_cause(&self) -> crate::LostCause {
+        self.transport
+            .with(|table| table.stated_cause(self.handle))
+            .map_or(crate::LostCause::PeerClosed, crate::LostCause::Stated)
     }
 
     /// Let the link go: the program's close runs for a link that is not closed. Once.
@@ -238,19 +263,22 @@ impl AsyncRead for AppStreamRead {
         let handle = self.guard.handle;
         let transport = &self.guard.transport;
         let unfilled = buf.initialize_unfilled();
-        let (read, drained) = transport.with(|table| {
+        let (read, stated, drained) = transport.with(|table| {
             let read = table.read_stream(handle, unfilled, Some(cx.waker()));
-            (read, table.take_drained())
+            (read, table.stated_cause(handle), table.take_drained())
         });
         transport.perform(drained);
-        match read {
-            StreamRead::Bytes(n) => {
+        match (read, stated) {
+            (StreamRead::Bytes(n), _) => {
                 buf.advance(n);
                 Poll::Ready(Ok(()))
             }
-            StreamRead::Empty => Poll::Pending,
+            (StreamRead::Empty, _) => Poll::Pending,
+            // An end the program said the cause of fails the read with that cause, which the
+            // link's loss reads back (`crate::lost_of_io`).
+            (StreamRead::End, Some(cause)) => Poll::Ready(Err(io::Error::other(StatedEnd(cause)))),
             // A read of nothing is the end of the stream, as a socket's is.
-            StreamRead::End => Poll::Ready(Ok(())),
+            (StreamRead::End, None) => Poll::Ready(Ok(())),
         }
     }
 }
@@ -550,12 +578,12 @@ impl crate::LinkDriver for AppDatagramReadDriver {
         tokio::select! {
             biased;
             () = self.write_fault.tripped() => crate::LinkEvent::Lost {
-                cause: crate::LostCause::OsError,
+                cause: crate::LostCause::OsError(0),
             },
             datagram = poll_fn(|cx| poll_datagram(&guard, cx)) => match datagram {
                 Some(datagram) => crate::LinkEvent::Rx(crate::RxFrame::with_src(datagram.bytes, peer)),
                 None => crate::LinkEvent::Lost {
-                    cause: crate::LostCause::PeerClosed,
+                    cause: guard.end_cause(),
                 },
             },
         }
@@ -680,7 +708,7 @@ impl crate::LinkDriver for AppGroupDriver {
                 Some(_) => continue,
                 None => {
                     return crate::LinkEvent::Lost {
-                        cause: crate::LostCause::PeerClosed,
+                        cause: guard.end_cause(),
                     }
                 }
             }
@@ -810,6 +838,40 @@ mod tests {
             Some(SocketAddr::from(([192, 0, 2, 5], 7447)))
         );
         assert_eq!(locator_socket("udp/a-name:7447"), None);
+    }
+
+    /// A stream the program failed with a cause reads its bytes, then fails its read with the
+    /// cause, which the link's loss reads back as said; one closed with none ends as a socket's
+    /// stream ends. Turned red by an end read as the peer's close although a cause was said.
+    #[tokio::test]
+    async fn a_stream_the_program_failed_ends_its_read_with_the_cause_it_said() {
+        use wz_link_cause::{LinkCause, LinkCauseKind};
+        let (_script, transport) = transport();
+        let cause = LinkCause::new(LinkCauseKind::Refused, 111);
+        for stated in [Some(cause), None] {
+            let stream = dial_stream(&transport, "tcp/192.0.2.5:7447", QUEUE)
+                .await
+                .expect("the port answers up");
+            let handle = stream.handle();
+            let (mut read, _write) = stream.into_split();
+            transport.received(handle, b"hi", None).expect("open");
+            if let Some(cause) = stated {
+                transport
+                    .with(|table| table.state_cause(handle, cause))
+                    .expect("held");
+            }
+            transport.event(handle, ProgramEvent::Closed).expect("held");
+            let mut buf = [0u8; 2];
+            read.read_exact(&mut buf).await.expect("the bytes first");
+            let mut rest = Vec::new();
+            match (read.read_to_end(&mut rest).await, stated) {
+                (Err(error), Some(cause)) => {
+                    assert_eq!(crate::lost_of_io(&error), crate::LostCause::Stated(cause));
+                }
+                (Ok(0), None) => {}
+                (other, stated) => panic!("{other:?} for a stated cause {stated:?}"),
+            }
+        }
     }
 
     #[tokio::test]

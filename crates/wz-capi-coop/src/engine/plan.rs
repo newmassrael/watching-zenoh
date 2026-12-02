@@ -27,7 +27,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use wz_capi_port::os::{self, Condvar, Mutex};
+use wz_platform::os::{self, Condvar, Mutex};
 use wz_session_core::caps;
 use wz_session_core::session_tables::DeclaredRow;
 

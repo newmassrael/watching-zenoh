@@ -858,7 +858,7 @@ SUPPORTS = ("untried", "built", "blocked", "verified")
 # The strongest lane that is green for the platform, as the catalogue states it
 # (`docs/target-build-contract.md` T11): `none` until a lane exists and has passed.
 LANES = ("none", "build", "run", "interop")
-LIBCS = ("glibc", "bionic", "nto")
+LIBCS = ("glibc", "bionic", "nto", "msvc")
 STD_KINDS = ("prebuilt", "build-std")
 NETWORK_STACKS = ("io-sock", "io-pkt")
 PLATFORM_ID_RE = re.compile(r"^[a-z0-9]+([-_][a-z0-9]+)*$")
@@ -1247,6 +1247,8 @@ def libc_of(target_os: str, target_env: str) -> str | None:
         return "glibc"
     if target_os == "nto":
         return "nto"
+    if target_os == "windows" and target_env == "msvc":
+        return "msvc"
     return None
 
 

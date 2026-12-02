@@ -1178,6 +1178,45 @@ print(total)
 PY
 }
 
+# callgrind_entries <callgrind file> <regex>: how many times code outside the functions whose names match <regex>
+# entered one of them: the calls of every edge into a matching function from a function that does not match, so a
+# libc wrapper that calls its own internal name is counted once. Read as the reads or waits a window made, it is the
+# same on both arms, which name their own loops differently.
+callgrind_entries() {
+    python3 -I - "$1" "$2" <<'PY'
+import re
+import sys
+
+wanted = re.compile(sys.argv[2])
+names, total, current, into = {}, 0, "", False
+line_of_fn = re.compile(r"^(c?fn)=(?:\((\d+)\)(?: (.*))?|(.*))$")
+with open(sys.argv[1], encoding="utf-8", errors="replace") as lines:
+    for line in lines:
+        line = line.rstrip("\n")
+        found = line_of_fn.match(line)
+        if found:
+            kind, number, given, plain = found.groups()
+            if number is not None and given is not None:
+                names[number] = given
+            name = names.get(number) if number is not None else plain
+            if kind == "fn":
+                current, into = name or "", False
+            else:
+                into = bool(name) and wanted.fullmatch(name) is not None and wanted.fullmatch(current) is None
+        elif into and line.startswith("calls="):
+            total += int(line[len("calls="):].split()[0])
+print(total)
+PY
+}
+
+# What a turn of a receive loop is made of, the same on both arms: the reads it makes of its link and the waits it
+# makes for one. Ir per received message is a figure of the code only while these per message agree between the
+# two runs read against each other: a run whose messages arrived more of them a read spends fewer turns a message,
+# and its Ir per message falls with no change of code (2026-12-02: one tree read W 3,911 and 3,718 Ir a message
+# in two runs, its loop turns a message 0.98 and 0.91).
+SUBPROF_READS='(__libc_)?(recv|recvfrom|recvmsg|recvmmsg|read)'
+SUBPROF_WAITS='(__libc_|__)?(poll|ppoll|epoll_wait|epoll_pwait|select|pselect6?)'
+
 # The benches subprofile runs and the family they are of: the pico family's built for subprofile above, the
 # zenoh-c family's by subprofile-c's build.
 subprofile_bin="$out/bin"
@@ -1569,6 +1608,15 @@ subprofile_arm() {
     net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
     echo "  callgrind sub=$variant: Ir in the window n=0 $ir_0 (received $recv_0), n=$base $ir_lo, n=$count $ir_hi; per received message $per (n=$count past n=$base, over $messages messages); net $net (n=$count past the idle run, over $((recv_hi - recv_0)))"
     printf '%s\t%s\t%s\n' "$variant" "$per" "$net" >>"$run/per-message.tsv"
+    local reads_0 reads_hi waits_0 waits_hi reads waits
+    reads_0="$(callgrind_entries "$cg_0" "$SUBPROF_READS")"
+    reads_hi="$(callgrind_entries "$cg_hi" "$SUBPROF_READS")"
+    waits_0="$(callgrind_entries "$cg_0" "$SUBPROF_WAITS")"
+    waits_hi="$(callgrind_entries "$cg_hi" "$SUBPROF_WAITS")"
+    reads="$(awk -v a="$reads_0" -v b="$reads_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.3f", (b - a) / m }')"
+    waits="$(awk -v a="$waits_0" -v b="$waits_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.3f", (b - a) / m }')"
+    echo "  callgrind sub=$variant: reads $reads and waits $waits a received message (n=$count past the idle run)"
+    printf '%s\t%s\t%s\n' "$variant" "$reads" "$waits" >>"$run/per-message-io.tsv"
     for listing in no yes; do
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_0" >"$idle.inclusive-$listing.txt" 2>&1
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_lo" >"$lo.inclusive-$listing.txt" 2>&1
@@ -1613,6 +1661,24 @@ print(f"    {second:<10} {show('P', 1)} {show('W', 1)} {ratio(1)}")
 PY
 }
 
+# subprofile_io_summary <per-message-io.tsv>: the reads and waits a received message of each arm, beside the Ir
+# summary: two runs' Ir per message are read against each other only where these agree (SUBPROF_READS).
+subprofile_io_summary() {
+    python3 -I - "$1" <<'PY'
+import sys
+
+rows = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    arm, reads, waits = line.rstrip("\n").split("\t")
+    rows[arm] = (float(reads), float(waits))
+print("  summary, the receive loop a received message (Ir per message compares code only where these agree):")
+print(f"    {'':<10} {'P':>12} {'W':>12}")
+for i, what in enumerate(("reads", "waits")):
+    cells = "".join(f" {rows[a][i]:>12.3f}" if a in rows else f" {'-':>12}" for a in ("P", "W"))
+    print(f"    {what:<10}{cells}")
+PY
+}
+
 subprofile() {
     local size="${1:-8}" count="${2:-12000}" rate="${3:-10000}" base="${PICO_CMP_SUBPROF_BASE:-2000}"
     local cg_rate="${PICO_CMP_SUBPROF_CALLGRIND_RATE:-1000}"
@@ -1630,6 +1696,7 @@ subprofile() {
     run="$(bench_run_dir subprofile)"
     mkdir -p "$run"
     : >"$run/per-message.tsv"
+    : >"$run/per-message-io.tsv"
     {
         echo "tree=$(git rev-parse HEAD)"
         echo "host=$(hostname)"
@@ -1685,6 +1752,9 @@ subprofile() {
             subprofile_summary "$run/per-message.tsv" receiving process | tee -a "$run/report.txt"
         else
             subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
+            if [ -s "$run/per-message-io.tsv" ]; then
+                subprofile_io_summary "$run/per-message-io.tsv" | tee -a "$run/report.txt"
+            fi
         fi
     fi
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
@@ -2776,9 +2846,11 @@ perf_probe_build() {
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
-# record's refused; then the line that names the engine and the standard library arm W was built with.
+# record's refused; then the line that names the engine and the standard library arm W was built with, and whether
+# the run-text list lays out arm W's build (perf_matrix.py run-text-check): the library text a PERF_SMAPS=1 run
+# reads is that layout's, and a list made from the trace of an older build places less of this one.
 perf_build() {
-    local dir="$1"
+    local dir="$1" held=0
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
         rm -rf "${dir:?}/bin"
         mkdir -p "$dir/bin"
@@ -2804,6 +2876,11 @@ perf_build() {
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
+        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
+    if [ "$held" -eq 1 ]; then
+        echo "pico-compare: arm W's text is read under a stale run-text list (bash scripts/pico-compare.sh run-text)"
+    fi
 }
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The
@@ -3007,6 +3084,10 @@ selftest() {
         '0 40' 'cfn=(4) _z_executor_spin_once' 'calls=100 0' '0 1' 'fn=(2)' '0 5' >"$dir/calls.callgrind"
     selftest_check "callgrind_calls sums the calls of one name, given once and then by its number" \
         "$(callgrind_calls "$dir/calls.callgrind" _z_executor_spin)" 7
+    printf '%s\n' 'fn=(1) loop' 'cfn=(2) recvfrom' 'calls=5 0' '0 50' 'fn=(2)' 'cfn=(3) __libc_recvfrom' 'calls=5 0' \
+        '0 40' 'fn=(1)' 'cfn=(4) poll' 'calls=2 0' '0 20' >"$dir/entries.callgrind"
+    selftest_check "callgrind_entries counts an entry into the reads once, not again through the wrapper's own name" \
+        "$(callgrind_entries "$dir/entries.callgrind" "$SUBPROF_READS")/$(callgrind_entries "$dir/entries.callgrind" "$SUBPROF_WAITS")" 5/2
     printf '%s\n' 'events: Ir' 'summary: 30' 'fn=(1) main' '0 27' 'cfn=(2) recv' 'calls=2 0' '0 3' 'fn=(2)' '0 3' \
         >"$dir/threads.callgrind-01"
     printf '%s\n' 'events: Ir' 'summary: 12' 'fn=(1) start_thread' '0 11' 'cfn=(2) recv' 'calls=1 0' '0 1' 'fn=(2)' \

@@ -2221,8 +2221,9 @@ enum Locus {
 /// after the handshake has no ring to measure a step against, so EVERY frame of
 /// it is [`SnVerdict::WithoutResolution`] (and a tap that attaches to a running
 /// session is exactly that capture), and every row was in the map, at about 90
-/// bytes. Five of the six verdicts carry no number, so they are a class here;
-/// only a `Gap`, which says how many frames it skipped, is kept in the map.
+/// bytes. Five of the seven verdicts carry no number, so they are a class here;
+/// only a `Gap` and a `Reordered`, which name a hole and its counts, are kept
+/// in the map.
 const SN_SHIFT: u16 = 11;
 /// The bits of [`UnitRow::flags`] that hold the SN class.
 const SN_MASK: u16 = 0b111 << SN_SHIFT;
@@ -2239,11 +2240,12 @@ fn sn_class(verdict: Option<SnVerdict>) -> (u16, Option<SnVerdict>) {
         Some(SnVerdict::Duplicate) => (4, None),
         Some(SnVerdict::OutOfWindow) => (5, None),
         Some(gap @ SnVerdict::Gap { .. }) => (6, Some(gap)),
+        Some(late @ SnVerdict::Reordered { .. }) => (7, Some(late)),
     }
 }
 
-/// The verdict a class stands for: `gap` is the map's, read for the one class
-/// whose verdict has a number.
+/// The verdict a class stands for: `gap` is the map's, read for the two
+/// classes whose verdicts have numbers.
 fn sn_verdict_of(class: u16, gap: Option<SnVerdict>) -> Option<SnVerdict> {
     match class {
         0 => None,
@@ -2263,7 +2265,8 @@ fn sn_verdict_of(class: u16, gap: Option<SnVerdict>) -> Option<SnVerdict> {
 /// was the dearest thing a fragment row cost. See [`Fates`].
 #[derive(Debug, Clone, Default)]
 struct Sparse {
-    /// An SN verdict that has a number to keep: a [`SnVerdict::Gap`].
+    /// An SN verdict that has numbers to keep: a [`SnVerdict::Gap`] or a
+    /// [`SnVerdict::Reordered`].
     sn_verdict: Option<SnVerdict>,
     /// The resynchronisation a unit's first row carried.
     resync: Option<StreamResync>,
@@ -4081,10 +4084,26 @@ mod tests {
             Some(SnVerdict::Continuous),
             Some(SnVerdict::WithoutResolution),
             Some(SnVerdict::Baseline),
-            Some(SnVerdict::Gap { missing: 7 }),
-            Some(SnVerdict::Gap { missing: u64::MAX }),
+            Some(SnVerdict::Gap {
+                missing: 7,
+                hole: 1,
+            }),
+            Some(SnVerdict::Gap {
+                missing: u64::MAX,
+                hole: u64::MAX,
+            }),
             Some(SnVerdict::Duplicate),
             Some(SnVerdict::OutOfWindow),
+            Some(SnVerdict::Reordered {
+                hole: 3,
+                sn: 9,
+                remaining: 0,
+            }),
+            Some(SnVerdict::Reordered {
+                hole: u64::MAX,
+                sn: u64::MAX,
+                remaining: u64::MAX,
+            }),
         ];
         for verdict in every {
             if let Some(v) = verdict {
@@ -4095,7 +4114,8 @@ mod tests {
                     | SnVerdict::Continuous
                     | SnVerdict::Gap { .. }
                     | SnVerdict::Duplicate
-                    | SnVerdict::OutOfWindow => {}
+                    | SnVerdict::OutOfWindow
+                    | SnVerdict::Reordered { .. } => {}
                 }
             }
             let (class, gap) = sn_class(verdict);
@@ -4108,7 +4128,10 @@ mod tests {
             // Only a verdict with a number keeps anything beside the class.
             assert_eq!(
                 gap.is_some(),
-                matches!(verdict, Some(SnVerdict::Gap { .. })),
+                matches!(
+                    verdict,
+                    Some(SnVerdict::Gap { .. } | SnVerdict::Reordered { .. })
+                ),
                 "{verdict:?}"
             );
         }

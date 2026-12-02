@@ -24,7 +24,7 @@ use wz_session_core::resource_snapshot::{
 };
 
 use super::Refusal;
-use crate::os::{Mutex, MutexGuard};
+use wz_platform::os::{Mutex, MutexGuard};
 
 /// The snapshot this build takes: `SNAPSHOT_HISTOGRAM_BUCKETS` buckets.
 type BuildSnapshot = Snapshot<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;

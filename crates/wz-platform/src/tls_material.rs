@@ -3,7 +3,7 @@
 
 //! The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes.
 //!
-//! It is the port's because both engines take it: the tokio engine builds rustls configs from
+//! It is the platform's because both engines take it: the tokio engine builds rustls configs from
 //! these bytes, and the cooperative engine builds the Mbed TLS channel's identity and roots from
 //! the same ones. What each does with them is the engine's; that the edge which holds the key
 //! spellings resolved "path or base64" before this value was made is not (the reading is

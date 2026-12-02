@@ -164,7 +164,7 @@ impl<D: SerialDevice, B: RxStore, T: TxStore, M: CountKind> SerialDriver<D, B, T
     /// The line failed with `error`: the link ends, and nothing it owed is written.
     fn fail(&self, error: D::Error) {
         self.error.set(Some(error));
-        self.end(LostCause::OsError);
+        self.end(LostCause::OsError(0));
         self.owed.set((0, 0));
     }
 
@@ -267,7 +267,7 @@ impl<D: SerialDevice, B: RxStore, T: TxStore, M: CountKind> SerialDriver<D, B, T
                 Ok(None) => break false,
                 Err(error) => {
                     self.error.set(Some(error));
-                    self.end(LostCause::OsError);
+                    self.end(LostCause::OsError(0));
                     break false;
                 }
             }
