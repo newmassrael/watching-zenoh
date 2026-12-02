@@ -288,7 +288,7 @@ fn division_pairs() -> Vec<(u64, u64)> {
 #[cfg(target_arch = "x86")]
 #[test]
 fn the_division_helpers_agree_with_the_compilers_division() {
-    use crate::div64::{alldiv, allrem, aulldiv, aullrem};
+    use crate::int64::{alldiv, allrem, aulldiv, aullrem};
     let pairs = division_pairs();
     for &(n, d) in &pairs {
         assert_eq!(aulldiv(n, d), n / d, "{n:#x} / {d:#x}");
@@ -303,6 +303,25 @@ fn the_division_helpers_agree_with_the_compilers_division() {
         "the quotient past the range wraps"
     );
     assert_eq!(allrem(i64::MIN, -1), 0);
+    assert!(pairs.len() > 19_000, "ANTI-VACUITY: {} pairs", pairs.len());
+}
+
+/// The product helper agrees with the compiler's wrapping product, signed and unsigned alike.
+#[cfg(target_arch = "x86")]
+#[test]
+fn the_product_helper_agrees_with_the_compilers_product() {
+    use crate::int64::allmul;
+    let pairs = division_pairs();
+    for &(a, b) in &pairs {
+        assert_eq!(allmul(a, b), a.wrapping_mul(b), "{a:#x} * {b:#x}");
+        assert_eq!(
+            allmul(a, b) as i64,
+            (a as i64).wrapping_mul(b as i64),
+            "{} * {}",
+            a as i64,
+            b as i64
+        );
+    }
     assert!(pairs.len() > 19_000, "ANTI-VACUITY: {} pairs", pairs.len());
 }
 
@@ -623,6 +642,8 @@ mod labels {
             assert_eq!((q as i64, left), (sn.wrapping_div(sd), 0), "{sn} / {sd}");
             let (r, left) = call_helper!("_wzrt__allrem", n, d);
             assert_eq!((r as i64, left), (sn.wrapping_rem(sd), 0), "{sn} % {sd}");
+            let (p, left) = call_helper!("_wzrt__allmul", n, d);
+            assert_eq!((p, left), (n.wrapping_mul(d), 0), "{n:#x} * {d:#x}");
         }
     }
 

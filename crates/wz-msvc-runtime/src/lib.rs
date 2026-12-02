@@ -8,7 +8,7 @@
 //! `strlen`, which `core` reads a C string with, the stack probe `__chkstk`, the `_fltused`
 //! marker an object that uses floating point names, the DLL's entry `_DllMainCRTStartup`, the
 //! language handler `__CxxFrameHandler3` the prebuilt `core`'s unwind tables name, and on x86 the
-//! 64-bit division helpers. The C code the library links (Mbed TLS, for the `tls/` link) calls two
+//! 64-bit multiplication and division helpers. The C code the library links (Mbed TLS, for the `tls/` link) calls two
 //! more of Visual Studio's runtime: its string searches `strchr` and `strstr` (`string`), and the
 //! buffer security check's runtime the compiler's `/GS` code calls (`gs`). What that C code calls
 //! of the system's own C runtime (the UCRT), it imports from the system by name. The toolchain's `compiler_builtins` defines none of them for these
@@ -40,7 +40,7 @@ pub mod string;
 pub mod gs;
 
 #[cfg(target_arch = "x86")]
-pub mod div64;
+pub mod int64;
 
 #[cfg(all(
     windows,

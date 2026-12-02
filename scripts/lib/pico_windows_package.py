@@ -385,12 +385,12 @@ SYSTEM_IMPORTS = frozenset({
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
 # the heap, the string searches, the stack probe, the floating-point marker, the entry, the frame
-# handler, the buffer security check's runtime and x86's division helpers.
+# handler, the buffer security check's runtime and x86's 64-bit helpers.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "strchr", "strstr", "malloc", "free", "realloc",
     "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
-    "_alldiv", "_aulldiv", "_allrem", "_aullrem",
+    "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
 })
 PROFILE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The originals a package is made as the own default build in wz of (`--preset`): those built
