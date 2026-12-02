@@ -1091,6 +1091,9 @@ tests::group::watched::each_members_departure_is_told_once"
 tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
+    # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
+    # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
+    "wz-session-core|hook|process-runtime|process_limits::snapshot::"
     # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
     # through a link that proved only a router no grant names (the heap queries and the fixed
     # node's verbs), and the verifier's echo after a start.
