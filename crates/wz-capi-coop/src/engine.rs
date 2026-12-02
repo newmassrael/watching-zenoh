@@ -8189,6 +8189,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     /// What a dispatch of a face is handed of the session ([`Dispatch`]): its state and its face
     /// table, each borrowed for the dispatch.
+    // A read that keeps the round and lends nothing of its own to the planes dispatches through
+    // the round, whose lost links take the session apart from the engine's half.
+    #[cfg(any(
+        not(wz_round),
+        feature = "query",
+        feature = "queryable",
+        feature = "local-subscriber"
+    ))]
     fn hand(&mut self) -> Dispatch<'_, FaceRec<C, L>> {
         Dispatch::over(&mut self.session)
     }
