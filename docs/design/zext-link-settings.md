@@ -133,9 +133,9 @@ ring of the session's width when the statement leaves the width to the session; 
 sockets is then judged as the same locator over the system's sockets is
 (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` for a scheme the build has no link of), and one it moves to
 the program's transport as a locator over that transport is (`refused_open`).
-`ZEXT_ERR_UNSUPPORTED` for what the build's engine does not open: on the cooperative engine a
-session whose links would ride both stacks (section 2.3), on the tokio engine any statement at all
-(below). `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy of the
+`ZEXT_ERR_UNSUPPORTED` on the tokio engine for any statement at all (below); the cooperative
+engine opens every statement the config admits, a session whose links ride both stacks included
+(section 2.3). `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy of the
 statements. A refused open has opened nothing.
 
 ### 2.1 The width of one link
@@ -198,21 +198,40 @@ socket link of failing a dial at run time), and nothing would check it with the 
 A statement is judged at `z_open` with everything else, so a config that cannot be opened is
 refused whole.
 
-**The cooperative engine** opens a session over one stack (`EitherLinks`, chosen once per session
-in `open_on_coop`). A statement moves the session's links as a whole: a session whose every link
-rides the system's sockets opens over the sockets though the config was handed a transport, and one
-whose every link rides the program's transport opens over it. `z_open` judges the links of the
-session (the group alone when one endpoint names a group, which is the session's one transport;
-otherwise the endpoint it dials and the one it listens on), and a session whose links would ride
-both stacks is refused with `ZEXT_ERR_UNSUPPORTED` before anything is bound or dialled.
+**The cooperative engine** opens a session over the stacks its links ride. `z_open` reads the
+links of the session (the group alone when one endpoint names a group, which is the session's one
+transport; otherwise the endpoint it dials and the one it listens on) into one of three answers
+(`SessionStacks` in `crates/wz-capi-pico/src/link_settings.rs`): every link on the system's
+sockets opens over the sockets though the config was handed a transport; every link on the
+program's transport opens over it; links on both open over both.
 
-**Not built: two stacks side by side.** A session that dials over the program's stack and listens
-on the system's sockets needs the program's links beside the sockets as the serial, WebSocket and
-FIFO links lie beside them, but routed by each endpoint's statement and not by its scheme, placed
-in the session's cells, counted in its arena plan, and waking one wait for either. That is a stack
-composition of its own (a third region of the arena, the combined waits), not a reading of a
-statement, and it is left open on the record (section 7) rather than answered by opening one link
-otherwise than stated. **The tokio engine** refuses every statement (section 2.1).
+**Two stacks side by side.** One session composes both stacks, as zenoh's transport manager holds a
+manager of each kind of link at once: `EitherLinks::Both` (`wz-runtime-coop`'s
+`either_links.rs`) holds the system's links beside the program's transport, as the serial,
+WebSocket and FIFO links lie beside the sockets, and each link opens over the stack its endpoint
+states. The route is taken where the engine knows the endpoint (`TransportState`'s dial, listener
+and group, through `SessionLinks::begin_dial_on`, `open_listener_on` and `open_group_on`); a
+link stated for neither stack rides the config's, the program's transport, which the session was
+handed; the next address of a host a dial walks is dialled on the stack that dialled the one
+refused (`begin_initiator_as`); the udp ports that take whoever sends first are the system's.
+
+- **Cells and buffers.** Each link is still one stack's, carried in the same enum, placed in the
+  session's cells and given the session's buffers: both stacks are lent the one session's tables,
+  and a cell is laid out for the larger of the two stacks' links.
+- **The arena plan.** An open over both reads a region of its own (`PRESET_BOTH`, laid out for
+  `PicoLinks`, whose cells hold a link of either), beside the regions over each stack alone; a
+  build that lays out no region for a shape over both is refused when it is compiled, as it is for
+  each stack. Nothing is allocated past what the plan states, and the `no_std` paths stay
+  `no_std`.
+- **One wait for either stack** (`BothWaits`). The wait parks on the system's waits, with the
+  system's wake beside its entries; the program's transport wakes that wake at every wake of its
+  own links (`LinkWaits::wake_beside`), so the program's input and room end the wait as the
+  sockets' do. Before it parks, the program's links are asked without waiting
+  (`LinkWaits::any_ready`), each that has nothing keeping the transport's waker, so nothing that
+  came before the park is missed. A stack that cannot wake the system's wake makes the wait a look
+  bounded at a millisecond, as a wait on a handle a stack cannot name is.
+
+**The tokio engine** refuses every statement (section 2.1).
 
 ## 3. The door for item 4
 
@@ -283,9 +302,12 @@ Through the C ABI, each failing without its door:
   onto a ring a peer narrowed; a group's first Join states it for every conduit;
 - `z_open`'s refusals: a statement for no endpoint, an origin past the session's ring, a program
   carrier without a transport, each opening nothing;
-- a session whose links all ride the system's sockets though the config was handed a transport,
-  and the cooperative engine's refusal of a session whose links would ride both stacks (the
-  traffic test of two stacks side by side waits for that stack, section 7);
+- a session whose links all ride the system's sockets though the config was handed a transport;
+- one session that dials its peer over the program's transport and listens on the system's sockets,
+  where a third session dials it, with samples both ways over each link and the program asked to
+  dial the one link and to listen on nothing; the arena plan of an open over both reading a region
+  of its own that reserves no less than an open over either stack alone; the one wait over both
+  ending for the program's input and for the system's wake;
 - `zext_group_binding` over each key, and from inside the program's `open` of a group.
 
 Unit tests in the session core for the origin (stated, projected, kept across a re-handshake) and
@@ -299,10 +321,8 @@ binding door. Each commit names the debt.
 
 ## 7. What this lane leaves open
 
-- **Two stacks side by side on the cooperative engine** (section 2.3): refused at `z_open` with
-  `ZEXT_ERR_UNSUPPORTED`. Building it is a stack composition of its own; whether the C ABI's
-  contract is one stack per session on this engine, or the composition is built before the header
-  is frozen, is the owner's ruling.
+- **Two stacks side by side on the cooperative engine** (section 2.3) is built, not open: the
+  composition is the engine's, and the C surface is the one section 2 fixes.
 - **Statements on the tokio engine** (section 2.1): refused at `z_open`. The engine leaves the C
   library in phase P5; until then a statement is honoured by the cooperative engine alone.
 - **The configuration document** (`zext/...` members): the statements have a door and no member
