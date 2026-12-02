@@ -16,7 +16,7 @@ group path does not read the policy). Both are measured in `docs/link-policy-eff
 
 ## 2. The door: `zext_admission_retry_t` (pico ABI, `switch-doors`)
 
-The ABI is frozen at revision 7; this is an addition: one struct and two doors, no change to an
+The ABI is frozen at revision 7; this is an addition: one struct and four doors, no change to an
 existing door, member, value or macro, and no new revision.
 
 ```c
@@ -38,6 +38,14 @@ z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
                                   const z_loaned_keyexpr_t *keyexpr,
                                   const z_delete_options_t *options,
                                   const zext_admission_retry_t *retry);
+z_result_t zext_publisher_put_with_retry(const z_loaned_publisher_t *publisher,
+                                         z_moved_bytes_t *payload,
+                                         const z_publisher_put_options_t *options,
+                                         const zext_admission_retry_t *retry);
+z_result_t zext_publisher_delete_with_retry(
+    const z_loaned_publisher_t *publisher,
+    const z_publisher_delete_options_t *options,
+    const zext_admission_retry_t *retry);
 ```
 
 - **The struct** follows `docs/design/zext-abi-extensibility.md` section 1, the reading side
@@ -59,10 +67,21 @@ z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
 - **The answer** of a retry that found no room on any pass is `Z_OK`, as the tokio engine's
   publish answers `Ok(0)` and as zenoh answers a congestion drop: the retry bounds the wait, it
   does not turn a drop into an error.
-- **A declared publisher** states no retry through these doors: its block holds the engine and
-  not the session's policy, so a door on it could not answer `ZEXT_ERR_POLICY_OFF` in the order
-  above. A later door states the retry at the publisher's declaration, where its write filter's
-  record keeps it, as a publisher's link set is kept (`docs/design/entity-link-sets.md`).
+- **A declared publisher** states a retry per put, as a session's put does, through its own two
+  doors: the publisher in the session's place in the order above (`Z_ERR_NULL` for a NULL
+  publisher). Its block holds the engine and not the session, so the publisher keeps, from its
+  declaration, whether its session's `publisher-admission-retry` is on: one bit of the word it
+  keeps its QoS and its encoding in (`PublisherBits`, the encoding's id narrowed from 22 bits
+  to 21, past the 17 an encoding and its schema's mark take). The policy stands for the
+  session's life, so the bit is the policy, read with no lock and by either engine. A retry
+  stated on a put whose options carry nothing else rides on options made for it, so the put
+  goes the general way and not the plain way the publisher's filter keeps.
+- **A chain longer than a link's queue** is refused on that link by name: no send that may not
+  wait begins such a chain (`TransportTx::admit_chain`), so a retry could reach that link only
+  by waiting for room, the wait it was stated to replace. Nothing is sent on that link, and the
+  engine answers `FanoutError::RetriedChain`, which the doors answer as `ZEXT_ERR_UNSUPPORTED`;
+  a link offered the put before it in the same pass keeps what it took, as a link whose send
+  failed does without a retry. A chain the queue holds whole is offered as a frame is.
 - **Capability.** `switch-doors`, the capability of the other publish statements (a set of
   links); its feature list selects the cooperative engine's `admission-retry` (section 3).
 
@@ -74,8 +93,11 @@ the decision kept in `wz_session_core::admission_retry` so both engines read one
 
 - The first pass offers the frame to every face the take that decided the put found up, without
   waiting for room (`SessionLinkActions::offer_push_qos`, the probe stage with no waiting send
-  behind it; a chain of fragments, which an offer does not begin, and a link whose send declines
-  the lent form are sent as the put's own send).
+  behind it). A link whose send declines the lent form (a build that counts its publications,
+  `transport-stats`, writes a delete or a put with metadata only as the owned message) is
+  offered the owned message, again at the probe stage
+  (`SessionLinkActions::try_send_network_message_qos`), built again on each pass. A chain of
+  fragments longer than the link's queue is refused on that link (section 2).
 - A face that took it ends the publish: the faces that had no room are passed over, as a
   congestion drop passes them. No face took it and some had none: the publisher waits
   `delay_ms` with nothing of the session held, has every link write what it owes under a take of
@@ -137,12 +159,8 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 - A retry on the arms that keep one send place (`wz_one_send_place`), keep the round
   (`wz_round`), dial alone, or take groups and no ports: refused by name
   (`wz_capi_coop::CARRIES_ADMISSION_RETRY` is false there).
-- A publish the probe stage does not offer (a chain of fragments; a delete or a put with
-  metadata where the build sends no lent publication) is sent as the publish's own send on each
-  pass's first offer, which waits for room as without a retry.
 - The round's form (`wz_round`) asks a group nothing again after a gap: the asks are the read's
   turn's (`GroupNotes`), which that form has not.
-- A declared publisher's retry (section 2).
 - The tokio engine's group asks nothing again after a gap; a write filter's own Interest is not
   asked again either, as on a join again.
 - The policy's text in `deploy/wz-config.toml` still says only the tokio engine reconnects; it is
@@ -158,8 +176,11 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
   `until-*` acts as `always`.
 - `wz-capi-coop`: a retried put on a link with no room answers `Ok(0)` after `attempts`
   pauses with the session open; with room it is heard once and pauses none; a session whose
-  policy is off refuses it; the refusal rule; the asks owed when a member let go for a gap
-  arrives again, and not for one that left another way.
+  policy is off refuses it; a chain the lane holds is taken and one longer than it is refused
+  by name with nothing sent; a retried delete on a full link spends its passes (run with and
+  without `transport-stats`, the owned offer and the lent one); the refusal rule; the asks owed
+  when a member let go for a gap arrives again, and not for one that left another way.
 - `wz-capi-pico`: each door's refusals in their order (the size rule over the struct, a zero
-  and an out-of-range member, a NULL session, the policy off), and a NULL `retry` as the upstream
-  twin.
+  and an out-of-range member, a NULL session or publisher, the policy off), a NULL `retry` as
+  the upstream twin, a publisher's retried put heard by a peer, and the publisher's policy bit
+  kept apart from its encoding.
