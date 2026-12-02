@@ -94,19 +94,12 @@ impl<'a> PicoEndpoint<'a> {
     /// a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the keys,
     /// joined by `;`.
     ///
-    /// A shell over [`Self::write_pieces`], the one body every caller's sink is handed to.
-    #[inline(always)]
-    pub(crate) fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
-        self.write_pieces(separator, &mut put);
-    }
-
-    /// [`Self::write_text`]'s body: one loop over the keys, a key with no value passed over in
-    /// it, out of line, so the link's keys are read as data (inlined with them known, or with a
-    /// search for the next kept pair of its own, the compiler writes the loop out once per key the
-    /// longest link has and its first pair apart from the rest), and generic over nothing, so each
-    /// sink is a call through its closure and not a copy of the loop.
+    /// One loop over the keys, a key with no value passed over in it, and out of line, so the
+    /// link's keys are read as data: inlined with them known, or with a search for the next kept
+    /// pair of its own, the compiler writes the loop out once per key the longest link has and
+    /// its first pair apart from the rest.
     #[inline(never)]
-    fn write_pieces(&self, separator: &str, put: &mut dyn FnMut(&str)) {
+    pub(crate) fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
         put(self.locator);
         let mut before = separator;
         for (at, &key) in self.keys.iter().enumerate() {
