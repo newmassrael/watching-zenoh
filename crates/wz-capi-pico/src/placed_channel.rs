@@ -26,7 +26,7 @@ use core::mem::{align_of, offset_of, size_of, MaybeUninit};
 use core::ptr::{self, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wz_capi_port::os::{condvar_in, mutex_in, Condvar, Mutex};
+use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
 use crate::abi::{
     closure_make, element_copy_into, obj_drop, obj_null, take_block, KeepCopy, TypeFacts,
