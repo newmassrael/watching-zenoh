@@ -1,0 +1,20 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"]
+decision = '''
+Owner 2026-12-02 (clear the C ABI freeze blockers first): the zext ABI lane that sized every zext struct, carried a link's end cause and put the zext doors behind features, unclaimed since 2026-12-01, is landed onto main with its commits' names kept; the sized-struct and old-engine-facts debts are paid, the link cause debt keeps the log.
+'''
+changes = '''
+- 25 commits of zext-abi-1201 cherry-picked onto main with their Change-Ids: sized zext structs (crates/wz-capi-pico/src/sized.rs, the call tables and options read no further than struct_size), link end cause (crates/wz-link-cause, session core, tokio, posix, cooperative engine, pico doors, link events listener), zext doors behind features, regenerated declarations.
+- Conflicts resolved toward main: docs/periodic-run-api.md kept main's app-driven facts; crates/wz-capi-coop/src/engine/direct.rs reads the end cause through a free function end_cause_of beside established_of, as main reads the row; Cargo.lock entries joined; examples/pinned-library/Cargo.lock refreshed; generated declarations rewritten by scripts/lib/wz_config.py --write.
+- docs/.atomic/workspace.atomic.json: debt-zext-callback-tables-not-extensible and debt-zext-header-states-old-engine-facts paid; debt-app-transport-error-cause-not-carried narrowed to the log; debt-capi-pico-liveliness-token-clone-missing closed as not a gap (zenoh-pico 1.10.2 defines neither function it declares).
+'''
+verification = '''
+- cargo check, one crate at a time through bx: wz-link-cause, wz-session-core, wz-runtime-posix, wz-runtime-coop, wz-runtime-tokio, wz-capi-core, wz-capi-coop, wz-capi-pico: all 0.
+- cargo clippy --all-targets -D warnings, one crate at a time: wz-link-cause, wz-capi-coop, wz-runtime-coop, wz-capi-pico, wz-session-core, wz-runtime-tokio, wz-runtime-posix: all 0.
+- cargo test: wz-capi-pico --lib 624 passed; wz-capi-pico --features switch-doors link_sets:: door_links:: 6 passed; wz-session-core --features app-link,storage-profile (app_link_table and the cause tests) 69 passed; wz-link-cause 3 passed; wz-capi-coop cause/departed 1 passed.
+- The values another session asked to keep stand: CONFIG_WZ_CAP_SWITCH_DOORS=y in host-peer-ext.conf, the with-switch-doors ceilings 9086 and 11357.
+- validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after.
+'''
+carry = '''
+- debt-app-transport-error-cause-not-carried: the library log records no link end cause yet.
+- debt-capi-surface-not-frozen still waits on the extension-surface debts and the pinning-repository build debts.
+'''
