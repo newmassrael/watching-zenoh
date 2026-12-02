@@ -61,7 +61,7 @@ use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
-use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, SubscriberSink};
+use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
@@ -1556,6 +1556,15 @@ impl QosLevels {
         }
     }
 
+    /// How a write of these levels that brings nothing of its own rides on a full link: its
+    /// reliability and congestion control, which the engine judges whether it may be dropped by.
+    fn rides(self) -> wz_capi_port::BareWrite {
+        wz_capi_port::BareWrite {
+            reliable: self.reliability == Reliability::Reliable,
+            congestion: self.congestion_control,
+        }
+    }
+
     /// Lay these over `opts`, where they lie. One body for the publisher's sends and both session
     /// doors, out of line so that none holds a copy of the five setters.
     #[inline(never)]
@@ -1807,8 +1816,13 @@ impl PlainPublisher {
         if let Some(opts) = opts.as_deref_mut() {
             self.apply(engine, opts);
         }
-        let opts = opts.as_deref();
-        match filter.publish(engine, payload, opts) {
+        // A bare write rides as the publisher was declared, which the engine reads before it takes
+        // anything: a write that may be dropped is not held behind a send that waits for room.
+        let write = match opts.as_deref() {
+            Some(opts) => FilteredWrite::Options(opts),
+            None => FilteredWrite::Bare(self.bits.levels().rides()),
+        };
+        match filter.publish(engine, payload, write) {
             FilteredPut::Suppressed => Z_OK,
             FilteredPut::Sent(sent) => publish_code(sent),
             // The filter let a bare put through and it is not plain on this node (no plain form
@@ -1817,7 +1831,7 @@ impl PlainPublisher {
             FilteredPut::NotPlain => {
                 let mut bare = put_options();
                 self.apply(engine, &mut bare);
-                match filter.publish(engine, payload, Some(&bare)) {
+                match filter.publish(engine, payload, FilteredWrite::Options(&bare)) {
                     FilteredPut::Sent(sent) => publish_code(sent),
                     FilteredPut::Suppressed | FilteredPut::NotPlain => Z_OK,
                 }

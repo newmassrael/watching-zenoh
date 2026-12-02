@@ -130,7 +130,7 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
 
     let before = takes(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -148,7 +148,7 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
     let before = takes(&engine);
     for _ in 0..3 {
         assert!(matches!(
-            engine.publish_filtered(filter, b"v", Some(&options)),
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Sent(Ok(_))
         ));
     }
@@ -208,10 +208,13 @@ fn a_put_with_no_link_up_is_answered_under_one_take() {
     );
 
     let options = PublishOptions::put().with_attachment(b"a");
-    for opts in [None, Some(&options)] {
+    for write in [
+        super::bare(),
+        wz_capi_port::FilteredWrite::Options(&options),
+    ] {
         let before = takes(&engine);
         assert_eq!(
-            engine.publish_filtered(filter, b"v", opts),
+            engine.publish_filtered(filter, b"v", write),
             FilteredPut::Suppressed,
             "a filter nothing opened holds the put back"
         );
@@ -410,7 +413,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
     let before = planned(&engine);
     for _ in 0..3 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -442,7 +445,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         )),
     );
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -486,7 +489,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
     let options = PublishOptions::put();
     for _ in 0..2 {
         assert!(matches!(
-            engine.publish_filtered(filter, b"v", Some(&options)),
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Sent(Ok(_))
         ));
     }
@@ -502,7 +505,11 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         .is_ok());
     let attached = PublishOptions::put().with_attachment(b"a");
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", Some(&attached)),
+        engine.publish_filtered(
+            filter,
+            b"v",
+            wz_capi_port::FilteredWrite::Options(&attached)
+        ),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
@@ -570,7 +577,7 @@ fn a_bare_put_moves_no_part_of_the_send_epoch() {
     let engine = open(&router);
     let (_hold, filter) = way_on(&engine, &router, "demo/x");
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -581,7 +588,7 @@ fn a_bare_put_moves_no_part_of_the_send_epoch() {
     let before = engine.epoch_parts();
     for _ in 0..3 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -607,7 +614,7 @@ fn the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan() {
         (plans(&engine), namings(&engine), planned(&engine));
     for _ in 0..4 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -668,7 +675,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
 
     let before = filter_rows(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -679,7 +686,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
 
     let before = filter_rows(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -691,7 +698,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
     let options = PublishOptions::put();
     let (before, heads) = (filter_rows(&engine), planned(&engine));
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
@@ -733,11 +740,11 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
     let (_hold, filter) = way_on(&engine, &router, "demo/x");
     let options = PublishOptions::put();
     assert!(matches!(
-        engine.publish_filtered(filter, b"o", Some(&options)),
+        engine.publish_filtered(filter, b"o", wz_capi_port::FilteredWrite::Options(&options)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
-        engine.publish_filtered(filter, b"p", None),
+        engine.publish_filtered(filter, b"p", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert!(engine
@@ -772,7 +779,7 @@ fn a_bare_put_reads_the_send_epoch_once() {
 
     let (before, plans_before) = (epoch_reads(&engine), plans(&engine));
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -782,7 +789,7 @@ fn a_bare_put_reads_the_send_epoch_once() {
     );
     let before = epoch_reads(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -802,7 +809,7 @@ fn a_bare_put_reads_the_send_epoch_once() {
         .expect("a plain put");
     let before = epoch_reads(&engine);
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", Some(&options)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
         FilteredPut::Sent(Ok(_))
     ));
     assert_eq!(
@@ -839,7 +846,7 @@ fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
     let (asked, plans_before) = (plan_links(&engine), plans(&engine));
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -877,7 +884,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -908,7 +915,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -924,7 +931,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     });
     let before = plans(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", super::bare()),
         FilteredPut::Suppressed,
         "no subscriber is left: the put is held back"
     );
@@ -953,7 +960,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
     let before = plans(&engine);
     for _ in 0..2 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -979,7 +986,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
     let (plans_before, named_before) = (plans(&engine), namings(&engine));
     for _ in 0..3 {
         assert_eq!(
-            engine.publish_filtered(filter, b"v", None),
+            engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -1016,7 +1023,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
         PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
     let before = takes(&engine);
     assert_eq!(
-        engine.publish_filtered(filter, b"v", Some(&local)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -1027,7 +1034,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
     });
     assert!(
         matches!(
-            engine.publish_filtered(filter, b"v", Some(&local)),
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
             FilteredPut::Sent(Ok(_))
         ),
         "CONTROL: the open filter lets it through"

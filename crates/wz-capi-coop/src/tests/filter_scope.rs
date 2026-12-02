@@ -139,7 +139,11 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
         (WriteFilterScope::Session, (1, 1)),
     ] {
         let reached = filtered_write_reaches(scope, expected.0, |engine, filter| {
-            engine.publish_filtered(filter, b"x", Some(&PublishOptions::put()))
+            engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            )
         });
         assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
     }
@@ -198,7 +202,11 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
             engine.write_filter_active(filter),
             "{scope:?}: no peer declared anything, whatever the scope"
         );
-        let put = engine.publish_filtered(filter, b"x", Some(&PublishOptions::put()));
+        let put = engine.publish_filtered(
+            filter,
+            b"x",
+            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+        );
         assert_eq!(
             matches!(put, FilteredPut::Sent(Ok(_))),
             sent == 1,
@@ -354,7 +362,9 @@ mod groups {
             let put = publisher.publish_filtered(
                 filter,
                 b"scope-unasked-put",
-                Some(&PublishOptions::put().with_locality(Locality::Remote)),
+                wz_capi_port::FilteredWrite::Options(
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                ),
             );
             assert!(matches!(put, FilteredPut::Sent(_)), "{scope:?}: {put:?}");
             eventually("the put to leave on the group", || {
@@ -386,7 +396,11 @@ mod groups {
         let filter = filter_of(&publisher);
         let opts = PublishOptions::put().with_locality(Locality::Remote);
         assert_eq!(
-            publisher.publish_filtered(filter, b"scope-held-put", Some(&opts)),
+            publisher.publish_filtered(
+                filter,
+                b"scope-held-put",
+                wz_capi_port::FilteredWrite::Options(&opts)
+            ),
             FilteredPut::Suppressed,
             "CONTROL: no member declared a match yet"
         );
@@ -404,7 +418,11 @@ mod groups {
         eventually("the member's subscriber to open the filter", || {
             !publisher.write_filter_active(filter)
         });
-        let put = publisher.publish_filtered(filter, b"scope-mapped-put", Some(&opts));
+        let put = publisher.publish_filtered(
+            filter,
+            b"scope-mapped-put",
+            wz_capi_port::FilteredWrite::Options(&opts),
+        );
         assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}");
         eventually("the put to leave on the group", || {
             carried(&network, 1, b"scope-mapped-put")

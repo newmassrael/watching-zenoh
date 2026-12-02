@@ -138,9 +138,9 @@ use wz_capi_port::os::{JoinHandle, ThreadId};
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
-    FilteredPut, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink, PeerIdentity,
-    PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
-    SubscriberSink, WireKey,
+    FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink,
+    PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine,
+    StepRefused, SubscriberSink, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
@@ -3713,10 +3713,31 @@ enum PutBy<'a> {
     /// The options its caller gave, which say before the session is taken whether the put may be
     /// dropped and on which priority it waits for room.
     Options(&'a PublishOptions<'a>),
-    /// A plain Put, which brings nothing of its own: of the facts its caller gave, or, for `None`,
-    /// of the way its write filter's row keeps, which is read under the session's lock. Its leg
-    /// takes the session as a put that may not be dropped and sends it under that take.
-    Plain(Option<PlainPutParams>),
+    /// A plain Put, which brings nothing of its own: sent from the facts its caller gave
+    /// (`given`), or, for `None`, from the way its write filter's row keeps, which is read under
+    /// the session's lock. How it rides (`rides`) is its caller's statement of those facts, read
+    /// before anything is taken: whether it may be dropped decides how its leg takes what it sends
+    /// through, as a put by options is judged by its options.
+    Plain {
+        given: Option<PlainPutParams>,
+        rides: wz_capi_port::BareWrite,
+    },
+}
+
+impl PutBy<'_> {
+    /// Whether the put may be dropped on a link with no room: zenoh's `is_droppable`
+    /// (`face_send::droppable`), judged before anything is taken, by its options or by how its
+    /// caller says a plain one rides. A message with no QoS of its own is sent with the default's,
+    /// as the send reads it.
+    fn droppable(&self) -> bool {
+        match *self {
+            Self::Options(opts) => face_send::droppable(
+                opts.reliable_bool(),
+                opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+            ),
+            Self::Plain { rides, .. } => face_send::droppable(rides.reliable, rides.congestion),
+        }
+    }
 }
 
 /// How a put's key is named (`PutOn`): by its caller, or by its write filter's row.
@@ -3786,7 +3807,7 @@ impl PutOn<'_> {
     fn links(&self) -> RowLinks {
         match self.by {
             PutBy::Options(opts) => link_sets::of_set(link_sets::of_publish(opts)),
-            PutBy::Plain(_) => RowLinks::ANY,
+            PutBy::Plain { .. } => RowLinks::ANY,
         }
     }
 }
@@ -3803,6 +3824,9 @@ enum Answer<'p> {
     /// Not plain on this node (`FilteredPut::NotPlain`): nothing is sent, and the caller takes
     /// the general publish.
     NotPlain,
+    /// Dropped before any take could ask its filter or name its key (`CoopEngine::dropped_answer`):
+    /// answered as its drop, and handed to none of the session's own subscribers.
+    Dropped,
 }
 
 /// What a put's first leg that held the session answered (`CoopEngine::decide_put`): its write
@@ -3834,7 +3858,10 @@ impl<'p> Asked<'p> {
     /// Whether an earlier leg answered that nothing is sent: this leg sends nothing, and takes
     /// nothing to learn it.
     fn stops(&self) -> bool {
-        matches!(self.answer.get(), Some(Answer::HeldBack | Answer::NotPlain))
+        matches!(
+            self.answer.get(),
+            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped)
+        )
     }
 
     /// Answer the put, when no leg did before: a later leg that finds otherwise (its filter's row
@@ -13039,23 +13066,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
-        // may be dropped is not held behind another holder of a face's place (`direct`). A plain
-        // put's way lies in its filter's row, so it is not known before the take: it is taken as a
-        // put that may not be dropped, as it was before it was one body with the publish. Where
-        // each face's leg is sent after the take, the legs are judged by the way the take read
-        // (`Self::put_on_faces`).
-        let (droppable, remote) = match put.by {
-            PutBy::Options(opts) => (
-                face_send::droppable(
-                    opts.reliable_bool(),
-                    opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-                ),
-                opts.allowed_destination.allows_remote(),
-            ),
-            PutBy::Plain(given) => (
-                false,
-                given.is_none_or(|params| params.destination.allows_remote()),
-            ),
+        // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
+        // a holder of the session. A plain put is judged by how its caller says it rides, so a
+        // bare put that may be dropped is dropped as one by options is, before anything it would
+        // wait for is taken.
+        let droppable = put.by.droppable();
+        let remote = match put.by {
+            PutBy::Options(opts) => opts.allowed_destination.allows_remote(),
+            PutBy::Plain { given, .. } => {
+                given.is_none_or(|params| params.destination.allows_remote())
+            }
         };
         // Where each face's leg is sent apart, the one take that decides the put answers it and
         // writes it on each group's row (`Self::put_on_faces`); a put that take did not decide
@@ -13090,12 +13110,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let keyexpr = match answer {
             Answer::HeldBack => return FilteredPut::Suppressed,
             Answer::NotPlain => return FilteredPut::NotPlain,
+            Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
             Answer::HeldBack => return FilteredPut::Suppressed,
             Answer::NotPlain => return FilteredPut::NotPlain,
+            Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(_) => {}
         }
         let sent = match sent {
@@ -13110,7 +13132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Ok(more) => sent.saturating_add(more),
                 Err(error) => return FilteredPut::Sent(Err(error)),
             },
-            PutBy::Plain(_) => sent,
+            PutBy::Plain { .. } => sent,
         };
         FilteredPut::Sent(Ok(sent))
     }
@@ -13127,6 +13149,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(feature = "link-sets"))]
         {
             true
+        }
+    }
+
+    /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`): a take now would wait
+    /// behind the very send it was dropped for, so its filter is not asked, as zenoh-pico's put
+    /// that its held transmit lock drops is answered by that drop. One its caller names is answered
+    /// on that key, as a take answers it; one its write filter names is answered dropped and handed
+    /// to none of the session's own subscribers, as zenoh-pico delivers locally only a put its
+    /// transport took (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    fn dropped_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
+        match put.named {
+            PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
+            PutNamed::Row(_) => Answer::Dropped,
         }
     }
 
@@ -13194,7 +13230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let scope = core.policy.write_filter_scope();
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
         let plan_at = match (put.by, row) {
-            (PutBy::Plain(None), Some(row))
+            (PutBy::Plain { given: None, .. }, Some(row))
                 if scope != WriteFilterScope::Link && link_sets::states_no_set(row.links()) =>
             {
                 #[cfg(feature = "group")]
@@ -13233,9 +13269,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let head = way.and_then(|way| way.head);
         let params = match put.by {
             PutBy::Options(_) => return PutGoes::Options(head, key),
-            PutBy::Plain(Some(params)) => params,
-            PutBy::Plain(None) => match way {
-                Some(way) => way.params,
+            PutBy::Plain {
+                given: Some(params),
+                ..
+            } => params,
+            PutBy::Plain { given: None, rides } => match way {
+                Some(way) => {
+                    // The caller states how the put rides from the declaration the way was kept
+                    // from: a statement that disagrees would have judged its take by another way.
+                    debug_assert_eq!(
+                        face_send::droppable(rides.reliable, rides.congestion),
+                        face_send::droppable(
+                            way.params.reliable,
+                            way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+                        ),
+                        "a bare put rides as the way its filter's row keeps"
+                    );
+                    way.params
+                }
                 None => return PutGoes::Unsent(Answer::NotPlain),
             },
         };
@@ -13361,18 +13412,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if asked.stops() {
             return Ok(0);
         }
-        // zenoh's `is_droppable` (`face_send::droppable`). A message with no QoS of its own is sent
-        // with the default's, as the send reads it. A plain put's facts are read under the take.
+        // A plain put's facts are read under the take; how it rides, its caller's.
         let options = match put.by {
             PutBy::Options(opts) => Some((opts, opts.push_metadata())),
-            PutBy::Plain(_) => None,
+            PutBy::Plain { .. } => None,
         };
-        let droppable = options.as_ref().is_some_and(|(opts, meta)| {
-            face_send::droppable(
-                opts.reliable_bool(),
-                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            )
-        });
+        let droppable = put.by.droppable();
         // A blocking publish waits for its face's room with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put waits under its transmit lock
         // alone: a wait under the session's lock would hold up every other face's send and the
@@ -13410,17 +13455,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 faces,
                 told,
             } => {
-                // A put handed off is sent by a later holder, which asks no filter: one the filter
-                // holds back is not handed.
+                // A put by options is owed to the faces it was not dropped on, and sent by a later
+                // holder, which asks its filter under its own take (`Self::send_handed_now`). A
+                // bare put names no options that holder could send it by: it is answered not
+                // plain, for its caller to send it the general way, which owes it to them.
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                if let Some((opts, _)) = &options {
-                    if matches!(
-                        asked.answer_or(|| self.decide_alone(put)),
-                        Answer::Through(_)
-                    ) {
+                match &options {
+                    Some((opts, _)) => {
                         self.hand_off(Self::handed_key(put), put.payload, opts, faces);
                     }
+                    None => {
+                        asked.answer_first(Answer::NotPlain);
+                        return Ok(0);
+                    }
                 }
+                asked.answer_first(Self::dropped_answer(put));
                 return if told {
                     Err(FanoutError::HeldConduit)
                 } else {
@@ -13459,12 +13508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         // for the whole system call, through which a loopback peer may already
                         // have answered, and for as long as the sending thread is off its CPU.
                         #[cfg(not(wz_round))]
-                        if <CoopForm as ThreadForm>::OTHER_THREADS
-                            && !face_send::droppable(
-                                params.reliable,
-                                params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-                            )
-                        {
+                        if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
                             if let Some(alone) = tx.alone_wire() {
                                 let leg = LinkLeg {
                                     named: planned.key(),
@@ -13536,15 +13580,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
         // alone: every wait of its send for the link's room (each fragment's of a chain) would
         // otherwise hold up every other face's leg and the read. A session whose links share
-        // fewer outbound slots than they are waits for one its own way, below.
+        // fewer outbound slots than they are waits for one its own way, below. A bare put is judged
+        // by how its caller says it rides, so it is sent so too, its first at a send epoch planning
+        // its way under the take as the fan-out's would.
         #[cfg(not(wz_round))]
-        if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS && options.is_some() {
+        if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             #[cfg(feature = "listen")]
             let short = probes(droppable, core.0.transport.tx_pool_short);
             #[cfg(not(feature = "listen"))]
             let short = false;
             if let Some(alone) = tx.alone_wire() {
-                return self.publish_alone(core, &publication, alone, tx, short);
+                let plan = plan_at.map(|epoch| (put, epoch));
+                return self.publish_alone(core, &publication, alone, tx, short, plan);
             }
         }
         // Marked as the holder for as long as it holds the session: a droppable publish that
@@ -13661,7 +13708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A put by options read them before the take; a plain put's facts are read under it.
         let options = match put.by {
             PutBy::Options(opts) => Some((opts, opts.push_metadata())),
-            PutBy::Plain(_) => None,
+            PutBy::Plain { .. } => None,
         };
         // The put's reach is kept here, not in its leg: the take that decides the put marks the
         // faces it reaches alone (`Self::mark_faces_up`), and the groups' rows it reaches are read
@@ -13677,10 +13724,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ToPublish::Live(core) => core,
             ToPublish::Closed => return (None, Ok(0)),
             ToPublish::DroppedOn { told } => {
+                let answer = Some(Self::dropped_answer(put));
                 return if told {
-                    (None, Err(FanoutError::HeldConduit))
+                    (answer, Err(FanoutError::HeldConduit))
                 } else {
-                    (None, Ok(0))
+                    (answer, Ok(0))
                 };
             }
         };
@@ -13749,18 +13797,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     (opts.kind, meta, send, head, None, None, Some(key), keyexpr)
                 }
             };
-        // Whether the put may be dropped, by which each leg's place is tried or waited for
-        // (`Self::on_face_legs`, `Self::put_on_group_rows`): a plain put's way is read under the
-        // take, which takes it as one that may not be dropped before it knows, so its legs are
-        // judged by the way the take read, its reliability and congestion as its send carries
-        // them, as a put by options is judged by its options.
-        let droppable = match put.by {
-            PutBy::Options(_) => droppable,
-            PutBy::Plain(_) => face_send::droppable(
-                send.reliable,
-                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            ),
-        };
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
@@ -13789,7 +13825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
-                return if matches!(put.by, PutBy::Plain(_)) {
+                return if matches!(put.by, PutBy::Plain { .. }) {
                     (Some(Answer::NotPlain), Ok(0))
                 } else {
                     (
@@ -14209,7 +14245,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session's record of it is up, as a fan-out sends only the faces that are. On a session
     /// whose links share fewer outbound slots than they are (`probe`) the send waits for no
     /// slot, and a link that has none is waited on as [`Self::wait_for_slots`] waits, the
-    /// session taken only to read the clock and the links' waits.
+    /// session taken only to read the clock and the links' waits. A bare put's first at a send
+    /// epoch (`plan`, its put and the epoch) plans its way under `core`, with the key its leg
+    /// named, before the session is let go of.
     #[cfg(not(any(wz_round, wz_face_places)))]
     #[inline(never)]
     fn publish_alone(
@@ -14219,10 +14257,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         alone: &WireOf<C, L>,
         tx: LinkTxOf<'_, C, L>,
         probe: bool,
+        plan: Option<(&PutOn<'_>, u64)>,
     ) -> Result<usize, FanoutError> {
         let Some(leg) = Self::leg_of(&core.0, put) else {
             return Err(FanoutError::ExceedsCapacity);
         };
+        if let Some((filtered, epoch)) = plan {
+            Self::keep_plan(&core.0, filtered, epoch, leg.named, tx);
+        }
         let (up, run) = Self::alone_run(&core.0, tx, probe, leg.reach);
         // Each group is sent the put where the put's reach takes it (`Reach::groups`).
         #[cfg(feature = "group")]
@@ -14470,9 +14512,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 leg
             };
-            // A publish its write filter names is named by the filter's row, read under this take;
-            // one whose filter went since is its entity's no more, and is sent nowhere.
+            // A publish its write filter names is asked of that filter under this take, as the
+            // thread that dropped it held none: one the filter holds back is sent nowhere. It is
+            // named by the filter's row, read under this take; one whose filter went since is its
+            // entity's no more, and is sent nowhere.
             let named = match leg.filter() {
+                Some(filter) if Self::holds_back_in(core, filter) => None,
                 Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
                     // SAFETY: the row stands across the send, made under the take that read it.
                     unsafe { Self::row_key(core, row) }
@@ -17636,11 +17681,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         params: &PlainPutParams,
     ) -> FilteredPut {
         // Named by the filter's row, whose declaration names the whole key, as a group is sent it
-        // too.
+        // too; it rides as the facts it is sent from say.
         self.put_on_links(&PutOn {
             named: PutNamed::Row(filter),
             payload,
-            by: PutBy::Plain(Some(*params)),
+            by: PutBy::Plain {
+                given: Some(*params),
+                rides: wz_capi_port::BareWrite::of_plain(params),
+            },
         })
     }
 
@@ -17689,14 +17737,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // A write with options goes the general way, written from its publisher's plain way where
         // the options leave it a plain put; one that brings nothing of its own goes the plain way
-        // its filter's row keeps. Either asks its filter under the take its first leg makes.
-        let by = match opts {
-            Some(opts) => PutBy::Options(opts),
-            None => PutBy::Plain(None),
+        // its filter's row keeps, riding as its caller says. Either asks its filter under the take
+        // its first leg makes.
+        let by = match write {
+            FilteredWrite::Options(opts) => PutBy::Options(opts),
+            FilteredWrite::Bare(rides) => PutBy::Plain { given: None, rides },
         };
         // Named by the filter's row, which keeps the entity's key and its wire form.
         self.put_on_links(&PutOn {

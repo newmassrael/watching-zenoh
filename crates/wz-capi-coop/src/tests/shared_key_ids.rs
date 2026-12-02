@@ -974,7 +974,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             for _ in 0..4 {
                 assert!(
                     matches!(
-                        listener.publish_filtered(filter, b"v", None),
+                        listener.publish_filtered(filter, b"v", super::bare()),
                         FilteredPut::Sent(Ok(_))
                     ),
                     "the bare put goes plain"
