@@ -12,6 +12,8 @@
 //!
 //! ```text
 //! region-pages: range start=<hex> bytes=<b>          (each range the peer's open mapped)
+//! region-pages: no reservation                       (the open mapped none: tables on use)
+//! region-pages: <point> faces=<n> anon_kib=<k> grown_kib=<k>
 //! region-pages: <point> faces=<n> reserved=<b> resident=<b> read=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
 //! region-pages: map <point> pages=<runs>             (the held pages by index, `a-b,c`)
 //! ```
@@ -24,11 +26,15 @@
 //! joined to it beside adds nothing; `read` is its pages only read, each the system's shared page
 //! of zeros, which no process pays for; `vma_rss_kib` is the `Rss` of the `/proc/self/smaps` mapping that holds the
 //! reservation's first byte, which is that mapping whole. `vm_hwm_kib` is the peer's process's
-//! peak.
+//! peak. `anon_kib` is the process's written pages wherever they lie (the `Anonymous` of
+//! `/proc/self/smaps_rollup`), and `grown_kib` what it gained since just before the peer's open:
+//! the one reading that compares an open which maps a reservation with one whose tables take
+//! their memory from the allocator on use, which maps none (the reservation's lines are then
+//! left out).
 //!
 //! The form of the open is the build's: the same features measured at two commits compare the two
 //! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
-//! and that the peer's open mapped a range. Linux only: the pages are read from `/proc`.
+//! and that the peer admits a face. Linux only: the pages are read from `/proc`.
 
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
@@ -232,9 +238,36 @@ fn vm_hwm_kib(status: &str) -> Option<u64> {
         .and_then(|kib| kib.trim().trim_end_matches("kB").trim().parse().ok())
 }
 
-/// Print the reading of the reservation `range` at `point`, `faces` clients dialled in.
+/// The process's `Anonymous` of `rollup` (`/proc/self/smaps_rollup`), in KiB: the private pages
+/// it wrote, wherever they lie. A page only read is the shared page of zeros and is not counted.
+fn anonymous_kib(rollup: &str) -> Option<u64> {
+    rollup
+        .lines()
+        .find_map(|line| line.strip_prefix("Anonymous:"))
+        .and_then(|kib| kib.trim().trim_end_matches("kB").trim().parse().ok())
+}
+
+/// The process's written pages now, in KiB (`anonymous_kib`).
 #[cfg(target_os = "linux")]
-fn report(point: &str, faces: usize, (start, end): (usize, usize)) {
+fn written_kib() -> u64 {
+    let rollup =
+        std::fs::read_to_string("/proc/self/smaps_rollup").expect("the process's rolled-up map");
+    anonymous_kib(&rollup).expect("the rolled-up map counts anonymous pages")
+}
+
+/// Print the reading at `point`, `faces` clients dialled in: the process's pages written since
+/// `before` KiB were (`grown_kib`), which reads a session whose tables come from the allocator
+/// as well as one that maps a reservation, and the reservation's pages where the open mapped one.
+#[cfg(target_os = "linux")]
+fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before: u64) {
+    let written = written_kib();
+    println!(
+        "region-pages: {point} faces={faces} anon_kib={written} grown_kib={}",
+        i128::from(written) - i128::from(before)
+    );
+    let Some((start, end)) = reservation else {
+        return;
+    };
     let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the process's mappings");
     let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
     println!(
@@ -360,6 +393,7 @@ fn a_listening_sessions_resident_pages_measured() {
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
     let peer_cfg = unsafe { config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
     let before = ranges(&std::fs::read_to_string("/proc/self/maps").expect("the mappings"));
+    let written_before = written_kib();
     let mut peer = unsafe { open(peer_cfg) };
     let maps = std::fs::read_to_string("/proc/self/maps").expect("the mappings");
     unsafe { read_task(&mut peer) };
@@ -375,10 +409,13 @@ fn a_listening_sessions_resident_pages_measured() {
         .iter()
         .copied()
         .filter(|&(start, _)| !behind_a_guard(&maps, start))
-        .max_by_key(|&(start, end)| end - start)
-        .expect("the peer's open maps its reservation");
+        .max_by_key(|&(start, end)| end - start);
+    if reservation.is_none() {
+        // A session whose tables take their memory on use maps no reservation of its own.
+        println!("region-pages: no reservation");
+    }
     std::thread::sleep(SETTLE);
-    report("open", 0, reservation);
+    report("open", 0, reservation, written_before);
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
         let Some(client) = dial(&endpoint) else {
@@ -387,21 +424,21 @@ fn a_listening_sessions_resident_pages_measured() {
         clients.push(client);
         std::thread::sleep(SETTLE);
         if clients.len() == 1 {
-            report("one-face", 1, reservation);
+            report("one-face", 1, reservation, written_before);
         }
     }
     assert!(!clients.is_empty(), "the peer admits a face");
-    report("max-faces", clients.len(), reservation);
+    report("max-faces", clients.len(), reservation, written_before);
     for mut client in clients {
         drop(client.stdin.take());
         let _ = client.wait();
     }
     std::thread::sleep(SETTLE * 2);
-    report("all-left", 0, reservation);
+    report("all-left", 0, reservation, written_before);
     unsafe {
         z_close(z_session_loan_mut(&mut peer), std::ptr::null());
     }
-    report("closed", 0, reservation);
+    report("closed", 0, reservation, written_before);
     unsafe { z_session_drop(z_session_move(&mut peer)) };
 }
 
@@ -461,6 +498,15 @@ fn the_rss_read_is_the_mappings_that_holds_the_address() {
         vm_hwm_kib("Name: x\nVmHWM:\t  1234 kB\nVmRSS: 1 kB\n"),
         Some(1234)
     );
+}
+
+/// The written pages are read off the rolled-up map's `Anonymous` line and no other. Turned red
+/// by a read of `Rss` or of the first number of the file.
+#[test]
+fn the_written_pages_are_the_rolled_up_maps_anonymous() {
+    let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
+    assert_eq!(anonymous_kib(rollup), Some(412));
+    assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
 }
 
 /// The present bit is read off the page map: a block whose pages this test wrote has each of
