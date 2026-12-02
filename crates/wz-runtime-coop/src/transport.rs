@@ -374,6 +374,13 @@ pub trait GroupRecord {
     /// group's link go.
     fn stop(&self);
 
+    /// Whether the group is joined, so the session holds a transport on it: not while its stack
+    /// has not said whether it joined, nor once it refused the join. The provided answer is a
+    /// group joined as its transport was.
+    fn joined(&self) -> bool {
+        true
+    }
+
     /// Whether the session asks queries of the group.
     fn asks_queries(&self) -> bool {
         false

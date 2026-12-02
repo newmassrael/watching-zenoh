@@ -238,7 +238,7 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
 pub use wz_session_core::link_life::OpenRetry;
-#[cfg(feature = "listen")]
+#[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
 #[cfg(wz_round)]
 use wz_session_core::link_life::{
@@ -2023,6 +2023,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(all(not(wz_round), feature = "group"))]
     joins_groups: bool,
+    /// Whether a group of the session is joined (`GroupRecord::joined`), as the last turn of a
+    /// group's row that changed what the row reaches left it (`CoopEngine::group_turn`): what
+    /// the session's transport is read by with no take of its lock (`Self::has_transport`).
+    /// False until the open's first turn of the groups.
+    #[cfg(all(not(wz_round), feature = "group"))]
+    groups_joined: AtomicBool,
     /// Whether a read waited in a group's receive since the groups' inputs were last named to a
     /// wait over the session's links again (`CoopEngine::rest_groups_on_their_input`): what a
     /// read that waits over those links owes first.
@@ -8838,76 +8844,95 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// `if (listen_exit_on_failure) {`); a session left with nothing to open fails, as pico's
     /// does (`vendor/zenoh-pico/src/net/session.c` @
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
-    /// Whether the session listens on any port. A build without `listen` refuses every port.
-    fn open_ports(&mut self) -> Result<bool, OpenError> {
+    /// A port whose open the stack answers later is kept (`LinkSupervisor::ports_listening` tells
+    /// it apart). A build without `listen` refuses every port.
+    fn open_ports(&mut self) -> Result<(), OpenError> {
         #[cfg(feature = "listen")]
         {
             let persistence = self.config.persistence;
-            let mut listening = false;
+            let mut kept = false;
             let mut passed = None;
             for row in 0..self.transport.endpoints.listens() {
-                match self.listen_retrying(row, persistence.listen) {
-                    Ok(()) => listening = true,
+                let listened = self.listen_retrying(
+                    |refused| {
+                        matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+                    },
+                    |core| core.transport.listen_row(row),
+                );
+                match listened {
+                    Ok(()) => kept = true,
                     Err(why) if persistence.listen_required => return Err(why.into()),
                     Err(why) => passed = Some(why),
                 }
             }
             let opens_else = self.transport.endpoints.dials() > 0 || !self.config.groups.is_empty();
             match passed {
-                Some(why) if !listening && !opens_else => Err(why.into()),
-                _ => Ok(listening),
+                Some(why) if !self.goes_on_without(None, kept || opens_else) => Err(why.into()),
+                _ => Ok(()),
             }
         }
         #[cfg(not(feature = "listen"))]
         {
             self.transport.listen_on_config()?;
-            Ok(false)
+            Ok(())
         }
     }
 
-    /// Listen on the endpoint the config lists in `row`, again at the pace of `retry` while the
-    /// network refuses the port and the retry lasts, as zenoh-pico binds its listener
+    /// Open a listen locator, a port or a group, by `open`, again at the pace of the open's
+    /// persistence (`OpenPersistence::listen`) while the network refuses it (`by_network`) and
+    /// the retry lasts, as zenoh-pico opens each listen locator, a multicast group among them
     /// (`vendor/zenoh-pico/src/net/session.c` @
     /// `z_result_t _z_open_bind_listener(_z_session_rc_t *zn, _z_string_t *locator, const _z_id_t *zid, _z_config_t *config,`):
-    /// an endpoint that does not parse is refused at once, as pico's error that is not retried
-    /// is. The retry is counted in the waits the open sleeps, which a clock the program moves
-    /// would not count.
-    #[cfg(feature = "listen")]
-    fn listen_retrying(&mut self, row: usize, retry: OpenRetry) -> Result<(), TransportRefusal> {
-        let mut pace = RetryPace::from(retry, 0);
+    /// a refusal no retry mends (an endpoint that does not parse) is answered at once, as pico's
+    /// error that is not retried is. The retry is counted in the waits the open sleeps, which a
+    /// clock the program moves would not count.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn listen_retrying<T, E>(
+        &mut self,
+        by_network: impl Fn(&E) -> bool,
+        mut open: impl FnMut(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut pace = RetryPace::from(self.config.persistence.listen, 0);
         let mut waited_us = 0_u64;
         loop {
-            let refused = match self.transport.listen_row(row) {
-                Err(TransportRefusal::Listen(refused))
-                    if matches!(refused.why, Refusal::Link(_)) =>
-                {
-                    refused
-                }
+            let refused = match open(self) {
+                Err(refused) if by_network(&refused) => refused,
                 other => return other,
             };
             let Some(wait_us) = pace.next_wait_us(waited_us) else {
-                return Err(TransportRefusal::Listen(refused));
+                return Err(refused);
             };
             sleep_ms(u32::try_from(wait_us.div_ceil(1000)).unwrap_or(u32::MAX));
             waited_us = waited_us.saturating_add(wait_us);
         }
     }
 
-    /// Have the dial role's face rest where no endpoint answers its open, for a session that
-    /// listens (`listening`) and is not told to fail on its endpoints to dial
+    /// Have the dial role's face rest where no endpoint answers its open, for a session that holds
+    /// a port the open kept and is not told to fail on its endpoints to dial
     /// (`UnicastLink::rest_when_unreached`), and answer whether an end of its walk is then the
-    /// open's partial connectivity (`dial_refusal`): the session listens and is told to fail.
-    fn rest_or_require(&mut self, listening: bool) -> bool {
-        if !listening {
-            return false;
+    /// open's partial connectivity (`dial_refusal`): a port listens and the session is told to
+    /// fail. A port whose open is still under way does not listen yet, so it makes no partial
+    /// connectivity; the rest it gives the face holds while the port may still listen, and a
+    /// refusal of the port that leaves the session none ends the rest (`Self::judge_ports`).
+    fn rest_or_require(&mut self) -> bool {
+        #[cfg(feature = "listen")]
+        {
+            let links = &self.transport.links;
+            if !links.listens() {
+                return false;
+            }
+            if self.config.persistence.connect_required {
+                return links.ports_listening();
+            }
+            if let Some(place) = self.session.faces.get_mut(0) {
+                place.row.life.rest_when_unreached();
+            }
+            false
         }
-        if self.config.persistence.connect_required {
-            return true;
+        #[cfg(not(feature = "listen"))]
+        {
+            false
         }
-        if let Some(place) = self.session.faces.get_mut(0) {
-            place.row.life.rest_when_unreached();
-        }
-        false
     }
 
     /// Whether an open told to reach every endpoint it dials reached fewer
@@ -9074,6 +9099,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 due_us = due_us.min(at_us);
             }
         }
+        // A port refused after the open is listened on again at its time.
+        #[cfg(feature = "listen")]
+        if let Some(at_us) = links.ports_again_us() {
+            due_us = due_us.min(at_us);
+        }
         Some(LinksSettled {
             moves: links.moves(),
             due_us,
@@ -9164,7 +9194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport.links.links_moved(&self.session.faces);
         // The connections that arrived come first, so their handshakes are moved on in this pass.
         #[cfg(feature = "listen")]
-        self.accept_links();
+        self.accept_links(last)?;
         // A group whose link was lost is let go of, and joined again when its time comes.
         #[cfg(feature = "group")]
         self.poll_groups(redial_ms);
@@ -9612,9 +9642,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Join every group the config lists, each a face of its own whose session is a task of the
-    /// session's local set, stepped once here so that its first JOIN leaves now.
-    /// [`OpenError::Group`] for the first the network joins no group for, or whose session ended
-    /// at its first step (its link did not open); a build without `group` answers every group so.
+    /// session's local set, stepped once here so that its first JOIN leaves now. A group the
+    /// network joins no group for, or whose session ended at its first step (its link did not
+    /// open), is joined again at the pace of the open's persistence while the network refuses it
+    /// (`Self::listen_retrying`), then judged as a port the open could not listen on
+    /// (`Self::goes_on_without`): passed over, or [`OpenError::Group`] for it; a build without
+    /// `group` answers every group so.
     fn join_groups(
         &mut self,
         mut make_row: impl FnMut(&Self, usize) -> Result<(), OpenError>,
@@ -9706,7 +9739,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 session.matching.wrote();
             }
             let held = HeldFace::new(at_place, id);
-            let group = match self.join_group(held, at) {
+            let joined = self.listen_retrying(
+                |refused| {
+                    matches!(refused, OpenError::Group(why) if matches!(why.why, Refusal::Link(_)))
+                },
+                |core| core.join_group(held, at),
+            );
+            let group = match joined {
                 Ok(group) => group,
                 Err(refused) => {
                     self.session.departed.remove_face(
@@ -9719,6 +9758,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         .links
                         .drop_face(&mut self.session.faces, at_place);
                     self.session.faces.let_go(at_place);
+                    // A group the stack did not join is judged as a port the open could not
+                    // listen on: passed over where the session goes on without it.
+                    let ahead = self.transport.endpoints.dials() > 0
+                        || at.saturating_add(1) < self.config.groups.len();
+                    if matches!(refused, OpenError::Group(_)) && self.goes_on_without(None, ahead) {
+                        continue;
+                    }
                     return Err(refused);
                 }
             };
@@ -10168,15 +10214,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let outcome = group.take_outcome(&self.local);
         #[cfg(not(wz_round))]
         let outcome = group.take_outcome();
+        let rejoins = group.rejoins();
         if let Some(outcome) = outcome {
+            // A join refused before any was joined is joined again when the judgment of it said,
+            // not at the redial.
+            #[cfg(not(wz_round))]
+            let opened_again = group.take_open_again();
+            #[cfg(wz_round)]
+            let opened_again = None;
             // What the join received is retired as its end is read: a join of the group again
             // places its cells in the group's row, the ended join's own let go of.
             #[cfg(feature = "resource-snapshot")]
             self.retired_groups.retire(&group.ended_reading());
             self.lose_link(id);
             self.members_went(face.at());
-            if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
-                self.rejoin_group_at(at, again_at(ms));
+            let redialled = redial_ms
+                .filter(|_| rejoins && outcome.warrants_rejoin())
+                .map(again_at);
+            if let Some(at_us) = opened_again.or(redialled) {
+                self.rejoin_group_at(at, at_us);
             }
             return;
         }
@@ -10212,10 +10268,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         // A change of a member untold outlives the join that ended in the
                         // member's peer row of the group's face; what the join received was
                         // retired as its end was read.
+                        #[cfg(not(wz_round))]
+                        let opening = ended.opening();
                         *ended = joined;
+                        #[cfg(not(wz_round))]
+                        ended.carry_opening(opening);
                     }
                 }
                 Err(_) => {
+                    // A join again refused before any was joined is judged as the open judges
+                    // it (`Self::group_join_judged`), by the turn that made it.
+                    #[cfg(not(wz_round))]
+                    if self
+                        .transport
+                        .group_at_mut(at)
+                        .is_some_and(GroupFace::refused_again)
+                    {
+                        return;
+                    }
                     if let Some(ms) = redial_ms {
                         self.rejoin_group_at(at, again_at(ms));
                     }
@@ -10353,13 +10423,203 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own. A port that had no socket or buffer for one just now is looked at again on the next
-    /// step, and one that is broken for good is let go of.
+    /// step, and one that is broken for good is let go of. The ports whose time to be listened on
+    /// again came are listened on first (`Self::listen_again`). A port whose open under way was
+    /// refused is judged as the open judges one (`Self::port_refused`): `Err` when that ends
+    /// the session, the refusal in `last`.
     #[cfg(all(feature = "listen", wz_round))]
-    fn accept_links(&mut self) {
+    fn accept_links(&mut self, last: &mut Option<TransportRefusal>) -> Result<(), SessionEnds> {
+        let now_us = self.now_us();
+        let mut judged = self.listen_again(now_us);
         let mut at = 0;
-        while let Some((opened, endpoint, port)) = self.transport.next_accepted(&mut at) {
-            self.accept_face(opened, endpoint, port);
+        while judged.is_ok() {
+            let Some(taken) = self.transport.next_accepted(&mut at) else {
+                break;
+            };
+            match taken {
+                Ok((opened, endpoint, port)) => self.accept_face(opened, endpoint, port),
+                Err(refused) => judged = self.port_refused(refused, now_us),
+            }
         }
+        judged.map_err(|refused| {
+            *last = Some(refused);
+            SessionEnds
+        })
+    }
+
+    /// Listen again, at `now_us` on the session's clock, on each port whose time came
+    /// (`LinkSupervisor::port_due_again`), each refusal judged as a port refused after the open
+    /// returned is (`Self::port_refused_at`): `Err` when that ends the session.
+    #[cfg(feature = "listen")]
+    fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
+        while let Some(row) = self.transport.links.port_due_again(now_us) {
+            if let Err(refused) = self.transport.listen_row(row) {
+                self.port_refused_at(row, refused, now_us)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Judge a port whose open the network refused once the session's open had returned with it
+    /// under way (`refused`), at `now_us` on the session's clock, as the open judges a port it
+    /// could not listen on (`Self::open_ports`): by the row the refusal names
+    /// (`Self::port_refused_at`), and a refusal that names none as one whose port is gone.
+    #[cfg(feature = "listen")]
+    fn port_refused(
+        &mut self,
+        refused: TransportRefusal,
+        now_us: u64,
+    ) -> Result<(), TransportRefusal> {
+        match &refused {
+            TransportRefusal::Listen(EndpointRefusal {
+                endpoint: EndpointAt::Listen(row),
+                ..
+            }) => self.port_refused_at(*row, refused, now_us),
+            _ => self.judge_ports(refused),
+        }
+    }
+
+    /// Judge the port in `row`, refused with `refused` at `now_us` after the session's open
+    /// returned, as the open retries a port it could not listen on (`Self::listen_retrying`): a
+    /// refusal of the network is tried again at the pace of the open's persistence
+    /// (`OpenPersistence::listen`), counted from the port's first such refusal, the port
+    /// listened on again when the wait is over (`Self::listen_again`); once the retry is over,
+    /// and for a refusal no retry mends (an endpoint that does not parse), the port is let go of
+    /// and the session judged without it (`Self::judge_ports`).
+    #[cfg(feature = "listen")]
+    fn port_refused_at(
+        &mut self,
+        row: usize,
+        refused: TransportRefusal,
+        now_us: u64,
+    ) -> Result<(), TransportRefusal> {
+        if matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+        {
+            let kept = self.transport.links.port_pace(row);
+            if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
+                self.transport.links.listen_again_at(row, pace, again_us);
+                return Ok(());
+            }
+        }
+        self.transport.links.let_go_port(row);
+        self.judge_ports(refused)
+    }
+
+    /// Judge the session after a port was let go of for `refused`: a port the open requires
+    /// (`OpenPersistence::listen_required`) ends it with the refusal, and so does a loss that
+    /// leaves it no port, endpoint to dial that still stands, or group. A port held is one that
+    /// listens, is under way or waits to be listened on again. The dial role's face rested only
+    /// while the session held a port (`Self::rest_or_require`), so with none left an end of its
+    /// walk ends the session again, and a face whose walk already ended at rest does not stand.
+    #[cfg(feature = "listen")]
+    fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
+        if !self.goes_on_without(None, false) {
+            return Err(refused);
+        }
+        Ok(())
+    }
+
+    /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
+    /// the session's clock after the open returned, at the pace of the open's persistence
+    /// (`OpenPersistence::listen`): the pace as the locator's last refusal left it (`kept`), or
+    /// counted from now for its first, moved on, and when the try is made; `None` once the retry
+    /// is over, at once where the open tries nothing again.
+    #[cfg(any(feature = "listen", all(feature = "group", not(wz_round))))]
+    fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
+        let mut pace =
+            kept.unwrap_or_else(|| RetryPace::from(self.config.persistence.listen, now_us));
+        let wait_us = pace.next_wait_us(now_us)?;
+        Some((pace, now_us.saturating_add(wait_us)))
+    }
+
+    /// Whether the session goes on without a listen locator, a port or a group, it could not
+    /// open or let go of: the one judgment of every listen locator, at the open and after it,
+    /// as zenoh-pico's peer open judges its listen locator, a multicast group among them
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). Not where the
+    /// open requires its listen locators (`OpenPersistence::listen_required`), nor where nothing
+    /// is left to go on with (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`):
+    /// what the open still opens past it (`ahead`), or what the session holds besides the group
+    /// at place `besides` (`Self::holds_else`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn goes_on_without(&mut self, besides: Option<usize>, ahead: bool) -> bool {
+        !self.config.persistence.listen_required && (ahead || self.holds_else(besides))
+    }
+
+    /// Whether the session holds something to go on with besides the group at place `besides`:
+    /// a port (one that listens, is under way or waits to be listened on again), an endpoint to
+    /// dial whose face still stands, or a group that stands (`GroupFace::stands`). The dial
+    /// role's face rested only while the session held a port (`Self::rest_or_require`), so with
+    /// none left an end of its walk ends the session again, and a face whose walk already ended
+    /// at rest does not stand.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn holds_else(&mut self, besides: Option<usize>) -> bool {
+        #[cfg(feature = "listen")]
+        if self.transport.listens() {
+            return true;
+        }
+        let dial_stands = self.transport.endpoints.dials() > 0
+            && self
+                .session
+                .faces
+                .get_mut(0)
+                .is_some_and(|place| place.row.life.end_when_unreached());
+        if dial_stands {
+            return true;
+        }
+        #[cfg(feature = "group")]
+        {
+            self.transport
+                .placed_groups()
+                .any(|(at, group)| Some(at) != besides && group.stands())
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            let _ = besides;
+            false
+        }
+    }
+
+    /// Judge, at `now_us` on the session's clock, the group at place `at` if the stack refused
+    /// a join of it before any was joined, a refusal not judged yet
+    /// (`GroupFace::first_join_refused`): as the open judges a group it could not join
+    /// (`Self::group_refused`). `false` when that ends the session; any other group at `at`
+    /// is let be.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn group_join_judged(&mut self, at: usize, now_us: u64) -> bool {
+        if !self
+            .transport
+            .group_at(at)
+            .is_some_and(|group| group.first_join_refused())
+        {
+            return true;
+        }
+        self.group_refused(at, now_us)
+    }
+
+    /// Judge, at `now_us` on the session's clock, the group at place `at` the session held
+    /// when no join of it was joined yet and the stack refused one, or its link did not open, as a
+    /// port refused after the open returned is judged (`Self::port_refused_at`): the group is
+    /// joined again at the pace of the open's persistence (`Self::listen_again_pace`), counted
+    /// from its first refusal; once the retry is over, and at once where the open tries nothing
+    /// again, the session goes on without it (`Self::goes_on_without`), which passes it over
+    /// (`GroupFace::pass_over`), or ends (`false`).
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn group_refused(&mut self, at: usize, now_us: u64) -> bool {
+        let kept = self.transport.group_at(at).and_then(GroupFace::open_pace);
+        if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
+            if let Some(group) = self.transport.group_at_mut(at) {
+                group.retry_open(pace, again_us);
+            }
+            return true;
+        }
+        if !self.goes_on_without(Some(at), false) {
+            return false;
+        }
+        if let Some(group) = self.transport.group_at_mut(at) {
+            group.pass_over();
+        }
+        true
     }
 
     /// Take the face at `at` out of the session, with its tables. The dial role's face is never
@@ -10620,6 +10880,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .tickers
             .next_due_ms()
             .map_or(due_us, |due_ms| due_us.min(due_ms.saturating_mul(1000)));
+        // A port refused after the open is listened on again at its time; listening on it again
+        // moves the links' count, which has the due read anew.
+        #[cfg(feature = "listen")]
+        let due_us = self
+            .transport
+            .links
+            .ports_again_us()
+            .map_or(due_us, |at_us| due_us.min(at_us));
         if due_us == u64::MAX {
             return NO_DUE;
         }
@@ -10792,6 +11060,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             } else {
                 self.transport.groups_due_ms()
             },
+            // A port refused after the open is listened on again at its time.
+            #[cfg(feature = "listen")]
+            self.transport
+                .links
+                .ports_again_us()
+                .map(|at_us| at_us.div_ceil(1000)),
         ]
         .into_iter()
         .flatten()
@@ -12225,6 +12499,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(all(not(wz_round), feature = "group"))]
+            addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
+            #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
             #[cfg(not(wz_round))]
             addr_of_mut!((*at).batching).write(AtomicBool::new(false));
@@ -12330,6 +12606,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(not(wz_round), feature = "group"))]
                     joins_groups: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
+                    groups_joined: _,
+                #[cfg(all(not(wz_round), feature = "group"))]
                     groups_rest_owed: _,
                 #[cfg(not(wz_round))]
                     batching: _,
@@ -12419,7 +12697,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let core = &mut held.0;
         #[cfg(feature = "key-set-closed")]
         core.install_key_gates();
-        let listening = core.open_ports()?;
+        core.open_ports()?;
         // Each group's link is a task of its own, its place apart from any read's row.
         core.join_groups(|_, _| Ok(()))?;
         // Asked as the arena asked it, so the dial role's face dials exactly when its plan lent
@@ -12432,7 +12710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // An open that no endpoint answers ends here once its retry is over, unless its face
             // rests (`Core::rest_or_require`): the link has not been up, so its life dials none
             // again after.
-            let partial = core.rest_or_require(listening);
+            let partial = core.rest_or_require();
             let mut last = None;
             let now_us = core.now_us();
             if core
@@ -12773,6 +13051,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         self.live()
             .map_or(u32::MAX, |mut held| held.0.step_left_ms())
+    }
+
+    /// End the session where a move of its links ended it: a handle reads it closed from its row
+    /// from here on, as after a close. The dial role's walk, and a port the session required that
+    /// never listened, end it so.
+    fn end_with_links(&self) {
+        #[cfg(any(feature = "engine-rows", test))]
+        self.reach.end();
+        self.closed.store(true, Ordering::Release);
     }
 
     /// How many faces have a link that is up, whose handshake has completed.
@@ -17554,10 +17841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Why the session ends is no reader's here: a handle finds it closed.
         let mut last = None;
         if core.move_links(redial_ms, now_us, &mut last).is_err() {
-            // A handle reads the session closed from its row from here on, as after a close.
-            #[cfg(any(feature = "engine-rows", test))]
-            self.reach.end();
-            self.closed.store(true, Ordering::Release);
+            self.end_with_links();
             return Stepped::Closed;
         }
         #[cfg(feature = "group")]
@@ -18634,11 +18918,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     fn has_transport(&self) -> bool {
-        // A session that joined a group holds it, in its row, from the open to the close, so it
+        // A session that joined a group holds it, in its row, from its join to the close, so it
         // holds a transport for as long as it is open, read with no take of its lock: the batch
-        // doors ask before each step, on the thread of a put that waits for its send.
+        // doors ask before each step, on the thread of a put that waits for its send. A group
+        // whose join is under way holds none yet, which the session's state says.
         #[cfg(all(not(wz_round), feature = "group"))]
-        if self.joins_groups {
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
         self.live()

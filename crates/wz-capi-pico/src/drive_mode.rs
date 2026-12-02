@@ -333,18 +333,24 @@ mod tests {
     feature = "connectivity"
 ))]
 mod world_tests {
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
     use super::*;
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_TRANSPORT_NOT_AVAILABLE};
+    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE};
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{
         zext_session_step, zext_session_step_report, zext_session_step_report_t,
     };
     use crate::sim_world::{Node, World};
     use crate::{
-        z_close, z_owned_session_t, z_put, z_put_options_default, z_put_options_t, z_session_loan,
-        z_session_loan_mut, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-        zp_read_task_is_running, zp_start_read_task,
+        z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
+        z_owned_closure_sample_t, z_owned_session_t, z_owned_subscriber_t, z_put,
+        z_put_options_default, z_put_options_t, z_session_loan, z_session_loan_mut,
+        z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t, zp_read_task_is_running, zp_start_read_task,
     };
 
     /// How many links of `node`'s session are up.
@@ -496,5 +502,128 @@ mod world_tests {
             );
         }
         world.end([driven, listening]);
+    }
+    /// A world of each kind a listener of the program's transport carries: streams, and with the
+    /// udp listener datagrams.
+    fn worlds() -> Vec<Arc<World>> {
+        Vec::from([
+            World::new(),
+            #[cfg(feature = "udp-listen")]
+            World::datagram(),
+        ])
+    }
+
+    /// One more sample heard, on the counter `context` names.
+    unsafe extern "C" fn count_sample(
+        _sample: *const crate::pubsub::z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the counter of the test that declared the subscriber, which stands until the
+        // subscriber is let go of.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A subscriber of `demo/a` on `node`'s session, counting what it hears into `heard`, which
+    /// stands until the subscriber is let go of.
+    fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
+        let context = core::ptr::from_ref(heard).cast_mut().cast::<c_void>();
+        // SAFETY: every pointer is to a live value of this frame or the node's session; each
+        // owned block starts null.
+        unsafe {
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(count_sample), None, context),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(node.place()),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    }
+
+    /// A put on each session is heard by a subscriber on the other, the world turning between
+    /// puts until one is.
+    fn samples_cross(world: &World, one: &Node, other: &Node) {
+        for (from, to) in [(one, other), (other, one)] {
+            let heard = AtomicUsize::new(0);
+            let mut subscriber = subscribe(to, &heard);
+            world.turns_until("a put heard across the link", || {
+                put(from);
+                heard.load(Ordering::SeqCst) > 0
+            });
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+        }
+    }
+
+    /// One step of `node`'s session, on its drive thread, and what it answered.
+    fn step(node: &Node) -> ZResult {
+        // SAFETY: a session of the world's, on the test's thread, which drives it.
+        unsafe { zext_session_step(z_session_loan(node.place()), 0) }
+    }
+
+    /// An application-driven session whose listener the program answers as under way, a stream
+    /// listener and a datagram one alike: the open returns, a step lets the listener be, and once
+    /// the program reports it up a session dials it, its face comes up on the listener, and
+    /// samples cross both ways. The CONTROL is the step before the report. Turned red by an open
+    /// that refuses a listener under way (`app_link::open_port` waiting as `open_link` does),
+    /// and by a listener never asked for a connection once it listens
+    /// (`LinkSupervisor::accept_at` never marking it listening), whose dial finds no session.
+    #[test]
+    fn a_listener_the_program_reports_up_after_the_open_takes_a_dial_and_carries_samples() {
+        for world in worlds() {
+            let listening = world.listening_late();
+            assert_eq!(
+                step(&listening),
+                Z_OK,
+                "CONTROL: a step with the listener under way"
+            );
+            assert_eq!(faces_up(&listening), 0);
+            world.report_listen(true);
+            let dialling = world.dialling();
+            world.turns_until("the dial's face to come up on the listener", || {
+                faces_up(&listening) == 1
+            });
+            samples_cross(&world, &listening, &dialling);
+            world.end([dialling, listening]);
+        }
+    }
+
+    /// An application-driven session whose listener the program answers as under way and then
+    /// reports failed, a stream listener and a datagram one alike: the open required the listener
+    /// (zenoh-pico's default, `Z_CONFIG_LISTEN_EXIT_ON_FAILURE`), so the step that hears the
+    /// failure ends the session and answers zenoh-pico's code for a closed session, as every step
+    /// after it does. The CONTROL is the step before the report. Turned red by a failed listener
+    /// passed over whatever the open required (`Core::port_refused`), and by a failure no step
+    /// judges (`LinkSupervisor::accept_at` reading it as a listener that broke).
+    #[test]
+    fn a_listener_the_program_reports_failed_after_the_open_ends_the_session() {
+        for world in worlds() {
+            let listening = world.listening_late();
+            assert_eq!(
+                step(&listening),
+                Z_OK,
+                "CONTROL: a step with the listener under way"
+            );
+            world.report_listen(false);
+            assert_eq!(
+                step(&listening),
+                Z_ERR_SESSION_CLOSED,
+                "the listener the open required failed"
+            );
+            assert_eq!(step(&listening), Z_ERR_SESSION_CLOSED);
+            world.end([listening]);
+        }
     }
 }

@@ -3958,12 +3958,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
-        let listening = {
+        {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
             #[cfg(feature = "key-set-closed")]
             core.install_key_gates();
-            let listening = core.open_ports()?;
+            core.open_ports()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).
             core.join_groups(|core, at| {
@@ -3978,8 +3978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             for group in core.transport.groups() {
                 self.direct.hold_group(group.at());
             }
-            listening
-        };
+        }
         // Each group's first step sends its first JOIN, with the session let go of as a read
         // steps it; a group whose link did not open fails the open.
         #[cfg(feature = "group")]
@@ -4007,7 +4006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // An open that no endpoint answers ends once its retry is over, unless its face rests
             // (`Core::rest_or_require`).
-            let partial = core.rest_or_require(listening);
+            let partial = core.rest_or_require();
             let now_us = core.now_us();
             self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)
                 .map_err(|why| dial_refusal(why, partial))?;
@@ -4441,6 +4440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     continue;
                 };
                 if !self.group_turn(face, &mut held.0, read_us.get(), &mut awaited_us) {
+                    read = Err(SessionClosed);
                     break;
                 }
                 continue;
@@ -4526,7 +4526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // which is taken before the session's lock as every read of a face takes them.
         #[cfg(feature = "listen")]
         if accepts && read.is_ok() {
-            self.accept_links();
+            read = self.accept_links();
         }
         // The endpoints the dial role's settled face leaves are dialled with no face's slot held,
         // each face's row made as a taken link's is.
@@ -5027,6 +5027,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // whose time came made, whose session this turn builds in the row below.
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
+            // A first join the stack refused after the open returned is judged before its seat is
+            // taken: a refusal that ends the session ends it here, the group's row left as a
+            // closed session leaves it.
+            if !state.group_join_judged(place, read_us) {
+                drop(held);
+                drop(row);
+                self.end_with_links();
+                self.leave_group_row(face, slot);
+                return false;
+            }
             // A group keeps its place across its joins.
             let seated = state.transport.group_at_mut(place).and_then(|group| {
                 let seat = group.take_seat()?;
@@ -5048,6 +5058,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 slot.rx_mut()
                     .seat_group(face, state.local.runtime(), &state.session_time, seat);
                 joined = Some(tx);
+            }
+            // Whether a group is joined changes only with what this turn changes under the row's
+            // send place: kept where the session's transport is read with no take of its lock
+            // (`CoopEngine::has_transport`).
+            if took_row {
+                let joined = state.transport.groups().any(|group| group.joined());
+                self.groups_joined.store(joined, Ordering::Release);
             }
             // The deploy's domain of the bound starts at one.
             let most = core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())
@@ -5377,36 +5394,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
     /// first JOIN, made while the open holds the dial role's slot, so no read of the rows can make
-    /// it. [`OpenError::Group`] for the first group whose session ended at it: its link did not
-    /// open.
+    /// it. A group whose session ended at it (its link did not open) is judged as a join the stack
+    /// refused (`Core::group_refused`), and so is one whose join the stack refused before its turn
+    /// (`Core::group_join_judged`): [`OpenError::Group`] for the first whose judgment ends the
+    /// session.
     #[cfg(feature = "group")]
     fn first_group_steps(&self) -> Result<(), OpenError> {
         if !self.joins_groups {
             return Ok(());
         }
-        for (_, row) in self.direct.group_rows() {
-            let Some(mut held) = row.try_slot() else {
-                continue;
-            };
-            if !self.group_turn(row, &mut held.0, None, &mut None) {
-                break;
-            }
-        }
-        let held = self.live().ok_or(OpenError::NoEndpoint)?;
         // Each group names the config's row it was joined by.
-        let ended = held
-            .0
-            .transport
-            .groups()
-            .find(|group| group.has_ended())
-            .map(GroupFace::row);
-        match ended {
-            Some(row) => Err(OpenError::Group(EndpointRefusal::new(
+        let did_not_open = |row| {
+            OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
                 Refusal::GroupLinkDidNotOpen,
-            ))),
-            None => Ok(()),
+            ))
+        };
+        for (_, face) in self.direct.group_rows() {
+            let Some(mut held) = face.try_slot() else {
+                continue;
+            };
+            // Read before the turn, whose end of the session lets the group go.
+            let named = self
+                .live()
+                .and_then(|live| live.0.transport.group_at(face.at()).map(GroupFace::row));
+            if !self.group_turn(face, &mut held.0, None, &mut None) {
+                return Err(named.map_or(OpenError::NoEndpoint, did_not_open));
+            }
         }
+        let mut live = self.live().ok_or(OpenError::NoEndpoint)?;
+        let core = &mut live.0;
+        let now_us = core.clock.now_us();
+        loop {
+            let unopened = core
+                .transport
+                .placed_groups()
+                .find(|(_, group)| group.link_did_not_open())
+                .map(|(at, group)| (at, group.row()));
+            let Some((at, row)) = unopened else {
+                break;
+            };
+            if !core.group_refused(at, now_us) {
+                return Err(did_not_open(row));
+            }
+        }
+        // What the judgments changed is kept where the transport is read with no take of the
+        // session's lock (`CoopEngine::has_transport`).
+        let joined = core.transport.groups().any(|group| group.joined());
+        self.groups_joined.store(joined, Ordering::Release);
+        Ok(())
     }
 
     /// When the faces are next due, for the wait a pass of the pump gathers under the session's
@@ -5908,11 +5944,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         record.is_some_and(|record| core::mem::take(&mut record.brought_up));
                 }
                 Err(why) => {
-                    // A handle reads the session closed from its row from here on, as after a
-                    // close.
-                    #[cfg(any(feature = "engine-rows", test))]
-                    self.reach.end();
-                    self.closed.store(true, Ordering::Release);
+                    self.end_with_links();
                     end = Some(why);
                 }
             }
@@ -5969,8 +6001,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             replays,
             brought_up,
             end,
+            // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
-            accepts: core.transport.links.ports_to_ask(),
+            accepts: core.transport.links.ports_to_ask()
+                || core.transport.links.port_due_again(now_us).is_some(),
             #[cfg(feature = "listen")]
             besides: core.besides_due().is_some(),
             #[cfg(feature = "listen")]
@@ -6538,18 +6572,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`Core::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread.
+    /// held. A connection the session takes no face for is closed unread. The ports whose time to
+    /// be listened on again came are listened on first (`Core::listen_again`). A port whose open
+    /// under way was refused is judged as the open judges one (`Core::port_refused`): `Err` when
+    /// that ends the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
-    fn accept_links(&self) {
+    fn accept_links(&self) -> Result<(), SessionClosed> {
         let mut port = 0;
+        let mut again = true;
         loop {
             let (opened, endpoint, at) = {
                 let Some(mut held) = self.live() else {
-                    return;
+                    return Ok(());
                 };
                 let core = &mut held.0;
-                let Some((opened, endpoint, row)) = core.transport.next_accepted(&mut port) else {
-                    return;
+                let now_us = core.now_us();
+                if core::mem::take(&mut again) && core.listen_again(now_us).is_err() {
+                    self.end_with_links();
+                    return Err(SessionClosed);
+                }
+                let Some(taken) = core.transport.next_accepted(&mut port) else {
+                    return Ok(());
+                };
+                let (opened, endpoint, row) = match taken {
+                    Ok(taken) => taken,
+                    Err(refused) => {
+                        if core.port_refused(refused, now_us).is_err() {
+                            self.end_with_links();
+                            return Err(SessionClosed);
+                        }
+                        continue;
+                    }
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is

@@ -119,6 +119,11 @@ type LinkHandle<T> =
 /// The session's clock over the transport of `T`.
 type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 
+/// A connection taken from a port the session listens on: its link, the endpoint the port is
+/// stated for, and the port's row in the list the session listens on.
+#[cfg(feature = "listen")]
+pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
+
 /// What the cell of the actions of a link over the transport of `T` holds, and the place a face's
 /// row keeps for the actions of the link it places itself ([`PumpPlace::actions`]).
 pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
@@ -915,22 +920,25 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
-    /// peer comes), or a group it joined. A client whose router went away holds none until a dial
-    /// of it succeeds again.
+    /// peer comes; a port whose open is still under way does not listen yet), or a group it
+    /// joined (a group whose join is still under way is not joined yet,
+    /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
+    /// succeeds again.
     pub fn holds_transport(&self, rows: &FaceRowsOf<T>) -> bool {
         #[cfg(feature = "group")]
-        if self.joins_groups() {
+        if self.groups().any(GroupRecord::joined) {
             return true;
         }
         #[cfg(feature = "listen")]
-        if self.listens() {
+        if self.links.ports_listening() {
             return true;
         }
         rows.placed()
             .any(|(_, place)| place.face.up(place.row).is_some())
     }
 
-    /// Whether the session listens on any port.
+    /// Whether the session holds any port: one that listens, one whose open is under way, or one
+    /// to be listened on again.
     #[cfg(feature = "listen")]
     pub fn listens(&self) -> bool {
         self.links.listens()
@@ -1300,20 +1308,28 @@ impl<T: TransportFaces> TransportState<T> {
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
-    /// good is let go of, and the port after it is at `*at` then. `None` once every port was
-    /// looked at.
+    /// good is let go of, and the port after it is at `*at` then. A port whose open, under way
+    /// when the session listened, was refused is let go of too, and answered as the
+    /// [`TransportRefusal::Listen`] of its endpoint, which the session judges as its open judges a
+    /// port it could not listen on. `None` once every port was looked at.
     #[cfg(feature = "listen")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
     pub fn next_accepted(
         &mut self,
         at: &mut usize,
-    ) -> Option<(OpenedOf<T>, Option<DialEndpoint>, usize)> {
+    ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
         while let Some(accepted) = self.links.accept_at(*at) {
             match accepted {
-                Accepted::Link(opened, endpoint, row) => return Some((opened, endpoint, row)),
+                Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
                 Accepted::Idle => *at = at.saturating_add(1),
                 Accepted::Broken => {}
+                Accepted::Refused(row, why) => {
+                    return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
+                        EndpointAt::Listen(row),
+                        Refusal::Link(why),
+                    ))))
+                }
             }
         }
         None
