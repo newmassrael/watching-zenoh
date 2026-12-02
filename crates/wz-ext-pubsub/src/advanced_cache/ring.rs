@@ -186,6 +186,8 @@ fn record_head(data: &[u8], at: usize) -> Option<&RecordHead> {
 
 /// The word `field` of the header of the record at `at`; zero where the header does not lie
 /// whole in `data`.
+// Out of line: each read of a record's header word inlined the bounds check and the word.
+#[inline(never)]
 fn record_u32(data: &[u8], at: usize, field: usize) -> u32 {
     record_head(data, at).map_or(0, |head| head_u32(head, field))
 }
