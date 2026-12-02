@@ -61,10 +61,11 @@ pub(crate) struct PicoSessionExt {
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
-    /// statement a policy governs admits it by (`zext_get_to_peer`, the one such door today), and
+    /// statement a policy governs admits it by (`zext_get_to_peer`, a write's destination), and
     /// what the door that reports the session's facts states of them.
     #[cfg(any(
         feature = "get-to-peer",
+        feature = "publication-options",
         all(
             feature = "query",
             any(
@@ -141,6 +142,7 @@ impl PicoSessionExt {
             feature = "advanced",
             feature = "clock-source",
             feature = "get-to-peer",
+            feature = "publication-options",
             all(
                 feature = "query",
                 any(
@@ -200,6 +202,7 @@ impl PicoSessionExt {
             admin_space: crate::admin_space::AdminSpaceSlot::new(None),
             #[cfg(any(
                 feature = "get-to-peer",
+                feature = "publication-options",
                 all(
                     feature = "query",
                     any(

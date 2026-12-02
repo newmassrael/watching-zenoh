@@ -1697,7 +1697,8 @@ pub(crate) fn issue_get(
 pub(crate) type IssueGet<'a> =
     dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
 
-#[cfg(test)]
+// Its tests ask a session of the cooperative engine that listens.
+#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,

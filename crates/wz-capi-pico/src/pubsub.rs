@@ -1814,6 +1814,18 @@ impl PlainPublisher {
         Some(EncodingRef { packed_id, schema })
     }
 
+    /// [`Self::publish_stated`] with nothing stated beside the options: the write of an advanced
+    /// publisher, whose doors state nothing else.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn publish<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+        payload: &[u8],
+        opts: Option<&mut PublishOptions<'a>>,
+    ) -> ZResult {
+        self.publish_stated(engine, payload, opts, None)
+    }
+
     /// Publish on this publisher's key, in its declared wire form and with the
     /// QoS it was declared with ([`PublisherBits`]) — unless its write filter says
     /// nothing matches, in which case NOTHING is sent and the call still answers
@@ -1825,17 +1837,8 @@ impl PlainPublisher {
     /// ([`crate::write_filter::WriteFilter::publish`]). `None` is a put that brings nothing of
     /// its own, which goes the plain way the filter's row keeps. `engine` is the session's the
     /// publisher was declared on, as its owner reaches it.
-    pub(crate) fn publish<'a>(
-        &'a self,
-        engine: &crate::session::EngineHold,
-        payload: &[u8],
-        opts: Option<&mut PublishOptions<'a>>,
-    ) -> ZResult {
-        self.publish_stated(engine, payload, opts, None)
-    }
-
-    /// [`Self::publish`], with what the write states beside its options (`stated`, a door of
-    /// `crate::publication`'s) laid over the publisher's own and told what became of the write.
+    /// What the write states beside its options (`stated`, a door of `crate::publication`'s) is
+    /// laid over the publisher's own and told what became of the write.
     fn publish_stated<'a>(
         &'a self,
         engine: &crate::session::EngineHold,
@@ -3608,7 +3611,13 @@ unsafe fn session_write(
         };
         // What the write states beside its options (`crate::publication`), admitted by the
         // session it is made on and laid over what the options folded.
-        if let Err(code) = stated.admitted(Some(&opts), Some(&state.ext.policy)) {
+        // Only a write that can state a destination reads the session's policies, which a build
+        // without such a door keeps no snapshot of.
+        #[cfg(feature = "publication-options")]
+        let policy = Some(&state.ext.policy);
+        #[cfg(not(feature = "publication-options"))]
+        let policy = None;
+        if let Err(code) = stated.admitted(Some(&opts), policy) {
             return code;
         }
         stated.apply(&mut opts);
