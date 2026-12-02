@@ -478,7 +478,6 @@ mod tests {
     use crate::get::{z_moved_closure_reply_t, z_owned_closure_reply_t};
     use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
     use core::sync::atomic::AtomicUsize;
-    use wz_capi_port::SessionEngine as _;
 
     /// What one get's program saw: each end it was told, and its drops, with whether an end came
     /// after a drop.
@@ -793,7 +792,7 @@ mod tests {
             z_session_move,
         };
         use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-        use wz_capi_port::{GetOutcome, Refusal, ReplyCallback};
+        use wz_capi_port::{GetOutcome, Refusal, ReplyCallback, SessionEngine as _};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
