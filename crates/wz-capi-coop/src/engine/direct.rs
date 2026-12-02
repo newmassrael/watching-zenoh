@@ -2143,6 +2143,14 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         }
     }
 
+    /// Whether this is the take that decides a publish, which holds no face's place: a try of a
+    /// face's place under it may find another holder there (`super::send_through`).
+    #[cfg(wz_face_places)]
+    #[inline]
+    pub(super) fn holds_no_place(&self) -> bool {
+        matches!(self.held, Held::Deciding)
+    }
+
     /// The wire of the face whose record holds `link`, through its held place: `None` while that
     /// place is not held, and `Some(None)` while it is held and holds no link, which no try of
     /// the place reaches either.
