@@ -56,6 +56,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
+#[cfg(not(wz_round))]
+use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
 use wz_session_core::multicast_reply_sink::{
     asks_for_declarations, GroupKeyexprAnswers, MulticastReply, MulticastReplyEnqueue,
     MulticastReplySink,
@@ -820,6 +822,86 @@ pub(super) struct FaceCells {
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     #[cfg(not(wz_round))]
     row_due: Cell<Option<RowDue>>,
+    /// The members the read let go of for a gap on their reliable channel, not yet arrived again
+    /// ([`GapLost`]).
+    #[cfg(not(wz_round))]
+    gap_lost: RefCell<GapLost>,
+    /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
+    /// it makes ([`GroupFace::renew_asks`]).
+    #[cfg(not(wz_round))]
+    asks_again: Cell<bool>,
+}
+
+impl FaceCells {
+    /// Note `event` against the join's members, before it is handed out: a member let go for a
+    /// gap on its reliable channel is kept, and its arrival again owes the group the asks a join
+    /// makes. A member let go of for a gap held declarations this node then retracted, and
+    /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
+    /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
+    /// as any first one, which the member answers by declaring as it does to every new peer.
+    #[cfg(not(wz_round))]
+    fn note_members(&self, event: &IterationEvent<'_, '_>) {
+        match event {
+            IterationEvent::MulticastPeerLost(lost)
+                if lost.reason == MulticastPeerLostReason::ReliableGap =>
+            {
+                self.gap_lost.borrow_mut().lost(lost.peer);
+            }
+            IterationEvent::MulticastPeerArrived(arrived)
+                if self.gap_lost.borrow_mut().arrived(&arrived.peer) =>
+            {
+                self.asks_again.set(true);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The members of one join of a group let go of for a gap on their reliable channel and not yet
+/// arrived again, as many as the group's member table holds: when every row holds one, the row
+/// noted first gives way, as a member that never came back is the one least likely to.
+#[cfg(not(wz_round))]
+struct GapLost {
+    ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
+}
+
+#[cfg(not(wz_round))]
+impl GapLost {
+    /// No member let go of.
+    const fn new() -> Self {
+        Self {
+            ids: [None; GROUP_MEMBERS],
+        }
+    }
+
+    /// Keep `peer`, let go of for a gap; one kept already is kept once.
+    fn lost(&mut self, peer: MulticastPeerId) {
+        if self.ids.iter().flatten().any(|id| *id == peer) {
+            return;
+        }
+        if let Some(free) = self.ids.iter_mut().find(|id| id.is_none()) {
+            *free = Some(peer);
+            return;
+        }
+        if self.ids.is_empty() {
+            return;
+        }
+        self.ids.rotate_left(1);
+        if let Some(last) = self.ids.last_mut() {
+            *last = Some(peer);
+        }
+    }
+
+    /// Whether `peer`, arriving, was let go of for a gap: kept no more.
+    fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
+        match self.ids.iter_mut().find(|id| id.as_ref() == Some(peer)) {
+            Some(id) => {
+                *id = None;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// A handle on the cells of one join of a group, which the group's row holds for the session's
@@ -1558,6 +1640,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             end: GroupEnd::default(),
             #[cfg(not(wz_round))]
             row_due: Cell::new(None),
+            #[cfg(not(wz_round))]
+            gap_lost: RefCell::new(GapLost::new()),
+            #[cfg(not(wz_round))]
+            asks_again: Cell::new(false),
         });
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
@@ -2253,15 +2339,35 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the join owes the group an ask the read's turn makes through the row's send place:
-    /// its members' keyexprs once its first JOIN has left, or the tokens of the session's
-    /// liveliness subscribers. Read under the session's lock, owing nothing it reads.
+    /// its members' keyexprs once its first JOIN has left, the tokens of the session's liveliness
+    /// subscribers, or both again for a member let go of for a gap that arrived again
+    /// ([`Self::renew_asks`]). Read under the session's lock, owing nothing it reads.
     #[cfg(not(wz_round))]
     pub(super) fn owes_asks(&self) -> bool {
+        if self.cells().asks_again.get() {
+            return true;
+        }
         #[cfg(feature = "liveliness")]
         if self.liveliness_ask_owed.get() {
             return true;
         }
         self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
+    }
+
+    /// Owe the group again the asks a join of it makes, once a member let go of for a gap on its
+    /// reliable channel arrived again (`FaceCells::note_members`): its members' keyexprs, where
+    /// the group is told keyexprs, and the tokens of the session's liveliness subscribers. Made
+    /// by the read's turn ahead of the asks (`Core::ask_group`).
+    #[cfg(not(wz_round))]
+    pub(super) fn renew_asks(&self) {
+        if !self.cells().asks_again.replace(false) {
+            return;
+        }
+        if self.declarations.declares_keyexprs() {
+            self.keyexpr_ask_owed.set(true);
+        }
+        #[cfg(feature = "liveliness")]
+        self.owe_liveliness_ask();
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -3042,6 +3148,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     /// Note `event` against the group: a member's ask answered ahead of the dispatch.
     pub(super) fn note(&self, event: &IterationEvent<'_, '_>) {
         answer_asks(event, &self.reads.shared, &self.reads.replies);
+        self.reads.shared.host().note_members(event);
     }
 
     /// Whether the group owes a JOIN or a reply its session queued while another holder had its
@@ -3847,6 +3954,103 @@ pub(super) fn awaited_alone(
             Some(ms.min(WAKE_LEFT_MOST_MS))
         }
         _ => None,
+    }
+}
+
+#[cfg(all(test, not(wz_round)))]
+mod gap_asks_tests {
+    use super::*;
+    use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
+    use wz_session_core::multicast_peer_lost::MulticastPeerLost;
+
+    fn peer(byte: u8) -> MulticastPeerId {
+        MulticastPeerId::from_wire(&[byte, 0x5a])
+    }
+
+    fn cells() -> FaceCells {
+        FaceCells {
+            keyexprs: RefCell::new(GroupKeyexprAnswers::default()),
+            took: Cell::new(false),
+            stop: Cell::new(false),
+            end: GroupEnd::default(),
+            row_due: Cell::new(None),
+            gap_lost: RefCell::new(GapLost::new()),
+            asks_again: Cell::new(false),
+        }
+    }
+
+    fn lost(byte: u8, reason: MulticastPeerLostReason) -> MulticastPeerLost {
+        MulticastPeerLost {
+            peer: peer(byte),
+            reason,
+        }
+    }
+
+    fn arrived(byte: u8) -> MulticastPeerArrived {
+        MulticastPeerArrived {
+            peer: peer(byte),
+            whatami: None,
+            locator: SocketAddr::from(([10, 0, 0, byte], 7447)),
+        }
+    }
+
+    /// A member let go of for a gap is kept until it arrives again, once, and an arrival of a
+    /// member never kept is none of them. Turned red by an arrival that does not clear its row,
+    /// or a member kept twice.
+    #[test]
+    fn a_member_let_go_for_a_gap_is_kept_until_it_arrives_again() {
+        let mut kept = GapLost::new();
+        kept.lost(peer(1));
+        kept.lost(peer(1));
+        assert!(!kept.arrived(&peer(2)), "a member never let go of");
+        assert!(kept.arrived(&peer(1)));
+        assert!(!kept.arrived(&peer(1)), "kept once, and arrived once");
+    }
+
+    /// When every row holds a member, the one kept first gives way to the next. Turned red by a
+    /// full table that drops the newest, or by a row written past the table.
+    #[test]
+    fn a_full_table_gives_way_from_its_first_member() {
+        let mut kept = GapLost::new();
+        let first = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
+        for byte in 0..first {
+            kept.lost(peer(byte));
+        }
+        kept.lost(peer(first));
+        assert!(kept.arrived(&peer(first)), "the newest is kept");
+        if GROUP_MEMBERS > 1 {
+            assert!(!kept.arrived(&peer(0)), "the first gave way");
+            assert!(kept.arrived(&peer(1)));
+        }
+    }
+
+    /// The arrival again of a member let go of for a gap owes the group the asks a join makes;
+    /// one let go of any other way, and a member that never left, owe none. Turned red by a
+    /// departure of another reason kept (`FaceCells::note_members`), or an arrival again that
+    /// owes nothing.
+    #[test]
+    fn only_an_arrival_after_a_gap_owes_the_asks_again() {
+        let cells = cells();
+        for reason in [
+            MulticastPeerLostReason::Closed,
+            MulticastPeerLostReason::LeaseExpired,
+            MulticastPeerLostReason::CapabilitiesChanged,
+        ] {
+            cells.note_members(&IterationEvent::MulticastPeerLost(lost(1, reason)));
+            cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(1)));
+            assert!(!cells.asks_again.get(), "{reason:?} owes no asks");
+        }
+        cells.note_members(&IterationEvent::MulticastPeerLost(lost(
+            2,
+            MulticastPeerLostReason::ReliableGap,
+        )));
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(3)));
+        assert!(!cells.asks_again.get(), "another member arrived");
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(2)));
+        assert!(
+            cells.asks_again.get(),
+            "the member let go for a gap arrived again"
+        );
     }
 }
 

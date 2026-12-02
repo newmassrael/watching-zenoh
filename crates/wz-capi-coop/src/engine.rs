@@ -9522,6 +9522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Some(group) = self.transport.group_at(at) else {
             return;
         };
+        group.renew_asks();
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
                 group.ask_keyexprs(push, u64::from(interest_id));
