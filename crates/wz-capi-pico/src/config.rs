@@ -543,6 +543,10 @@ pub(crate) struct ConfigState {
     /// the open hands the engine.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
+    /// What each link the session opens states apart from the session's, by its endpoint
+    /// (`zext_config_link_settings`), which the open hands the engine.
+    #[cfg(feature = "link-settings")]
+    pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
     /// The time base the program supplies (`zext_config_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
@@ -623,6 +627,8 @@ impl ConfigState {
             addr_of_mut!((*at).transport).write(None);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*at).key_ids).write(Default::default());
+            #[cfg(feature = "link-settings")]
+            addr_of_mut!((*at).link_settings).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
@@ -642,6 +648,8 @@ impl ConfigState {
             transport,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
+            #[cfg(feature = "link-settings")]
+            link_settings,
             #[cfg(feature = "time-base")]
             time_base,
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
@@ -657,6 +665,8 @@ impl ConfigState {
         addr_of_mut!((*at).transport).write(transport.clone());
         #[cfg(feature = "shared-key-ids")]
         addr_of_mut!((*at).key_ids).write(key_ids.clone());
+        #[cfg(feature = "link-settings")]
+        addr_of_mut!((*at).link_settings).write(link_settings.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]

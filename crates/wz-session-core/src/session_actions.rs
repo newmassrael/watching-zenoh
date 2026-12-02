@@ -1334,6 +1334,12 @@ pub struct HandshakeFacts {
     /// learned on the wire, so a re-handshake does not reset it: the same
     /// session dials again for the same node.
     pub(crate) expected_peer_zid: Option<[u8; crate::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    /// The first sequence number this link announces in its Open, stated for the link's endpoint
+    /// in place of the origin derived from the two zids ([`SessionLinkActions::state_initial_sn`]);
+    /// `None` announces the derived one. An input of the link, as `expected_peer_zid` is,
+    /// so a re-handshake does not reset it: a redial announces the same origin.
+    #[cfg(feature = "link-settings")]
+    pub(crate) stated_initial_sn: Option<u64>,
     /// R311td — the remote peer's WhatAmI role as the 2-bit INIT wire form
     /// (`InitBody::whatami()` = `cbyte & 0x03`: 0 Router, 1 Peer, 2 Client),
     /// captured at handshake from BOTH the inbound InitSyn (Accepting side) and
@@ -4007,6 +4013,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         peer_remote_bound: None::<crate::extbound::Bound>,
                         local_remote_bound: None::<crate::extbound::Bound>,
                         expected_peer_zid: None,
+                        #[cfg(feature = "link-settings")]
+                        stated_initial_sn: None,
                     },
                     #[cfg(feature = "action-trace")]
                     trace: ActionTrace::default(),
@@ -6414,18 +6422,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The Open body's derived `initial_sn` (see [`Self::open_params`], which
     /// puts it into a clone of the parameter bundle for the heap encoder), with
     /// the TX conduits re-seeded to it, and no copy of the peer's zid: the
-    /// derivation reads it where the session holds it. `None` when the peer zid
-    /// is not yet known.
+    /// derivation reads it where the session holds it. `None` when no origin is
+    /// stated for the link and the peer zid is not yet known.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     fn open_initial_sn(&self) -> Option<crate::sn::Sn> {
         self.reseed_tx_sn(self.with_facts(|f| self.derive_open_initial_sn(f)))
     }
 
     /// The Open's `initial_sn` derived from the ring and the peer's zid, both read off `facts`,
-    /// the hold its caller has: `None` when the peer zid is not yet known.
+    /// the hold its caller has: `None` when the peer zid is not yet known. An origin stated for
+    /// the link is announced in its place, projected onto the same ring, as zenoh projects its
+    /// derived value (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
+    /// `TransportSn::from_le_bytes(array) & seq_num::get_mask(resolution.get(Field::FrameSN))`):
+    /// a peer may narrow the ring the statement was judged against.
     #[cfg(feature = "codec-open-body")]
     fn derive_open_initial_sn(&self, facts: &SessionFacts) -> Option<crate::sn::Sn> {
         let mask = self.sn_mask_for(facts.handshake.inbound_peer_init_caps);
+        #[cfg(feature = "link-settings")]
+        if let Some(stated) = facts.handshake.stated_initial_sn {
+            return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
+        }
         facts
             .handshake
             .remote_peer_zid
@@ -9997,6 +10013,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let slot = &mut facts.handshake.expected_peer_zid;
             *slot = Some(zid)
         });
+    }
+
+    /// States the first sequence number this link announces in its Open, in place of the origin
+    /// derived from the two zids: the engine that makes the link calls it before the handshake
+    /// starts, for a link whose endpoint states one (`docs/design/zext-link-settings.md`, section
+    /// 2.2). The Open announces it projected onto the negotiated ring, and the link's first frame
+    /// carries it.
+    #[cfg(feature = "link-settings")]
+    pub fn state_initial_sn(&self, initial_sn: u64) {
+        self.with_facts(|facts| facts.handshake.stated_initial_sn = Some(initial_sn));
     }
 
     /// Initiator-side InitAck identity admission, the dispatcher pre-classify

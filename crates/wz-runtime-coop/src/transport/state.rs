@@ -23,6 +23,8 @@ use wz_session_core::group_locator::parse_group_locator;
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
+#[cfg(feature = "link-settings")]
+use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -333,6 +335,11 @@ pub struct TransportState<T: TransportFaces> {
     /// endpoint apart from it (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
     pub key_forms: LinkKeyForms,
+    /// What a link the session opens states apart from the session's, by the endpoint it was
+    /// dialled to, taken on or joined on: its width and its first sequence number
+    /// (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub link_settings: LinkStatements,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -632,7 +639,17 @@ impl<T: TransportFaces> TransportState<T> {
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
     pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
-        self.links.begin_dial(endpoint)
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        {
+            self.links
+                .begin_dial_on(endpoint, self.carrier_of(endpoint))
+        }
+        #[cfg(not(feature = "link-settings"))]
+        {
+            self.links.begin_dial(endpoint)
+        }
     }
 
     /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
@@ -755,6 +772,23 @@ impl<T: TransportFaces> TransportState<T> {
             .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
     }
 
+    /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
+    /// its endpoint has one (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub fn link_settings_of(&self, endpoint: Option<&DialEndpoint>) -> Option<LinkSettings> {
+        self.link_settings
+            .of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    }
+
+    /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
+    /// config's where it has none (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
+        self.link_settings
+            .of(Some(endpoint))
+            .map_or(LinkCarrier::Config, |stated| stated.carrier)
+    }
+
     /// Spawn the task of a link's session on `local`. The link's fragmented messages are staged
     /// by the session's one Router, which its links share, keyed by their peers, in buffers of the
     /// session's one table: a chain claims one when its first fragment arrives and gives it back
@@ -810,11 +844,16 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(never)]
     pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
         let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
-        let mut transport = self
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        let joined = self
             .links
             .links()
-            .open_group(endpoint, &group)
-            .map_err(Refusal::Link)?;
+            .open_group_on(endpoint, &group, self.carrier_of(endpoint));
+        #[cfg(not(feature = "link-settings"))]
+        let joined = self.links.links().open_group(endpoint, &group);
+        let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
         // is joined with its two halves apart, as every stack of this engine gives them.
@@ -924,15 +963,21 @@ impl<T: TransportFaces> TransportState<T> {
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
         let at = parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
-        // The key-wire form of a link taken on the port is the one stated for its endpoint
-        // (`shared-key-ids`), which the port names by its row.
-        #[cfg(feature = "shared-key-ids")]
+        // The key-wire form and the settings of a link taken on the port are the ones stated for
+        // its endpoint (`shared-key-ids`, `link-settings`), which the port names by its row.
+        #[cfg(any(feature = "shared-key-ids", feature = "link-settings"))]
         let named = Some(row);
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(any(feature = "shared-key-ids", feature = "link-settings")))]
         let named = None;
-        self.links
-            .listen(at, row, named)
-            .map_err(|why| refused(Refusal::Link(why)))
+        // Over the stack its endpoint states, where the links hold more than one.
+        #[cfg(feature = "link-settings")]
+        let listened = {
+            let carrier = self.carrier_of(endpoint);
+            self.links.listen_on(at, row, named, carrier)
+        };
+        #[cfg(not(feature = "link-settings"))]
+        let listened = self.links.listen(at, row, named);
+        listened.map_err(|why| refused(Refusal::Link(why)))
     }
 
     /// Whether a link of the session holds input it has already taken from its stack, or a group
@@ -1150,8 +1195,24 @@ impl<T: TransportFaces> TransportState<T> {
             RowLend::Row { actions, .. } => Some(*actions),
             RowLend::Task => None,
         };
+        // The width the link offers and the origin it announces, where its endpoint states them
+        // apart from the session's (`link-settings`): the width in the parameters its handshake
+        // reads, the origin among its handshake's facts, read where the Open's origin is decided.
+        #[cfg(feature = "link-settings")]
+        let stated = self.link_settings_of(endpoint);
+        #[cfg(feature = "link-settings")]
+        let params = SessionInitParams {
+            seq_num_res: stated
+                .and_then(|stated| stated.sn_resolution)
+                .unwrap_or(params.seq_num_res),
+            ..params
+        };
         let PlacedActions { actions, held } =
             self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
+        #[cfg(feature = "link-settings")]
+        if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
+            actions.state_initial_sn(origin);
+        }
         written.0 = at;
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a

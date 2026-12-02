@@ -425,7 +425,11 @@ mod advanced_block;
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
+// The local binding of a group link read for the program's stack: a wz door (`zext.h`) of the
+// program's transport.
 pub mod bytes;
+#[cfg(feature = "app-transport")]
+pub mod group_binding;
 // The width of pico's C enums in the structs a C program allocates, read from the target's C ABI.
 pub mod c_enum;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
@@ -566,6 +570,10 @@ mod last_timestamp;
 pub mod link_cause;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+// What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
 // What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface.
@@ -686,6 +694,7 @@ mod sim_world;
     feature = "encoding-parts",
     feature = "publication-options",
     feature = "publisher-settings",
+    feature = "app-transport",
     feature = "link-event-cause",
     feature = "object-pool",
     feature = "placed-channels",
@@ -714,6 +723,7 @@ mod sized;
     feature = "key-set-closed",
     feature = "link-event-cause",
     feature = "placed-channels",
+    feature = "link-settings",
     feature = "time-base",
     feature = "segment-sender",
     feature = "switch-doors",
@@ -732,6 +742,7 @@ mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
     feature = "placed-channels",
+    feature = "link-settings",
     feature = "segment-sender",
     feature = "publication-options",
     all(

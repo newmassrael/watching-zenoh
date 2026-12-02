@@ -358,6 +358,10 @@ pub mod key_gate;
 #[cfg(feature = "shared-key-ids")]
 pub mod shared_key_ids;
 
+// What one link of a session is opened with apart from the session's (`link-settings`).
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
+
 // The pace of a paced declaration replay: `ReplayPacing`, the burst and the interval between
 // turns, and the pace a session's snapshot states through the `declaration-sync-pacing` policy.
 // A value and not a clock, so the heap runtime and the slot node hold the same type.

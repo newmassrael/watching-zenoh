@@ -2062,6 +2062,84 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
                                            const char *locator,
                                            const char *form);
 
+/* ---- What one link is opened with (link-settings) ---- */
+
+/* What one link is opened with apart from the session's, stated for its
+ * endpoint: the locator the config dials (Z_CONFIG_CONNECT_KEY), listens on or
+ * joins (Z_CONFIG_LISTEN_KEY), written as the config writes it. A link accepted
+ * on a listener takes its listener's statement, a group's conduits their
+ * endpoint's. The struct is sized by the program, struct_size first, and zero
+ * is every member's default: the session's width (its sn-resolution policy),
+ * the config's carrier (the program's transport when zext_config_transport
+ * handed one, else the system's sockets), the origin the session derives.
+ *
+ * sn_resolution is the width of the sequence numbers the link offers: in the
+ * InitSyn it dials with, the InitAck it answers with (the smaller of its own
+ * and the peer's, as zenoh's acceptor answers) and the Join of a group. The
+ * handshake's rules are zenoh's: a dialler refuses an InitAck wider than its
+ * InitSyn, and a group member refuses a Join of another width.
+ * initial_sn, when initial_sn_stated is 1, is the link's first sequence
+ * number: the origin its OpenSyn or OpenAck announces, projected onto the
+ * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
+ * and where every conduit of a group starts. The rings are 0x7F, 0x3FFF,
+ * 0x0FFFFFFF and 2^63 - 1. carrier names the stack the link rides. Present in
+ * a build with the link-settings capability (WZ_FEATURE_LINK_SETTINGS of the
+ * config.h of the library's build); part of the unstable surface. */
+#if defined(WZ_FEATURE_LINK_SETTINGS) && WZ_FEATURE_LINK_SETTINGS == 1
+typedef uint8_t zext_sn_resolution_t;
+#define ZEXT_SN_RESOLUTION_SESSION 0 /* the session's: its sn-resolution */
+#define ZEXT_SN_RESOLUTION_BITS_8 1
+#define ZEXT_SN_RESOLUTION_BITS_16 2
+#define ZEXT_SN_RESOLUTION_BITS_32 3
+#define ZEXT_SN_RESOLUTION_BITS_64 4
+
+typedef uint8_t zext_link_carrier_t;
+#define ZEXT_LINK_CARRIER_CONFIG 0  /* the program's transport if handed one */
+#define ZEXT_LINK_CARRIER_SYSTEM 1  /* the system's sockets */
+#define ZEXT_LINK_CARRIER_PROGRAM 2 /* the program's transport */
+
+typedef struct zext_link_settings_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_sn_resolution_t sn_resolution;
+  zext_link_carrier_t carrier;
+  uint8_t initial_sn_stated; /* 1: initial_sn is the link's first number */
+  uint8_t reserved[5];       /* zero */
+  uint64_t initial_sn;
+} zext_link_settings_t;
+
+/* Fill in the default statement, no further than its struct_size: the
+ * session's width, the config's carrier, the derived origin. */
+void zext_link_settings_default(zext_link_settings_t *settings);
+
+/* State what the link to locator is opened with: settings replaces whatever
+ * was stated for the endpoint before, whole, every member judged first; no
+ * member of an earlier statement survives.
+ *
+ * Z_OK; Z_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
+ * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
+ * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
+ * without the app-transport capability; Z_ERR_INVALID for a locator that is
+ * empty or not UTF-8, a width or carrier code no constant names, an
+ * initial_sn_stated other than 0 or 1, a reserved byte set, and an origin past
+ * the ring of the width the same statement states; ZEXT_ERR_POLICY_OFF for a
+ * width the build's sn-resolution domain leaves out;
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new endpoint.
+ * A refused call leaves the config as it was, the earlier statement included.
+ *
+ * z_open then refuses, before anything is bound or dialled, with
+ * _Z_ERR_CONFIG_INVALID_VALUE a statement whose endpoint the config neither
+ * dials nor listens on, an origin past the ring of the session's width when
+ * the statement leaves the width to the session, and the program's transport
+ * stated for a link of a config handed none; a link a statement moves to the
+ * system's sockets or to the program's transport is judged as the same
+ * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
+ * engine for any statement. The cooperative engine opens a session whose
+ * links ride both stacks over both, each link on the stack it states. */
+z_result_t zext_config_link_settings(z_loaned_config_t *config,
+                                       const char *locator,
+                                       const zext_link_settings_t *settings);
+#endif
+
 /* ================================================ the periodic run API
  *
  * This section states the order in which a program that runs its own
@@ -2523,6 +2601,44 @@ zext_moved_transport_t *zext_transport_move(
 void zext_transport_drop(zext_moved_transport_t *this_);
 void zext_internal_transport_null(zext_owned_transport_t *this_);
 bool zext_internal_transport_check(const zext_owned_transport_t *this_);
+
+/* The local binding of a group link, read for the program's stack. The
+ * program's open of a ZEXT_LINK_GROUP is handed the group's locator, whose
+ * keys state where the link binds (bind=, the sending side's address) and on
+ * which interface it joins (iface=, the receiving side's, by name or by an
+ * address). zext_group_binding reads them with the session's own reader of a
+ * group endpoint, the one it joins a group on the system's sockets by, so the
+ * program's stack binds the link as the sockets would. Nothing is stored and
+ * nothing allocated. */
+#define ZEXT_LINK_ADDRESS_NONE 0
+#define ZEXT_LINK_ADDRESS_IPV4 4
+#define ZEXT_LINK_ADDRESS_IPV6 6
+
+typedef struct zext_link_address_t {
+  uint8_t family;      /* ZEXT_LINK_ADDRESS_* */
+  uint8_t reserved;    /* zero */
+  uint16_t port;       /* host order; 0 where none is stated */
+  uint32_t scope_id;   /* the IPv6 scope, 0 otherwise */
+  uint8_t address[16]; /* network order; an IPv4 address in the first four */
+} zext_link_address_t;
+
+typedef struct zext_group_binding_t {
+  size_t struct_size;          /* sizeof, set by the program; set to the bytes written */
+  zext_link_address_t group;   /* the group's address and port */
+  zext_link_address_t send;    /* bind=: the sending side's address; NONE if absent */
+  zext_link_address_t receive; /* iface= naming an address, port 0; NONE otherwise */
+  const char *interface;       /* iface= as written, into locator; NULL if absent */
+  size_t interface_len;        /* its bytes, no terminator; 0 if absent */
+} zext_group_binding_t;
+
+/* Read the binding of the group locator names into out, no further than its
+ * struct_size; interface points into locator and is valid as long as it is.
+ * Z_OK; Z_ERR_NULL for a NULL locator or out; Z_EINVAL for a struct_size
+ * under the struct, nothing written; Z_ERR_INVALID for a locator that is not
+ * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the
+ * build does not read (bind= without the multicast-locator-keys capability)
+ * and for a group of a kind other than UDP. Nothing is written on a refusal. */
+z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
 
 /* ================================================ why a link went
  *

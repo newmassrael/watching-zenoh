@@ -469,6 +469,18 @@ shared-key-ids = [
     "wz-capi-core?/shared-key-ids",
     "wz-capi-coop?/shared-key-ids",
 ]
+# `link-settings`: what one link is opened with apart from the session's, the door
+# `zext_config_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
+# sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
+# has not, so off as the reference build is, and part of the unstable surface: it implies
+# `unstable-api`. The cooperative engine opens each link and group with its statement; the tokio
+# engine, which opens every link as the session's, refuses a config that states one.
+link-settings = [
+    "unstable-api",
+    "wz-session-core/link-settings",
+    "wz-capi-core?/link-settings",
+    "wz-capi-coop?/link-settings",
+]
 # `switch-doors`: an entity, a get or a put limited to a set of the session's links, the doors
 # `zext_link_set_from_slots` and the `zext_*_on_links` twins of the declaring doors, of `z_get` and
 # of `z_put` (policy `entity-link-restriction`, which refuses a set while it is off). wz's own,
@@ -1211,6 +1223,7 @@ pinning-lock = [
     "publisher-settings",
     "key-set-closed",
     "token-state",
+    "link-settings",
     "gossip",
     "multi-thread",
     "single-thread",

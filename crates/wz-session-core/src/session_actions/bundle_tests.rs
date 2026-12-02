@@ -3875,6 +3875,45 @@ mod facts_lock {
         );
     }
 
+    /// An origin stated for the link is what its Open announces, in place of the derived one,
+    /// whether or not the peer's zid is known; it is projected onto the negotiated ring, and a
+    /// reopen keeps it. Turned red by a derivation that reads no statement
+    /// (`derive_open_initial_sn`), one that announces the stated value unprojected, or a reopen
+    /// that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-settings"
+    ))]
+    #[test]
+    fn a_stated_origin_is_what_the_open_announces() {
+        let (actions, _link) = bundle();
+        actions.state_initial_sn(5);
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(5),
+            "stated, the origin needs no peer zid"
+        );
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(5),
+            "the stated origin, not the derived one"
+        );
+        let mask = crate::sn::to_wire(actions.negotiated_sn_mask());
+        actions.state_initial_sn(mask + 10);
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(9),
+            "projected onto the ring"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.open_initial_sn().map(crate::sn::to_wire), Some(9));
+        }
+    }
+
     /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
@@ -5851,6 +5890,25 @@ mod group_tx_tests {
             7,
             "the best-effort channel minted nothing"
         );
+    }
+
+    /// A group started at a stated origin numbers its first frame there, and its JOIN reads the
+    /// origin on the channel that has sent nothing yet, in place of the number it was made with.
+    /// Turned red by a start that reseeds one channel alone, or none (`GroupTx::start_at`).
+    #[test]
+    fn a_group_started_at_an_origin_numbers_its_first_frame_there() {
+        let (group, socket) = group();
+        group.start_at(41);
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 41);
+        assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x29, 0xAA, 0xBB]],
+            "a reliable Frame of SN 41 holding the message"
+        );
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 42);
+        assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
     }
 
     /// A group of `limits` numbered from 7.

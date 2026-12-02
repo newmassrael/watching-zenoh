@@ -1938,7 +1938,7 @@ impl<D> Dial<D> {
         let answer = self.pending.poll();
         #[cfg(feature = "dial-in-flight")]
         if let Some(Err(refused)) = answer {
-            return match self.walk.pass_on::<N, L>(links, refused) {
+            return match self.walk.pass_on::<N, L>(links, &self.pending, refused) {
                 // The refused dial has handed out all it held, so it is let go of as the next is
                 // put in its place.
                 Ok(next) => {
@@ -2792,6 +2792,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         crate::dial::begin::<N, L>(endpoint, &self.links)
     }
 
+    /// [`Self::begin_dial`] over the stack a link stated to ride `carrier` rides
+    /// (`SessionLinks::begin_dial_on`, `link-settings`).
+    #[cfg(feature = "link-settings")]
+    #[inline(always)]
+    pub fn begin_dial_on(
+        &self,
+        endpoint: &str,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<Begun<L::Dial>, Refusal> {
+        self.links.begin_dial_on(endpoint, carrier)
+    }
+
     /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
     /// for the endpoint in row `endpoint` of the session's texts when the session states one.
     #[cfg(feature = "listen")]
@@ -2802,6 +2814,28 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         let listener = self.links.open_listener(at)?;
+        self.keep_listener(listener, row, endpoint);
+        Ok(())
+    }
+
+    /// [`Self::listen`] over the stack a link stated to ride `carrier` rides
+    /// (`SessionLinks::open_listener_on`, `link-settings`).
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    pub fn listen_on(
+        &mut self,
+        at: Locator,
+        row: usize,
+        endpoint: Option<usize>,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<(), LinkOpenError> {
+        let listener = self.links.open_listener_on(at, carrier)?;
+        self.keep_listener(listener, row, endpoint);
+        Ok(())
+    }
+
+    /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
+    #[cfg(feature = "listen")]
+    fn keep_listener(&mut self, listener: L::Listener, row: usize, endpoint: Option<usize>) {
         self.moved();
         self.listeners.push(Listening {
             listener,
@@ -2810,7 +2844,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             on: None,
             ready: false,
         });
-        Ok(())
     }
 
     /// Whether the session listens on any port: never in a build without `listen`.

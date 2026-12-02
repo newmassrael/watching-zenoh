@@ -492,6 +492,8 @@ impl OpenSource for Written {
                 },
                 ..OpenEndpoints::NONE
             },
+            #[cfg(feature = "link-settings")]
+            link_settings: wz_session_core::link_settings::LinkStatements::new(),
         })
     }
 }
@@ -665,4 +667,104 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
         )))
     );
     assert_eq!(dials.load(Ordering::SeqCst), 0, "no dial was asked");
+}
+
+/// A source as [`Written`] whose links are stated apart from the session's.
+#[cfg(feature = "link-settings")]
+struct Stated {
+    config: CoopConfig<Counted>,
+    dial: &'static [&'static str],
+    link_settings: wz_session_core::link_settings::LinkStatements,
+}
+
+#[cfg(feature = "link-settings")]
+impl OpenSource for Stated {
+    fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
+        open(OpenInput {
+            config: self.config,
+            endpoints: OpenEndpoints {
+                dial: EndpointTextList {
+                    views: self.dial,
+                    strings: &[],
+                },
+                ..OpenEndpoints::NONE
+            },
+            link_settings: self.link_settings,
+        })
+    }
+}
+
+/// An origin whose statement leaves the width to the session is judged against the session's
+/// ring at the open: one past it is refused by the session core's reason before anything is
+/// dialled, and the ring's last number goes on to the dial. Turned red by an open that drops a
+/// statement it cannot honour, or judges it only once a link is dialled.
+#[cfg(feature = "link-settings")]
+#[test]
+fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
+    use wz_session_core::link_settings::{
+        ring_of, LinkSettings, LinkSettingsRefused, LinkStatements,
+    };
+
+    let config = || {
+        CoopConfig {
+            endpoints: ONE.iter().map(|text| (*text).to_owned()).collect(),
+            ..client_config()
+        }
+        .counted()
+        .0
+    };
+    let ring = ring_of(config().sn_resolution);
+    let open = |origin: u64| {
+        let mut link_settings = LinkStatements::new();
+        link_settings
+            .state(
+                ONE[0],
+                LinkSettings {
+                    initial_sn: Some(origin),
+                    ..LinkSettings::default()
+                },
+            )
+            .expect("an origin of no width of its own is judged at the open");
+        let dials = Arc::new(AtomicUsize::new(0));
+        let refused = CoopEngine::open_made_in(
+            Refusals {
+                inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+                dials: dials.clone(),
+            },
+            PosixClock,
+            PosixEntropy,
+            Stated {
+                config: config(),
+                dial: ONE,
+                link_settings,
+            },
+            SessionPolicy::defaults(),
+            OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            },
+        )
+        .err();
+        (refused, dials.load(Ordering::SeqCst))
+    };
+    assert_eq!(
+        open(ring + 1),
+        (
+            Some(OpenError::LinkSettings(
+                LinkSettingsRefused::OriginPastRing {
+                    origin: ring + 1,
+                    ring
+                }
+            )),
+            0
+        ),
+        "refused before any dial"
+    );
+    let (refused, dials) = open(ring);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "CONTROL: the ring's last number goes on to the dial: {refused:?}"
+    );
+    assert!(dials > 0, "CONTROL: the endpoint was dialled");
 }

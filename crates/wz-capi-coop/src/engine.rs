@@ -978,6 +978,11 @@ pub enum OpenError {
     NoEngineRow,
     /// The heap had no room for a link's shared handle. Nothing of the link stays.
     HeapRefused,
+    /// What a link states apart from the session cannot open under the session's width: an
+    /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
+    /// was reserved, bound, joined or dialled.
+    #[cfg(feature = "link-settings")]
+    LinkSettings(wz_session_core::link_settings::LinkSettingsRefused),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -9616,6 +9621,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.policy,
             *resolve_limits(&self.config),
         );
+        // The width the group's Join states and the origin its conduits start at, where its
+        // endpoint states them apart from the session's (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        let stated = self
+            .transport
+            .link_settings
+            .of(Some(join.endpoint.as_str()));
+        #[cfg(feature = "link-settings")]
+        let params = wz_session_core::multicast_params::MulticastParams {
+            seq_num_res: stated
+                .and_then(|stated| stated.sn_resolution)
+                .map_or(params.seq_num_res, |width| width as u8),
+            ..params
+        };
         // A member's query is held, and answered, under the group's own generation, as a link's
         // is under its; each join of the group is a generation of its own.
         #[cfg(feature = "queryable")]
@@ -9658,6 +9677,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             gates,
             #[cfg(feature = "queryable")]
             generation,
+            #[cfg(feature = "link-settings")]
+            initial_sn: stated.and_then(|stated| stated.initial_sn),
         })
     }
 
@@ -11143,8 +11164,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
-        let OpenInput { config, endpoints } = input;
+        let OpenInput {
+            config,
+            endpoints,
+            #[cfg(feature = "link-settings")]
+            link_settings,
+        } = input;
         admit_sn_widths(&config)?;
+        #[cfg(feature = "link-settings")]
+        link_settings
+            .admit_under(config.sn_resolution)
+            .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -11563,6 +11593,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).row_gates).write(wz_session_core::row_link::GateTable::EMPTY);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
+            #[cfg(feature = "link-settings")]
+            addr_of_mut!((*transport).link_settings).write(link_settings);
             #[cfg(wz_round)]
             addr_of_mut!((*transport).router).write(core::ptr::read(&lent.router));
             // The Router lies beside the one link the read steps itself, apart from the session's
@@ -11712,6 +11744,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         row_gates: _,
                         #[cfg(feature = "shared-key-ids")]
                             key_forms: _,
+                        #[cfg(feature = "link-settings")]
+                            link_settings: _,
                         router: _,
                         lend: _,
                     },

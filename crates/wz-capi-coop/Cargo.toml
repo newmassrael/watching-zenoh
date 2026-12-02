@@ -576,6 +576,10 @@ query = [
 # engine before its open (`CoopEngine::hold_key_set`), or over no key, on the session's tables, each
 # face's replies and its own queryables' replies. Without it every gate is the build's.
 key-set-closed = ["wz-session-core/key-set-closed"]
+# What a link states apart from the session's (`OpenInput::link_settings`): the width each link and
+# each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
+# on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
+link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
 # The key ids every node of a deployment shares (`CoopEngine::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a session opened with a

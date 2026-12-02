@@ -1334,6 +1334,9 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
+    /// Where every conduit of the group starts, when its endpoint states it (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub(super) initial_sn: Option<u64>,
 }
 
 /// The parts of a group's session one join makes beside its face (`GroupFace::made`), which
@@ -1622,6 +1625,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             gates,
             #[cfg(feature = "queryable")]
             generation,
+            #[cfg(feature = "link-settings")]
+            initial_sn,
         } = joining;
         let room = transport.room_wait();
         let input = receive.input_wait();
@@ -1655,7 +1660,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // the place go before the hold (`GroupTxCore::placed`).
         let (link, tx, shared) = unsafe {
             slot.row().place(transport, cells, |link| {
-                GroupCore::<K, C, G>::joined(
+                let joined = GroupCore::<K, C, G>::joined(
                     link,
                     &params,
                     &limits,
@@ -1665,7 +1670,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                         link: sender,
                     },
                     |driver| place_group::<K, C, G>(hold(driver)?, &gates),
-                )
+                );
+                // Its conduits start where its endpoint states, before its first Join
+                // (`link-settings`).
+                #[cfg(feature = "link-settings")]
+                if let (Some(core), Some(origin)) = (&joined, initial_sn) {
+                    core.start_at(origin);
+                }
+                joined
             })
         }?;
         #[cfg(wz_round)]

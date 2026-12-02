@@ -650,6 +650,12 @@ codec-open-body = ["wz-codecs/codec-open-body", "dep:keccak"]
 # that has one does not select this. It selects an implementation and adds no code, so enabling it
 # beside the default is safe: the compact one is used.
 initial-sn-compact = []
+# What one link is opened with apart from the session's (`link_settings`): the width it offers,
+# its first sequence number and the stack that carries it, stated for its endpoint. The engine that
+# makes a link states its origin (`SessionLinkActions::state_initial_sn`), which the Open announces
+# in place of the derived one (`docs/design/zext-link-settings.md`). Without it no statement is
+# held and every link opens as the session's.
+link-settings = ["alloc", "codec-open-body"]
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the

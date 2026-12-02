@@ -92,6 +92,11 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: the build refuses the key ids or the key-wire form it \
              states"
         }
+        #[cfg(feature = "link-settings")]
+        OpenRefused::LinkSettings(_) => {
+            "the open refuses this config: what it states for one link names no endpoint of it, \
+             does not fit the session's width, or is what the build's engine does not open"
+        }
         #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
         OpenRefused::NoLocator => {
             "the open refuses this config: it names no locator and the build does not scout"

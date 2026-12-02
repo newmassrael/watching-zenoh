@@ -3563,6 +3563,14 @@ impl<R: SessionRuntime> GroupTx<R> {
         crate::sn::from_wire(self.tx.frame_sn.next(priority, reliable)) & self.limits.sn_mask
     }
 
+    /// Start every conduit and channel at `initial_sn`, the origin stated for the group's link, in
+    /// place of the number the state was made with, so its first JOIN states it as each conduit's
+    /// next number. Called before the group's first send: a later call would number its frames
+    /// back.
+    pub fn start_at(&self, initial_sn: u64) {
+        self.tx.frame_sn.reset(initial_sn);
+    }
+
     /// The counters the group's sends are counted into: the walk's emit counts each frame it
     /// handed the group's link here, as a unicast session's sends are counted into its transmit
     /// state's.
