@@ -756,11 +756,26 @@ enum ControlBody<
     /// A Close of `reason`.
     #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
     Close { reason: u8 },
-    /// The establishment answer held for a replay, the very bytes that went out.
+    /// The establishment answer held for a replay, the very bytes that went out, in the builds
+    /// its one sender compiles in (`SessionLinkActions::resend_held_answer`).
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(
+                test,
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "session-unicast-open"
+            )
+        )
     ))]
     HeldAnswer,
 }
@@ -1432,8 +1447,18 @@ impl HandshakeFacts {
     }
 }
 
-/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`).
-#[cfg(feature = "codec-open-body")]
+/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`), in the builds
+/// that admission compiles in.
+#[cfg(all(
+    feature = "codec-open-body",
+    any(
+        all(
+            feature = "codec-frame",
+            any(feature = "alloc", feature = "session-slot")
+        ),
+        all(test, feature = "alloc", not(feature = "session-slot"))
+    )
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenAckAdmission {
     /// It was the one awaited, and the session took it.
@@ -5399,13 +5424,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             any(feature = "session-unicast-open", feature = "session-unicast-accept")
         ))]
         let start = buf.len();
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let mut answer = false;
-        match body {
+        // Whether what was written is an establishment answer to hold for a replay.
+        let answer = match body {
             #[cfg(all(
                 feature = "tx-lend-only",
                 feature = "codec-init-body",
@@ -5436,7 +5456,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
-                answer = holds_answer(role);
+                holds_answer(role)
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5483,18 +5503,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
-                answer = holds_answer(role);
+                holds_answer(role)
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-            ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
-                buf,
-                reason,
-                self.close_scope_is_session(),
-            )?,
+            ControlBody::Close { reason } => {
+                crate::handshake_encode::encode_close_into(
+                    buf,
+                    reason,
+                    self.close_scope_is_session(),
+                )?;
+                false
+            }
             #[cfg(all(
                 feature = "tx-lend-only",
                 any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+                any(
+                    all(
+                        feature = "codec-frame",
+                        any(feature = "alloc", feature = "session-slot")
+                    ),
+                    all(
+                        test,
+                        feature = "alloc",
+                        not(feature = "session-slot"),
+                        feature = "codec-init-body",
+                        feature = "codec-open-body",
+                        feature = "session-unicast-open"
+                    )
+                )
             ))]
             ControlBody::HeldAnswer => {
                 // An empty hold is refused as a slot too short: there is nothing to send again.
@@ -5507,8 +5544,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     buf.append(&held[..])
                 })?;
+                // The bytes are the held answer itself.
+                false
             }
-        }
+        };
         #[cfg(all(
             feature = "tx-lend-only",
             any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -5517,6 +5556,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if answer {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
         }
+        // A build that holds no answer writes none: only a Close is written there.
+        #[cfg(not(all(
+            feature = "tx-lend-only",
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        )))]
+        let _ = answer;
         Ok(())
     }
 
@@ -9068,7 +9114,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The rule the peer's fragments are staged under is written with the seed, from the patch
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
-    #[cfg(feature = "codec-open-body")]
+    // In the builds the two admissions compile in.
+    #[cfg(all(
+        feature = "codec-open-body",
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
+    ))]
     fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
         self.peer.gates().seed(crate::sn::from_wire(initial_sn));
         self.peer.read_chains_at(
