@@ -1588,8 +1588,8 @@ transport-compose = [
     "transport-qos",
 ]
 
-# The one snapshot of the runtime's limits a process holds (`process_limits::state`, `take`,
-# `agree`, `held`): stated once before the first machine a C ABI makes apart from any session, and
+# The one snapshot of the runtime's limits a process holds (`process_limits::snapshot`: `state`,
+# `take`, `agree`, `held`): stated once before the first machine a C ABI makes apart from any session, and
 # taken by that machine, under the platform's lock (`wz-platform`). The C ABIs and the engine port's
 # supervisor name it; a build without it holds no process-wide state.
 process-runtime = ["dep:wz-platform"]

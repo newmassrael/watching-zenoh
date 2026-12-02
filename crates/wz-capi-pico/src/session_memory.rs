@@ -297,7 +297,7 @@ impl MemoryBasis {
     /// The session's report: the session core's rows for its limits, this ABI's, and those of the
     /// machines of the process under the rows its runtime limits lend them.
     pub(crate) fn report(&self) -> SessionMemory {
-        self.report_with(&wz_session_core::process_limits::held())
+        self.report_with(&wz_session_core::process_limits::snapshot::held())
     }
 
     /// [`Self::report`], the process's machines lent `process`.
