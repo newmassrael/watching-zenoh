@@ -340,8 +340,8 @@ pub use shared::{GroupShared, JoinCells};
 /// [`MulticastReplySink`](wz_session_core::multicast_reply_sink::MulticastReplySink).
 /// An application's observer drains its staged interest / query responses through
 /// `MulticastReplySink::new(queue.clone())` — the `on_event` closure drives
-/// [`flush_declare_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_declare_replies)
-/// (liveliness) and/or
+/// `ApplicationLayerObserver::flush_declare_replies` (liveliness, where the session core's
+/// `interest-answer` is on; the group transport does not bring it) and/or
 /// [`flush_query_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_query_replies)
 /// (queryable) with that sink; the sink constructs each owned reply ([`OwnedSend`]) and
 /// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
