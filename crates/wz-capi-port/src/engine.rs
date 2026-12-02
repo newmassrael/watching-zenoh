@@ -921,6 +921,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.get(ask, fan, callback)
     }
 
+    /// Whether this engine tells each get's callback how its get ended
+    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
+    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
+    /// drop of its callback.
+    fn tells_get_ends(&self) -> bool {
+        false
+    }
+
     /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
     /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
     /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an

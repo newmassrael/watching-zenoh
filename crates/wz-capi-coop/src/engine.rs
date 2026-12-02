@@ -4480,9 +4480,9 @@ unsafe fn reply_past_the_read<'r, 'f>(
 }
 
 /// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,
-/// as its asker's cancellation or the session's close ends it: marked cancelled, so no call of it
-/// hands anything from here (`get::GetShown`), retired, what it held back gone with it, and its
-/// legs forgotten on every face. Its handle and how its row left: taken, its key let go of here
+/// as its asker's cancellation or the session's close ends it, its callback told which (`end`):
+/// marked cancelled, so no call of it hands anything from here (`get::GetShown`), retired, what it
+/// held back gone with it, and its legs forgotten on every face. Its handle and how its row left: taken, its key let go of here
 /// under the session's lock and its callback handed back to drop with no lock held, or kept until
 /// the call that runs ends. `None` once the walk is through: the cursor moves past every get it
 /// reads, so a walk the caller carries across its holds of the session ends.
@@ -4491,9 +4491,11 @@ fn cancel_next_get<Rec: 'static>(
     hand: Dispatch<'_, Rec>,
     cursor: &mut usize,
     picks: impl Fn(&ReplyRow) -> bool,
+    end: wz_capi_port::GetOutcome,
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
-        tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
+        tables_mut(&mut hand.state.app)
+            .retire_next_get_of(cursor, picks, |row: &ReplyRow| row.cancel_as(end))?;
     hand.state
         .gets
         .forget(handle, &mut hand.state.faces as &mut dyn FaceSets);
@@ -4508,7 +4510,9 @@ fn cancel_get_in<Rec: 'static>(
     hand: Dispatch<'_, Rec>,
     get: PendingGetHandle,
 ) -> Option<Removal<ReplyRow>> {
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, ReplyRow::cancel)?;
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow| {
+        row.cancel_as(wz_capi_port::GetOutcome::Cancelled)
+    })?;
     hand.state
         .gets
         .forget(get, &mut hand.state.faces as &mut dyn FaceSets);
@@ -12859,8 +12863,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
+            let outcome = match end {
+                GetEnd::TimedOut => wz_capi_port::GetOutcome::TimedOut,
+                GetEnd::Answered | GetEnd::Standing => wz_capi_port::GetOutcome::Answered,
+            };
             let retired = tables
-                .retire_get(handle)
+                .cancel_get(handle, |row: &ReplyRow| row.end_as(outcome))
                 .map(|removal| removal.map(CoopGet::into_callback));
             // An answered get holds no leg: it ended answered because its last leg ended, and
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
@@ -15361,8 +15369,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .filtered
                 .map(|plane| FilterMatch::counting(plane, keyexpr)),
         );
-        // A fan cancelled before a leg is issued issues none: the get reached nobody.
+        // A fan cancelled before a leg is issued issues none: the get reached nobody, and its
+        // callback is told it was cancelled.
         if fan.is_some_and(CancellableFan::is_cancelled) {
+            callback.note_end(wz_capi_port::GetOutcome::Cancelled);
             return Ok(0);
         }
         // What the get reads of the session before its first leg (the row of its own Final, the
@@ -17847,6 +17857,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         CoopEngine::get(self, ask, fan, callback)
     }
 
+    // Each get's row is retired by one of the walks that tell its callback how it ended: the
+    // delivery of an answered or timed-out get, a cancellation, the close.
+    #[cfg(feature = "query")]
+    fn tells_get_ends(&self) -> bool {
+        true
+    }
+
     // One walk of the tables carried across the holds of the session, each get of the owner ended
     // one at a time: marked cancelled and retired under the session's lock, and its row dropped
     // with no lock held, or, while a call of it runs, waited for or left to the call's end, whose
@@ -17855,7 +17872,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
         let mut cursor = 0;
         while let Some((handle, retired)) = self.live().and_then(|mut guard| {
-            cancel_next_get(guard.0.hand(), &mut cursor, |row| row.owned_by(owner))
+            cancel_next_get(
+                guard.0.hand(),
+                &mut cursor,
+                |row| row.owned_by(owner),
+                wz_capi_port::GetOutcome::Cancelled,
+            )
         }) {
             match retired {
                 Removal::Taken(callback) => drop(callback),
@@ -18231,7 +18253,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
                 let cancelled = {
                     let mut guard = self.core.lock_called();
                     let core = &mut guard.0;
-                    cancel_next_get(core.hand(), &mut cursor, |_| true)
+                    cancel_next_get(
+                        core.hand(),
+                        &mut cursor,
+                        |_| true,
+                        wz_capi_port::GetOutcome::Closed,
+                    )
                 };
                 let Some((_, retired)) = cancelled else {
                     break;

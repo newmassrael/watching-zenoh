@@ -626,6 +626,7 @@ session-step = ["multi-thread"]
 config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
+get-options = ["unstable-api"]
 callbacks-refused = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are

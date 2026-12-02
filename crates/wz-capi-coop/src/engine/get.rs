@@ -16,7 +16,7 @@
 //! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
 //! asker undeclares it.
 
-use wz_capi_port::ReplyCallback;
+use wz_capi_port::{GetOutcome, ReplyCallback};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::timestamp_visibility::HiddenReplyTimestamp;
@@ -85,6 +85,18 @@ impl ReplyRow {
     /// callback hands anything from here, whenever it was begun.
     pub(crate) fn cancel(&self) {
         self.shown.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Tell the get's callback how the get ended, with the session held, as its row is retired.
+    pub(crate) fn end_as(&self, end: GetOutcome) {
+        self.sink.note_end(end);
+    }
+
+    /// [`Self::cancel`], the callback told the get ended `end`: by a cancellation, or by the
+    /// session's close.
+    pub(crate) fn cancel_as(&self, end: GetOutcome) {
+        self.cancel();
+        self.end_as(end);
     }
 
     /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of

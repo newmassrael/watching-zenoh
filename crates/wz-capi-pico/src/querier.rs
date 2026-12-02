@@ -683,6 +683,7 @@ pub(crate) unsafe fn source_of<'a>(
             links: state.links,
             #[cfg(not(feature = "switch-doors"))]
             links: wz_session_core::link_restriction::LinkRestriction::Any,
+            ext: crate::get_end::GetExt::NONE,
         },
     })
 }

@@ -1317,6 +1317,55 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
                               z_get_options_t *options, const z_id_t *peer);
 #endif
 
+/* A get told how it ended. zenoh-pico ends a get with the drop of its reply
+ * closure and says no more; these doors call ended once, with the closure's
+ * context, before the closure's drop, on every path the closure is consumed
+ * on, a refusal included. The end is the get's, whatever its replies were: a
+ * get some peers answered and whose deadline passed first is _TIMED_OUT. A
+ * get that reached nobody is _ANSWERED; one the call answers an error for is
+ * _REFUSED, or _CANCELLED for a token cancelled before the call. A NULL
+ * callback is told nothing.
+ *
+ * Options are sized (see SIZED STRUCTS); zext_get_options_default writes
+ * none of the members set. destination, when not NULL, asks the get of that
+ * node alone, admitted as zext_get_to_peer admits its peer; fallback is
+ * reserved and only 0 is taken; reserved is zero. With NULL ext each door is
+ * its upstream twin. ZEXT_ERR_UNSUPPORTED for a fallback or a reserved byte
+ * set, for a destination of a liveliness get, and from an engine that keeps
+ * no end of a get (the tokio engine), each with nothing asked. Present only
+ * in a build with the get-options capability. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(WZ_FEATURE_GET_OPTIONS) && WZ_FEATURE_GET_OPTIONS == 1
+#define ZEXT_GET_ANSWERED 0
+#define ZEXT_GET_TIMED_OUT 1
+#define ZEXT_GET_CANCELLED 2
+#define ZEXT_GET_CLOSED 3
+#define ZEXT_GET_REFUSED 4
+
+typedef void zext_get_end_fn(void *context, uint8_t end);
+
+typedef struct zext_get_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_get_end_fn *ended;
+  const z_id_t *destination;
+  uint8_t fallback;
+  uint8_t reserved[7];
+} zext_get_options_t;
+
+void zext_get_options_default(zext_get_options_t *options);
+z_result_t zext_get(const z_loaned_session_t *session,
+                    const z_loaned_keyexpr_t *keyexpr, const char *parameters,
+                    z_moved_closure_reply_t *callback, z_get_options_t *options,
+                    const zext_get_options_t *ext);
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_liveliness_get(const z_loaned_session_t *session,
+                               const z_loaned_keyexpr_t *keyexpr,
+                               z_moved_closure_reply_t *callback,
+                               z_liveliness_get_options_t *options,
+                               const zext_get_options_t *ext);
+#endif
+#endif
+
 /* ---- The links an entity may use (switch-doors) ------------------------- */
 
 /* A set of the session's links, one bit per slot: bit n names slot n. The

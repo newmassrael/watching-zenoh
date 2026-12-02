@@ -525,6 +525,10 @@ mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
+// How a get ended, told to a program that asks (`zext_get`, `zext_liveliness_get`): wz doors
+// (`zext.h`); what the twins' one body is handed beside, in every build with the query plane.
+#[cfg(feature = "query")]
+pub mod get_end;
 // The record a pending get of the program's keeps in its place.
 #[cfg(feature = "query")]
 mod get_row;
@@ -675,6 +679,7 @@ mod sized;
     feature = "link-event-cause",
     feature = "time-base",
     feature = "segment-sender",
+    feature = "get-options",
     all(
         not(wz_additional_apart),
         any(
@@ -690,6 +695,7 @@ mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
     feature = "segment-sender",
+    feature = "get-options",
     all(
         not(wz_additional_apart),
         any(

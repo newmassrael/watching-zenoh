@@ -576,6 +576,7 @@ pub(crate) unsafe fn ask_snapshot(
     options: *mut z_liveliness_get_options_t,
     mut closure: crate::get::CReplyClosure,
     token: Option<Strong<CancellationToken>>,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
     // A closed session issues no get and a key the gate refuses is refused; the closure
     // adopted runs its drop.
@@ -603,12 +604,13 @@ pub(crate) unsafe fn ask_snapshot(
     // issued, as upstream does (`src/net/liveliness.c:341` registers it before
     // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
     // Interest sent.
-    crate::get::fan_get(
+    crate::get::fan_get_told(
         engine,
         crate::object_slot::Kind::LivelinessGet,
         closure,
         ke,
         token.map(wz_capi_port::cancellation::TokenRef::shared),
+        ext,
         &mut |asked, fan, callback| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,

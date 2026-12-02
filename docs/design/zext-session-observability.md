@@ -228,7 +228,7 @@ zenoh 1.10.2 likewise ends a get's callback with its drop.
 **The doors.**
 
 ```c
-#define ZEXT_GET_ANSWERED 0  /* every asked peer's Final came, or no peer was asked */
+#define ZEXT_GET_ANSWERED 0  /* every asked leg is over (its Final, or its link gone), or none was asked */
 #define ZEXT_GET_TIMED_OUT 1 /* its deadline passed first */
 #define ZEXT_GET_CANCELLED 2 /* its cancellation token, or its querier's undeclaration */
 #define ZEXT_GET_CLOSED 3    /* its session closed under it */
@@ -240,9 +240,8 @@ typedef struct zext_get_options_t {
   size_t struct_size;
   zext_get_end_fn *ended;      /* called once, with the reply closure's context, before its drop */
   const z_id_t *destination;   /* section 6; NULL: every node, as the upstream twin */
-  uint8_t fallback;            /* section 6 */
+  uint8_t fallback;            /* section 6; only 0 is taken until it lands */
   uint8_t reserved[7];         /* zero */
-  zext_send_report_t *report;  /* section 6 */
 } zext_get_options_t;
 
 void zext_get_options_default(zext_get_options_t *options);
@@ -255,13 +254,23 @@ z_result_t zext_liveliness_get(const z_loaned_session_t *session, const z_loaned
 ```
 
 Each is its upstream twin when `ext` is NULL. `ended` is told once on every path the closure is
-consumed on, a refusal included (`ZEXT_GET_REFUSED`, before the call returns), and the closure's drop
-runs after it. The end is the get's, whatever the replies were: a liveliness get that some peers
-answered and whose deadline passed is `_TIMED_OUT`.
+consumed on, and the closure's drop runs after it. The end is the get's, whatever the replies were: a
+liveliness get that some peers answered and whose deadline passed is `_TIMED_OUT`. A call that
+answers an error settles the get `_REFUSED` (`_CANCELLED` for a token cancelled before the call),
+whatever the engine noted of a row it had begun; a refusal before the get was placed is told before
+the call returns. A NULL closure is told nothing, and options the call cannot read (a short
+`struct_size`) name no `ended`. A destination of a liveliness get, a non-zero `fallback` and a
+reserved byte set are `ZEXT_ERR_UNSUPPORTED`. `report`, the outcome of the ask, is appended to the
+struct once the publication options' `zext_send_report_t` lands.
 
-**Engines.** Both engines hold how a pending get stands (`wz_session_core::session_tables::GetEnd`) and
-how a cancellation or a close retired it; the end travels with the reply callback's release
-(`wz_capi_port::ReplyCallback`), which the ABI hands to `ended` before the closure's drop.
+**Engines.** The cooperative engine holds how a pending get stands
+(`wz_session_core::session_tables::GetEnd`) and notes the end on the get's callback as it retires the
+row (`wz_capi_port::ReplyCallback::note_end`): the delivery of an answered or timed-out get, a
+cancellation (its fan, its owner, a fan cancelled before the first leg), the close. The ABI keeps the
+end in the get's place, held by the engine's callback and by the door until the call returns;
+whichever lets go last tells `ended` and runs the drop, so the end the call settles is never told
+after the drop. The tokio engine keeps no end of a get apart from the drop of its callback
+(`SessionEngine::tells_get_ends` is false) and answers `ZEXT_ERR_UNSUPPORTED`, nothing asked.
 
 ## 6. A get to one node, on every engine, by its group when no link reaches it, with a report
 

@@ -1302,6 +1302,8 @@ pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
+    /// What a wz door adds to its twin: where the get's end is told (`crate::get_end`).
+    pub(crate) ext: crate::get_end::GetExt,
 }
 
 /// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
@@ -1318,12 +1320,34 @@ pub(crate) struct GetFor {
 /// # Safety
 /// The pointers `from` carries are null or valid values of their types; `parameters` is null or
 /// readable for `parameters_len` bytes; `callback` is null or a valid moved reply closure.
-#[inline(never)]
+#[inline]
 pub(crate) unsafe fn get_door(
     from: GetFrom,
     parameters: *const core::ffi::c_char,
     parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
+) -> ZResult {
+    get_door_told(
+        from,
+        parameters,
+        parameters_len,
+        callback,
+        crate::get_end::GetExt::NONE,
+    )
+}
+
+/// [`get_door`] of a wz door, handed what it adds to its twin (`crate::get_end`): the get's end
+/// told where `ext` says, and the door's own refusal answered once the closure is adopted.
+///
+/// # Safety
+/// As [`get_door`]'s; the door's half of a told get, when `ext` names one, stands for the call.
+#[inline(never)]
+pub(crate) unsafe fn get_door_told(
+    from: GetFrom,
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
+    callback: *mut z_moved_closure_reply_t,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
     let mut moved = match &from {
         GetFrom::Session { options, .. } => GetMoved::of_get(*options),
@@ -1337,6 +1361,10 @@ pub(crate) unsafe fn get_door(
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
+    #[cfg(feature = "get-options")]
+    if ext.refused() != Z_OK {
+        return ext.refused();
+    }
     let source = match from {
         GetFrom::Session {
             zs,
@@ -1370,14 +1398,16 @@ pub(crate) unsafe fn get_door(
                 options,
                 closure,
                 moved.token.take(),
+                ext,
             )
         }
     };
     // A refusal drops the closure adopted above, so the get is reported over with nothing sent.
-    let source = match source {
+    let mut source = match source {
         Ok(source) => source,
         Err(code) => return code,
     };
+    source.asked_for.ext = ext;
     // A get on a session the application drives while no link of it is up is refused and
     // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
     #[cfg(not(feature = "engine-tokio"))]
@@ -1454,6 +1484,7 @@ unsafe fn session_source<'a>(
             target_peer,
             filter: None,
             links,
+            ext: crate::get_end::GetExt::NONE,
         },
     })
 }
@@ -1581,6 +1612,7 @@ pub(crate) fn issue_get(
         target_peer,
         filter,
         links,
+        ext,
     } = asked_for;
     let written = parameters_has_anyke(ask.parameters);
     let anyke = appends_anyke(written, ask.accept_replies);
@@ -1610,12 +1642,13 @@ pub(crate) fn issue_get(
         // Set where the options lie, so the whole options value is not moved through a builder.
         opts.target_peer = Some(target_peer);
     }
-    fan_get(
+    fan_get_told(
         engine,
         crate::object_slot::Kind::Get,
         closure,
         keyexpr,
         token,
+        ext,
         &mut |asked, fan, leg| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,
@@ -1664,6 +1697,7 @@ pub(crate) fn issue_get(
 pub(crate) type IssueGet<'a> =
     dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
 
+#[cfg(test)]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1672,6 +1706,39 @@ pub(crate) fn fan_get(
     token: Option<TokenRef>,
     issue: &mut IssueGet<'_>,
 ) -> ZResult {
+    fan_get_told(
+        engine,
+        kind,
+        closure,
+        keyexpr,
+        token,
+        crate::get_end::GetExt::NONE,
+        issue,
+    )
+}
+
+/// [`fan_get`], the get's end told through the door's half `ext` names, when it names one: an
+/// engine that keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before it takes a
+/// place, and the place made keeps how the end reaches the program (`crate::get_end::ToldEnd`),
+/// which the door is told of.
+pub(crate) fn fan_get_told(
+    engine: &EngineHold,
+    kind: crate::object_slot::Kind,
+    closure: CReplyClosure,
+    keyexpr: &str,
+    token: Option<TokenRef>,
+    ext: crate::get_end::GetExt,
+    issue: &mut IssueGet<'_>,
+) -> ZResult {
+    // SAFETY: the door's half stands for the door's call, which this one is within.
+    #[cfg(feature = "get-options")]
+    let door = unsafe { ext.door() };
+    #[cfg(feature = "get-options")]
+    if door.is_some() && !engine.tells_get_ends() {
+        return crate::result::ZEXT_ERR_UNSUPPORTED;
+    }
+    #[cfg(not(feature = "get-options"))]
+    let _ = ext;
     let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -1698,10 +1765,16 @@ pub(crate) fn fan_get(
                 program: core::mem::ManuallyDrop::new(GetPlace {
                     closure,
                     fan: cancellable.then(CancellableFan::new),
+                    #[cfg(feature = "get-options")]
+                    told: door.map(crate::get_end::DoorTold::told_end),
                 }),
             });
         })
     };
+    #[cfg(feature = "get-options")]
+    if let Some(door) = door {
+        door.placed(place);
+    }
     // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
     // here; the fan read here does not move until the place is given back, which drops it, and
     // the engine reads it only while it holds the get's callback.
@@ -1748,6 +1821,9 @@ pub(crate) fn fan_get(
 pub(crate) struct GetPlace {
     closure: CReplyClosure,
     fan: Option<CancellableFan>,
+    /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
+    #[cfg(feature = "get-options")]
+    told: Option<crate::get_end::ToldEnd>,
 }
 
 /// The get's one reply callback over its place: it hands each reply the get's row admitted to
@@ -1765,9 +1841,25 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
         let get = unsafe { &(*context.cast::<GetRecord>()).program };
         fire_reply(&get.closure, view);
     }
+    /// # Safety
+    /// `context` is a place the callback holds.
+    #[cfg(feature = "get-options")]
+    unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
+        // SAFETY: the caller's: the place stands while the callback holds it.
+        if let Some(told) = unsafe { told_of(context.cast::<GetRecord>()) } {
+            told.note(end);
+        }
+    }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // closure through a shared borrow, which the plane's `Sync` argument admits from
-    // any thread (`CReplyClosure`), and `end_get` runs once, after the last call.
+    // any thread (`CReplyClosure`), and `end_get` runs once, after the last call. `told` reads
+    // an atomic of the place alone, from any thread, under the engine's locks.
+    #[cfg(feature = "get-options")]
+    if unsafe { told_of(place) }.is_some() {
+        return unsafe {
+            ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
+        };
+    }
     unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
 }
 
@@ -1783,12 +1875,51 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
 #[inline(never)]
 unsafe fn end_get(context: *mut c_void) {
     let place = context.cast::<GetRecord>();
+    // A told get's place is held by the door as well while it runs: the hold let go of last
+    // tells the end, before the closure and its registration go.
+    #[cfg(feature = "get-options")]
+    // SAFETY: the caller's: the place stands until the last hold is let go of.
+    if let Some(told) = unsafe { told_of(place) } {
+        if !told.let_go() {
+            return;
+        }
+        // SAFETY: the last hold was let go of just above.
+        unsafe { told.tell() };
+    }
     // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
     // and the place given back after it.
     unsafe {
         core::mem::ManuallyDrop::drop(&mut (*place).program);
         crate::object_slot::release_entity(place);
     }
+}
+
+/// How the end of the get whose place is `place` reaches its program, when it was asked to be told.
+///
+/// # Safety
+/// `place` holds a filled record of the program's kind, standing for `'a`.
+#[cfg(feature = "get-options")]
+unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
+    // SAFETY: the caller's.
+    let program: &'a GetPlace = unsafe { &(*place).program };
+    program.told.as_ref()
+}
+
+/// The door of a told get lets go of its hold on the get's place `place`, its call having
+/// answered `code` (`crate::get_end::DoorTold`): an error settles the get's end, and the hold let
+/// go of last tells it and gives the place back ([`end_get`]).
+///
+/// # Safety
+/// `place` holds a filled record of a told get whose door's hold is not let go of yet; not read
+/// after this call.
+#[cfg(feature = "get-options")]
+pub(crate) unsafe fn door_lets_go(place: *mut GetRecord, code: ZResult) {
+    // SAFETY: the caller's: the door's hold keeps the place.
+    if let Some(told) = unsafe { told_of(place) } {
+        told.settle(code);
+    }
+    // SAFETY: the caller's: this is the door's one letting go.
+    unsafe { end_get(place.cast::<c_void>()) };
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the

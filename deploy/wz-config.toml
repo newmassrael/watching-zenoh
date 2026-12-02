@@ -1449,6 +1449,19 @@ abis = ["core", "pico"]
 implies = ["query"]
 help = "A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door)."
 
+# A get whose program is told how it ended: answered, timed out, cancelled, closed or refused
+# (zext_get, zext_liveliness_get). Off by default: zenoh-pico ends a get with the drop of its
+# closure alone. The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "get-options"
+kconfig = "WZ_CAP_GET_OPTIONS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api", "query"]
+help = "A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors)."
+
 # How many of the program's callbacks the library did not run because the threads inside callbacks
 # filled its table (zext_callbacks_refused). On in a build that names nothing and off in the
 # zenoh-pico preset, which has no such door.
