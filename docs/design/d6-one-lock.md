@@ -321,7 +321,7 @@ coordinator before the next is reported.
 Miri units for `scripts/lib/verify_plan.py` (D6.1 and D6.5 add them):
 
 ```
-Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI, filters=("tests::",)),
+Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI, filters=(<the hand-off tests by name>)),
 Unit("one-holder", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI, filters=("tests::lane::",)),
 ```
 
