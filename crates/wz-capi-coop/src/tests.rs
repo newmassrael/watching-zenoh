@@ -4996,7 +4996,7 @@ pub(crate) mod redial_heap;
 mod redial_wait;
 // The state of a session whose shape the build fixes: a build that plans at the open has none,
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 mod region;
 mod replay;
 #[cfg(wz_round)]

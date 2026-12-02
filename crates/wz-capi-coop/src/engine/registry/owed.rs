@@ -5,7 +5,8 @@
 //! in the order the faces went: what a session that adds faces beside its dial role's
 //! (`listen`, `group`) owes after a face it held is gone, in the two forms its tables take.
 //!
-//! - Lent at the open (`wz_lent`): each face's token table split off whole as the face goes,
+//! - Lent at the open (`wz_face_spans`, after the region's head): each face's token table split
+//!   off whole as the face goes,
 //!   its rows still in the session's token pool, which bounds the tokens the faces hold and owe
 //!   together; a row of this table for each row of the pool.
 //! - On use (`wz_on_use`): a relation of tokens keyed by face and id

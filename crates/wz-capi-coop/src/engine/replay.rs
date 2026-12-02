@@ -1710,7 +1710,7 @@ mod tests {
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     struct OneTables {
         tables: super::super::CoopTables,
         rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
@@ -1719,7 +1719,7 @@ mod tests {
 
     /// Run `test` on tables placed over a zeroed `OneTables` by their description, dropped in
     /// place and given back after.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
@@ -1758,7 +1758,7 @@ mod tests {
 
     /// Does nothing with what it is handed: the callback of a row whose calls this module never
     /// makes.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     unsafe fn hears_nothing(
         _context: *mut core::ffi::c_void,
         _sample: &wz_session_core::sink::SampleRef<'_>,
@@ -1770,7 +1770,7 @@ mod tests {
     /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
     /// it stands. Turned red by an arm of `declared_value` that reads another table's row, drops
     /// the row's id or kind, or reads a row the tables hold no more.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
         use wz_capi_port::{SubscriberSink, WireKey};
@@ -1819,7 +1819,7 @@ mod tests {
 
     /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
     /// this module never makes.
-    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    #[cfg(all(feature = "liveliness", not(wz_on_use)))]
     unsafe fn hears_no_token(
         _context: *mut core::ffi::c_void,
         _sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
@@ -1832,7 +1832,7 @@ mod tests {
     /// subscriber declared before it, at the first place. Turned red by `declared_value` reading
     /// the row as a subscriber's declaration, by `ORDER` walking the table's slots twice, or by a
     /// place of the liveliness subscriber outside the subscribers' lap (`lap_of`).
-    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    #[cfg(all(feature = "liveliness", not(wz_on_use)))]
     #[test]
     fn a_liveliness_subscribers_row_is_told_as_its_interest_in_the_subscribers_lap() {
         use wz_capi_port::{LivelinessSink, SubscriberSink, WireKey};

@@ -46,7 +46,7 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
-#[cfg(all(wz_face_spans, not(wz_lent)))]
+#[cfg(wz_face_spans)]
 use wz_session_core::bounded::RowCounts;
 #[cfg(feature = "queryable")]
 use wz_session_core::bounded::Static;
@@ -60,7 +60,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::key_arena::{lend_region, KeySpace};
 #[cfg(wz_face_spans)]
 use wz_session_core::limits::SessionLimits;
-#[cfg(any(wz_lent, all(test, wz_face_spans)))]
+#[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
@@ -79,15 +79,11 @@ use wz_session_core::slot_observer::NoSink;
 use wz_session_core::slot_observer::OtherPeers;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 
-#[cfg(wz_lent)]
-use super::CoopTables;
 #[cfg(feature = "query")]
 use super::GetCall;
 use super::{RoundDelivery, SubscriberRow};
 #[cfg(wz_face_spans)]
 use crate::arena::FacePeers;
-#[cfg(wz_lent)]
-use crate::arena::GetTables;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
@@ -113,9 +109,9 @@ pub(super) type FaceId = u64;
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
-#[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
+#[cfg(all(feature = "query", not(wz_on_use)))]
 const LEG_PLACES: usize = FACE_SETS;
-#[cfg(all(feature = "query", any(wz_lent, wz_on_use)))]
+#[cfg(all(feature = "query", wz_on_use))]
 const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
@@ -210,7 +206,7 @@ impl Sets {
     /// `header` bytes, right after the span its set is lent its rows from, reserved from `arena`
     /// after the head as one run, each set's keys in `keys`, its peer's tables of `peers`' rows,
     /// held to `limits`. Refused when the arena has not the run.
-    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    #[cfg(wz_face_spans)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
@@ -224,7 +220,7 @@ impl Sets {
     /// The session's table of its faces over the places these sets reserved, none held, these
     /// sets building each face's set as the face takes a place: a face's place and its rows lie
     /// in one run.
-    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    #[cfg(wz_face_spans)]
     pub(super) fn face_table<Rec>(self) -> FaceTable<Rec> {
         const {
             assert!(
@@ -334,7 +330,7 @@ impl Departed {
     /// What a region whose faces come and go owes before any face went: the tokens' table of no
     /// row, lent from `arena` after the head a row for each of `owed_tokens` (`Self::LINES`), its
     /// keys in `keys`. Refused when the arena has not the rows.
-    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    #[cfg(wz_face_spans)]
     pub(super) fn lent(
         arena: &mut Arena,
         keys: KeySpace,
@@ -690,22 +686,18 @@ impl Told {
 /// of it, and the engine's record of the face's link `Rec`, which no dispatch reads.
 pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold, Told, Rec>;
 
-/// Where the places of the face table lie: a span of the session's arena for each place, lent at
-/// the open and written by nothing until a face takes it.
-#[cfg(wz_lent)]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
 /// See the lent form: an allocation of its own for each place, made at its first face.
 #[cfg(wz_on_use)]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Allocated<FacePlace<Rec>>;
 /// See the lent form: the array of places the build's region lays out (`placed`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
 
 /// The places the face table has at most.
-#[cfg(any(wz_lent, wz_on_use))]
+#[cfg(wz_on_use)]
 pub(super) const FACE_PLACES: usize = crate::arena::MAX_FACE_SETS;
 /// See the forms that make their rows at run time: the region's one face.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(super) const FACE_PLACES: usize = FACE_SETS;
 
 /// The session's table of its faces (`SessionParts::Faces`): each face's row by its place, the
@@ -979,12 +971,10 @@ mod sets;
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines
 // of the same descriptions the open walks.
-#[cfg(all(wz_face_spans, not(wz_lent)))]
+#[cfg(wz_face_spans)]
 pub(crate) use described::departed_row_bytes;
 #[cfg(wz_face_spans)]
 pub(crate) use described::set_peer_bytes;
-#[cfg(wz_lent)]
-pub(crate) use described::{registry_bytes, registry_row_bytes};
 // What the faces that went owe the liveliness subscribers, kept by a build that adds faces.
 #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
 mod owed;
@@ -992,17 +982,17 @@ mod owed;
 // their first row.
 #[cfg(wz_on_use)]
 mod counted;
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(crate) mod placed;
 
 /// The faces a session whose shape the build fixes holds: the dial role's alone where it takes no
 /// face beside it, and every face the build admits where faces come and go (`wz_face_spans`).
 /// What its region keeps a place and a set's header of each face's for, and a place of its room
 /// (`RegistryRegion`, `StatePlaces`).
-#[cfg(not(any(wz_lent, wz_on_use, wz_face_spans)))]
+#[cfg(not(any(wz_on_use, wz_face_spans)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
 /// See the form of a session of its dial role's face alone.
-#[cfg(all(wz_face_spans, not(wz_lent)))]
+#[cfg(wz_face_spans)]
 pub(in crate::engine) const FACE_SETS: usize = crate::arena::MAX_FACE_SETS;
 
 /// A face as the dispatch of its link or group names it: its place in the face table and its id,
@@ -1123,15 +1113,6 @@ impl AppHold {
     pub(super) fn new(app: App) -> Self {
         Self {
             app: ManuallyDrop::new(app),
-        }
-    }
-
-    /// The application's half of no rows, its tables made rowless, before a walk of its
-    /// description lends them their rows (`PartsAt::init`).
-    #[cfg(wz_lent)]
-    fn rowless() -> Self {
-        Self {
-            app: ManuallyDrop::new(App::over(CoopTables::rowless())),
         }
     }
 }
@@ -1359,145 +1340,6 @@ impl<Rec: 'static> Registered<Rec> {
         // SAFETY: the pointer is of a borrow that stands while the value is used and that nothing
         // else reaches (`Self::over`), lent once here, borrowed as this value is.
         unsafe { Dispatch::over(self.state.as_mut()) }
-    }
-}
-
-/// What a session's plan counts for its parts (`PartsAt::init`): the rows of the
-/// application's tables, and those of each face's peer's tables with how many faces the session
-/// holds at once.
-#[cfg(wz_lent)]
-pub(super) struct RegistryRows {
-    pub(super) app: wz_session_core::session_tables::TableRows,
-    pub(super) peers: FacePeers,
-}
-
-/// Where the parts of the session's state its one walk lends are written (`Self::init`): the
-/// application's half, what the faces that went owe, and the session's table of faces with what builds each face's row.
-#[cfg(wz_lent)]
-pub(super) struct PartsAt<Rec> {
-    pub(super) app: NonNull<AppHold>,
-    pub(super) departed: NonNull<Departed>,
-    pub(super) faces: NonNull<FaceTable<Rec>>,
-}
-
-#[cfg(wz_lent)]
-impl<Rec: 'static> PartsAt<Rec> {
-    /// A session that holds nothing and has been told nothing: each of its parts written at its
-    /// place, their tables held to the session limits its open resolved and lent from `arena`: the
-    /// pools of what the peers write, `rows.peers` counting them; the span of each place a face's
-    /// set is lent its rows from as the face is made (`sets::SetSource`), which the state holds as
-    /// its sets' part (`SessionParts::Sets`); every table of the parts, by one walk of each one's
-    /// description (`described`), the application's of `rows.app`, the departed part's of the
-    /// tokens owed by the faces that went, and, where the session asks gets, the legs' of them,
-    /// which the state holds as its gets' part (`SessionParts::Gets`). What the peers declare
-    /// keeps its keys in `keys`, the session's key arena, as the session's own declarations
-    /// do. Refused when the arena has not the rows, which one reserved by the plan that counts them
-    /// always has, or when `limits` admit more declaration watchers than the build.
-    ///
-    /// Each part is written at its place from the value it is made of, so none is built in a frame
-    /// and moved to where it is kept; their tables are then lent their rows there
-    /// (`Self::lend_rows`). Refused, nothing is left at any place: a refusal of the rows lets go of
-    /// each written there, with what it was lent.
-    ///
-    /// # Safety
-    /// Each place of `self` is aligned and valid for writes of the part it names, which nothing
-    /// else reaches during the call. On `Ok` a whole one lies at each, the caller's to drop.
-    #[cfg(wz_lent)]
-    pub(super) unsafe fn init(
-        self,
-        limits: &SessionLimits,
-        arena: &mut Arena,
-        keys: KeySpace,
-        rows: RegistryRows,
-    ) -> Result<(), LendRefused> {
-        // The rows each line of the descriptions is lent: the application's tables' and lists',
-        // the legs of the session's gets, and a table owed for each row of the session's pool of
-        // its peers' tokens.
-        let counts = super::CoopTables::row_counts(&rows.app)
-            .and(&App::list_counts(limits)?)
-            .with(RowCount::OwedTokens, rows.peers.owed_tokens());
-        // The session's pools of what its peers write, which each face's tables find through the
-        // key arena's directory.
-        lend_peer_pools(arena, keys, rows.peers.pools)?;
-        // The span each place's set is lent its rows from, reserved here and written by nothing
-        // until a face first takes the place: on a host the pages of the places no face took stay
-        // unresident. Every span an arena lends starts on one alignment, so the order the open
-        // lends them in moves none of the bytes the plan counts.
-        let sets = sets::SetSource::reserved(arena, keys, &rows.peers, *limits)?;
-        // The places of the session's table of faces: a span of one place's row and told column for
-        // each, written by nothing until a face takes the place.
-        let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
-        let PartsAt {
-            app: app_at,
-            departed: departed_at,
-            faces: faces_at,
-        } = self;
-        // SAFETY: the caller's: each place of `self` is aligned and valid for writes, which nothing
-        // else reaches, so the place of each field is too; each is written once below, whole,
-        // before any is read, each table of no rows, as their descriptions describe them to the
-        // lend.
-        unsafe {
-            app_at.as_ptr().write(AppHold::rowless());
-            departed_at.as_ptr().write(Departed::rowless());
-            faces_at
-                .as_ptr()
-                .write(FaceTable::made_by(places, Sets::of(sets)));
-        }
-        // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
-        let (app, departed) = unsafe { (&mut *app_at.as_ptr(), &mut *departed_at.as_ptr()) };
-        let lent = Self::lend_rows(app, departed, arena, keys, &counts);
-        if lent.is_ok() {
-            app.tables.limit_to(&rows.app);
-            app.limit_to(limits);
-        } else {
-            // SAFETY: each lies whole at its place and nothing reads it after this: refused, each
-            // is let go of where it lies, with every row it was lent, the application's half first
-            // as the session's state lets it go, so nothing is left there.
-            unsafe {
-                ptr::drop_in_place(app_at.as_ptr());
-                ptr::drop_in_place(departed_at.as_ptr());
-                ptr::drop_in_place(faces_at.as_ptr());
-            }
-        }
-        lent
-    }
-
-    /// Lend the tables of the application's half, of what the faces that went owe and of the legs
-    /// of the gets written rowless here the rows of their descriptions (`counts`), one walk of each in that
-    /// order from one lender. Lent whole and given up whole: a refused table leaves the ones after
-    /// it rowless, and `Self::init` lets go of each with what it was lent.
-    #[cfg(wz_lent)]
-    #[inline(always)]
-    fn lend_rows(
-        app: &mut AppHold,
-        departed: &mut Departed,
-        arena: &mut Arena,
-        keys: KeySpace,
-        counts: &wz_session_core::bounded::RowCounts,
-    ) -> Result<(), LendRefused> {
-        let mut lend = TableLender::new(arena);
-        // SAFETY: each description is its type's own (`AppHold::places`, `Departed::places`):
-        // each line names a table of the value at its base, which
-        // holds no value (each written of no rows by `Self::init`), and states the bytes of its
-        // rows, and each key line a table's handle to the key arena, which holds no key; no value is reached by
-        // anything else during the call, and `keys` is the session's, which outlives them all.
-        unsafe {
-            lend_region(
-                NonNull::from(&mut *app).cast::<u8>(),
-                keys,
-                &AppHold::LINES,
-                counts,
-                &mut lend,
-            );
-            lend_region(
-                NonNull::from(&mut *departed).cast::<u8>(),
-                keys,
-                &Departed::LINES,
-                counts,
-                &mut lend,
-            );
-        }
-        lend.finish()
     }
 }
 
@@ -3246,13 +3088,9 @@ mod tests {
     use super::*;
     use crate::arena::{AllocatorMemory, SessionArena};
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCounts, SeqPlace};
-    #[cfg(wz_lent)]
-    use wz_session_core::peer_tables::PeerTables;
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
     use wz_session_core::reply_stage::FinalStaging;
     use wz_session_core::sample::QosLevel;
-    #[cfg(wz_lent)]
-    use wz_session_core::slot_observer::RequesterRows;
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
     /// sink has no value, so a list holds nothing to drop and frees nothing. Turned red by boxed
@@ -3288,16 +3126,13 @@ mod tests {
     struct Held {
         state: super::super::SessionState<()>,
         arena: SessionArena,
-        #[cfg(not(wz_lent))]
         _block: RegionMemory,
     }
 
     /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
     /// when dropped.
-    #[cfg(not(wz_lent))]
     struct RegionMemory(NonNull<crate::region::StateRegion<()>>);
 
-    #[cfg(not(wz_lent))]
     impl RegionMemory {
         fn zeroed() -> Self {
             let layout = core::alloc::Layout::new::<crate::region::StateRegion<()>>();
@@ -3307,7 +3142,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(wz_lent))]
     impl Drop for RegionMemory {
         fn drop(&mut self) {
             // SAFETY: the region is dropped once, in place (its handles' fields are `MaybeUninit`s
@@ -3352,7 +3186,6 @@ mod tests {
     /// half in the region's head, bound to `rows`, and, lent from an arena after it,
     /// the pools, a span for each place's set and the owed tokens, as the engine's open lends them;
     /// or why the open refused it.
-    #[cfg(not(wz_lent))]
     fn try_held_as(
         faces: usize,
         pools: PeerPoolRows,
@@ -3389,71 +3222,12 @@ mod tests {
         })
     }
 
-    /// The session's state [`held_as`] opens, the application's tables and lists lent `rows`, each
-    /// part written at its place in this frame and read out of it into the state as the engine's is
-    /// made (`test_faces::state_of`), or why the open refused it.
-    #[cfg(wz_lent)]
-    fn try_held_as(
-        faces: usize,
-        pools: PeerPoolRows,
-        dial: bool,
-        rows: wz_session_core::session_tables::TableRows,
-    ) -> Result<Held, LendRefused> {
-        let mut arena =
-            SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
-        let keys = arena
-            .arena_mut()
-            .lend_keys(4096, SessionLimits::defaults().max_keyexpr_bytes_held())
-            .expect("the arena holds the key arena");
-        let mut app = MaybeUninit::<AppHold>::uninit();
-        let mut departed = MaybeUninit::<Departed>::uninit();
-        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
-        // SAFETY: the places are this frame's, aligned and valid for writes, and nothing else
-        // reaches them; on `Ok` a whole value lies in each, read out of it once.
-        let state = unsafe {
-            PartsAt {
-                app: NonNull::from(&mut app).cast::<AppHold>(),
-                departed: NonNull::from(&mut departed).cast::<Departed>(),
-                faces: NonNull::from(&mut table).cast::<FaceTable<()>>(),
-            }
-            .init(
-                &SessionLimits::defaults(),
-                arena.arena_mut(),
-                keys,
-                RegistryRows {
-                    app: rows,
-                    peers: test_peers(faces, pools, dial),
-                },
-            )?;
-            super::test_faces::state_of(
-                app.assume_init(),
-                departed.assume_init(),
-                table.assume_init(),
-                keys,
-                Default::default(),
-            )
-        };
-        Ok(Held { state, arena })
-    }
-
     /// The application's rows a test's registry is lent: a row for a liveliness subscriber, which
     /// the tests of retractions declare.
     fn observer_rows() -> wz_session_core::session_tables::TableRows {
         wz_session_core::session_tables::TableRows {
             liveliness_subscribers: 1,
             ..Default::default()
-        }
-    }
-
-    /// The tables of gets a test's registry of `faces` faces is lent: one row each.
-    #[cfg(wz_lent)]
-    fn test_gets(faces: usize) -> GetTables {
-        GetTables {
-            rows: RequesterRows {
-                queries: 1,
-                liveliness_gets: 0,
-            },
-            tables: faces + usize::from(cfg!(feature = "local-queryable")),
         }
     }
 
@@ -3472,16 +3246,6 @@ mod tests {
             pools,
             dial,
         }
-    }
-
-    /// The counts the registry's own lines are lent for a test's registry of `faces` faces.
-    #[cfg(wz_lent)]
-    fn registry_counts(faces: usize, pools: PeerPoolRows) -> RowCounts {
-        let rows = observer_rows();
-        let peers = test_peers(faces, pools, true);
-        super::super::CoopTables::row_counts(&rows)
-            .and(&App::list_counts(&SessionLimits::defaults()).expect("the build's watchers"))
-            .with(RowCount::OwedTokens, peers.owed_tokens())
     }
 
     /// Hold what a walk lent through `lines` at `base`, a value of `size` bytes, to the lines:
@@ -3607,141 +3371,6 @@ mod tests {
         drop(faces);
     }
 
-    /// What the arena's plan reports of the build's registry is the registry's description read by
-    /// part: each part the lines of the counts it names, every other line lent none under them,
-    /// each what its table's own description counts, and together what the open's walk lends; no
-    /// line of the legs of the session's gets, which the state's gets' part holds;
-    /// a set's peer's tables the set's lines of their counts, which no line of the registry's
-    /// describes: each face's record holds its set. Turned red by a part read off other lines than
-    /// the ones the open walks, by a line of sets or of marks left in the registry's description,
-    /// by legs a set describes, or by a peer's part without the row its side composes keys in.
-    #[cfg(wz_lent)]
-    #[test]
-    fn the_plans_parts_of_the_registry_are_the_lines_of_their_counts() {
-        let takes_faces = cfg!(any(feature = "listen", feature = "group"));
-        let faces = if takes_faces { 3 } else { 1 };
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let held = held_as(faces, pools, true);
-        let counts = registry_counts(faces, pools);
-        // One walk of each description, the application's half's first, from one lender: the rows
-        // of what the faces that went owe follow the application's.
-        let (first_app, app_walked) = laid_as_described(
-            (&held.state.app as *const AppHold).cast::<u8>(),
-            core::mem::size_of::<AppHold>(),
-            AppHold::LINES.seq_lines(),
-            &counts,
-        );
-        let (first_departed, departed_walked) = laid_as_described(
-            (&held.state.departed as *const Departed).cast::<u8>(),
-            core::mem::size_of::<Departed>(),
-            Departed::LINES.seq_lines(),
-            &counts,
-        );
-        if let (Some(app), Some(departed)) = (first_app, first_departed) {
-            assert_eq!(
-                departed - app,
-                app_walked,
-                "the departed part's rows follow the application's half's"
-            );
-        }
-        let walked = app_walked + departed_walked;
-        let watchers =
-            App::decl_watcher_rows(&SessionLimits::defaults()).expect("the build's watchers");
-        let lists = registry_bytes(&RowCounts::NONE.with(RowCount::DeclWatchers, watchers));
-        assert_eq!(
-            lists,
-            App::arena_bytes(watchers),
-            "the lists are the engine's own observer's"
-        );
-        let tables_rows = observer_rows();
-        let tables = registry_bytes(&super::super::CoopTables::row_counts(&tables_rows));
-        assert_eq!(
-            tables,
-            CoopTables::arena_bytes(&tables_rows),
-            "the tables are the session's one table set"
-        );
-        assert_eq!(
-            registry_row_bytes(RowCount::FaceSets),
-            None,
-            "no table of sets: each face's record holds its own"
-        );
-        assert_eq!(
-            registry_row_bytes(RowCount::HeldSets),
-            None,
-            "no marks: the face table says which face holds each place"
-        );
-        #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-        assert_eq!(
-            registry_row_bytes(RowCount::OwedTokens),
-            Some(core::mem::size_of::<
-                wz_session_core::declare::liveliness_subscriber::PeerTokens<RowPolicy>,
-            >())
-        );
-        #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
-        assert_eq!(registry_row_bytes(RowCount::OwedTokens), None);
-        let peers = test_peers(faces, pools, true);
-        let owed = registry_row_bytes(RowCount::OwedTokens).map_or(0, |stride| {
-            Arena::stride_bytes(peers.owed_tokens(), stride).expect("small")
-        });
-        assert_eq!(
-            lists.expect("small") + tables.expect("small") + owed,
-            walked,
-            "the parts add up to what the open's walk lent"
-        );
-        assert_eq!(
-            set_peer_bytes(peers.rows),
-            PeerTables::<RowPolicy>::arena_bytes(PeerRows {
-                finals: if cfg!(feature = "queryable") {
-                    peers.rows.finals
-                } else {
-                    0
-                },
-                ..peers.rows
-            }),
-            "a face's peer tables are the set's lines of the peer's counts and its compose row"
-        );
-    }
-
-    /// The tokens the faces that went owe lie where the state's departed part holds them: one
-    /// walk of its own description at that place, its table lent a row for each row of the
-    /// session's token pool, and nothing of the registry's description lends one. Turned red by the
-    /// owed tokens' line left in another description or lent another count.
-    #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-    #[cfg(wz_lent)]
-    #[test]
-    fn the_owed_tokens_are_lent_at_the_departed_part_exactly_their_line() {
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let held = held_as(3, pools, true);
-        let owed = test_peers(3, pools, true).owed_tokens();
-        let counts = RowCounts::NONE.with(RowCount::OwedTokens, owed);
-        let (first, walked) = laid_as_described(
-            (&held.state.departed as *const Departed).cast::<u8>(),
-            core::mem::size_of::<Departed>(),
-            Departed::LINES.seq_lines(),
-            &counts,
-        );
-        assert!(first.is_some(), "CONTROL: the owed tokens are lent rows");
-        let stride = registry_row_bytes(RowCount::OwedTokens).expect("a line of owed tokens");
-        assert_eq!(
-            Some(walked),
-            Arena::stride_bytes(owed, stride),
-            "the walk lent a row for each row of the token pool"
-        );
-        assert_eq!(
-            held.state.departed.owed.len(),
-            0,
-            "CONTROL: nothing owed yet"
-        );
-    }
-
     /// What builds each face's set lies where the state's sets' part holds it: as many places as
     /// the plan counts sets, a span reserved for each place whose face has a peer, of one peer's
     /// tables' bytes, each right before its place, and a face taken at the last place lies in one
@@ -3803,39 +3432,6 @@ mod tests {
         }
     }
 
-    /// The walk refuses a count past a line's room as a table past its bound: an open that counts
-    /// one subscription past the build's bound of the application's one table of entities, whose
-    /// rows the subscriptions are (`SUBSCRIBER_ROWS`, the subscriptions' bound and, where the
-    /// build lays them out, the other kinds' beside them), is refused. No row of another kind is
-    /// counted, so the line is lent the subscriptions alone whichever count it reads. The CONTROL
-    /// is the same open counting the table's own rows. Turned red by an entities' line of another
-    /// room, or by a walk that lends a line past its room.
-    #[cfg(wz_lent)]
-    #[test]
-    fn a_count_past_a_lines_room_refuses_the_open() {
-        use wz_session_core::session_tables::{TableRows, SUBSCRIBER_ROWS};
-
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let past = SUBSCRIBER_ROWS + 1;
-        let rows = TableRows {
-            subscribers: past,
-            ..TableRows::default()
-        };
-        assert!(matches!(
-            try_held_as(1, pools, true, rows),
-            Err(LendRefused::OverCeiling { rows, ceiling })
-                if rows == past && ceiling == SUBSCRIBER_ROWS
-        ));
-        assert!(
-            try_held_as(1, pools, true, observer_rows()).is_ok(),
-            "CONTROL: an open that counts none"
-        );
-    }
-
     /// A face's set takes the keys of what its peer declares in the session's key arena, and gives
     /// them back with the face's record. The CONTROL is the key the subscriber holds before the
     /// faces go. Turned red by a record whose set is not released as it goes (`let_go_set`).
@@ -3858,58 +3454,6 @@ mod tests {
             held.state.keys.counts().used,
             0,
             "the face's key went with its record"
-        );
-    }
-
-    /// The application's half is a value of its own beside the registry: dropped, it gives back
-    /// the keys its tables kept in the session's key arena, by its own drop, while the registry
-    /// stands. The CONTROL is the key the declaration holds before the drop. Turned red by a hold
-    /// whose drop does not let its tables go (`AppHold`'s `Drop` not calling `let_go`), whose key
-    /// then stays counted.
-    #[cfg(wz_lent)]
-    #[test]
-    fn the_applications_half_gives_back_its_keys_as_it_drops_apart_from_the_registry() {
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let rows = wz_session_core::session_tables::TableRows {
-            keyexprs: 1,
-            ..observer_rows()
-        };
-        let mut held = try_held_as(1, pools, true, rows).expect("the arena has the rows");
-        held.state
-            .app
-            .tables
-            .declare_keyexpr("demo/app/half")
-            .expect("a row for the key");
-        assert!(
-            held.state.keys.counts().used > 0,
-            "CONTROL: the declaration keeps its key in the session's key arena"
-        );
-        // Bound in the reverse of the order they go in: the application's half here, the rest at
-        // the end of the scope, the state's other parts before the arena their tables were lent from.
-        let Held {
-            state,
-            arena: _arena,
-        } = held;
-        let SessionState {
-            keys,
-            matching,
-            app,
-            ..
-        } = state;
-        drop(app);
-        assert_eq!(
-            keys.counts().used,
-            0,
-            "the key went with the application's half"
-        );
-        assert_eq!(
-            matching.written(),
-            0,
-            "the faces' writes stand apart from it, untouched"
         );
     }
 

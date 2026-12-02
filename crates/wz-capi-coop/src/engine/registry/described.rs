@@ -26,8 +26,6 @@ use wz_session_core::bounded::seq_bytes;
 use wz_session_core::bounded::RegionLines;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::RowCount;
-#[cfg(wz_lent)]
-use wz_session_core::bounded::RowCounts;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::SeqPlace;
 use wz_session_core::face_row::FACE_ROW_LINES;
@@ -108,12 +106,6 @@ pub(super) struct AppRowsAt {
     pub(super) tables: usize,
 }
 
-#[cfg(wz_lent)]
-impl AppRowsAt {
-    /// A plan's: no rows kept beside the application's half.
-    const LENT: Self = Self { app: 0, tables: 0 };
-}
-
 impl AppHold {
     /// The description of an application's half at `at` and, in a region, its rows where `rows`
     /// says: its lists' lines and its tables' (the session's own tokens among their rows), and the
@@ -147,13 +139,6 @@ impl Departed {
     }
 }
 
-#[cfg(wz_lent)]
-impl AppHold {
-    /// The application's half's description from its start: the lines `PartsAt::init` lends
-    /// first.
-    pub(super) const LINES: RegionLines<APP_LINES> = Self::places(0, AppRowsAt::LENT);
-}
-
 #[cfg(wz_face_spans)]
 impl Departed {
     /// The description of what the faces that went owe from its start: the lines
@@ -164,36 +149,9 @@ impl Departed {
 /// The bytes of one row of the tokens the faces that went owe: what a region whose faces come and
 /// go lends after its head for each (`Departed::lent`), the application's half lying in the head.
 /// None where the build describes no table of them.
-#[cfg(all(wz_face_spans, not(wz_lent)))]
+#[cfg(wz_face_spans)]
 pub(crate) const fn departed_row_bytes() -> Option<usize> {
     stride_of(Departed::LINES.seq_lines(), RowCount::OwedTokens)
-}
-
-/// The bytes of an arena the lines of the application's half's description and of what the faces
-/// that went owe take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
-/// what a plan reports of the registry (`crate::arena::ArenaPart`), the lines of the counts the
-/// part names, so the parts add up to what the open's walks lend (`PartsAt::init`). `None`
-/// past the address space.
-#[cfg(wz_lent)]
-pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {
-    match (
-        seq_bytes(AppHold::LINES.seq_lines(), counts),
-        seq_bytes(Departed::LINES.seq_lines(), counts),
-    ) {
-        (Some(app), Some(departed)) => app.checked_add(departed),
-        _ => None,
-    }
-}
-
-/// The bytes of one row of the table of the two descriptions that `count` lends (the tokens
-/// owed), the application's half's read first: what a plan reports as that table's row. None where
-/// the build describes no table of that count.
-#[cfg(wz_lent)]
-pub(crate) const fn registry_row_bytes(count: RowCount) -> Option<usize> {
-    match stride_of(AppHold::LINES.seq_lines(), count) {
-        Some(stride) => Some(stride),
-        None => stride_of(Departed::LINES.seq_lines(), count),
-    }
 }
 
 /// The bytes of one row of the first of `lines` lent by `count`, none where no line is.

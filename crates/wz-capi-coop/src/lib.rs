@@ -125,34 +125,28 @@ mod calls;
 mod engine;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub mod region;
 // Three facts of a build choose the session's tables: where they lie (fields of the region the
-// build lays out, or lent from the session's arena, which a plan laid out at the open and a session
-// that takes faces beside its dial role's both need), when they take their memory (at the open, or
-// at each table's first row, `tables-on-use`), and when their counts are laid out (when the build
-// is compiled, or at the open from the config, `runtime-plan`). The policy that answers the first
-// two is stated once, by the build script (`build.rs`, `TablePolicy`), as the cfg of its name:
-// `wz_lent` where the open lends the tables from its arena, `wz_on_use` where they take their
-// memory on use, and neither where the region the build lays out places them. Every item that
-// differs by the policy reads its name, and every item that differs by when the counts are laid out
-// reads `runtime-plan`, so the facts are read apart.
+// build lays out, with the faces' sets lent from the session's arena where faces come and go), when
+// they take their memory (at the open, or at each table's first row, `tables-on-use`), and when
+// their counts are laid out (when the build is compiled, or at the open from the config,
+// `runtime-plan`). The policy that answers the first two is stated once, by the build script
+// (`build.rs`, `TablePolicy`), as the cfg of its name: `wz_on_use` where the tables take their
+// memory on use, and none where the region the build lays out places them. Every item that differs
+// by the policy reads its name, and every item that differs by when the counts are laid out reads
+// `runtime-plan`, so the facts are read apart.
 /// The storage policy of the session's registry, named once so every table of it and the rows each
-/// is given agree on it: lent from the arena the open reserves by its plan (`wz_lent`), placed in
-/// the region the build lays out where the build fixes the session's shape (`region`), and taken
-/// from the allocator at each table's first row where the tables take their memory on use
-/// (`wz_on_use`).
-#[cfg(wz_lent)]
-pub(crate) type RowPolicy = wz_session_core::bounded::Lent;
-/// See the form of a build whose open lends its tables.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+/// is given agree on it: placed in the region the build lays out (`region`), or taken from the
+/// allocator at each table's first row where the tables take their memory on use (`wz_on_use`).
+#[cfg(not(wz_on_use))]
 pub(crate) type RowPolicy = wz_session_core::bounded::Region;
-/// See the form of a build whose open lends its tables.
+/// See the form of a build whose region places its tables.
 #[cfg(wz_on_use)]
 pub(crate) type RowPolicy = wz_session_core::bounded::OnUse;
 /// The storage policy of the faces' sets: the lent policy wherever their rows lie in spans of the
-/// session's arena and what their peers write in its pools (`wz_face_spans`: a session that lends
-/// every table, or a region whose faces come and go), the registry's otherwise.
+/// session's arena and what their peers write in its pools (`wz_face_spans`: a region whose faces
+/// come and go), the registry's otherwise.
 #[cfg(wz_face_spans)]
 pub(crate) type FacePolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose faces' rows lie in spans.

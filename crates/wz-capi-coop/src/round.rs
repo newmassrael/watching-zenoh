@@ -33,7 +33,15 @@ use crate::calls::CoopCalls;
 /// The engine's round of deliveries.
 pub(crate) type Round = wz_session_core::round::Round<CoopCalls>;
 
-/// The bytes of one record of the engine's round.
+/// The bytes of one record of the engine's round, which a test's round is placed with.
+#[cfg(all(
+    test,
+    any(
+        feature = "std",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) const RECORD_BYTES: usize = RoundRows::<CoopCalls>::RECORD_BYTES;
 
 /// The bytes of one callback a record of the engine's round owes.
@@ -163,13 +171,12 @@ impl wz_session_core::round::RoundTally for Handed {
 /// with its tables counted where they take their memory on use, its owner leaked too: never
 /// dropped, so every handle of it stays good, and the caller may change the round through it
 /// before it shares any.
-// Built where a test reads a round: the host's tests (`std`), the registry's of a lent arena
-// (`wz_lent`) and the declaration watches'; an image's tests of the round build none of them.
+// Built where a test reads a round: the host's tests (`std`) and the declaration watches'; an
+// image's tests of the round build none of them.
 #[cfg(all(
     test,
     any(
         feature = "std",
-        wz_lent,
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )
@@ -203,7 +210,6 @@ pub(crate) fn leaked_placed(events: usize) -> &'static mut wz_session_core::plac
     test,
     any(
         feature = "std",
-        wz_lent,
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )

@@ -54,6 +54,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// open lends neither from its arena: the region, which holds this engine's record of each
     /// face beside the face's row, or the session's own state where the tables take their memory
     /// on use.
-    #[cfg(all(test, not(wz_lent)))]
+    #[cfg(test)]
     pub(crate) const STATE_BYTES: usize = core::mem::size_of::<StateLayout<FaceRec<C, L>>>();
 }

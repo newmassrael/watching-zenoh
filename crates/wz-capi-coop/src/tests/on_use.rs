@@ -212,7 +212,6 @@ fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
         &crate::engine::OpenHolds {
             held: &HeldPlaces::NONE,
             engine: 64,
-            planes: crate::engine::SessionPlanes::OF_BUILD,
         },
     )
     .expect("the holds lay out");
@@ -271,8 +270,7 @@ fn an_on_use_sessions_link_parts_lie_on_the_heap() {
 /// its first is written, nor the reassembly buffers, which each chain takes as it starts; the
 /// CONTROL is the plan's count of the chains, which their Routers are sized by.
 /// Turned red by a row of those tables put where the build lays its plans out at the open
-/// (`feature = "runtime-plan"`) rather than where the policy lends them (`wz_lent`), as
-/// `ArenaPlan::put_entities` was put, in a build of both features.
+/// (`feature = "runtime-plan"`), in a build of both features.
 #[test]
 fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     use crate::arena::ArenaPlan;

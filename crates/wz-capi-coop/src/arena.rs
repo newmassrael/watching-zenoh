@@ -157,19 +157,15 @@ use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram
 use wz_runtime_coop::RuntimePlace;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::TableLender;
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
-#[cfg(wz_lent)]
-use wz_session_core::bounded::{RowCount, RowCounts};
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
 #[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
-#[cfg(wz_lent)]
-use wz_session_core::key_arena::KeySpace;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
@@ -181,26 +177,16 @@ use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
-#[cfg(all(wz_face_spans, not(wz_lent)))]
+#[cfg(wz_face_spans)]
 use crate::engine::departed_row_bytes;
 #[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
-#[cfg(all(wz_lent, wz_round))]
-use crate::engine::REGISTRY_LEND_BYTES;
-#[cfg(wz_lent)]
-use crate::engine::ROOM_PLACE_BYTES;
-#[cfg(wz_lent)]
-use crate::engine::{registry_bytes, registry_row_bytes, ROUTER_LEND_BYTES};
-#[cfg(all(wz_round, wz_lent))]
-use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
 use crate::open_source::EndpointList;
-#[cfg(all(wz_round, wz_lent))]
-use crate::round::CALLBACK_BYTES;
 #[cfg(wz_round)]
-use crate::round::{RoundRowCounts, RECORD_BYTES};
+use crate::round::RoundRowCounts;
 use crate::CoopConfig;
 
 /// `?` where a const fn reads a result: the value of an `Ok`, or the `Err` handed back as it is.
@@ -479,18 +465,6 @@ const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// transmit flags and slots, and with `listen` their places: none where the tables take their
 /// memory on use, whose links take their own as they open.
 const LINK_ROWS: usize = (5 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
-/// The round's records where the arena lends them, the callbacks they owe, its keys and the round
-/// itself, where the open places them in the arena (`wz_lent`); a region holds them otherwise:
-/// the round keeps no area, since every record is read where it lies, and a round of one thread
-/// keeps its records in itself.
-#[cfg(wz_round)]
-const LANE_ROWS: usize = ((RECORD_BYTES != 0) as usize + 3) * cfg!(wz_lent) as usize;
-/// A build that puts nothing in the round (`wz_round`) places none, nor any of its tables.
-#[cfg(not(wz_round))]
-const LANE_ROWS: usize = 0;
-/// The places the session lends its Router and, where its links run as tasks, its registry in for
-/// a step, where the open places them in the arena (`wz_lent`); a region holds them otherwise.
-const STEP_LEND_ROWS: usize = cfg!(wz_lent) as usize * (1 + cfg!(wz_round) as usize);
 /// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
 /// whose chains each take a buffer of their own at their first fragment.
 const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
@@ -526,27 +500,18 @@ const HANDED_ROWS: usize = 3 * cfg!(all(
     any(feature = "listen", feature = "group"),
     not(wz_on_use)
 )) as usize;
-/// The application's tables apart from the session's one table set: the declaration watchers,
-/// where the arena lends them (`wz_lent`).
-const OBSERVER_ROWS: usize = cfg!(wz_lent) as usize;
-/// The faces' tables of the legs of the pending gets, of a build that asks (`query`), where the
-/// arena lends them (`wz_lent`): one that asks nothing holds no table of legs, and a region
-/// holds them otherwise. A get, its callback and the replies it holds back are rows of the
-/// session's tables (`ENTITY_ROWS`).
-const GET_ROWS: usize = cfg!(all(feature = "query", wz_lent)) as usize;
-/// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]), and their places, one
-/// for each set of face tables, where the arena lends them (`wz_lent`); a region holds its
-/// one set's place otherwise.
-const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
+/// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
+/// set's place of its room.
+const ROOM_ROWS: usize = 1;
 /// The peers' tables, and the pools their rows lie in where the faces share them with the one span
-/// naming where those rows lie, where the arena lends them (`wz_lent`): the aliases' and the
+/// naming where those rows lie, where faces come and go (`wz_face_spans`): the aliases' and the
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_face_spans) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
 /// faces come and go each place lies in one block with its set's peer tables.
-const FACE_TABLE_ROWS: usize = cfg!(any(wz_lent, wz_face_spans)) as usize;
+const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -556,9 +521,6 @@ const OWED_ROWS: usize = (cfg!(all(
     feature = "liveliness",
     any(feature = "listen", feature = "group")
 )) && SHARES_ROWS) as usize;
-/// The session's declarations, the session's one table set and the key arena, where the arena
-/// lends them (`wz_lent`; `ArenaPlan::put_entities`).
-const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 6;
@@ -619,8 +581,6 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
 /// entities' places among them, the sum of the groups' counts.
 pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + LINK_ROWS
-    + LANE_ROWS
-    + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
@@ -628,22 +588,17 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
-    + OBSERVER_ROWS
-    + GET_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
     + OWED_ROWS
-    + ENTITY_ROWS
     + CELL_ROWS
     + HANDLE_ROWS
     + ENTITY_PLACE_ROWS
     + ABI_VALUE_ROWS
     + CACHE_RING_ROWS
-    + FINAL_ROWS
     + RUNTIME_ROWS
     + ENGINE_STATE_ROWS
-    + PLANE_ROWS
     + ADMISSION_ROWS;
 
 /// The flag and the place of the ABI's one value the engine keeps for its life
@@ -654,19 +609,12 @@ const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
-/// The Finals the queryables' plane holds and the requests a dispatch refused (`queryable`), where
-/// the arena lends them (`wz_lent`); a region holds them otherwise.
-const FINAL_ROWS: usize = 2 * cfg!(all(feature = "queryable", wz_lent)) as usize;
 /// The count the arena is kept by and the span the session's runtime is placed in
 /// (`ArenaPlan::holding_runtime`): none where the tables take their memory on use, which reserves
 /// no arena.
 const RUNTIME_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The place the session's engine lies in ([`ArenaPlan::holding_engine`]).
 const ENGINE_STATE_ROWS: usize = 1;
-/// The planes the session's queryables and watchers of its faces share, each where its feature is
-/// ([`ArenaPlan::lay_planes`]), where the arena holds them (`wz_lent`).
-const PLANE_ROWS: usize = cfg!(wz_lent) as usize
-    * (cfg!(feature = "queryable") as usize + cfg!(feature = "connectivity") as usize);
 /// The admission the links of a session that listens ask while their handshakes run
 /// (`ArenaPlan::lay_admission`, `link-admission`): a build without it lays none out, nor does a
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own.
@@ -2496,45 +2444,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 }
             }
         }
-        // The round's tables (`crate::round::RoundRows::lent`): its records only where the arena
-        // lends them, as a round of one thread keeps them in itself and is lent no byte of them.
-        // A build that puts nothing in the round (`wz_round`) lays out none of them, and where the
-        // build fixes the session's shape the tables and the round lie in the session's region
-        // instead (`StatePlaces::round`).
-        #[cfg(all(wz_round, wz_lent))]
-        {
-            if RECORD_BYTES != 0 {
-                self.put(
-                    ArenaPart::DeliveryRecords,
-                    self.session.round.records,
-                    RECORD_BYTES,
-                );
-            }
-            self.put(
-                ArenaPart::DeliveryCallbacks,
-                self.session.round.callbacks,
-                CALLBACK_BYTES,
-            );
-            self.put(
-                ArenaPart::DeliveryKeys,
-                1,
-                self.session.round.key_bytes::<CoopForm>(),
-            );
-            // The round itself, placed beside its tables (`Round::placed_over`): its one owner
-            // and the handles of it that count nothing.
-            self.put(
-                ArenaPart::DeliveryRound,
-                1,
-                core::mem::size_of::<crate::round::Round>(),
-            );
-        }
-        // The places the session lends its registry and its Router in for a step, a place each
-        // (`crate::engine::StepPlaces`); a read that steps its one link itself dispatches under the
-        // session's lock and lends no registry.
-        #[cfg(all(wz_lent, wz_round))]
-        self.put(ArenaPart::RegistryLend, 1, REGISTRY_LEND_BYTES);
-        #[cfg(wz_lent)]
-        self.put(ArenaPart::RouterLend, 1, ROUTER_LEND_BYTES);
         // The session's reassembly buffers, which its links share (`TransportRows::lent_from`).
         // Where the tables take their memory on use each chain takes its own, and none is laid
         // out.
@@ -2586,18 +2495,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaLimit::MaxDeclObservers,
             limits.max_decl_observers(),
         );
-        // A build of the region's form lays the lists out in its region, at the build's bound; the
-        // limit is still held, so a config over the build's is refused under its name either way.
-        #[cfg(wz_lent)]
-        {
-            // The registry's lines of the lists' count: the engine's own observer's, whose sinks
-            // are the watches' rows, and whose own tokens are rows of the session's table set.
-            let watcher_bytes = self.sized(registry_bytes(
-                &RowCounts::NONE.with(RowCount::DeclWatchers, watchers),
-            ));
-            self.put(ArenaPart::DeclarationWatchers, 1, watcher_bytes);
-        }
-        #[cfg(not(wz_lent))]
+        // The region lays the lists out at the build's bound; the limit is still held, so a config
+        // over the build's is refused under its name.
         let _laid_out_in_the_region = watchers;
         // A build that asks no query registers no get, so its tables of them hold no row.
         let queries = if cfg!(feature = "query") {
@@ -2657,18 +2556,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             pools,
             dial: shape.dial_role(),
         };
-        // Each face's set is a column of its record in the face table, which the face table's rows
-        // carry (`engine::registry::RowHold`): no table of sets or of marks is laid out apart. What
-        // each set's tables hold is the span of its place (`PeerTables`, `PendingGets`).
-        // What the face holding each set names for a wait for its room, a place for each set
-        // (`crate::engine::LinkRooms`); a build of the region's form holds its one set's place in
-        // its region (`crate::engine::StatePlaces`).
-        #[cfg(wz_lent)]
-        self.put(
-            ArenaPart::RoomPlaces,
-            self.session.peers.sets(),
-            ROOM_PLACE_BYTES,
-        );
         // Where faces come and go the arena lends each place's peer tables in one block with the
         // place itself (`Self::lay_face_rows`, `engine::registry::Sets::face_table`).
         #[cfg(wz_face_spans)]
@@ -2698,19 +2585,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let directory = self.sized(pools.directory_bytes());
             self.put(ArenaPart::PeerRowDirectory, 1, directory);
         }
-        // The tokens the faces that went still owe, a table of the registry where it describes one
-        // (a build whose faces go and whose peers declare tokens), lent a row for each row of the
-        // session's pool of its peers' tokens.
-        #[cfg(wz_lent)]
-        if let Some(owed_bytes) = registry_row_bytes(RowCount::OwedTokens) {
-            let owed = self.session.peers.owed_tokens();
-            if owed > 0 {
-                self.put(ArenaPart::OwedTokens, owed, owed_bytes);
-            }
-        }
         // A region whose faces come and go lends the same table after its head, its one line's rows
         // in one span (`Departed::lent`).
-        #[cfg(all(wz_face_spans, not(wz_lent)))]
+        #[cfg(wz_face_spans)]
         if let Some(owed_bytes) = departed_row_bytes() {
             let owed = self.session.peers.owed_tokens();
             if owed > 0 {
@@ -2725,23 +2602,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         } else {
             0
         };
-        // The Finals held for those queries and the requests a dispatch refused for want of a
-        // row, a row of each for each query held (`wz_session_core::query_plane::FinalHolds`),
-        // where the arena lends them; a build of the region's form holds them in its region.
-        #[cfg(all(feature = "queryable", wz_lent))]
-        {
-            let held = self.session.held_queries;
-            self.put(
-                ArenaPart::HeldFinals,
-                held,
-                core::mem::size_of::<crate::engine::FinalHold>(),
-            );
-            self.put(
-                ArenaPart::RefusedFinals,
-                held,
-                core::mem::size_of::<crate::engine::RefusedFinal>(),
-            );
-        }
         #[cfg(feature = "advanced-cache")]
         {
             self.session.cache_bytes = self.lent(
@@ -2760,10 +2620,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 );
             }
         }
-        // A build of the region's form holds the session's tables and its key arena in its region
-        // (`crate::region::StateRegion`).
-        #[cfg(wz_lent)]
-        self.put_entities();
         self.settled()
     }
 
@@ -2799,22 +2655,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             handle: claimed_place(handle, self.places.handle_bytes)?,
             abi_value: claimed_place(abi_value, self.places.abi_value_bytes)?,
         })
-    }
-
-    /// The rows of the session's declarations ([`EntityRows`]).
-    #[cfg(wz_lent)]
-    const fn put_entities(&mut self) {
-        // The session's one table set, holding the kinds moved onto it so far: the write filters,
-        // the matching listeners and the Interests they hold among them.
-        let tables = self.sized(registry_bytes(&crate::engine::CoopTables::row_counts(
-            &self.tables(),
-        )));
-        self.put(ArenaPart::SessionTables, 1, tables);
-        // The keys of those rows and of every other keyed row of the session, in one area that a
-        // key takes a block of as long as it is held (`TableLender::keys`), not a row of
-        // each.
-        let keys = self.sized(KeySpace::span_bytes(self.session.key_bytes));
-        self.put(ArenaPart::KeyArena, 1, keys);
     }
 
     /// How many rows each table of the session's round of deliveries is lent.
@@ -3180,20 +3020,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::EngineState, 1, bytes);
     }
 
-    /// Lay out the place of each plane the session's state owns and its tasks and its engine
-    /// reach by handles that count nothing (`crate::engine::SessionPlanes`): the queryables',
-    /// the gets' and the watchers' of the faces, each where its feature is. Laid out once, at the
-    /// open, the plan not settled: a refusal is kept for `Self::settled`.
-    pub(crate) const fn lay_planes(&mut self, planes: crate::engine::SessionPlanes) {
-        // Where the build fixes the session's shape these lie in its region
-        // (`crate::engine::StatePlaces`).
-        #[cfg(all(feature = "queryable", wz_lent))]
-        self.put(ArenaPart::QueryPlaneState, 1, planes.queries);
-        #[cfg(all(feature = "connectivity", wz_lent))]
-        self.put(ArenaPart::FacePlaneState, 1, planes.faces);
-        let _ = planes;
-    }
-
     /// Lay out the table of the faces' read slots and send places where it is lent, a row of
     /// `bytes` for each place of the face table, the dial role's first: a session with places past
     /// the dial role's (`TAKES_FACES`), each a link's a port gave or an attach dialled, or a
@@ -3248,7 +3074,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the places out with its holds. Where faces come and go the open lends the places and their
     /// sets' peer tables (`ArenaPart::PeerTables`) as one run, each place beside its set's span.
     /// Laid out once, at the open, the plan not settled.
-    #[cfg(any(wz_lent, wz_face_spans))]
+    #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
         self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
@@ -4183,7 +4009,6 @@ impl ArenaMemory for AllocatorMemory {
     wz_round,
     any(
         feature = "std",
-        wz_lent,
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )
@@ -4569,7 +4394,7 @@ unsafe fn give_arena_back(kept: NonNull<Kept>) {
 impl SessionArena {
     /// Reserve the arena `plan` lays out from `memory`. Refused, having taken nothing, when the
     /// arena is past the address space or the memory has none to give.
-    #[cfg(any(wz_lent, test))]
+    #[cfg(test)]
     pub(crate) fn reserve<const ROWS: usize>(
         plan: &ArenaPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
@@ -4582,7 +4407,7 @@ impl SessionArena {
     /// session's open sizes at run time take one reservation, given back whole by the arena's last
     /// holder (`Self::keep`), so the region's owner drops the `T` in place and gives back nothing.
     /// Refused as an arena alone is, having taken nothing.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     pub(crate) fn reserve_after<T: ZeroEmpty, const ROWS: usize>(
         plan: &ArenaPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
@@ -4594,7 +4419,7 @@ impl SessionArena {
 
     /// Reserve an arena of `bytes` from `memory`. Refused, having taken nothing, when the memory has
     /// none to give.
-    #[cfg(any(wz_lent, test))]
+    #[cfg(test)]
     pub(crate) fn of_bytes(
         bytes: usize,
         memory: &'static dyn ArenaMemory,
@@ -4752,14 +4577,14 @@ mod tests {
     }
 
     /// The allocator, its reservations written over with a byte that is not zero.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     struct Dirty;
 
     /// The byte [`Dirty`] writes over what it reserves.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     const DIRTY: u8 = 0xa5;
 
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     impl ArenaMemory for Dirty {
         fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
             let base = AllocatorMemory.reserve(layout)?;
@@ -5361,7 +5186,7 @@ mod tests {
     /// What `a_region_and_its_arena_are_one_reservation_given_back_whole` reserves from: the
     /// allocator, its reservations written over as [`Dirty`]'s are, counting what it gives and
     /// what it is given back.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     struct OneBlock {
         reserves: core::sync::atomic::AtomicUsize,
         reserved: core::sync::atomic::AtomicUsize,
@@ -5369,7 +5194,7 @@ mod tests {
         released: core::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     impl ArenaMemory for OneBlock {
         fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
             let base = Dirty.reserve(layout)?;
@@ -5395,7 +5220,7 @@ mod tests {
     /// plan's bytes, and the block given back once, whole, when the arena is let go. Turned red by
     /// a region reserved apart from its arena, by a head left as the memory wrote it, or by a
     /// release of a layout other than the one reserved.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     #[test]
     fn a_region_and_its_arena_are_one_reservation_given_back_whole() {
         use core::sync::atomic::{AtomicUsize, Ordering};
