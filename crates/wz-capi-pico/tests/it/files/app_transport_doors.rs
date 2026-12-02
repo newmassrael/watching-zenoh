@@ -1476,15 +1476,19 @@ mod link_cause {
         zext_declare_link_events_listener,
     };
     use wz_capi_pico::link_cause::{
-        zext_link_cause_t, zext_link_event_callback_t, zext_link_event_cause, zext_link_event_t,
-        ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
+        zext_link_cause_t, zext_link_event_cause, zext_link_event_with_cause_callback_t,
+        zext_link_event_with_cause_t, ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET,
+        ZEXT_LINK_CAUSE_UNSTATED,
     };
     use wz_capi_pico::{z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
 
     /// What a listener read of each link event: its kind, and the cause's kind and number.
     type Told = Mutex<Vec<(z_sample_kind_t, u8, i32)>>;
 
-    unsafe extern "C" fn on_link_event(event: *const zext_link_event_t, context: *mut c_void) {
+    unsafe extern "C" fn on_link_event(
+        event: *const zext_link_event_with_cause_t,
+        context: *mut c_void,
+    ) {
         let told = &*(context as *const Told);
         let mut cause = zext_link_cause_t {
             struct_size: core::mem::size_of::<zext_link_cause_t>(),
@@ -1506,8 +1510,8 @@ mod link_cause {
         session: &z_owned_session_t,
     ) -> (Arc<Told>, z_owned_link_events_listener_t) {
         let told = Arc::new(Told::default());
-        let callback = zext_link_event_callback_t {
-            struct_size: core::mem::size_of::<zext_link_event_callback_t>(),
+        let callback = zext_link_event_with_cause_callback_t {
+            struct_size: core::mem::size_of::<zext_link_event_with_cause_callback_t>(),
             call: Some(on_link_event),
             drop: Some(release),
             context: Arc::into_raw(Arc::clone(&told)) as *mut c_void,

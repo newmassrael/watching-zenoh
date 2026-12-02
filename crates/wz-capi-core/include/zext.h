@@ -2248,8 +2248,8 @@ bool zext_internal_transport_check(const zext_owned_transport_t *this_);
  *
  * The event a callback is handed is lent for the call: read pico's event
  * through z_link_event_loan(&event->event), and keep it past the call with
- * zext_link_event_clone, whose copy the program drops with
- * zext_link_event_drop. Every struct here is sized by the program,
+ * zext_link_event_with_cause_clone, whose copy the program drops with
+ * zext_link_event_with_cause_drop. Every struct here is sized by the program,
  * struct_size first. The listener's options, places
  * (MAX_LINK_EVENTS_LISTENERS), order of events and undeclaration
  * (z_undeclare_link_events_listener) are pico's link listener's. Present in a
@@ -2257,18 +2257,18 @@ bool zext_internal_transport_check(const zext_owned_transport_t *this_);
  * the config.h of the library's build). */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
     defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
-typedef struct zext_link_event_t {
+typedef struct zext_link_event_with_cause_t {
   size_t struct_size;
   z_owned_link_event_t event; /* pico's event, owned by this value */
   zext_link_cause_t cause;    /* why the link left */
-} zext_link_event_t;
+} zext_link_event_with_cause_t;
 
-typedef struct zext_link_event_callback_t {
+typedef struct zext_link_event_with_cause_callback_t {
   size_t struct_size;
-  void (*call)(const zext_link_event_t *event, void *context);
+  void (*call)(const zext_link_event_with_cause_t *event, void *context);
   void (*drop)(void *context); /* once, after the last call; may be NULL */
   void *context;
-} zext_link_event_callback_t;
+} zext_link_event_with_cause_callback_t;
 
 /* Declare wz's link listener on session, its handle in listener, undeclared
  * with z_undeclare_link_events_listener; callback read no further than its
@@ -2281,26 +2281,26 @@ typedef struct zext_link_event_callback_t {
  * _Z_ERR_SYSTEM_OUT_OF_MEMORY when every place is held, drop run then. */
 z_result_t zext_declare_link_events_listener(
     const z_loaned_session_t *session, z_owned_link_events_listener_t *listener,
-    const zext_link_event_callback_t *callback,
+    const zext_link_event_with_cause_callback_t *callback,
     z_link_events_listener_options_t *options);
 
 /* Why the link of event left, written to out no further than its
  * struct_size. Z_OK; Z_ERR_NULL for a NULL event or out; Z_EINVAL for a
  * struct_size of either short of its struct, nothing written. */
-z_result_t zext_link_event_cause(const zext_link_event_t *event,
+z_result_t zext_link_event_cause(const zext_link_event_with_cause_t *event,
                                    zext_link_cause_t *out);
 
 /* src copied into dst: pico's event cloned with z_link_event_clone and the
  * cause with it; dst's struct_size kept, what it held not released. Z_OK;
  * Z_ERR_NULL for a NULL dst or src; Z_EINVAL for a struct_size of either
  * short of the struct, nothing written. */
-z_result_t zext_link_event_clone(zext_link_event_t *dst,
-                                   const zext_link_event_t *src);
+z_result_t zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
+                                   const zext_link_event_with_cause_t *src);
 
 /* Release what a clone holds: pico's event dropped, the cause left unstated.
  * NULL, and a struct_size short of the struct, are left alone. Not for the
  * event a callback is lent, which the library releases. */
-void zext_link_event_drop(zext_link_event_t *event);
+void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
 #endif
 
 /* ================================================ a time base the program supplies

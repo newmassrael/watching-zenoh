@@ -570,7 +570,7 @@ enum ConnEvent {
     /// A transport came (`PUT`) or left.
     Transport(z_loaned_transport_event_t),
     /// A link came (`PUT`) or left, and why it left, unstated for one that came: what a listener
-    /// declared through wz's door is told beside pico's event (`zext_link_event_t`).
+    /// declared through wz's door is told beside pico's event (`zext_link_event_with_cause_t`).
     Link(
         z_loaned_link_event_t,
         #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
@@ -645,14 +645,19 @@ fn erase_link_call(call: Callback<z_loaned_link_event_t>) -> EventCall {
 /// wz's link listener's callback as its delivery holds it.
 #[cfg(feature = "link-event-cause")]
 fn erase_zext_link_call(
-    call: Option<unsafe extern "C" fn(*const crate::link_cause::zext_link_event_t, *mut c_void)>,
+    call: Option<
+        unsafe extern "C" fn(*const crate::link_cause::zext_link_event_with_cause_t, *mut c_void),
+    >,
 ) -> EventCall {
     call.map(|call| {
         // SAFETY: as `erase_transport_call`'s: the two differ in the pointee of the first
         // argument alone.
         unsafe {
             core::mem::transmute::<
-                unsafe extern "C" fn(*const crate::link_cause::zext_link_event_t, *mut c_void),
+                unsafe extern "C" fn(
+                    *const crate::link_cause::zext_link_event_with_cause_t,
+                    *mut c_void,
+                ),
                 unsafe extern "C" fn(*mut c_void, *mut c_void),
             >(call)
         }
@@ -909,8 +914,8 @@ mod kept_tests {
 mod cause_tests {
     use super::*;
     use crate::link_cause::{
-        zext_link_cause_t, zext_link_event_cause, zext_link_event_clone, zext_link_event_drop,
-        zext_link_event_t, ZEXT_LINK_CAUSE_UNSTATED,
+        zext_link_cause_t, zext_link_event_cause, zext_link_event_with_cause_clone,
+        zext_link_event_with_cause_drop, zext_link_event_with_cause_t, ZEXT_LINK_CAUSE_UNSTATED,
     };
     use core::mem::{size_of, MaybeUninit};
     use core::ptr::addr_of;
@@ -922,10 +927,13 @@ mod cause_tests {
     struct Seen {
         kinds: Vec<z_sample_kind_t>,
         causes: Vec<zext_link_cause_t>,
-        kept: Vec<zext_link_event_t>,
+        kept: Vec<zext_link_event_with_cause_t>,
     }
 
-    unsafe extern "C" fn on_event(event: *const zext_link_event_t, context: *mut c_void) {
+    unsafe extern "C" fn on_event(
+        event: *const zext_link_event_with_cause_t,
+        context: *mut c_void,
+    ) {
         let seen = &mut *context.cast::<Seen>();
         seen.kinds
             .push(z_link_event_kind(z_link_event_loan(addr_of!(
@@ -934,11 +942,14 @@ mod cause_tests {
         let mut cause = zext_link_cause_t::of(LinkCause::new(LinkCauseKind::Other, -1));
         assert_eq!(zext_link_event_cause(event, &mut cause), Z_OK);
         seen.causes.push(cause);
-        let mut kept = MaybeUninit::<zext_link_event_t>::zeroed();
+        let mut kept = MaybeUninit::<zext_link_event_with_cause_t>::zeroed();
         kept.as_mut_ptr()
             .cast::<usize>()
-            .write(size_of::<zext_link_event_t>());
-        assert_eq!(zext_link_event_clone(kept.as_mut_ptr(), event), Z_OK);
+            .write(size_of::<zext_link_event_with_cause_t>());
+        assert_eq!(
+            zext_link_event_with_cause_clone(kept.as_mut_ptr(), event),
+            Z_OK
+        );
         seen.kept.push(kept.assume_init());
     }
 
@@ -1016,14 +1027,14 @@ mod cause_tests {
             "the clone's text is its own: the lent event's was released after the call"
         );
         // SAFETY: the clone is the test's own, whole.
-        unsafe { zext_link_event_drop(kept) };
+        unsafe { zext_link_event_with_cause_drop(kept) };
         assert!(
             kept.event._val.link.src.is_null(),
             "the drop released the text"
         );
         assert_eq!(kept.cause.kind, ZEXT_LINK_CAUSE_UNSTATED);
         // SAFETY: as above.
-        unsafe { zext_link_event_drop(&mut seen.kept[0]) };
+        unsafe { zext_link_event_with_cause_drop(&mut seen.kept[0]) };
     }
 
     /// pico's listener is handed pico's event as it is, whatever the cause. Turned red by a
@@ -1057,7 +1068,7 @@ mod cause_tests {
         let event = &mut seen.kept[0];
         let whole = event.struct_size;
         let mut out = zext_link_cause_t::of(LinkCause::UNSTATED);
-        let mut copy = MaybeUninit::<zext_link_event_t>::zeroed();
+        let mut copy = MaybeUninit::<zext_link_event_with_cause_t>::zeroed();
         // SAFETY: every pointer is null or a live struct of the size it states.
         unsafe {
             assert_eq!(
@@ -1069,18 +1080,18 @@ mod cause_tests {
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_link_event_clone(copy.as_mut_ptr(), event),
+                zext_link_event_with_cause_clone(copy.as_mut_ptr(), event),
                 Z_EINVAL,
                 "a destination of size 0"
             );
             assert_eq!(
-                zext_link_event_clone(core::ptr::null_mut(), event),
+                zext_link_event_with_cause_clone(core::ptr::null_mut(), event),
                 Z_ERR_NULL
             );
             event.struct_size = whole - 1;
             assert_eq!(zext_link_event_cause(event, &mut out), Z_EINVAL);
             assert_eq!(out.kind, ZEXT_LINK_CAUSE_UNSTATED, "nothing written");
-            zext_link_event_drop(event);
+            zext_link_event_with_cause_drop(event);
             assert!(
                 !event.event._val.link.src.is_null(),
                 "a short struct is left alone"
@@ -1090,7 +1101,7 @@ mod cause_tests {
                 |short| zext_link_event_cause(event, short),
                 Z_EINVAL,
             );
-            zext_link_event_drop(event);
+            zext_link_event_with_cause_drop(event);
         }
     }
 }
@@ -2663,7 +2674,7 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     background: false,
 };
 
-/// Declare a link listener that is handed wz's link event (`zext_link_event_t`): pico's event
+/// Declare a link listener that is handed wz's link event (`zext_link_event_with_cause_t`): pico's event
 /// and why its link left, beside it. Its options, its places (`MAX_LINK_EVENTS_LISTENERS`), its
 /// order of events and its undeclaration (`z_undeclare_link_events_listener`) are pico's link
 /// listener's; pico's listener keeps pico's event as it is.
@@ -2684,7 +2695,7 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub unsafe extern "C" fn zext_declare_link_events_listener(
     zs: *const z_loaned_session_t,
     listener: *mut z_owned_link_events_listener_t,
-    callback: *const crate::link_cause::zext_link_event_callback_t,
+    callback: *const crate::link_cause::zext_link_event_with_cause_callback_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
     crate::door::declare(
@@ -2855,7 +2866,7 @@ unsafe fn declare_zext_link_listener_row(
     let calls = crate::sized_in::read_in(
         callback
             .cast_const()
-            .cast::<crate::link_cause::zext_link_event_callback_t>(),
+            .cast::<crate::link_cause::zext_link_event_with_cause_callback_t>(),
     )?;
     let options = options
         .cast_mut()
