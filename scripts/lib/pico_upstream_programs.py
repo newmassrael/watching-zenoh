@@ -1469,9 +1469,14 @@ def scenario_findings(sc: Scenario) -> list[str]:
                         "process may hold that port")
     if not sc.hosts or not set(sc.hosts) <= set(HOSTS):
         findings.append(f"{sc.id}: plays on {', '.join(sc.hosts) or 'no host'}, not on hosts of {', '.join(HOSTS)}")
-    elif any(PROGRAMS[proc.program].set not in HOST_SETS[host] for host in sc.hosts for proc in procs
-             if proc.program in PROGRAMS):
-        findings.append(f"{sc.id}: plays on a host that does not compile one of its programs")
+    else:
+        # A host plays the scenario only when it compiles the subject's set (`selected`), so the
+        # programs are held to the sets of those hosts alone.
+        playing = [host for host in sc.hosts if sc.subject.program in PROGRAMS
+                   and PROGRAMS[sc.subject.program].set in HOST_SETS[host]]
+        if any(PROGRAMS[proc.program].set not in HOST_SETS[host] for host in playing for proc in procs
+               if proc.program in PROGRAMS):
+            findings.append(f"{sc.id}: plays on a host that does not compile one of its programs")
     return findings
 
 
@@ -2799,6 +2804,11 @@ def selftest() -> int:
            == [case.id for case in SCRIPT_CASES if "linux" in case.hosts]
            and not any(case.tool for case in selected("windows", [SCRIPTS], None))
            and any(case.tool for case in selected("linux", [SCRIPTS], None)))
+    expect("a scenario is held to the programs of the hosts that compile its subject's set, and no other",
+           scenario_findings(SCENARIO_BY_ID["windows/z_sub"]) == []
+           and any("plays on a host that does not compile" in f for f in scenario_findings(
+               Scenario(Proc(ex("z_get")), Proc("examples/windows/z_queryable.c", ends=False), first="subject",
+                        hosts=("linux",)))))
     expect("the C++ test is compiled as C++, in the tests set",
            PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"].cxx and set_of("tests/cpp/z_cpp_clone_test.cpp") == "tests"
            and not PROGRAMS["tests/z_client_test.c"].cxx)
