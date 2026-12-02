@@ -3696,6 +3696,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64) {
+        // Under the session's lock `core` holds, so an operation that holds it reads the count as
+        // it stands; released for the operation's read before its walk (`CoopEngine::hold_faces`).
+        #[cfg(wz_face_places)]
+        self.engine.faces_brought_up.fetch_add(1, Ordering::Release);
         if let Some(facts) = records_of(self.slot).map(FaceRecords::up_facts) {
             core.bring_up_with(at, now_us, facts);
         }
@@ -6463,29 +6467,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ///
     /// The rows tried are those a read walks (`PumpRows::walked`): a row past the last that holds
     /// a face or a group holds no link an operation sends on, and its place is tried by nothing,
-    /// where a try of each cost a critical section a row. A link placed in such a row while the
-    /// operation runs is reached by a try of its place, as one placed in a row whose hold found it
-    /// empty is.
+    /// where a try of each cost a critical section a row.
+    ///
+    /// The walk and the take of the session's lock are two steps, and a face may come up between
+    /// them: its link placed in a place the walk found empty (or in a row past the walk), and its
+    /// handshake completed by the read, while the operation waited for the lock. Its place is then
+    /// not kept, and a send to it would be a try, which another sender holding the place (a
+    /// publish's leg, another operation's hold) makes fail, and a declaration told to every face
+    /// that is up would miss that one for good, its replay having run before the declaration was
+    /// made. A face comes up only under the session's lock (`DirectIo::bring_up`), counted there,
+    /// so the count read before the walk and again under the lock says whether one came up
+    /// between: when it did, the lock and every place are let go of and the faces walked again, in
+    /// the table's order. Every face that is up under the lock was then up before the walk, its
+    /// link's parts in its place, so the walk kept it.
     // Out of line: every operation but a publish holds the faces through this one body.
     #[cfg(wz_face_places)]
     #[inline(never)]
     fn hold_faces(&self) -> Option<FacesHeld<'_, L, C>> {
-        let faces = FacesMark::new(self);
-        for face in self.direct.walked() {
+        loop {
+            // Acquire, against the release of the count as a face comes up: a face counted by now
+            // has its link's parts in its place, which the walk below then finds.
+            let up_before = self.faces_brought_up.load(Ordering::Acquire);
+            let faces = FacesMark::new(self);
+            for face in self.direct.walked() {
+                #[cfg(test)]
+                self.takes.place_keeps.fetch_add(1, Ordering::Relaxed);
+                // SAFETY: `face.site` is the place of the face `face.kept` lies in, which lies in
+                // the engine's place until the engine drops; `faces` lets go of every hold it
+                // marked in its drop, on this thread, before its borrow of the faces ends; and an
+                // operation reaches a link's send part only as `LinkTx`, a shared borrow of the
+                // hold that ends before it (`FacesHeld::parts`).
+                unsafe { face.kept.keep(&face.site, faces.mark) };
+            }
+            #[cfg(all(test, feature = "std"))]
+            self.takes.faces_walked();
+            let core = self.live()?;
+            // Counted under the lock this hold now has, so the read is ordered by it.
+            if self.faces_brought_up.load(Ordering::Relaxed) == up_before {
+                return Some(FacesHeld {
+                    core: ManuallyDrop::new(core),
+                    faces: ManuallyDrop::new(faces),
+                });
+            }
             #[cfg(test)]
-            self.takes.place_keeps.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: `face.site` is the place of the face `face.kept` lies in, which lies in the
-            // engine's place until the engine drops; `faces` lets go of every hold it marked in
-            // its drop, on this thread, before its borrow of the faces ends; and an operation
-            // reaches a link's send part only as `LinkTx`, a shared borrow of the hold that ends
-            // before it (`FacesHeld::parts`).
-            unsafe { face.kept.keep(&face.site, faces.mark) };
+            self.takes
+                .faces_walked_again
+                .fetch_add(1, Ordering::Relaxed);
+            // The session's lock first, then the places, as `FacesHeld` lets them go.
+            drop(core);
+            drop(faces);
         }
-        let core = self.live()?;
-        Some(FacesHeld {
-            core: ManuallyDrop::new(core),
-            faces: ManuallyDrop::new(faces),
-        })
     }
 
     /// Number the take of a publish that holds `core`, and mark each face whose link is up and

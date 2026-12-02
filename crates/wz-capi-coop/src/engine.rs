@@ -1904,6 +1904,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
     #[cfg(wz_face_places)]
     hold_marks: core::sync::atomic::AtomicUsize,
+    /// How many times a face's link came up, counted under the session's lock as the life brings
+    /// it up (`direct`'s `bring_up`): an operation's hold reads it before it walks the faces and
+    /// again under the session's lock, and walks them again when a face came up between
+    /// (`direct`'s `hold_faces`).
+    #[cfg(wz_face_places)]
+    faces_brought_up: AtomicU64,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
     #[cfg(wz_face_places)]
@@ -2326,6 +2332,15 @@ pub(crate) struct Takes {
     /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
     #[cfg(wz_face_places)]
     pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
+    /// The walks of the faces an operation's hold made again, a face having come up between its
+    /// walk and its take of the session's lock (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(wz_face_places)]
+    pub(crate) faces_walked_again: core::sync::atomic::AtomicUsize,
+    /// What a test runs once, on the operation's thread, after an operation's hold walked the
+    /// faces and before it takes the session's lock: where a face that comes up falls between the
+    /// two (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(all(feature = "std", wz_face_places))]
+    pub(crate) after_faces_walked: AfterBringUp,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `CoopEngine::pump_wait`).
     #[cfg(not(wz_round))]
@@ -2607,6 +2622,20 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run, once, what a test set to run after an operation's hold walked the faces
+    /// (`after_faces_walked`), taken out before it runs, as [`Self::brought_up`] does.
+    #[cfg(all(feature = "std", wz_face_places))]
+    fn faces_walked(&self) {
+        let hook = self
+            .after_faces_walked
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -5502,9 +5531,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> HeldLink<C> for L {
 type FaceLink<C, L> = <L as HeldLink<C>>::Wire;
 
 /// A lend of a face's link that found it held. Never so where the read steps the faces itself: an
-/// operation holds the place of every face that holds a link before the session's lock
-/// (`CoopEngine::live_on_link`) and tries only a place that held none when it walked the faces,
-/// which nothing holds then; where the faces share the session's lock as their one place
+/// operation holds the place of every face that is up before the session's lock, walking the faces
+/// again when one came up between its walk and its take of the lock
+/// (`CoopEngine::live_on_link`), and no face comes up while it holds the lock, so it sends on no
+/// face it tries; where the faces share the session's lock as their one place
 /// (`wz_one_send_place`), it tries every face's place on the one thread of the form, which holds
 /// none of them while it holds the session. A debug build of either fails on it; a release build
 /// owes the send's debt, as any other form does.
@@ -11319,6 +11349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_face_places)]
             {
                 addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
+                addr_of_mut!((*at).faces_brought_up).write(AtomicU64::new(0));
                 addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             }
             #[cfg(all(
@@ -11416,6 +11447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     epoch_us: _,
                 #[cfg(wz_face_places)]
                     hold_marks: _,
+                #[cfg(wz_face_places)]
+                    faces_brought_up: _,
                 #[cfg(wz_face_places)]
                     put_takes: _,
                 #[cfg(all(

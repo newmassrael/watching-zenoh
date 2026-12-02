@@ -899,6 +899,71 @@ fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
     });
 }
 
+/// A face that comes up between an operation's walk of the faces and its take of the session's
+/// lock is held by that operation all the same: its hold walks the faces again, so it reaches every
+/// face that is up through the wire it keeps, none by a try, which another sender holding the
+/// face's place would make fail and so lose what the operation tells that face. The operation runs
+/// on a thread of its own and stops after its walk (`Takes::after_faces_walked`), which found no
+/// face, while the test brings a client up: the operation holds no face's place then, so the reads
+/// that bring the client up wait for none. CONTROL: with the hook set and nothing coming up, the
+/// hold walks once. Turned red by a hold that keeps the lock it takes after its walk whatever came
+/// up between (`CoopEngine::hold_faces`), which reaches the client's face by a try, or by a face
+/// brought up uncounted (`DirectIo::bring_up`). Run under each seed of `SEEDS`, every session
+/// handed to the world.
+#[cfg(all(feature = "std", wz_face_places))]
+#[test]
+fn a_face_that_comes_up_while_an_operation_waits_for_the_lock_is_held_by_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let walked_again = || listener.takes.faces_walked_again.load(Ordering::SeqCst);
+        let set_hook = |hook: Box<dyn FnOnce() + Send>| {
+            *listener
+                .takes
+                .after_faces_walked
+                .lock()
+                .expect("the hook's lock") = Some(hook);
+        };
+
+        // CONTROL: nothing comes up after the walk.
+        let before = walked_again();
+        set_hook(Box::new(|| {}));
+        assert_eq!(
+            listener.faces_reached_by_an_operation(),
+            (0, 0),
+            "CONTROL: no face is up"
+        );
+        assert_eq!(walked_again(), before, "CONTROL: the faces are walked once");
+
+        let (tell_walked, walked) = std::sync::mpsc::channel::<()>();
+        let (go, wait_for_go) = std::sync::mpsc::channel::<()>();
+        set_hook(Box::new(move || {
+            let _ = tell_walked.send(());
+            let _ = wait_for_go.recv();
+        }));
+        let session: &IpEngine = &listener;
+        std::thread::scope(|scope| {
+            let operation = scope.spawn(move || session.faces_reached_by_an_operation());
+            walked
+                .recv()
+                .expect("the operation's thread walked the faces");
+            let _client = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the client's face", || listener.faces_up() == 1);
+            go.send(()).expect("the operation waits for the word");
+            assert_eq!(
+                operation.join().expect("the operation's thread"),
+                (1, 0),
+                "the face that came up after the walk is reached through the hold"
+            );
+        });
+        assert_eq!(
+            walked_again() - before,
+            1,
+            "the faces are walked again once, for the face that came up"
+        );
+    });
+}
+
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
 /// (`CoopEngine::put_on_faces`): a droppable put that finds one face's place held by another
