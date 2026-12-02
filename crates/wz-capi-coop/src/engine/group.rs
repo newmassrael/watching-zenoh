@@ -3662,6 +3662,8 @@ fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl As
 /// entity it names: the declaration's id and the rest of the key by its length, read against the
 /// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
 /// and nothing of the key is copied.
+// Out of line: each entity a group is told of inlined the cut of its key's tail.
+#[inline(never)]
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
 }
