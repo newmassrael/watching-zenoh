@@ -1343,3 +1343,174 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
         );
     });
 }
+
+/// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the end its
+/// engine noted, as `GetOutcome as usize + 1` (`0` for none), whether that came before the
+/// callback's drop, the drops, and the registration on its token the callback holds, let go of
+/// with it as a C get's place lets go of its fan.
+#[derive(Default)]
+struct Told {
+    end: AtomicUsize,
+    after_drop: AtomicUsize,
+    dropped: AtomicUsize,
+    registration: Mutex<Option<Strong<CancellableFan>>>,
+}
+
+impl Told {
+    fn end(&self) -> Option<wz_capi_port::GetOutcome> {
+        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, TimedOut};
+        [Answered, TimedOut, Cancelled, Closed]
+            .into_iter()
+            .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
+    }
+
+    fn dropped(&self) -> bool {
+        self.dropped.load(Ordering::SeqCst) == 1
+    }
+}
+
+unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+
+unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcome) {
+    // SAFETY: the context is a `Told` the test leaked.
+    let told = unsafe { &*context.cast::<Told>() };
+    if told.dropped.load(Ordering::SeqCst) != 0 {
+        told.after_drop.fetch_add(1, Ordering::SeqCst);
+    }
+    told.end.store(end as usize + 1, Ordering::SeqCst);
+}
+
+unsafe fn told_drop(context: *mut core::ffi::c_void) {
+    // SAFETY: the context is a `Told` the test leaked.
+    let told = unsafe { &*context.cast::<Told>() };
+    drop(told.registration.lock().unwrap().take());
+    told.dropped.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Ask a get on `keyexpr` with `opts` whose callback is told its end, holding `registration`.
+fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    fan: Option<&CancellableFan>,
+    registration: Option<Strong<CancellableFan>>,
+) -> (Result<usize, Refusal>, &'static Told) {
+    let told: &'static Told = Box::leak(Box::default());
+    *told.registration.lock().unwrap() = registration;
+    let context = core::ptr::from_ref(told)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    // SAFETY: the context is leaked, and none of the three functions holds a lock of the engine.
+    let callback =
+        unsafe { ReplyCallback::raw_told(told_reply, context, Some(told_drop), told_end) };
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(opts),
+        },
+        fan,
+        callback,
+    );
+    (issued, told)
+}
+
+/// The cooperative engine tells a get's callback how the get ended, once, before its drop: its
+/// Final, its deadline, its token's cancel and the session's close each name their own end. The
+/// CONTROL is each get before its end, told nothing. Turned red by the delivery retiring an
+/// ended get without noting its end (`hand_out_ended_gets`), or a cancellation or a close noting
+/// none or the other's (`cancel_get_in`, `cancel_next_get`).
+#[test]
+fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/a", b"r"));
+        assert!(SessionEngine::tells_get_ends(&*engine));
+
+        let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(answered.end(), None, "CONTROL: told nothing before its end");
+        sim.reads_until(&engine, "the answered get to end", || answered.dropped());
+        assert_eq!(answered.end(), Some(GetOutcome::Answered));
+
+        // From here no query is answered, nor its Final sent: each get stands until its end.
+        settle(&sim, &router, &engine, Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let (issued, timed_out) = ask_told(&engine, "demo/g/silent", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "the deadline", || timed_out.dropped());
+        assert_eq!(timed_out.end(), Some(GetOutcome::TimedOut));
+
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        let (issued, cancelled) = ask_told(
+            &engine,
+            "demo/g/silent",
+            &remote_get(),
+            Some(&fan),
+            Some(fan.clone()),
+        );
+        drop(fan);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            cancelled.end(),
+            None,
+            "CONTROL: told nothing before the cancel"
+        );
+        token.cancel();
+        assert!(
+            cancelled.dropped(),
+            "cancel returns once the callback is dropped"
+        );
+        assert_eq!(cancelled.end(), Some(GetOutcome::Cancelled));
+
+        let (issued, closed) = ask_told(&engine, "demo/g/silent", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        SessionDrive::close(&*engine);
+        assert!(
+            closed.dropped(),
+            "the close drops the callback of a get it ends"
+        );
+        assert_eq!(closed.end(), Some(GetOutcome::Closed));
+
+        for told in [answered, timed_out, cancelled, closed] {
+            assert_eq!(
+                told.after_drop.load(Ordering::SeqCst),
+                0,
+                "told before the drop"
+            );
+        }
+    });
+}
+
+/// A get whose fan was cancelled before it was asked is told it was cancelled, and a get the
+/// engine refused is told nothing, its refusal being the call's answer. The CONTROL is the
+/// refused get's callback, dropped in the call all the same. Turned red by the issue dropping a
+/// callback its cancelled fan never placed without noting it (`ask_legs`), or by a refusal
+/// noted as an end the get never had.
+#[test]
+fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let cancelled = CancellableFan::new();
+        cancelled.cancel();
+        let (issued, told) = ask_told(&engine, "demo/g/a", &remote_get(), Some(&cancelled), None);
+        assert_eq!(issued, Ok(0));
+        assert!(told.dropped());
+        assert_eq!(told.end(), Some(wz_capi_port::GetOutcome::Cancelled));
+
+        SessionDrive::close(&*engine);
+        let (issued, refused) = ask_told(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Err(Refusal::Closed));
+        assert!(
+            refused.dropped(),
+            "CONTROL: its callback was dropped in the call"
+        );
+        assert_eq!(refused.end(), None, "a refused get is told no end");
+    });
+}

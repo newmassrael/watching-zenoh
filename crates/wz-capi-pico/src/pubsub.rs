@@ -358,6 +358,13 @@ impl SampleMarshal {
         let _ = self.source_info_view();
     }
 
+    /// The node at the far end of the link the sample came over, when its engine named one: the
+    /// sample's own, which a kept sample copied with its parts.
+    #[cfg(feature = "link-peer")]
+    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
+        self.parts().link_peer
+    }
+
     /// The sample this marshal views.
     fn parts(&self) -> &SampleRef<'_> {
         // SAFETY: a marshal is read only once it views a sample, which outlives it.
@@ -529,6 +536,12 @@ impl SampleParts {
         self.block.is_some()
     }
 
+    /// The node at the far end of the link the sample came over, when its engine named one.
+    #[cfg(all(feature = "link-peer", feature = "query"))]
+    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
+        self.sample.link_peer
+    }
+
     /// [`Self::write_kept`] as a value, for a holder that lays its parts out beside a field of
     /// its own (a reply's copy) and the tests.
     #[cfg(any(test, feature = "query"))]
@@ -591,6 +604,10 @@ impl SampleParts {
                 .encoding
                 .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len()))));
             kept.timestamp = timestamp.map(|(time, zid)| (time, at(zid_at, zid.len())));
+            #[cfg(feature = "link-peer")]
+            {
+                kept.link_peer = sample.link_peer;
+            }
             parts_at.write(Self {
                 sample: kept,
                 source_info: sample.source_info.cloned(),
@@ -4887,7 +4904,9 @@ pub unsafe extern "C" fn z_sample_priority(sample: *const z_loaned_sample_t) -> 
 /// `&*(sample as *const SampleMarshal)` each older accessor spells out: the
 /// null check is the part that must not be forgotten, and a shared reader is
 /// how it stops being per-accessor discipline.
-unsafe fn sample_marshal<'a>(sample: *const z_loaned_sample_t) -> Option<&'a SampleMarshal> {
+pub(crate) unsafe fn sample_marshal<'a>(
+    sample: *const z_loaned_sample_t,
+) -> Option<&'a SampleMarshal> {
     if sample.is_null() {
         return None;
     }
@@ -6207,6 +6226,51 @@ mod tests {
             assert!(inside(&(*kept).marshal, view as usize));
             free_sample_marshal(kept.cast::<c_void>());
         }
+    }
+
+    /// A sample names the node at the far end of its link where its engine stated one, and a
+    /// clone keeps it; a sample its engine stated none for is answered as one of no link. Turned
+    /// red by a kept copy that drops it (`SampleParts::write_kept`).
+    #[cfg(feature = "link-peer")]
+    #[test]
+    fn a_sample_and_its_clone_name_the_link_peer() {
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).expect("a zid");
+        let read = |loaned: *const z_loaned_sample_t| {
+            let mut out = crate::zid::z_id_t { id: [0; 16] };
+            // SAFETY: a loaned sample of this crate, and an out of this frame.
+            let code = unsafe { crate::link_peer::zext_sample_link_peer(loaned, &mut out) };
+            (code, out.id)
+        };
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&[0xc1; 4]);
+        let (named, none) = if crate::link_peer::CARRIED {
+            ((Z_OK, id), Z_ERR_INVALID)
+        } else {
+            ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
+        };
+        let sample = SampleRef::new("demo/peer", b"p", SampleKind::Put, Reliability::Reliable)
+            .with_link_peer(Some(node));
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        assert_eq!(read(marshal.as_loaned()), named);
+        // SAFETY: a marshal this crate made.
+        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+            .expect("a place and room")
+            .cast::<KeptSample>();
+        // SAFETY: the place the clone filled, live until it is let go of below.
+        unsafe {
+            assert_eq!(
+                read((*kept).marshal.as_loaned()),
+                named,
+                "the clone keeps it"
+            );
+            free_sample_marshal(kept.cast::<c_void>());
+        }
+        let unnamed = SampleRef::new("demo/own", b"p", SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the marshal is let go before `unnamed`.
+        let marshal = unsafe { SampleMarshal::lent(&unnamed, true) };
+        assert_eq!(read(marshal.as_loaned()).0, none, "a sample of no link");
     }
 
     /// A clone refused room for its bytes gives back the place it took: refused more times than

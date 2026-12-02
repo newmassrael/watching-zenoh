@@ -470,6 +470,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // A message is read in place only off a link, so it was routed to this node.
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
+            // The session's tables do not know the face's peer: its engine states it.
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             #[cfg(feature = "alloc")]
             hints: Some(Default::default()),
             #[cfg(feature = "alloc")]

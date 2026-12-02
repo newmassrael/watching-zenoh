@@ -104,6 +104,9 @@ pub mod held_key;
 mod held_slab;
 mod held_tick;
 pub mod listeners;
+// What an engine says of each link beside its row: which end opened it, whether the two ends
+// have told each other their declarations.
+mod link_facts;
 pub mod lodge;
 // The instruments of the observation plane keep process-wide state under the host's lock and read
 // its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
@@ -135,7 +138,9 @@ mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
-pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+pub use decl_watch::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
@@ -143,6 +148,7 @@ pub use declare_request::{
 pub use deliveries::{DeferredLetGo, EngineDeliveries};
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
+    TransmitHoldRefused,
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
@@ -152,11 +158,12 @@ pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 pub use held_slab::HeldSlab;
 pub use held_tick::HeldTick;
+pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, HeldQueryId, QblId, QueryHolder, QueryableSink,
+    CQueryCallback, CQueryMarshal, GetOutcome, HeldQueryId, QblId, QueryHolder, QueryableSink,
     RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;

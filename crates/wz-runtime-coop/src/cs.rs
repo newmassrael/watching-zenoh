@@ -244,6 +244,15 @@ mod host_std {
                 _held: Held::enter(&self.lock),
             }
         }
+
+        /// [`Self::hold`] that does not wait: `None` when another thread holds the lock now (or
+        /// this one does: the lock is not reentrant).
+        pub fn try_hold(&self) -> Option<HostHold<'_, T>> {
+            Some(HostHold {
+                value: &self.value,
+                _held: Held::try_enter(&self.lock)?,
+            })
+        }
     }
 
     pub(super) fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
@@ -402,6 +411,15 @@ mod host_sys {
                 value: &self.value,
                 _held: Held::enter(&self.lock),
             }
+        }
+
+        /// [`Self::hold`] that does not wait: `None` when another thread holds the lock now (or
+        /// this one does: the lock is not reentrant).
+        pub fn try_hold(&self) -> Option<HostHold<'_, T>> {
+            Some(HostHold {
+                value: &self.value,
+                _held: Held::try_enter(&self.lock)?,
+            })
         }
     }
 

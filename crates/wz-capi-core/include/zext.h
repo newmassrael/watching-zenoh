@@ -1207,8 +1207,13 @@ bool zext_internal_instance_keyer_check(
  *
  * A watch is of one kind of entity, and is told each one a peer declares
  * (ZEXT_DECL_DECLARED, with the id the peer declared it under and its key)
- * and each one it retracts (ZEXT_DECL_UNDECLARED, with the id; the wire
- * names no key). With remote-declaration-watch every event names the peer, as
+ * and each one it retracts (ZEXT_DECL_UNDECLARED, with the id and, for a
+ * subscriber or a queryable, the key it was declared on, which the peer's
+ * table names: the wire names none, so a token's retraction has no key).
+ * Declared with options (zext_decl_watch_declare_with_options), a watch may
+ * be narrowed to a key expression: it is told the declarations on a key that
+ * intersects it and the retraction of each, judged by the key it was declared
+ * on. With remote-declaration-watch every event names the peer, as
  * the zenoh id its link's handshake gave; without it zid_len is 0. With
  * declarations-synced-event a watch is told once for each establishment of a
  * link that the peer has sent everything it held when the link came up
@@ -1237,7 +1242,15 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_DECL_QUERYABLE 1
 #define ZEXT_DECL_TOKEN 2
 
-/* One event, as the callback reads it: 56 bytes on a 64-bit target, 40 on a
+/* When an event's declaration was made, against the watch. */
+#define ZEXT_DECL_PHASE_UNSTATED 0 /* a _LOST, which may span both */
+#define ZEXT_DECL_PHASE_INITIAL 1  /* the peer held it when the watch was
+                                      declared: told in the watch's catch-up,
+                                      ahead of every live event */
+#define ZEXT_DECL_PHASE_LIVE 2     /* made after, and every _UNDECLARED and
+                                      _SYNCED */
+
+/* One event, as the callback reads it: 64 bytes on a 64-bit target, 48 on a
  * 32-bit one. It and the key it points to are valid only for the call. */
 typedef struct zext_decl_event_t {
   size_t struct_size; /* the bytes the library filled (below) */
@@ -1250,11 +1263,16 @@ typedef struct zext_decl_event_t {
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST */
-  const char *keyexpr; /* the key of a _DECLARED, not NUL-terminated; NULL for
-                          the others */
+  const char *keyexpr; /* the key of a _DECLARED, and of the declaration an
+                          _UNDECLARED retracts where the library knows it
+                          (a subscriber's or a queryable's); not
+                          NUL-terminated; NULL for the others */
   size_t keyexpr_len;
   uint8_t zid[16];   /* the peer's zenoh id in the layout of z_id_t, zero past
                         zid_len */
+  uint8_t phase;     /* a ZEXT_DECL_PHASE_* value; read it only when it ends at
+                        or under struct_size */
+  uint8_t reserved_tail[7]; /* zero */
 } zext_decl_event_t;
 
 /* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
@@ -1304,6 +1322,31 @@ z_result_t zext_decl_watch_declare(const z_loaned_session_t *session,
  * one that holds none, is left as it is. */
 void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
 
+/* How a watch is declared. struct_size is the program's sizeof of the struct,
+ * which zext_decl_watch_options_default keeps; a member is only ever added at
+ * the end. */
+typedef struct zext_decl_watch_options_t {
+  size_t struct_size;
+  const z_loaned_keyexpr_t *keyexpr; /* the key a declaration must intersect
+                                        to be told, borrowed for the call;
+                                        NULL for every key */
+} zext_decl_watch_options_t;
+
+/* Fill in the default options: every key. */
+void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
+
+/* zext_decl_watch_declare, declared as options say (NULL: the defaults).
+ * Refused as zext_decl_watch_declare is, and besides: Z_ERR_INVALID for a key
+ * that is not UTF-8; Z_EINVAL for options whose struct_size is under the
+ * struct's first version, ZEXT_ERR_UNSUPPORTED for options longer than this
+ * build's with a byte set past it; ZEXT_ERR_UNSUPPORTED for a keyed watch of
+ * tokens, whose retractions name no key the library could judge them by;
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY for a key longer than any the session holds. */
+z_result_t zext_decl_watch_declare_with_options(
+    const z_loaned_session_t *session, zext_owned_decl_watch_t *watch,
+    uint8_t entity, const zext_decl_watch_options_t *options,
+    zext_decl_watch_fn *call, zext_decl_watch_drop_fn *drop, void *context);
+
 /* z_get, addressed to the one node peer names: it is asked on the link that
  * reaches that node and on no other, not of the session's own queryables and
  * not of a multicast group. A node the session has no link to is not asked,
@@ -1327,6 +1370,55 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
                               const char *parameters,
                               z_moved_closure_reply_t *callback,
                               z_get_options_t *options, const z_id_t *peer);
+#endif
+
+/* A get told how it ended. zenoh-pico ends a get with the drop of its reply
+ * closure and says no more; these doors call ended once, with the closure's
+ * context, before the closure's drop, on every path the closure is consumed
+ * on, a refusal included. The end is the get's, whatever its replies were: a
+ * get some peers answered and whose deadline passed first is _TIMED_OUT. A
+ * get that reached nobody is _ANSWERED; one the call answers an error for is
+ * _REFUSED, or _CANCELLED for a token cancelled before the call. A NULL
+ * callback is told nothing.
+ *
+ * Options are sized (see SIZED STRUCTS); zext_get_options_default writes
+ * none of the members set. destination, when not NULL, asks the get of that
+ * node alone, admitted as zext_get_to_peer admits its peer; fallback is
+ * reserved and only 0 is taken; reserved is zero. With NULL ext each door is
+ * its upstream twin. ZEXT_ERR_UNSUPPORTED for a fallback or a reserved byte
+ * set, for a destination of a liveliness get, and from an engine that keeps
+ * no end of a get (the tokio engine), each with nothing asked. Present only
+ * in a build with the get-options capability. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(WZ_FEATURE_GET_OPTIONS) && WZ_FEATURE_GET_OPTIONS == 1
+#define ZEXT_GET_ANSWERED 0
+#define ZEXT_GET_TIMED_OUT 1
+#define ZEXT_GET_CANCELLED 2
+#define ZEXT_GET_CLOSED 3
+#define ZEXT_GET_REFUSED 4
+
+typedef void zext_get_end_fn(void *context, uint8_t end);
+
+typedef struct zext_get_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_get_end_fn *ended;
+  const z_id_t *destination;
+  uint8_t fallback;
+  uint8_t reserved[7];
+} zext_get_options_t;
+
+void zext_get_options_default(zext_get_options_t *options);
+z_result_t zext_get(const z_loaned_session_t *session,
+                    const z_loaned_keyexpr_t *keyexpr, const char *parameters,
+                    z_moved_closure_reply_t *callback, z_get_options_t *options,
+                    const zext_get_options_t *ext);
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_liveliness_get(const z_loaned_session_t *session,
+                               const z_loaned_keyexpr_t *keyexpr,
+                               z_moved_closure_reply_t *callback,
+                               z_liveliness_get_options_t *options,
+                               const zext_get_options_t *ext);
+#endif
 #endif
 
 /* ---- The links an entity may use (switch-doors) ------------------------- */
@@ -2006,6 +2098,27 @@ bool zext_internal_replay_subscriber_check(
 z_result_t zext_redeclare(const z_loaned_session_t *session);
 #endif
 
+/* The same telling narrowed to one entity: the peer of every link that is up
+ * and that the entity's links admit (its link set, when it was declared on
+ * one) is told the entity's declaration again, under its id. A link whose own
+ * telling of the session's declarations has not reached the entity is told it
+ * by that telling, and is not counted. Nothing the session holds changes.
+ *
+ * The number of links told (0 when none is up), Z_ERR_INVALID for an entity
+ * whose declaration no longer stands, Z_ERR_SESSION_CLOSED for an entity of a
+ * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
+ * record of what it declared, Z_ERR_NULL for a NULL entity. */
+#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
+z_result_t zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_queryable_redeclare(const z_loaned_queryable_t *queryable);
+#endif
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_liveliness_token_redeclare(
+    const z_loaned_liveliness_token_t *token);
+#endif
+#endif
+
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
  * static. It is the digest of the conformance statement of the configuration
@@ -2352,6 +2465,100 @@ z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
                                            size_t share);
+#endif
+
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_TRANSMIT_HOLD) && WZ_FEATURE_TRANSMIT_HOLD == 1
+/* For a test: with hold true, take the transmit admission of every link of
+ * the session up now (the place each send on the link holds), on the calling
+ * thread, waiting at most timeout_ms in all for one another send holds (0: one
+ * try of each); a put of another thread then finds its links held, as one
+ * behind a slow writer does, and answers as its congestion control says. With
+ * hold false, let go of it, from the thread that took it. A link that comes up
+ * after the take is not held. The holding thread makes no send of its own on
+ * the session meanwhile (a blocking put, a declaration would wait for its own
+ * hold); its close of the session lets go of the hold first. Z_OK;
+ * Z_ERR_GENERIC when a link was not taken in time, none then held;
+ * Z_ERR_INVALID for a take while a hold is held, a let go with none held or
+ * from another thread; Z_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
+ * engine keeps no such hold (the tokio engine, the single-threaded arm);
+ * Z_ERR_NULL for a NULL session. */
+z_result_t zext_session_hold_transmit(const z_loaned_session_t *session,
+                                      bool hold, uint32_t timeout_ms);
+#endif
+
+#if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
+/* The kinds of entity a zext_declaration_t names: each element's callback,
+ * options and entity point at that kind's moved closure, options and owned
+ * handle, as its declare door takes them: a subscriber's
+ * z_moved_closure_sample_t, z_subscriber_options_t and z_owned_subscriber_t;
+ * a queryable's z_moved_closure_query_t, z_queryable_options_t and
+ * z_owned_queryable_t; a publisher's z_publisher_options_t and
+ * z_owned_publisher_t; a token's z_liveliness_token_options_t and
+ * z_owned_liveliness_token_t. A publisher and a token take no callback. */
+#define ZEXT_DECLARE_SUBSCRIBER 0
+#define ZEXT_DECLARE_QUERYABLE 1
+#define ZEXT_DECLARE_PUBLISHER 2
+#define ZEXT_DECLARE_TOKEN 3
+
+/* One entity of a session opened with its declarations. Sized by the program
+ * as the structs above are: every element states sizeof the struct it was
+ * compiled with, the same in every element. options NULL takes the kind's
+ * defaults. */
+typedef struct zext_declaration_t {
+    size_t struct_size;
+    uint8_t kind; /* ZEXT_DECLARE_* */
+    const z_loaned_keyexpr_t *keyexpr;
+    void *callback;
+    void *options;
+    void *entity;
+} zext_declaration_t;
+
+/* z_open, with every entity of the count elements of declarations declared
+ * into the session before any of its links is opened, so each link's first
+ * telling of the session's declarations carries the whole set; each element's
+ * entity is written when the open succeeds. A step that fails undoes every
+ * step before it, the last first, and the session is not opened: every entity
+ * is left null, every callback dropped, the config consumed, and the answer is
+ * the failed step's (z_open's, or the kind's declare door's). Before anything
+ * is taken: Z_ERR_NULL for a NULL session, a NULL array of a count, a NULL
+ * keyexpr or entity, or no callback for a subscriber or a queryable; Z_EINVAL
+ * for a struct_size short of the struct or not the same in every element, a
+ * kind no ZEXT_DECLARE_* names, or a callback given to a publisher or a token;
+ * ZEXT_ERR_UNSUPPORTED for a kind this build does not declare, and on the
+ * tokio engine. */
+z_result_t zext_open_declared(z_owned_session_t *session,
+                              z_moved_config_t *config,
+                              const z_open_options_t *options,
+                              zext_declaration_t *declarations, size_t count);
+
+/* Undeclare the entities of the count elements of declarations, the last
+ * first, each through its kind's undeclare door (its entity left null; a null
+ * entity is passed over), then z_close the session. Every step is made; the
+ * answer is the first step's that was not Z_OK. Z_ERR_NULL for a NULL session
+ * or a NULL array of a count; Z_EINVAL for an array whose sizes
+ * zext_open_declared refuses, nothing undeclared then. */
+z_result_t zext_close_declared(z_loaned_session_t *session,
+                               zext_declaration_t *declarations, size_t count);
+#endif
+
+#if defined(WZ_FEATURE_LINK_PEER) && WZ_FEATURE_LINK_PEER == 1
+/* The node at the far end of the link a message came over, as the link's
+ * handshake named it, written to out. Not the message's source: a message
+ * routed to this node names the node that sent it (z_sample_source_info, a
+ * reply's replier), and its link's peer is the node that forwarded it. A
+ * clone of the message keeps it. Z_OK; Z_ERR_INVALID for a message of the
+ * session's own, one the program made, one recovered from a cache, and one
+ * whose link named no node (a multicast group's), out left as it was;
+ * ZEXT_ERR_UNSUPPORTED where the engine names no link's peer (the tokio
+ * engine); Z_ERR_NULL for a NULL message or out. */
+z_result_t zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
+#endif
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+#endif
 #endif
 
 /* ================================================ callbacks
@@ -2768,6 +2975,69 @@ z_result_t zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
  * NULL, and a struct_size short of the struct, are left alone. Not for the
  * event a callback is lent, which the library releases. */
 void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
+#endif
+
+/* ================================================ what a session says of each link
+ *
+ * Which end opened each link of a session, and whether the two ends have
+ * told each other the declarations they held when it came up: both its own
+ * replay has sent its last turn, and, where the two meet as two peers that end
+ * their declarations with the DeclareFinal of the initial interest, the peer's
+ * Final has arrived (any other pair, the session's side alone). A declaration
+ * made after does not withdraw it. Each is read as it stands when it is asked;
+ * nothing is sent and nothing waits. Every struct here is sized by the
+ * program, struct_size first. Present in a build with the link-facts
+ * capability (WZ_FEATURE_LINK_FACTS of the config.h of the library's build). */
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_FACTS) && WZ_FEATURE_LINK_FACTS == 1
+#define ZEXT_LINK_ROLE_UNSTATED 0 /* the engine cannot say */
+#define ZEXT_LINK_ROLE_DIALLED 1  /* this session dialled it */
+#define ZEXT_LINK_ROLE_ACCEPTED 2 /* the peer dialled it, on a port the
+                                     session listens on */
+#define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session
+                                     joined */
+/* lost_frames of a link whose count the session could not read: a group's
+ * member, whose frames the group's link sends. */
+#define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
+
+/* Sized by the program: a program compiled before lost_frames sized it to
+ * end at reserved, and the door writes no further than its struct_size. */
+typedef struct zext_link_facts_t {
+  size_t struct_size;
+  uint8_t role;                /* ZEXT_LINK_ROLE_* */
+  uint8_t declarations_synced; /* 1 once both ends told each other */
+  uint8_t reserved[6];         /* zero */
+  uint64_t lost_frames; /* frames handed to the link that it did not write */
+} zext_link_facts_t;
+
+/* What session says of link, a link z_info_links or a link event handed the
+ * program (or a clone of one), found among the session's links by its peer
+ * and its two ends, written to out no further than its struct_size. Z_OK;
+ * Z_ERR_NULL for a NULL session, link or out; Z_EINVAL for a struct_size short
+ * of the struct; _Z_ERR_SESSION_CLOSED for a closed session;
+ * ZEXT_ERR_LINK_UNKNOWN when no link of the session is link (it went since,
+ * or its ends were taken out of the value). out is written only with Z_OK. */
+z_result_t zext_link_facts(const z_loaned_session_t *session,
+                           const z_loaned_link_t *link, zext_link_facts_t *out);
+
+/* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
+typedef struct zext_session_links_t {
+  size_t struct_size;
+  size_t dialled;         /* unicast links up that the session dialled */
+  size_t accepted;        /* unicast links up that it accepted */
+  size_t dialled_synced;  /* of dialled, those whose declarations are synced */
+  size_t accepted_synced; /* of accepted, those whose declarations are synced */
+  uint64_t lost_frames;   /* summed over the counted links, saturating */
+} zext_session_links_t;
+
+/* The session's unicast links that are up, counted by the end that opened
+ * each and by whether its declarations are synced, in one walk of the links
+ * and no callback; a group's members are counted in none. Written to out no
+ * further than its struct_size. Z_OK; Z_ERR_NULL for a NULL session or out;
+ * Z_EINVAL for a struct_size short of the struct; _Z_ERR_SESSION_CLOSED for a
+ * closed session. out is written only with Z_OK. */
+z_result_t zext_session_links(const z_loaned_session_t *session,
+                              zext_session_links_t *out);
 #endif
 
 /* ================================================ a time base the program supplies

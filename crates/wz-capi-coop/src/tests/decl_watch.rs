@@ -9,7 +9,14 @@
 
 use std::sync::Arc;
 
-use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchSink, Refusal, SessionEngine};
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use wz_capi_port::DeclPhase;
+use wz_capi_port::{
+    DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink, Refusal, SessionEngine,
+};
 
 use super::{open, CatchAll, Router};
 
@@ -33,7 +40,11 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         DeclPlane::Tokens,
     ] {
         assert_eq!(
-            engine.declare_decl_watch(plane, DeclWatchSink::Shared(Arc::clone(&sink))),
+            engine.declare_decl_watch(
+                plane,
+                DeclWatchKey::default(),
+                DeclWatchSink::Shared(Arc::clone(&sink))
+            ),
             Err(Refusal::NotBuilt),
             "{plane:?}"
         );
@@ -70,8 +81,18 @@ mod watched {
         Lost(u64),
     }
 
-    /// Each event a watch was told, with the peer it named.
-    type Heard = Arc<Mutex<Vec<(Seen, Option<Vec<u8>>)>>>;
+    /// One event as a watch was told it, with the peer it named, its phase and the key it named.
+    struct Told {
+        what: Seen,
+        peer: Option<Vec<u8>>,
+        phase: Option<DeclPhase>,
+        /// Read by the tests whose router retracts what it declared: its queryables.
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        keyexpr: Option<String>,
+    }
+
+    /// Each event a watch was told.
+    type Heard = Arc<Mutex<Vec<Told>>>;
 
     /// A watch's sink and what it was told, with the peer each event named.
     struct Log {
@@ -92,9 +113,13 @@ mod watched {
                     DeclWatchEvent::Synced { .. } => Seen::Synced,
                     DeclWatchEvent::Lost { count } => Seen::Lost(count),
                 };
-                into.lock()
-                    .unwrap()
-                    .push((what, event.peer().map(<[u8]>::to_vec)));
+                into.lock().unwrap().push(Told {
+                    what,
+                    peer: event.peer().map(<[u8]>::to_vec),
+                    phase: event.phase(),
+                    #[cfg(any(feature = "query", feature = "queryable"))]
+                    keyexpr: event.keyexpr().map(str::to_owned),
+                });
             });
             Self { sink, seen }
         }
@@ -104,7 +129,7 @@ mod watched {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(what, _)| what.clone())
+                .map(|told| told.what.clone())
                 .collect()
         }
 
@@ -113,7 +138,29 @@ mod watched {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(_, peer)| peer.clone())
+                .map(|told| told.peer.clone())
+                .collect()
+        }
+
+        /// The phase of each event, in the order told.
+        fn phases(&self) -> Vec<Option<DeclPhase>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|told| told.phase)
+                .collect()
+        }
+
+        /// The key each retraction named, in the order told.
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        fn retracted_keys(&self) -> Vec<Option<String>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|told| matches!(told.what, Seen::Undeclared(_)))
+                .map(|told| told.keyexpr.clone())
                 .collect()
         }
 
@@ -129,8 +176,17 @@ mod watched {
     }
 
     fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> u64 {
+        watch_on(engine, plane, None, log)
+    }
+
+    /// A watch of `plane` narrowed to `key`, every key with none.
+    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> u64 {
         engine
-            .declare_decl_watch(plane, DeclWatchSink::Shared(Arc::clone(&log.sink)))
+            .declare_decl_watch(
+                plane,
+                DeclWatchKey { keyexpr: key },
+                DeclWatchSink::Shared(Arc::clone(&log.sink)),
+            )
             .expect("a watch of a kind this build hears")
     }
 
@@ -194,7 +250,11 @@ mod watched {
             into.lock().unwrap().push(what);
         });
         engine
-            .declare_decl_watch(DeclPlane::Subscribers, DeclWatchSink::Shared(late))
+            .declare_decl_watch(
+                DeclPlane::Subscribers,
+                DeclWatchKey::default(),
+                DeclWatchSink::Shared(late),
+            )
             .expect("a watch of a kind this build hears");
         until(&engine, "the sample", || {
             order.lock().unwrap().iter().any(|seen| seen == "sample")
@@ -232,6 +292,13 @@ mod watched {
         assert!(
             !events.iter().any(|seen| matches!(seen, Seen::Lost(_))),
             "none lost: {events:?}"
+        );
+        assert!(
+            log.phases()
+                .iter()
+                .all(|phase| *phase == Some(DeclPhase::Live)),
+            "each declared after the watch: {:?}",
+            log.phases()
         );
         let told: Vec<Seen> = events
             .into_iter()
@@ -281,6 +348,20 @@ mod watched {
             "each declaration is told once, in the order the router made them"
         );
         assert_eq!(late.events(), [held, live, Seen::Undeclared(5)]);
+        let (initial, live) = (Some(DeclPhase::Initial), Some(DeclPhase::Live));
+        assert_eq!(early.phases(), [live, live, live], "all told as they came");
+        assert_eq!(
+            late.phases(),
+            [initial, live, live],
+            "the held one is told as held when the watch came"
+        );
+        let retracted = vec![Some("demo/w/held".to_owned())];
+        assert_eq!(
+            early.retracted_keys(),
+            retracted,
+            "the key it was declared on"
+        );
+        assert_eq!(late.retracted_keys(), retracted);
         assert!(
             early.peers().iter().all(|peer| *peer == router_peer()),
             "{:?}",
@@ -291,6 +372,102 @@ mod watched {
             subscribers.events().is_empty(),
             "a watch of subscribers hears no queryable"
         );
+    }
+
+    /// A watch narrowed to a key is told, of what the peer held when it came and of what the peer
+    /// declares after, only the declarations on a key that intersects its own, and the retraction
+    /// of each of them, judged by the key it was declared on. The CONTROL is a watch of every key
+    /// beside it, told all of it. Turned red by a catch-up or a live event not narrowed to the key,
+    /// or a retraction judged by no key.
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_keyed_watch_is_told_only_what_intersects_its_key_and_its_retractions() {
+        let router = Router::start(CatchAll::None);
+        let engine = open(&router);
+        let every = Log::new();
+        watch(&engine, DeclPlane::Queryables, &every);
+        router.send(Command::DeclareQueryable(5, "demo/k/held", false));
+        router.send(Command::DeclareQueryable(6, "demo/w/held", false));
+        let held = Seen::Declared(5, "demo/k/held".to_owned());
+        let other_held = Seen::Declared(6, "demo/w/held".to_owned());
+        until(&engine, "CONTROL: what the router holds", || {
+            every.has(&other_held)
+        });
+
+        let keyed = Log::new();
+        watch_on(&engine, DeclPlane::Queryables, Some("demo/k/*"), &keyed);
+        until(&engine, "the held declaration on the key", || {
+            keyed.has(&held)
+        });
+        router.send(Command::DeclareQueryable(7, "demo/k/live", false));
+        router.send(Command::DeclareQueryable(8, "demo/w/live", false));
+        router.send(Command::UndeclareQueryable(6));
+        router.send(Command::UndeclareQueryable(5));
+        until(&engine, "CONTROL: both retractions", || {
+            every.has(&Seen::Undeclared(6)) && every.has(&Seen::Undeclared(5))
+        });
+        until(&engine, "the retraction on the key", || {
+            keyed.has(&Seen::Undeclared(5))
+        });
+        settle(&engine);
+
+        assert_eq!(
+            keyed.events(),
+            [
+                held,
+                Seen::Declared(7, "demo/k/live".to_owned()),
+                Seen::Undeclared(5)
+            ]
+        );
+        assert_eq!(
+            keyed.phases(),
+            [
+                Some(DeclPhase::Initial),
+                Some(DeclPhase::Live),
+                Some(DeclPhase::Live)
+            ]
+        );
+        assert_eq!(keyed.retracted_keys(), [Some("demo/k/held".to_owned())]);
+        assert_eq!(
+            every.retracted_keys(),
+            [
+                Some("demo/w/held".to_owned()),
+                Some("demo/k/held".to_owned())
+            ]
+        );
+    }
+
+    /// A keyed watch of tokens is refused by name, its sink let go of: the liveliness plane keeps
+    /// no table of a peer's tokens, so a retraction names no key to judge it by. A key longer than
+    /// any the session holds is refused as one. Turned red by a keyed token watch taken, which
+    /// would never be told a retraction.
+    #[test]
+    fn a_keyed_watch_is_refused_where_its_retractions_cannot_be_keyed() {
+        let router = Router::start(CatchAll::None);
+        let engine = open(&router);
+        let log = Log::new();
+        let too_long = "a".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        assert_eq!(
+            engine.declare_decl_watch(
+                DeclPlane::Subscribers,
+                DeclWatchKey {
+                    keyexpr: Some(&too_long)
+                },
+                DeclWatchSink::Shared(Arc::clone(&log.sink))
+            ),
+            Err(Refusal::KeyTooLong)
+        );
+        assert_eq!(
+            engine.declare_decl_watch(
+                DeclPlane::Tokens,
+                DeclWatchKey {
+                    keyexpr: Some("demo/**")
+                },
+                DeclWatchSink::Shared(Arc::clone(&log.sink))
+            ),
+            Err(Refusal::NotBuilt)
+        );
+        assert_eq!(Arc::strong_count(&log.sink), 1, "no refused sink is kept");
     }
 
     /// An undeclared watch is told nothing more and the engine lets go of its sink; a second
@@ -334,6 +511,7 @@ mod watched {
         assert_eq!(
             engine.declare_decl_watch(
                 DeclPlane::Subscribers,
+                DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&log.sink))
             ),
             Err(Refusal::Closed)
@@ -378,6 +556,7 @@ mod watched {
         assert_eq!(
             engine.declare_decl_watch(
                 DeclPlane::Queryables,
+                DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&log.sink))
             ),
             Err(Refusal::NotBuilt)
@@ -394,6 +573,7 @@ mod watched {
         assert_eq!(
             engine.declare_decl_watch(
                 DeclPlane::Tokens,
+                DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&log.sink))
             ),
             Err(Refusal::NotBuilt)
@@ -474,13 +654,18 @@ mod watched {
                 if slot.is_none() {
                     *slot = Some(engine.declare_decl_watch(
                         DeclPlane::Queryables,
+                        DeclWatchKey::default(),
                         DeclWatchSink::Shared(Arc::clone(&late.sink)),
                     ));
                 }
             })
         };
         engine
-            .declare_decl_watch(DeclPlane::Subscribers, DeclWatchSink::Shared(trigger))
+            .declare_decl_watch(
+                DeclPlane::Subscribers,
+                DeclWatchKey::default(),
+                DeclWatchSink::Shared(trigger),
+            )
             .expect("a watch of subscribers");
         router.send(Command::DeclareSubscriber(3, "demo/w/trigger"));
         until(
@@ -515,7 +700,11 @@ mod watched {
             })
         };
         engine
-            .declare_decl_watch(DeclPlane::Subscribers, DeclWatchSink::Shared(watched))
+            .declare_decl_watch(
+                DeclPlane::Subscribers,
+                DeclWatchKey::default(),
+                DeclWatchSink::Shared(watched),
+            )
             .expect("a watch of subscribers");
         engine
             .declare_entity_on_wire(
@@ -582,6 +771,7 @@ mod watched {
         let id = engine
             .declare_decl_watch(
                 DeclPlane::Subscribers,
+                DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&sink)),
             )
             .expect("a watch of subscribers");

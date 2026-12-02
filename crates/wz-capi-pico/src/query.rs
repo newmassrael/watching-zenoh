@@ -401,6 +401,10 @@ pub(crate) struct QueryMarshal {
     /// R2953 — whether the session asked this query of itself: the half of
     /// the query's route the rid alone does not name.
     is_local: bool,
+    /// The node at the far end of the link the query came over, when its engine named one
+    /// ([`zext_query_link_peer`](crate::link_peer::zext_query_link_peer)).
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<wz_session_core::session_zid::SessionZid>,
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
     /// which a reply issued long after it goes through. `None` means this
     /// marshal is the ordinary borrowed one, whose replies go to the dispatch's
@@ -483,6 +487,8 @@ impl QueryMarshal {
             holder: None,
             session: None,
             is_local: view.is_local(),
+            #[cfg(feature = "link-peer")]
+            link_peer: view.link_peer(),
             deferred: None,
             responder: Cell::new(None),
             own_verdict: Cell::new(KeyVerdict::Unread),
@@ -501,6 +507,13 @@ impl QueryMarshal {
     fn parameter_bytes(&self) -> &[u8] {
         // SAFETY: as `Self::key_text`'s.
         unsafe { &*self.parameters }
+    }
+
+    /// The node at the far end of the link the query came over, when its engine named one: the
+    /// query's own, which an escaped copy keeps.
+    #[cfg(feature = "link-peer")]
+    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
+        self.link_peer
     }
 
     /// Lend what the FACE's queries are held through, so this marshal can be escaped. Called only
@@ -649,6 +662,8 @@ impl QueryMarshal {
             core::ptr::addr_of_mut!((*at).holder).write(None);
             core::ptr::addr_of_mut!((*at).session).write(None);
             core::ptr::addr_of_mut!((*at).is_local).write(self.is_local);
+            #[cfg(feature = "link-peer")]
+            core::ptr::addr_of_mut!((*at).link_peer).write(self.link_peer);
             core::ptr::addr_of_mut!((*at).deferred).write(Some(held));
             core::ptr::addr_of_mut!((*at).responder).write(Cell::new(None));
             // The copy's key holds the bytes this verdict was found of.
@@ -816,7 +831,7 @@ impl QueryView for QueryMarshal {
 ///
 /// # Safety
 /// `query` must be null or a pointer this crate handed to a query callback.
-unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
+pub(crate) unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
     if query.is_null() {
         return None;
     }
@@ -3093,6 +3108,49 @@ mod tests {
             z_query_drop(z_query_move(&mut taken));
             z_query_drop(z_query_move(&mut first));
         }
+    }
+
+    /// A query names the node at the far end of its link where its engine stated one, and a copy
+    /// kept past its callback keeps it; a query its engine stated none for is answered as one of no
+    /// link. Turned red by a marshal that does not read it off its view (`QueryMarshal::new`) or a
+    /// kept copy that drops it (`QueryMarshal::write_deferred_copy`).
+    #[cfg(feature = "link-peer")]
+    #[test]
+    fn a_query_and_its_kept_copy_name_the_link_peer() {
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        let read = |marshal: &QueryMarshal| {
+            let mut out = crate::zid::z_id_t { id: [0; 16] };
+            let loaned = marshal as *const QueryMarshal as *const z_loaned_query_t;
+            // SAFETY: a query this crate marshalled, and an out of this frame.
+            let code = unsafe { crate::link_peer::zext_query_link_peer(loaned, &mut out) };
+            (code, out.id)
+        };
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&[0xc1; 4]);
+        let (named, none) = if crate::link_peer::CARRIED {
+            ((Z_OK, id), Z_ERR_INVALID)
+        } else {
+            ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
+        };
+        let view = FakeQuery {
+            keyexpr: "demo/q".to_owned(),
+            payload: b"p".to_vec(),
+            attachment: Vec::new(),
+        };
+        let linked = wz_session_core::link_peer::LinkedQuery {
+            inner: &view,
+            link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+        };
+        // SAFETY: the marshal is dropped before `linked` and `view`.
+        let marshal = unsafe { QueryMarshal::new(&linked) };
+        assert_eq!(read(&marshal), named);
+        let parts = marshal.escaped_parts().expect("room for the copy");
+        let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
+        drop(marshal);
+        assert_eq!(read(&kept), named, "the kept copy keeps it");
+        // SAFETY: the marshal is dropped before `view`.
+        let plain = unsafe { QueryMarshal::new(&view) };
+        assert_eq!(read(&plain).0, none, "a query of no link");
     }
 
     /// A query's payload and attachment are read where the view holds them, with nothing copied

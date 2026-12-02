@@ -1342,6 +1342,20 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member),
+# whether both ends told each other their declarations, and the frames the session handed it that it
+# did not write, for one link a program was handed and counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
+# pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "link-facts"
+kconfig = "WZ_CAP_LINK_FACTS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "Which end opened each link and whether its declarations are synced (zext_link_facts, zext_session_links, wz-own doors)."
+
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
 # `@/<zid>/pico/**` documents, and the open options' `auto_start_admin_space`. pico's CMake
@@ -1436,6 +1450,48 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A session's declarations told to its peers again (zext_redeclare, wz-own door)."
 
+# A hold of every link's transmit admission, kept by the calling thread across its calls, for a test
+# that makes another thread's sends find their links held. Off by default and named by no profile: a
+# program's sessions never need it. The cooperative engine keeps the hold in its multi-threaded
+# arm; every other build answers the door unsupported.
+[[capability]]
+id = "transmit-hold"
+kconfig = "WZ_CAP_TRANSMIT_HOLD"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door)."
+
+# A session opened with its declarations as one step, so each link's first telling of the
+# session's declarations carries the whole set, and closed with them. Off by default: zenoh-pico
+# has no such door. The cooperative engine opens such a session; the tokio engine answers the door
+# unsupported.
+[[capability]]
+id = "open-declared"
+kconfig = "WZ_CAP_OPEN_DECLARED"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors)."
+
+# The node at the far end of the link each sample, query and reply came over, as the link's
+# handshake named it. Off by default: without it the views of a message keep no room for it, so the
+# objects keep zenoh-pico's sizes; zenoh-pico says of a message only the source its publisher
+# stated. The cooperative engine names the peer; the tokio engine answers the doors unsupported.
+[[capability]]
+id = "link-peer"
+kconfig = "WZ_CAP_LINK_PEER"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors)."
+
 # A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
 # targeted-query policy; without it no door names a target and the policy's refusal of one stays in
 # the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has
@@ -1448,6 +1504,19 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["query"]
 help = "A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door)."
+
+# A get whose program is told how it ended: answered, timed out, cancelled, closed or refused
+# (zext_get, zext_liveliness_get). Off by default: zenoh-pico ends a get with the drop of its
+# closure alone. The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "get-options"
+kconfig = "WZ_CAP_GET_OPTIONS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api", "query"]
+help = "A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors)."
 
 # How many of the program's callbacks the library did not run because the threads inside callbacks
 # filled its table (zext_callbacks_refused). On in a build that names nothing and off in the
@@ -6280,6 +6349,32 @@ anyone. The identity names a node, not a link or a queryable. The tokio engine
 carries such a query out in every build. The cooperative engine carries it out
 in a build with its get-to-peer, which the get-to-peer capability selects, and
 refuses a query that names a peer in any other build.
+'''
+
+[[policy]]
+id = "targeted-publication"
+kind = "bool"
+kconfig = "WZ_POLICY_TARGETED_PUBLICATION"
+default = "off"
+upstream = "Sends a put or a delete to every link whose peers declared a subscriber it matches, and a caller cannot name the node a write or a publisher is for."
+scope = "message"
+binding = "live"
+mutability = "hot"
+wire = "visible"
+since = 2
+help = '''
+Whether a put or a delete may be addressed to one node by its node identity,
+by the write itself or by the publisher it is made through, which names the
+node when it is declared and keeps it for as long as it stands. Off, the call
+that names a node is refused and a write goes out as upstream's does, to every
+link that wants it. On, a write addressed to a node goes out on the one link
+that reaches that node and on no other; the session's own subscribers and any
+multicast group are left out, a node that has no link is sent nothing, and the
+write is never widened to the others. A publisher declared for one node counts
+only that node's subscribers when it decides whether to send and when it
+reports whether anything matches. The identity names a node, not a link or a
+subscriber. The tokio engine addresses a write but refuses a publisher declared
+for one node; the cooperative engine does both.
 '''
 
 [[policy]]

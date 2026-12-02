@@ -545,6 +545,11 @@ pub mod link_restriction;
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
 
+// The node at the far end of the link a message came over, which the engine that read it states on
+// the query and reply views it hands on. no_std + no_alloc clean.
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
+
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
 // clean; unconditional.

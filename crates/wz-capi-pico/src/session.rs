@@ -1223,25 +1223,70 @@ pub unsafe extern "C" fn z_open(
     options: *const z_open_options_t,
 ) -> ZResult {
     guarded(|| {
-        let cfg = match taken_config(zs, config) {
-            Ok(cfg) => cfg,
-            Err(code) => return code,
-        };
-        // What the config and the options ask for is read in a frame of its own, which has
-        // returned before the engine opens the session (`open_request`).
-        // The config's place is given back once the open has read it, before anything is dialled
-        // or bound, so a handshake that takes long holds no place of the program's configs: the
-        // tokio engine's as the request is made, the cooperative engine's once its open has
-        // written the config's texts into its rows.
-        let request = match open_request(cfg, options) {
+        let request = match requested(zs, config, options) {
             Ok(request) => request,
             Err(code) => return code,
         };
         #[cfg(feature = "engine-tokio")]
         return open_on_tokio(zs, request);
         #[cfg(not(feature = "engine-tokio"))]
-        return open_on_coop(zs, request);
+        return open_on_coop(zs, request, None);
     })
+}
+
+/// What an open does with its session between the session's making and the opening of its links
+/// (`zext_open_declared`): the declarations each link's first replay then carries, and their
+/// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
+/// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
+#[cfg(not(feature = "engine-tokio"))]
+pub(crate) trait BeforeLinks {
+    /// Declare into `session`, made and not yet linked; anything but `Z_OK` has undone what it
+    /// declared.
+    ///
+    /// # Safety
+    /// `session` is the loan of the session the open made.
+    unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult;
+
+    /// Undo what [`Self::declare`] declared, the last first, before the open drops the session.
+    ///
+    /// # Safety
+    /// The session [`Self::declare`] declared into is still live.
+    unsafe fn undo(&mut self);
+}
+
+/// The request [`z_open`] makes of `config` and `options`, the config taken out of the caller's
+/// place, or the code `z_open` answers.
+///
+/// # Safety
+/// As [`z_open`]'s.
+pub(crate) unsafe fn requested(
+    zs: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    options: *const z_open_options_t,
+) -> Result<OpenRequest, ZResult> {
+    let cfg = taken_config(zs, config)?;
+    // What the config and the options ask for is read in a frame of its own, which has
+    // returned before the engine opens the session (`open_request`).
+    // The config's place is given back once the open has read it, before anything is dialled
+    // or bound, so a handshake that takes long holds no place of the program's configs: the
+    // tokio engine's as the request is made, the cooperative engine's once its open has
+    // written the config's texts into its rows.
+    open_request(cfg, options)
+}
+
+/// [`z_open`] on the cooperative engine with `before` run on the session before its links are
+/// opened: the session is made with its links held back, `before` declares into it, and then the
+/// links open (`CoopDrive::open_links`), so each link's first replay carries what it declared.
+///
+/// # Safety
+/// As [`z_open`]'s for `zs`; `request` is [`requested`]'s of the same `zs`.
+#[cfg(all(feature = "open-declared", not(feature = "engine-tokio")))]
+pub(crate) unsafe fn open_before_links(
+    zs: *mut z_owned_session_t,
+    request: OpenRequest,
+    before: &mut dyn BeforeLinks,
+) -> ZResult {
+    open_on_coop(zs, request, Some(before))
 }
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
@@ -2870,7 +2915,7 @@ mod open_snapshot_tests {
 }
 
 /// What `z_open` read off the C config and its options, for the engine that opens it.
-struct OpenRequest {
+pub(crate) struct OpenRequest {
     /// The place the session's handle is installed in, taken before anything is opened.
     #[cfg(feature = "engine-tokio")]
     slot: crate::object_slot::Slot<SessionPlace>,
@@ -4462,7 +4507,11 @@ mod preset_region_tests {
 /// # Safety
 /// `zs` is a valid, null-initialised `z_owned_session_t`.
 #[cfg(not(feature = "engine-tokio"))]
-unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZResult {
+unsafe fn open_on_coop(
+    zs: *mut z_owned_session_t,
+    request: OpenRequest,
+    mut before: Option<&mut dyn BeforeLinks>,
+) -> ZResult {
     // The config is held from here until the engine has written its texts: the two keys its
     // endpoints come from are read once, where it holds them, for the group, the endpoints' lists
     // and the texts the open writes into the engine's rows (`unicast_endpoints` below). The keys
@@ -4826,8 +4875,17 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     #[cfg(not(feature = "multi-thread"))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
+    // A session that is declared into first is made with its links held back, opened below once
+    // the declarations are in.
+    let held_back = before.is_some();
     let opened = assembled
-        .and_then(|engine| wz_capi_coop::CoopEngine::open_assembled_until(engine, until))
+        .and_then(|engine| {
+            if held_back {
+                Ok(engine)
+            } else {
+                wz_capi_coop::CoopEngine::open_assembled_until(engine, until)
+            }
+        })
         .map(wz_capi_coop::CoopEngine::into_drive);
     let drive = match opened {
         Ok(drive) => drive,
@@ -4890,6 +4948,22 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         }) as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
+    // What `before` declares goes into the session before any link of it is opened; a refusal of
+    // the links after it undoes the declarations before the session is dropped.
+    if let Some(hooks) = before.as_mut() {
+        let code = hooks.declare(z_session_loan(zs));
+        if code != Z_OK {
+            z_session_drop(z_session_move(zs));
+            return code;
+        }
+        let linked = session_handle(z_session_loan_mut(zs))
+            .map_or(Ok(()), |handle| handle.drive.open_links(until));
+        if let Err(refused) = linked {
+            hooks.undo();
+            z_session_drop(z_session_move(zs));
+            return coop_open_refusal(&refused);
+        }
+    }
     // The multi-threaded arm's read task starts with the open unless the options say not to. A
     // start that fails fails the open, the session dropped, as pico's `z_open` does
     // (`vendor/zenoh-pico/src/api/api.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_runtime_start(`).
@@ -4900,6 +4974,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 .map_or(Ok(()), |handle| handle.drive.start_read_task()),
         );
         if code != Z_OK {
+            undo_before(&mut before);
             z_session_drop(z_session_move(zs));
             return code;
         }
@@ -4908,11 +4983,26 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     if request.start_admin_space {
         let code = crate::admin_space::zp_start_admin_space(z_session_loan_mut(zs));
         if code != Z_OK {
+            undo_before(&mut before);
             z_session_drop(z_session_move(zs));
             return code;
         }
     }
     Z_OK
+}
+
+/// Undo what `before` declared into a session the open is about to drop.
+///
+/// # Safety
+/// The session `before` declared into is still live.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "multi-thread", feature = "admin-space")
+))]
+unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
+    if let Some(hooks) = before.as_mut() {
+        hooks.undo();
+    }
 }
 
 /// The code a refused open of the cooperative engine answers, as pico answers the same refusal.

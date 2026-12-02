@@ -392,6 +392,61 @@ impl SessionEngine for SharedSession {
         all
     }
 
+    // Each unicast face's facts are read off its session's actions as its row is: the role its
+    // establishment noted, both sides of its declarations, and what the link at the row's place
+    // among the session's links did not write. A group's member is one by its row.
+    #[cfg(feature = "link-facts")]
+    fn face_link_facts_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+        wz_capi_port::LinkFacts,
+    )> {
+        use wz_capi_port::{LinkFacts, LinkRole};
+        use wz_session_core::face::{FaceLinkRow, FaceSnapshot};
+        let mut at = at;
+        for session in SharedSession::face_sessions(self) {
+            let actions = session.actions();
+            let Some(face) = FaceSnapshot::of_actions(actions) else {
+                continue;
+            };
+            match at.checked_sub(face.links.len()) {
+                Some(rest) => at = rest,
+                None => {
+                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
+                    let facts = LinkFacts {
+                        role: if actions.link_accepted() {
+                            LinkRole::Accepted
+                        } else {
+                            LinkRole::Dialled
+                        },
+                        declarations_synced: LinkFacts::synced(
+                            actions.declarations_synced(),
+                            actions.meets_remote_as_peer_hat(),
+                            actions.peer_declarations_settled(),
+                        ),
+                        lost_frames: actions.link_lost_frames_at(at),
+                    };
+                    return Some((row, texts, facts));
+                }
+            }
+        }
+        #[cfg(feature = "multicast-transport")]
+        for face in self.group_member_snapshots() {
+            match at.checked_sub(face.links.len()) {
+                Some(rest) => at = rest,
+                None => {
+                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
+                    let facts = LinkFacts::unstated(&row);
+                    return Some((row, texts, facts));
+                }
+            }
+        }
+        None
+    }
+
     // Every watch of the port is the record's, which watches the registry once: the registry tells
     // a face from the task that changed it, outside its lock, so only the record orders what a
     // history reads against what is told after it.
@@ -440,9 +495,10 @@ impl SessionEngine for SharedSession {
     fn declare_decl_watch(
         &self,
         plane: wz_capi_port::DeclPlane,
+        key: wz_capi_port::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
     ) -> Result<wz_capi_port::DeclWatchId, Refusal> {
-        SharedSession::declare_decl_watch(self, plane, sink)
+        SharedSession::declare_decl_watch(self, plane, key, sink)
     }
 
     #[cfg(any(

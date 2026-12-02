@@ -4003,6 +4003,60 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     );
 }
 
+/// The redeclare of one entity: an open session tells the peer of its one link the subscriber's
+/// declaration again, under the id it was declared with, and answers the count of links; an
+/// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
+/// declaration the router reads. Turned red by a redeclare that tells nothing
+/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+#[test]
+fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
+    use wz_capi_port::RedeclareRefusal;
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let before = router.seen(|s| s.subscribers.len());
+    let declared = engine
+        .declare_entity_on_wire(
+            "demo/again",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.subscribers.len() == before + 1)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Ok(1),
+        "the dial link"
+    );
+    until(&engine, "the declaration told again", || {
+        router.seen(|s| s.subscribers.len() == before + 2)
+    });
+    let ids = router.seen(|s| s.subscribers[before..].to_vec());
+    assert_eq!(
+        ids[0], ids[1],
+        "told again under the id it was declared with"
+    );
+    engine.undeclare_entity(declared.id);
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Undeclared)
+    );
+    router.send(Command::Close);
+    drop(router);
+    until(&engine, "the session to end", || {
+        SessionDrive::is_closed(&*engine)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Closed)
+    );
+}
+
 /// `zid-derivation = address-ports`: the zid is the first listen endpoint's own address, the
 /// lowest tcp and udp ports and the eight bytes the source gives, in the wire form; a session
 /// whose listeners name no address of the node is refused with the reason, and a source that
@@ -4922,11 +4976,33 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over loopback, each stepped by its read task.
+#[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
+mod link_facts;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A get addressed to one node, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "get-to-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod get_target;
+// Each message names its link's peer, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "link-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    not(wz_round)
+))]
+mod link_peer;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
@@ -5049,6 +5125,8 @@ mod step_host;
 #[cfg(feature = "ticker")]
 mod ticker;
 mod timestamps;
+// The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
+mod transmit_hold;
 // A short pool's blocking publish waits for its slot with nothing of the session held only where
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]

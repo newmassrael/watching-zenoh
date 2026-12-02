@@ -44,6 +44,16 @@ pub enum DeclPlane {
     Tokens,
 }
 
+/// When a declaration a watch is told was made, against the watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclPhase {
+    /// The peer held it when the watch was declared: told in the watch's catch-up, ahead of every
+    /// live event.
+    Initial,
+    /// Declared or retracted after.
+    Live,
+}
+
 /// One event a declaration watch is told. What it borrows lives for the call it is handed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclWatchEvent<'a> {
@@ -57,11 +67,17 @@ pub enum DeclWatchEvent<'a> {
         /// The zenoh id of the peer, as its link's handshake gave it; `None` in a build without
         /// `remote-declaration-watch`, and when the link no longer held an identity.
         peer: Option<&'a [u8]>,
+        /// Whether the peer held it when the watch was declared, or declared it after.
+        phase: DeclPhase,
     },
-    /// The peer retracted the entity it had declared under `id`. The wire names no key.
+    /// The peer retracted the entity it had declared under `id`.
     Undeclared {
         /// The id of the declaration retracted.
         id: u64,
+        /// The key expression the retracted declaration was declared on, as the peer's table of
+        /// what it declared held it; empty where the engine keeps no such table (a peer's tokens),
+        /// since the wire's retraction names no key.
+        keyexpr: &'a str,
         /// As [`DeclWatchEvent::Declared`]'s.
         peer: Option<&'a [u8]>,
     },
@@ -116,11 +132,57 @@ impl<'a> DeclWatchEvent<'a> {
         }
     }
 
-    /// The key expression of a [`DeclWatchEvent::Declared`]; `None` for the others.
+    /// The key expression of a [`DeclWatchEvent::Declared`], and of the declaration a
+    /// [`DeclWatchEvent::Undeclared`] retracts where the engine knows it; `None` for the others.
     pub fn keyexpr(&self) -> Option<&'a str> {
         match *self {
             Self::Declared { keyexpr, .. } => Some(keyexpr),
-            Self::Undeclared { .. } | Self::Synced { .. } | Self::Lost { .. } => None,
+            Self::Undeclared { keyexpr, .. } => (!keyexpr.is_empty()).then_some(keyexpr),
+            Self::Synced { .. } | Self::Lost { .. } => None,
+        }
+    }
+
+    /// When the event's declaration was made against the watch: a declaration's phase, and every
+    /// retraction and sync live; `None` for a loss, which may span both.
+    pub fn phase(&self) -> Option<DeclPhase> {
+        match *self {
+            Self::Declared { phase, .. } => Some(phase),
+            Self::Undeclared { .. } | Self::Synced { .. } => Some(DeclPhase::Live),
+            Self::Lost { .. } => None,
+        }
+    }
+}
+
+/// What a watch is narrowed to beyond its kind of entity: the key a declaration must intersect to
+/// be told, `None` for every key ([`crate::SessionEngine::declare_decl_watch`]). A retraction is
+/// judged by the key its declaration was made on, so a watch is told the retraction of every
+/// declaration it was told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeclWatchKey<'k> {
+    /// The key expression, or `None` for every key.
+    pub keyexpr: Option<&'k str>,
+}
+
+impl DeclWatchKey<'_> {
+    /// Whether a declaration or a retraction on `keyexpr` is told under this key: every one
+    /// with no key; else one whose key intersects it, never one whose key is unknown (empty).
+    pub fn admits(&self, keyexpr: &str) -> bool {
+        match self.keyexpr {
+            None => true,
+            Some(watched) => {
+                !keyexpr.is_empty()
+                    && wz_session_core::keyexpr_match::keyexpr_intersects(watched, keyexpr)
+            }
+        }
+    }
+
+    /// Whether `event` is told under this key: a declaration or a retraction as its key is
+    /// admitted ([`Self::admits`]); a sync and a loss, which name no declaration, always.
+    pub fn tells(&self, event: &DeclWatchEvent<'_>) -> bool {
+        match *event {
+            DeclWatchEvent::Declared { keyexpr, .. }
+            | DeclWatchEvent::Undeclared { keyexpr, .. } => self.admits(keyexpr),
+            DeclWatchEvent::Synced { .. } | DeclWatchEvent::Lost { .. } => true,
         }
     }
 }
@@ -237,8 +299,16 @@ mod tests {
         let context = (&counts as *const [AtomicUsize; 2]).cast_mut().cast();
         // SAFETY: the counters outlive the sink, and both functions only count.
         let sink = unsafe { DeclWatchSink::raw(count_call, context, Some(count_drop)) };
-        sink.call(DeclWatchEvent::Undeclared { id: 5, peer: None });
-        sink.call(DeclWatchEvent::Undeclared { id: 5, peer: None });
+        sink.call(DeclWatchEvent::Undeclared {
+            id: 5,
+            keyexpr: "",
+            peer: None,
+        });
+        sink.call(DeclWatchEvent::Undeclared {
+            id: 5,
+            keyexpr: "",
+            peer: None,
+        });
         assert_eq!(counts[1].load(Ordering::SeqCst), 0, "held, not let go of");
         drop(sink);
         assert_eq!(counts[0].load(Ordering::SeqCst), 2, "each call reached it");
@@ -266,15 +336,28 @@ mod tests {
             id: 9,
             keyexpr: "demo/watch/a",
             peer: Some(&PEER),
+            phase: DeclPhase::Initial,
         };
         assert_eq!(declared.declaration_id(), Some(9));
         assert_eq!(declared.keyexpr(), Some("demo/watch/a"));
         assert_eq!(declared.peer(), Some(&PEER[..]));
+        assert_eq!(declared.phase(), Some(DeclPhase::Initial));
 
-        let undeclared = DeclWatchEvent::Undeclared { id: 9, peer: None };
+        let undeclared = DeclWatchEvent::Undeclared {
+            id: 9,
+            keyexpr: "demo/watch/a",
+            peer: None,
+        };
         assert_eq!(undeclared.declaration_id(), Some(9));
-        assert_eq!(undeclared.keyexpr(), None, "an undeclaration names no key");
+        assert_eq!(undeclared.keyexpr(), Some("demo/watch/a"));
         assert_eq!(undeclared.peer(), None);
+        assert_eq!(undeclared.phase(), Some(DeclPhase::Live));
+        let unkeyed = DeclWatchEvent::Undeclared {
+            id: 9,
+            keyexpr: "",
+            peer: None,
+        };
+        assert_eq!(unkeyed.keyexpr(), None, "a key the engine does not know");
 
         let synced = DeclWatchEvent::Synced { peer: Some(&PEER) };
         assert_eq!(
@@ -295,7 +378,41 @@ mod tests {
         );
         assert_eq!(lost.keyexpr(), None);
         assert_eq!(lost.peer(), None, "a loss names no peer");
+        assert_eq!(lost.phase(), None, "a loss may span both phases");
+        assert_eq!(synced.phase(), Some(DeclPhase::Live));
         assert_eq!(declared.lost(), None);
+    }
+
+    /// A watch with no key admits every key; one with a key admits a key that intersects it and
+    /// no other, and never a key the engine does not know. Turned red by a key compared for
+    /// equality (`demo/*` admits `demo/a`) or an unknown key admitted.
+    #[test]
+    fn a_watch_key_admits_what_intersects_it() {
+        let every = DeclWatchKey::default();
+        assert!(every.admits("demo/a"));
+        assert!(every.admits(""), "no key, nothing judged");
+        let narrowed = DeclWatchKey {
+            keyexpr: Some("demo/*"),
+        };
+        assert!(narrowed.admits("demo/a"));
+        assert!(narrowed.admits("demo/**"), "a pattern that intersects");
+        assert!(!narrowed.admits("other/a"));
+        assert!(!narrowed.admits(""), "an unknown key is not admitted");
+        let unkeyed = DeclWatchEvent::Undeclared {
+            id: 1,
+            keyexpr: "",
+            peer: None,
+        };
+        assert!(every.tells(&unkeyed));
+        assert!(!narrowed.tells(&unkeyed), "a retraction it cannot judge");
+        assert!(narrowed.tells(&DeclWatchEvent::Synced { peer: None }));
+        assert!(narrowed.tells(&DeclWatchEvent::Lost { count: 2 }));
+        assert!(!narrowed.tells(&DeclWatchEvent::Declared {
+            id: 1,
+            keyexpr: "other/a",
+            peer: None,
+            phase: DeclPhase::Live,
+        }));
     }
 
     #[test]

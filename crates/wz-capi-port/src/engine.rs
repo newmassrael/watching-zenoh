@@ -38,7 +38,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
-use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
+use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
@@ -58,6 +58,9 @@ pub enum RedeclareRefusal {
     Unsupported,
     /// The session is closed.
     Closed,
+    /// The entity was undeclared, or the row names no entity of the session
+    /// ([`SessionEngine::redeclare_entity`]).
+    Undeclared,
 }
 
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
@@ -262,6 +265,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// [`Self::face_link_at`], with what the engine says of the link beside its row
+    /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states no fact
+    /// ([`crate::LinkFacts::unstated`]), for an engine that keeps none.
+    fn face_link_facts_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts, crate::LinkFacts)> {
+        self.face_link_at(at).map(|(row, texts)| {
+            let facts = crate::LinkFacts::unstated(&row);
+            (row, texts, facts)
+        })
+    }
+
     /// Begin a history of the faces for a watcher being registered, and hand `register` the
     /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
     /// numbered below it were taken out to be told, and the faces as they left them are read with
@@ -321,21 +334,25 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
-    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names,
-    /// on every link the session holds and every link that comes up later, until
+    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names, on
+    /// a key that intersects `key` (every key with none), on every link the session holds and
+    /// every link that comes up later, until
     /// [`Self::undeclare_decl_watch`] is called with the id answered ([`crate::decl_watch`]).
     /// Refused, with `sink` let go of and nothing installed: [`Refusal::NotBuilt`] by an engine
     /// that does not watch, which is the provided answer (a watch that was taken and never told
     /// anything would read as peers that declare nothing), or by one built without the plane of
     /// the kind asked for; [`Refusal::Closed`] on a closed session; [`Refusal::TableFull`] when the
     /// session's table of observers of what a peer declares is at its bound
-    /// (`MAX_DECL_OBSERVERS`).
+    /// (`MAX_DECL_OBSERVERS`); with a key, [`Refusal::KeyTooLong`] for one longer than the engine
+    /// holds, and [`Refusal::NotBuilt`] for a plane whose retractions the engine cannot key (a
+    /// retraction must be judged by the key it was declared on, or the watch would miss it).
     fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, Refusal> {
-        let _ = (plane, sink);
+        let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)
     }
 
@@ -392,6 +409,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
     /// answer.
     fn redeclare(&self) -> Result<usize, RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// Tell the peer of every link that is up, and that the entity's links admit, the
+    /// declaration of the one entity `row` names again, under its id, as [`Self::redeclare`]
+    /// tells every entity: the count of links told. A link whose own telling of the session's
+    /// declarations has not reached the entity is told it by that telling, and not counted.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that keeps
+    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
+    /// answer.
+    fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
         Err(RedeclareRefusal::Unsupported)
     }
 
@@ -919,6 +947,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<usize, Refusal> {
         let _ = filter;
         self.get(ask, fan, callback)
+    }
+
+    /// Whether this engine tells each get's callback how its get ended
+    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
+    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
+    /// drop of its callback.
+    fn tells_get_ends(&self) -> bool {
+        false
     }
 
     /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
