@@ -861,6 +861,8 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         true
     }
 
+    // Out of line: each reader of a face by its id inlined the walk of the held places.
+    #[inline(never)]
     fn held(&self, id: FaceId) -> HeldFace {
         let at = self
             .held_places()
