@@ -1867,7 +1867,9 @@ struct LayDeclaration<'o, 'w>(&'o mut Layout<'w>);
 impl DeclarationWith for LayDeclaration<'_, '_> {
     type Out = Result<(), CodecError>;
     fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> Self::Out {
-        let Ok(()) = wz_codecs::declare::DeclareWire::encode_source(&declaration?, self.0);
+        // Read where it lies: `?` on the value moved each kind's declaration again.
+        let declaration = declaration.as_ref().map_err(|error| *error)?;
+        let Ok(()) = wz_codecs::declare::DeclareWire::encode_source(declaration, self.0);
         Ok(())
     }
 }
