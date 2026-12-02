@@ -7,6 +7,7 @@
 mod accept_timeout;
 mod admin_space_roundtrip;
 mod advanced_subscriber_faces;
+mod advanced_subscriber_lent_hold_back;
 mod advertised_pico_numbers;
 mod app_transport_doors;
 mod batch_size_per_session;

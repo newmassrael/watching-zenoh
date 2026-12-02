@@ -54,7 +54,7 @@ use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
-    HistoryConfig, HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig,
+    HistoryConfig, HoldBack, HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
@@ -71,7 +71,7 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
@@ -1035,6 +1035,10 @@ pub(crate) struct AdvSubKept {
     /// The hold of the place the part made in `core` takes, written before the part is made and
     /// let go of as the part's place goes back ([`give_back_core`]).
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
+    /// What gives back the bytes the program lent the part to hold samples back in
+    /// (`zext_declare_advanced_subscriber_in`), run as the part's place goes back, before its hold
+    /// ([`give_back_core`]); none for a part that holds them in its own span.
+    storage: Option<crate::history_storage::GiveBack>,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
     core: SubscriberCore<EngineHold>,
@@ -1058,6 +1062,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*at).storage).write(None);
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1067,6 +1072,7 @@ impl AdvSubKept {
                 sample: _,
                 core: _,
                 core_hold: _,
+                storage: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1397,19 +1403,47 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
+    guarded(|| declare_advanced_subscriber(zs, subscriber, keyexpr, callback, options, None))
+}
+
+/// The body of every door that declares an owned advanced subscriber: pico's, and the one whose
+/// subscriber holds samples back in bytes the program lends (`storage`, given back on every
+/// refusal and once the subscriber's part is gone; refused with `Z_EINVAL` when shorter than
+/// `zext_advanced_subscriber_storage_size(1, 0)`).
+///
+/// # Safety
+/// The doors' arguments, as `ze_declare_advanced_subscriber` takes them.
+pub(crate) unsafe fn declare_advanced_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut ze_owned_advanced_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut ze_advanced_subscriber_options_t,
+    storage: Option<crate::history_storage::HistoryStorage>,
+) -> ZResult {
+    if subscriber.is_null() || callback.is_null() {
+        return Z_ERR_NULL;
+    }
+    *subscriber = ze_owned_advanced_subscriber_t::null_value();
+    match declare_subscriber_state(zs, keyexpr, callback, options, false, storage) {
+        Ok(state) => {
+            (*subscriber).handle = state.cast::<c_void>();
+            Z_OK
         }
-        *subscriber = ze_owned_advanced_subscriber_t::null_value();
-        match declare_subscriber_state(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                (*subscriber).handle = state.cast::<c_void>();
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+        Err(code) => code,
+    }
+}
+
+/// The C sample closure `callback` moves, taken out of it: the handle left null, the closure the
+/// caller's to call or let go of.
+///
+/// # Safety
+/// `callback` is a valid moved closure.
+pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
+    let owned = &mut (*callback)._this;
+    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
+    *owned = z_owned_closure_sample_t::null_value();
+    closure
 }
 
 /// What an advanced subscriber's two entry points, owned and background, both make: the
@@ -1419,20 +1453,34 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 /// its session's count open beside it, so the session's close waits for it. Consumes the moved
 /// sample closure on every path; a refused declaration lets go of the closure and of the place.
 ///
+/// Bytes the program lent (`storage`) are where the subscriber holds samples back, kept with the
+/// place until the part that reads them is gone ([`give_back_core`]); a refusal gives them back
+/// before it answers, `Z_EINVAL` for bytes too short for a hold-back of one record.
+///
 /// # Safety
 /// As the doors': `zs` and `keyexpr` null or live loans, `callback` a valid moved closure,
-/// `options` null or valid.
+/// `options` null or valid; `storage`'s bytes are the library's until their release.
 unsafe fn declare_subscriber_state(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
     background: bool,
+    storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvSubState, ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
-    let owned = &mut (*callback)._this;
-    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_sample_t::null_value();
+    let closure = take_sample_closure(callback);
+    // The lent bytes are checked before anything is taken; a refusal drops their give-back, which
+    // releases them.
+    let lent = match storage {
+        Some(storage) => {
+            // SAFETY: the caller's: the bytes are the library's until their release, which runs
+            // only once the part that reads them is gone (`give_back_core`).
+            let hold_back = unsafe { HoldBack::lent(storage.span, storage.overflow) };
+            Some((hold_back.ok_or(Z_EINVAL)?, storage.back))
+        }
+        None => None,
+    };
 
     // A closed session takes no declaration; the closure consumed above runs its drop.
     let (handle, ke) =
@@ -1491,20 +1539,27 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
+    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
+    let (hold_back, lent_back) = lent.unzip();
     // The host's part is made in the place, which holds the place once for it, as a closure does:
     // the engine's let-go of the subscription's column gives the hold back, so the place goes back
     // after the part, and the close waits for it.
     // SAFETY: as above; the hold is written before the part is made, beside it in the place, which
     // it keeps standing until it is given back, once, by the part's let-go or the refusal.
     let core = unsafe {
-        let hold = (*kept)
+        (*kept)
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
+        (*kept).storage = lent_back;
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
             give_back_core,
-            core::ptr::from_mut(hold).cast::<c_void>(),
+            kept.cast::<c_void>(),
         )
+    };
+    let core = match hold_back {
+        Some(hold_back) => core.holding_back_in(hold_back),
+        None => core,
     };
     // The set its session's config gives the subscriber's key, which every entity of it takes.
     #[cfg(feature = "switch-doors")]
@@ -1553,14 +1608,22 @@ unsafe fn declare_subscriber_state(
     }
 }
 
-/// The place of an advanced subscriber's part given back: the hold of the place its declaration
-/// took for the part, let go of, which gives the place back when it is the last.
+/// The place of an advanced subscriber's part given back: the bytes the program lent it to hold
+/// samples back in released, as nothing reads them once the part is gone, and then the hold of the
+/// place its declaration took for the part let go of, which gives the place back when it is the
+/// last.
 ///
 /// # Safety
-/// `context` is the place's `core_hold`, written by the declaration, given back once, here.
+/// `context` is the place's `AdvSubKept`, whose `core_hold` the declaration wrote, given back
+/// once, here.
 unsafe fn give_back_core(context: *mut c_void) {
-    // SAFETY: the caller's: read out once and dropped, which may give back the place it lies in.
-    drop(unsafe { context.cast::<crate::ffi::HeldIn>().read() });
+    let kept = context.cast::<AdvSubKept>();
+    // SAFETY: the caller's: the release runs before the hold goes, which may give back the place
+    // the give-back lies in; the hold is read out once and dropped.
+    unsafe {
+        drop((*kept).storage.take());
+        drop((*kept).core_hold.assume_init_read());
+    }
 }
 
 /// Let go of an advanced subscriber: everything it declared is retracted, which lets the host let
@@ -2300,7 +2363,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        match declare_subscriber_state(zs, keyexpr, callback, options, true) {
+        match declare_subscriber_state(zs, keyexpr, callback, options, true, None) {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends. Its owner
@@ -4711,5 +4774,231 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 3);
             assert!(handle.handle.is_null(), "no refusal writes the handle");
         }
+    }
+
+    /// A storage struct lending `words` to a subscriber's hold-back whose full ring handles a new
+    /// sample by `overflow`, sized for `samples` samples of 64 bytes, its release counted in
+    /// `released`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lent_hold_back(
+        words: &mut alloc::vec::Vec<u64>,
+        samples: usize,
+        overflow: u8,
+        released: &std::sync::atomic::AtomicUsize,
+    ) -> crate::history_storage::zext_history_storage_t {
+        let bytes = crate::history_storage::zext_advanced_subscriber_storage_size(samples, 64);
+        assert!(bytes > 0, "a hold-back of {samples} samples fits");
+        words.clear();
+        words.resize(bytes.div_ceil(8), u64::MAX);
+        lent_storage(words, overflow, released)
+    }
+
+    /// A subscriber declared over lent bytes lays its hold-back in them, the ring's first byte the
+    /// first lent one, keeps their give-back in its place while declared, and gives them back once
+    /// at its undeclare, with its closure. Turned red by a declaration that leaves the hold-back in
+    /// the place's own span, or an undeclare that does not release the bytes.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_subscriber_over_lent_bytes_holds_back_there_and_gives_them_back_at_its_undeclare() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{
+            zext_declare_advanced_subscriber_in, ZEXT_HISTORY_REFUSE_NEW,
+        };
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let released = AtomicUsize::new(0);
+        let mut words = alloc::vec::Vec::new();
+        let storage = lent_hold_back(&mut words, 4, ZEXT_HISTORY_REFUSE_NEW, &released);
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/sub/lent".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults; `words` outlives the
+        // subscriber.
+        let code = unsafe {
+            zext_declare_advanced_subscriber_in(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+                &storage,
+            )
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            words[0], 0,
+            "the ring was laid, empty, at the first lent byte"
+        );
+        let state = subscriber.handle.cast::<AdvSubState>();
+        // SAFETY: the subscriber is live and its place stands until its undeclare below.
+        let kept = unsafe { crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state) };
+        // SAFETY: as above; the field is read while nothing writes it.
+        assert!(
+            unsafe { (*kept).storage.is_some() },
+            "the give-back is kept"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "released by the undeclare"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "with the closure");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Lent bytes a subscriber's declaration refuses are released before the door answers, and
+    /// its closure is dropped: an unknown overflow, bytes too short for a hold-back of one sample, a
+    /// session with every place held; a null handle releases the bytes and leaves the closure the
+    /// caller's; a storage struct the size rule refuses is not released. Turned red by a refusal
+    /// that returns with the program's bytes still the library's, or a closure not consumed.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{
+            zext_advanced_subscriber_storage_size, zext_declare_advanced_subscriber_in,
+            zext_history_storage_t, ZEXT_HISTORY_EVICT_OLDEST,
+        };
+        use crate::object_slot::{Kind, Slot};
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = alloc::vec::Vec::new();
+        let whole = lent_hold_back(&mut words, 1, ZEXT_HISTORY_EVICT_OLDEST, &released);
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/sub/refused".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // Declare over `storage`, the closure counting its drop: what the door answers.
+        let declare = |subscriber: *mut ze_owned_advanced_subscriber_t,
+                       storage: &zext_history_storage_t| {
+            let mut callback = counted_sample_closure(&drops);
+            // SAFETY: every pointer is live or null as the case under test names.
+            unsafe {
+                zext_declare_advanced_subscriber_in(
+                    loaned,
+                    subscriber,
+                    ke,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                    storage,
+                )
+            }
+        };
+
+        let unknown = zext_history_storage_t {
+            overflow: 2,
+            ..whole
+        };
+        assert_eq!(declare(&mut subscriber, &unknown), Z_EINVAL);
+        assert_eq!(released.load(Ordering::SeqCst), 1, "an unknown overflow");
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(subscriber.handle.is_null());
+
+        let least = zext_advanced_subscriber_storage_size(1, 0);
+        let short = zext_history_storage_t {
+            len: least - 8,
+            ..whole
+        };
+        assert_eq!(declare(&mut subscriber, &short), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            2,
+            "too short for one record"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert!(subscriber.handle.is_null());
+
+        assert_eq!(declare(core::ptr::null_mut(), &whole), Z_ERR_NULL);
+        assert_eq!(released.load(Ordering::SeqCst), 3, "no handle to write");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "the closure stays the caller's"
+        );
+
+        let held: alloc::vec::Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedSubscriber))
+                .collect();
+        assert_eq!(declare(&mut subscriber, &whole), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(released.load(Ordering::SeqCst), 4, "no place for it");
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert!(subscriber.handle.is_null());
+        drop(held);
+
+        let unsized_ = zext_history_storage_t {
+            struct_size: 4,
+            ..whole
+        };
+        assert_eq!(declare(&mut subscriber, &unsized_), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            4,
+            "a struct not read is not released"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The size the subscriber's door answers is a ring of the samples and the queues it stages
+    /// beside it, more than a publisher's cache of as many, and 0 past the address space. Turned
+    /// red by a size that leaves the queues out.
+    #[test]
+    fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
+        use crate::history_storage::{
+            zext_advanced_subscriber_storage_size, zext_history_storage_size,
+        };
+        for (samples, bytes) in [(1, 0), (4, 64), (32, 256)] {
+            let ring = zext_history_storage_size(samples, bytes);
+            let span = zext_advanced_subscriber_storage_size(samples, bytes);
+            assert!(span > ring, "{samples} samples of {bytes} bytes");
+            assert_eq!(
+                span,
+                wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap()
+            );
+        }
+        assert_eq!(zext_advanced_subscriber_storage_size(usize::MAX, 1), 0);
     }
 }
