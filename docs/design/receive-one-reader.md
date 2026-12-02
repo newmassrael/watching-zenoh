@@ -492,6 +492,59 @@ the count of host frames of 1 KiB or more.
 |---|---|---|---|---|---|---|---|---|
 | M0 | `0e84586930` (main) | api: sessions 244,783, doors 122,676, transport 39,307, driver 73,316, keyexpr 11,334, codec 63,826, language 33,887, heap 5,705, total 594,868; client: 60,258, 32,535, 20,572, 20,312, 9,609, 31,926, 8,900, 3,022, total 187,134 | 93,605 / 28,281 | 3,930.5 (P 4,035.4, 0.97) / 3,416.1 (P 3,526.9, 0.97); driving 1,454 (P 794) / 407 (P 434) | 37,966.7 (P 49,828.4, 0.76) | 8,053.5 (P 7,604.1, 1.06; subprofile 4000, tcp); driving 3,225 (P 1,476) | bound: zephyr client-fixed 2,720, client-heap 2,720, client-fixed-batching 2,744, client-fixed-get 2,992, client-fixed-tls 4,972, admin-fixed-tls 11,916; host frames: not read | the baseline |
 
+### 8.2 D1.5c c3: one timer structure per session, the look on events
+
+Fixed 2026-12-02 before any code of the step, on c2 (`224cb696fc`). The step deletes the per-face
+dues a pass scans and the look a pass makes to learn whether a face is quiet. It lands as two
+commits, each measured against its parent by the criteria below: c3a the timer structure (the
+per-face dues move into it, the scans go), c3b the look on events (the quiet judgment goes).
+
+**The structure.** `SessionTimers` in `wz-session-core`, beside `transport_timers`: one column of
+entries per face row and one entry of the session's own, each a word on the session's clock, and
+`next`, a lower bound of every entry. An arm stores the entry and lowers `next` to it; nothing
+raises `next`. A read compares its one reading of the clock with `next`; where it came, the read
+walks the entries (only then), serves those that came and writes `next` anew from the rest: lazy
+expiration (Varghese and Lauck, section 3, source 6), a walk of the rows per firing, none per pass.
+The lowering is one compare-exchange loop, one body generic over `WordCell`: an atomic word with
+`threads`, a `Cell` without, the same type shell, no `unsafe`.
+
+| due | entry | written by | how an earlier one reaches the reader |
+|---|---|---|---|
+| a face's life: dial wake, handshake, departure, backoff | `Life(row)` | the look, under the session's lock | the arm lowers `next`; the look runs on the reader |
+| a link's lease and keep-alive (its held due word), batch flush, chain deadlines | `Pump(row)` | the reader after a step | a send on another thread that re-arms it lowers `next` and wakes the reader through the session's wake entry where it is earlier than the reader's bound |
+| the replay's pace, the ledger (links, gets), the periodic jobs, ports to ask, retractions | `Session` | every hold of the session's lock as it lets go | as the row above; "owed now" (ledger owed, counts moved) arms it at 0 rather than being read each pass |
+| a group's row (join beacon, members' leases, its batch) | one `Group(row)` entry | the group's step | until D2, the multicast design's step, replaces it with that design's own tick (4.7, `FaceRx::lease_tick`); the row is D2's to remove |
+
+Not timers, and kept as the bound of the wait: `idle_wait_ms` (zenoh-pico's socket timeout), and
+a handle that gives no wait (a link waiting in its own loop, a port that gives none), polled at
+that bound. A clock the program moves with no wake is read by the read's one reading against
+`next`.
+
+**Deleted.** c3a: `FaceDue`, `faces_due_us`, `wait_due_us` and `word_due_us` as scans of the rows
+(the due words become entries). c3b: `look_due`, `FaceMarks::quiet_until_us`, `quiet_until` and
+`NotQuiet`, `look_owed` (the first face turned whole for the session's bookkeeping), the lock taken
+by `quiet_pass`. After c3b a face's life is looked at only where its `Life` entry came or its step
+told an event (ended, established, a change of its send place owed, a link opened); the session's
+bookkeeping (service, jobs, accepts) runs where its `Session` entry came, as its own handler (4.1),
+not inside a face's look.
+
+**Kept.** The walk's interface to the reassembly (`face_read::walk` over
+`reassembly_dispatch`) is not changed: its bounds sites are D8.3's.
+
+**Acceptance, each of c3a and c3b against its parent, c3 as a whole against c2:**
+
+| axis | reading | criterion |
+|---|---|---|
+| size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | at or under c2's |
+| receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2 | no cell worse than c2's |
+| clock per message | `a_message_reads_no_clock`: a counting clock across a burst of messages on a steady face | 0 readings a message, pinned by the test |
+| behaviour | every test of the crate in each form c2 was checked in | all pass |
+
+Tests the step adds, each red where named: `a_message_reads_no_clock` (a step reads the clock);
+`a_due_armed_from_another_thread_ends_the_wait` (an arm that lowers no `next` or wakes no reader);
+`a_quiet_face_is_not_looked_at_until_its_life_entry_comes` (c3b: a look made by a pass); the
+tests that count `NotQuiet` terms restated as events (c3b).
+
 ## 9. Documents it amends, and why
 
 - `docs/c-abi-architecture.md` **section 8** (the read): 8.2 (every face read by any thread) becomes
