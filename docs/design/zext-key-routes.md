@@ -118,12 +118,16 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_
   session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A key with no
   declaration on a session answers `restricted = false`.
 - Where it is read: a subscriber's, a queryable's and a token's set from its row
-  (`SessionEngine::entity_links`), a publisher's from its write filter's record, which keeps it
-  (`limit_write_filter_links`), a querier's from its place, which keeps it, a key's from its
-  declaration's object.
+  (`SessionEngine::entity_link_set`), a publisher's and a querier's from its write filter's record
+  (`SessionEngine::write_filter_link_set`), which keeps it (`limit_write_filter_links`): the
+  querier's door limits its filter to the set its gets are asked on, so item 3's `routed` of a
+  querier names its set too. A key's is read from its declaration's object, and lands with item 1,
+  which gives a declaration a set.
 
 **Both engines.** The cooperative engine reads the row's `RowLinks`; the tokio engine reads the
-set its entry keeps (`TokenEntry::links` and the subscriber's and queryable's entries).
+set its entry keeps (`TokenEntry::links` and the subscriber's and queryable's entries). Both
+answer `Z_ERR_SESSION_CLOSED` for a closed session before they read a record, so an engine that
+keeps its records past the close answers as one that does not.
 
 ### 2b. Given by a table of the config
 

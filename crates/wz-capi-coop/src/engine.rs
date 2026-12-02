@@ -17667,6 +17667,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Self::filter_links_in(&core.0, id)
     }
 
+    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`).
+    #[cfg(feature = "link-sets")]
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        let tables = tables(&guard.0.session.app);
+        // `links_of` answers every link for a row that stands no more; that one answers none.
+        tables.entity_of(declared)?;
+        Some(tables.links_of(declared).restriction())
+    }
+
+    #[cfg(feature = "link-sets")]
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        let core = self.live()?;
+        let row = tables(&core.0.session.app)
+            .write_filters()
+            .get(row_of(id)?)?;
+        Some(row.links().restriction())
+    }
+
     // Out of line: each door that ends a filter calls this one reading of its row.
     #[inline(never)]
     fn undeclare_write_filter(&self, id: FilterId) {

@@ -665,6 +665,15 @@ impl SessionEngine for SharedSession {
         SharedSession::write_filter_links(self, id)
     }
 
+    // The registry names its entities by their ids, which the rows it answers are.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        SharedSession::entity_link_set(self, row.as_id()?)
+    }
+
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        SharedSession::write_filter_link_set(self, id)
+    }
+
     fn undeclare_write_filter(&self, id: FilterId) {
         SharedSession::undeclare_write_filter(self, id)
     }

@@ -1433,6 +1433,37 @@ z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
                                              zext_matching_links_t *out);
 #endif
 
+/* The set of links an entity was declared on: restricted is false for one its
+ * door was handed no set (or its upstream twin declared), which reaches every
+ * link, and links then names no slot. A publisher's set is the one every put
+ * and delete of it that states none of its own is sent on, a querier's the one
+ * every get of it is asked on. Sized: the whole struct is its base. */
+typedef struct zext_entity_links_t {
+  size_t struct_size;
+  bool restricted;
+  zext_link_set_t links;
+} zext_entity_links_t;
+
+/* One door per kind; a liveliness subscriber is read by the subscriber's.
+ * Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
+ * of the struct; Z_ERR_SESSION_CLOSED once the entity's session is closed;
+ * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
+ * nothing. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
+    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_publisher_link_set(const z_loaned_publisher_t *publisher,
+                                     zext_entity_links_t *out);
+z_result_t zext_subscriber_link_set(const z_loaned_subscriber_t *subscriber,
+                                      zext_entity_links_t *out);
+z_result_t zext_queryable_link_set(const z_loaned_queryable_t *queryable,
+                                     zext_entity_links_t *out);
+z_result_t zext_querier_link_set(const z_loaned_querier_t *querier,
+                                   zext_entity_links_t *out);
+z_result_t zext_liveliness_token_link_set(
+    const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
+#endif
+
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 
 /* What each publisher of a message last sent, for a subscriber that arrives

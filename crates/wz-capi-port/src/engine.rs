@@ -1035,6 +1035,25 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// The set of links the entity `row` names was declared on
+    /// ([`Self::declare_entity_on_link_set`]), read off the engine's record of it:
+    /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
+    /// in this build, which is the provided answer, for an entity retracted and for one of a closed
+    /// session.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let _ = row;
+        None
+    }
+
+    /// The set of links every write of the entity holding write filter `filter` is limited to
+    /// ([`Self::limit_write_filter_links`]), read off the filter's record:
+    /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
+    /// [`Self::entity_link_set`] answers none, and for a filter the session does not hold.
+    fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
+        let _ = filter;
+        None
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.

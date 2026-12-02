@@ -318,6 +318,14 @@ impl FilterOn<'_> {
     pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
         self.engine.write_filter_links(self.filter.id)
     }
+
+    /// The set of links every write of the filter's entity is limited to
+    /// (`SessionEngine::write_filter_link_set`): `None` from an engine that keeps no set in this
+    /// build, and once the filter's session is closed.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {
+        self.engine.write_filter_link_set(self.filter.id)
+    }
 }
 
 /// A publisher's or a querier's write filter, its key as the session's record of the filter keeps

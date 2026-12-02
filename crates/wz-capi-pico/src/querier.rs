@@ -445,15 +445,26 @@ pub(crate) unsafe fn declare_querier_on(
     };
     // SAFETY: the caller's.
     let declared = unsafe { z_declare_querier(zs, querier, keyexpr, options) };
-    if declared == Z_OK {
-        // SAFETY: a querier declared just now: its block's first word is its place, a live
-        // querier no get has read yet, as its handle is not handed back before this returns.
-        unsafe {
-            let state = querier.cast::<*mut QuerierState>().read();
-            addr_of_mut!((*state).links).write(links);
+    if declared != Z_OK {
+        return declared;
+    }
+    // SAFETY: a querier declared just now: its block's first word is its place, a live querier no
+    // get has read yet, as its handle is not handed back before this returns.
+    let state = unsafe { querier.cast::<*mut QuerierState>().read() };
+    // SAFETY: as above.
+    unsafe { addr_of_mut!((*state).links).write(links) };
+    // Its write filter keeps the set too, so what is read of the filter (where a get goes, the set
+    // read back) names the links its gets are asked on.
+    // SAFETY: as above: the place holds a live querier, whose lender holds its engine.
+    let (filter, engine) = unsafe { ((*state).entity.filter.id(), entity_engine(state)) };
+    match engine.limit_write_filter_links(filter, links) {
+        Ok(()) => Z_OK,
+        Err(refused) => {
+            // SAFETY: the querier declared above, let go of once here; the block is left null.
+            unsafe { z_querier_drop(z_querier_move(querier)) };
+            crate::refusal::refusal_code(refused, crate::refusal::Door::WriteFilter)
         }
     }
-    declared
 }
 
 /// The querier door's row.

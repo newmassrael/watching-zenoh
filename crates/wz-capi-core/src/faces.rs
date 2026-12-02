@@ -8233,6 +8233,38 @@ impl SharedSession {
         released
     }
 
+    /// The set of links the entity `id` names was declared on, as its entry keeps it:
+    /// [`LinkRestriction::Any`] for one declared on none; `None` for an id no list holds.
+    pub(crate) fn entity_link_set(&self, id: EntityId) -> Option<LinkRestriction> {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.tokens.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        None
+    }
+
+    /// The set of links every write of the entity holding write filter `id` is limited to
+    /// ([`Self::limit_write_filter_links`]); `None` for a filter the registry does not hold.
+    pub fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        self.lock()
+            .filters
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.links)
+    }
+
     /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
     /// where it is while the entry does, with the declaration the entry holds that the key begins
     /// with ([`lent_entry_key`]); absent for a token, whose key no door lends, and an id no list
@@ -15669,5 +15701,81 @@ mod face_reception_tests {
         resources.initial_interest = true;
         let face = LISTENER_FACE_STRIDE + 1;
         assert_eq!(heard_under(resources, face, false, true, None).await, 2);
+    }
+}
+
+#[cfg(test)]
+mod link_set_read_tests {
+    use super::*;
+    use wz_capi_port::{EntityRow, SessionEngine};
+
+    /// Each entity reads back the set it was declared on and `Any` for one declared on none, each
+    /// off its own entry; a write filter reads the set its entity was limited to; an entity
+    /// retracted and a filter undeclared read none. Turned red by an answer read off another entry
+    /// than the id's (`SharedSession::entity_link_set`), or a filter's set that is not the one
+    /// `limit_write_filter_links` kept (`SharedSession::write_filter_link_set`).
+    #[tokio::test]
+    async fn each_entity_reads_back_the_set_it_was_declared_on() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let two = LinkRestriction::only([2]).expect("one slot");
+        let subscriber = |links| {
+            shared
+                .port_subscriber_on_links(
+                    "wz/read/sub".to_owned(),
+                    WireKey::literal(),
+                    Locality::Any,
+                    links,
+                    None,
+                    Arc::clone(&sink),
+                )
+                .expect("the id space has room")
+                .id
+        };
+        let (limited, every) = (subscriber(two), subscriber(LinkRestriction::Any));
+        let read = |id| SessionEngine::entity_link_set(&shared, EntityRow::by_id(id));
+        assert_eq!(read(limited), Some(two));
+        assert_eq!(read(every), Some(LinkRestriction::Any));
+        #[cfg(feature = "liveliness")]
+        {
+            let odd = LinkRestriction::only([1, 3]).expect("two slots");
+            let token = shared
+                .port_token("wz/read/token", odd)
+                .expect("the id space has room");
+            assert_eq!(read(token), Some(odd), "a token's own set");
+            let watcher = shared
+                .port_liveliness_subscriber("wz/read/**", false, two, |_| {})
+                .expect("the id space has room");
+            assert_eq!(
+                read(watcher),
+                Some(two),
+                "a liveliness subscriber's own set"
+            );
+        }
+        shared.port_retract(limited);
+        assert_eq!(read(limited), None, "a retracted entity reads none");
+        assert_eq!(read(every), Some(LinkRestriction::Any), "the other stands");
+
+        let filter = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/read/pub".to_owned(),
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let filtered = || SessionEngine::write_filter_link_set(&shared, filter);
+        assert_eq!(filtered(), Some(LinkRestriction::Any));
+        assert!(shared.limit_write_filter_links(filter, two));
+        assert_eq!(filtered(), Some(two));
+        SessionEngine::undeclare_write_filter(&shared, filter);
+        assert_eq!(filtered(), None, "an undeclared filter reads none");
     }
 }
