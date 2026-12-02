@@ -1424,7 +1424,14 @@ typedef struct zext_admission_retry_t {
  * range; Z_ERR_NULL for a NULL session; ZEXT_ERR_POLICY_OFF while
  * publisher-admission-retry is off, as the session's open resolved it;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot carry a retry out.
- * Otherwise what the upstream call answers. */
+ * Otherwise what the upstream call answers.
+ *
+ * A put that would leave as a chain of fragments longer than a link's queue
+ * is one no send that does not wait begins, so a retry could reach that link
+ * only by waiting for room: the link is refused the put, nothing is sent on
+ * it, and the call answers ZEXT_ERR_UNSUPPORTED; a link offered the put
+ * earlier in the same pass keeps what it took. A chain the queue holds whole
+ * is offered as a frame is. */
 z_result_t zext_put_with_retry(const z_loaned_session_t *session,
                                const z_loaned_keyexpr_t *keyexpr,
                                z_moved_bytes_t *payload,
@@ -1434,6 +1441,25 @@ z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
                                   const z_loaned_keyexpr_t *keyexpr,
                                   const z_delete_options_t *options,
                                   const zext_admission_retry_t *retry);
+
+/* The upstream z_publisher_put and z_publisher_delete, made with the retry
+ * retry states, as zext_put_with_retry makes a put. The publisher keeps, from
+ * its declaration, whether its session's publisher-admission-retry is on,
+ * which stands for the session's life. In this order: the struct's size rule
+ * and Z_ERR_INVALID for a member out of range; Z_ERR_NULL for a NULL
+ * publisher; ZEXT_ERR_POLICY_OFF while the publisher's session has the
+ * policy off; ZEXT_ERR_UNSUPPORTED when its engine cannot carry a retry out.
+ * The payload is consumed on every path, and the options' moved values as the
+ * upstream call consumes them; each refusal sends nothing. A NULL retry
+ * states none, and the call is its upstream twin's. */
+z_result_t zext_publisher_put_with_retry(const z_loaned_publisher_t *publisher,
+                                         z_moved_bytes_t *payload,
+                                         const z_publisher_put_options_t *options,
+                                         const zext_admission_retry_t *retry);
+z_result_t zext_publisher_delete_with_retry(
+    const z_loaned_publisher_t *publisher,
+    const z_publisher_delete_options_t *options,
+    const zext_admission_retry_t *retry);
 
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 

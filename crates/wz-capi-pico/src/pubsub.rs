@@ -1648,10 +1648,11 @@ impl PublisherQos {
 
 /// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
-/// with an encoding (bit 9) and that encoding's packed id (bits 10 up). Immutable once the
-/// publisher is declared, and read with no lock: a put decides whether it may be dropped and
-/// whether it leaves the session before it takes any, so the facts it decides by have no other
-/// home. The encoding's schema, which no word holds, lies in the filter's row.
+/// with an encoding (bit 9), that encoding's packed id (bits 10 to 30) and whether its session
+/// lets a publish state a retry (bit 31). Immutable once the publisher is declared, and read with
+/// no lock: a put decides whether it may be dropped and whether it leaves the session before it
+/// takes any, so the facts it decides by have no other home. The encoding's schema, which no word
+/// holds, lies in the filter's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct PublisherBits(u32);
@@ -1660,14 +1661,23 @@ pub(crate) struct PublisherBits(u32);
 const HAS_ENCODING: u32 = 1 << 9;
 /// Where the encoding's packed id starts.
 const ENCODING_AT: u32 = 10;
+/// The bit that says the publisher's session lets a publish state a retry for links with no room
+/// (policy `publisher-admission-retry`), read off the session's policy as the publisher is
+/// declared: the policy stands for the session's life, and a door on a publisher reaches the
+/// publisher and not its session.
+const ADMITS_RETRY: u32 = 1 << (u32::BITS - 1);
+/// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
+/// `ADMITS_RETRY`.
+const ENCODING_BITS: u32 = u32::BITS - 1 - ENCODING_AT;
 
 impl PublisherBits {
     /// The bits of `levels` and `encoding`, the packed id of the encoding a publisher is declared
-    /// with; `None` for a packed id past the 22 bits it is kept in (an encoding id is 16 bits and
-    /// its schema's mark one more, so none a C program can make is).
+    /// with, its session letting no publish state a retry; `None` for a packed id past the
+    /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
+    /// so none a C program can make is).
     fn of(levels: QosLevels, encoding: Option<u32>) -> Option<Self> {
         let encoding = match encoding {
-            Some(packed_id) if packed_id >> (u32::BITS - ENCODING_AT) != 0 => return None,
+            Some(packed_id) if packed_id >> ENCODING_BITS != 0 => return None,
             Some(packed_id) => packed_id << ENCODING_AT | HAS_ENCODING,
             None => 0,
         };
@@ -1681,7 +1691,23 @@ impl PublisherBits {
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
     fn encoding(self) -> Option<u32> {
-        (self.0 & HAS_ENCODING != 0).then_some(self.0 >> ENCODING_AT)
+        (self.0 & HAS_ENCODING != 0).then_some((self.0 & !ADMITS_RETRY) >> ENCODING_AT)
+    }
+
+    /// The same bits, the publisher's session letting a publish state a retry where `admits`.
+    #[cfg(feature = "switch-doors")]
+    fn admitting_retry(self, admits: bool) -> Self {
+        if admits {
+            Self(self.0 | ADMITS_RETRY)
+        } else {
+            Self(self.0 & !ADMITS_RETRY)
+        }
+    }
+
+    /// Whether the publisher's session lets a publish state a retry.
+    #[cfg(feature = "switch-doors")]
+    fn admits_retry(self) -> bool {
+        self.0 & ADMITS_RETRY != 0
     }
 }
 
@@ -1760,6 +1786,20 @@ impl PlainPublisher {
                 .map(|params| (params, wire.declared())),
         );
         Ok(Self { filter, bits })
+    }
+
+    /// The publisher, keeping whether its session lets a publish state a retry (`admits`, the
+    /// session's `publisher-admission-retry`), which its own doors admit a retry by.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn admitting_retry(mut self, admits: bool) -> Self {
+        self.bits = self.bits.admitting_retry(admits);
+        self
+    }
+
+    /// Whether the publisher's session lets a publish state a retry.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn admits_retry(&self) -> bool {
+        self.bits.admits_retry()
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
@@ -3601,6 +3641,12 @@ enum PublisherWrite {
 /// delete always sends its own options, which name its kind; a put whose options carry nothing
 /// sends none, and goes the plain way the publisher's filter keeps ([`PlainPublisher::publish`]).
 ///
+/// `retry` is what a `zext_publisher_*_with_retry` door stated (`DoorRetry::NONE` for none): a
+/// value the door refused is answered before the publisher is looked at, as a session's door
+/// answers it before its session; a retry the publisher's session does not let a publish state is
+/// `ZEXT_ERR_POLICY_OFF`, once the options' moved values are spent; a retry admitted rides on the
+/// options, which a put then sends even where they carry nothing else.
+///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher; `payload` and the options as their door
 /// requires them, `payload` read only for a put.
@@ -3609,6 +3655,7 @@ unsafe fn publisher_write(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     write: PublisherWrite,
+    retry: DoorRetry,
 ) -> ZResult {
     guarded(|| {
         let buf = match write {
@@ -3618,18 +3665,42 @@ unsafe fn publisher_write(
             },
             PublisherWrite::Delete(_) => None,
         };
+        let stated = retry.admitted();
         let Some(handle) = publisher_at(publisher.cast()) else {
-            return Z_ERR_NULL;
+            return stated.err().unwrap_or(Z_ERR_NULL);
         };
         let mut held = PutHeld::default();
         let mut room = None;
-        let opts = match write {
-            PublisherWrite::Put(options) => publisher_put_options(options, &mut held, &mut room),
-            PublisherWrite::Delete(options) => {
-                let opts = room.insert(put_options());
-                publisher_delete_options(options, &mut held, opts);
-                Some(opts)
+        let carried = match write {
+            PublisherWrite::Put(options) => {
+                publisher_put_options(options, &mut held, &mut room).is_some()
             }
+            PublisherWrite::Delete(options) => {
+                publisher_delete_options(options, &mut held, room.insert(put_options()));
+                true
+            }
+        };
+        let retry = match stated {
+            Ok(retry) => retry,
+            Err(code) => return code,
+        };
+        // A retry rides on the options, which a put whose own carry nothing is given for it.
+        #[cfg(feature = "switch-doors")]
+        if let Some(retry) = retry {
+            if !handle.publisher.admits_retry() {
+                return crate::result::ZEXT_ERR_POLICY_OFF;
+            }
+            if room.is_none() {
+                room = Some(put_options());
+            }
+            if let Some(opts) = room.as_mut() {
+                opts.admission_retry = Some(retry);
+            }
+        }
+        let opts = if carried || retry.is_some() {
+            room.as_mut()
+        } else {
+            None
         };
         handle.publisher.publish(
             &handle.engine,
@@ -3655,6 +3726,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         publisher,
         core::ptr::null_mut(),
         PublisherWrite::Delete(options),
+        DoorRetry::NONE,
     )
 }
 
@@ -3834,6 +3906,9 @@ unsafe fn declare_publisher_with(
     // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
     let existing = unsafe { declared_of(keyexpr) };
     let publisher = PlainPublisher::declare_on(session, ke, existing, declared, links)?;
+    // The session's policy stands for its life, so the publisher keeps what its doors admit by.
+    #[cfg(feature = "switch-doors")]
+    let publisher = publisher.admitting_retry(handle.ext.policy.publisher_admission_retry());
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {
@@ -3854,7 +3929,46 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    publisher_write(publisher, payload, PublisherWrite::Put(options))
+    publisher_write(
+        publisher,
+        payload,
+        PublisherWrite::Put(options),
+        DoorRetry::NONE,
+    )
+}
+
+/// [`z_publisher_put`] made with the retry `retry` a `zext_publisher_put_with_retry` door
+/// shaped, admitted by the publisher's session as [`publisher_write`] says.
+///
+/// # Safety
+/// As [`z_publisher_put`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn publisher_put_with_retry(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_publisher_put_options_t,
+    retry: DoorRetry,
+) -> ZResult {
+    publisher_write(publisher, payload, PublisherWrite::Put(options), retry)
+}
+
+/// [`z_publisher_delete`] made with the retry `retry` a `zext_publisher_delete_with_retry`
+/// door shaped, admitted by the publisher's session as [`publisher_write`] says.
+///
+/// # Safety
+/// As [`z_publisher_delete`]'s.
+#[cfg(feature = "switch-doors")]
+pub(crate) unsafe fn publisher_delete_with_retry(
+    publisher: *const z_loaned_publisher_t,
+    options: *const z_publisher_delete_options_t,
+    retry: DoorRetry,
+) -> ZResult {
+    publisher_write(
+        publisher,
+        core::ptr::null_mut(),
+        PublisherWrite::Delete(options),
+        retry,
+    )
 }
 
 crate::abi::retire_doors! {
@@ -4924,7 +5038,44 @@ mod tests {
             Z_RELIABILITY_RELIABLE,
             Locality::Any,
         );
-        assert_eq!(PublisherBits::of(levels, Some(1 << 22)), None, "refused");
+        let widest = (1 << ENCODING_BITS) - 1;
+        let bits = PublisherBits::of(levels, Some(widest)).expect("the widest id the bits keep");
+        assert_eq!(bits.encoding(), Some(widest));
+        assert_eq!(
+            PublisherBits::of(levels, Some(1 << ENCODING_BITS)),
+            None,
+            "refused"
+        );
+    }
+
+    /// Whether a publisher's session lets a publish state a retry is kept in a bit of its own:
+    /// set and cleared, it leaves the QoS and the encoding as they were, the widest encoding id
+    /// among them, and it is read back as it was set. Turned red by the bit laid over the
+    /// encoding's id (`ENCODING_BITS`), or an encoding read with the bit in it.
+    #[cfg(feature = "switch-doors")]
+    #[test]
+    fn a_publishers_retry_bit_lies_apart_from_its_encoding() {
+        let levels = QosLevels::stated(
+            crate::qos::Z_PRIORITY_DEFAULT,
+            crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            true,
+            Z_RELIABILITY_RELIABLE,
+            Locality::Remote,
+        );
+        for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
+            let bits = PublisherBits::of(levels, encoding).expect("fits");
+            assert!(
+                !bits.admits_retry(),
+                "a publisher is declared admitting none"
+            );
+            let admitting = bits.admitting_retry(true);
+            assert!(admitting.admits_retry());
+            assert_eq!(
+                (admitting.levels(), admitting.encoding()),
+                (levels, encoding)
+            );
+            assert_eq!(admitting.admitting_retry(false), bits, "cleared again");
+        }
     }
 
     /// A put through a publisher reads no row of its session beside the send's own take: its QoS
