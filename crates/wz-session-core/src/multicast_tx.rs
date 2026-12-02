@@ -538,12 +538,14 @@ pub fn multicast_tx_group_retraction<R>(
     let refused = SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
     // A group holds no limits snapshot of its own: its key is bounded by the build's longest. The
     // key is read before the kind, so a key past it is refused whatever its kind.
-    let named = crate::lent_control::NamedKeyexpr::new(
-        key.mapping_id,
-        key.suffix.unwrap_or(""),
-        crate::limits::MaxKeyexprBytesHeld::default(),
-    )
-    .map_err(|_| refused)?;
+    let mut named = crate::lent_control::NamedKeyexpr::empty();
+    named
+        .name(
+            key.mapping_id,
+            key.suffix.unwrap_or(""),
+            crate::limits::MaxKeyexprBytesHeld::default(),
+        )
+        .map_err(|_| refused)?;
     if !has_plane_of(what) {
         return Err(SendWireError::FeatureDisabled);
     }
@@ -1449,12 +1451,10 @@ mod group_declarations_written_from_parts {
             GroupDeclaration::Token,
         ]);
         assert!(!missing.is_empty(), "this build lacks one plane at least");
-        let named = crate::lent_control::NamedKeyexpr::new(
-            0,
-            "demo/k",
-            crate::limits::MaxKeyexprBytesHeld::default(),
-        )
-        .expect("a named key");
+        let mut named = crate::lent_control::NamedKeyexpr::empty();
+        named
+            .name(0, "demo/k", crate::limits::MaxKeyexprBytesHeld::default())
+            .expect("a named key");
         for what in missing {
             for key in keys() {
                 let mut called = false;
