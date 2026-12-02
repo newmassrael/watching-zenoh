@@ -1106,7 +1106,16 @@ mod group_rejoin_tests {
     /// A is stopped, so B's report can come from nothing but what A sent on
     /// its way out. A Close that A queued and the group never carried leaves B
     /// to its lease, and the line below then says `LeaseExpired`.
-    #[tokio::test(start_paused = true)]
+    ///
+    /// In real time, not paused: the Close is written by the link's transmit task,
+    /// which runs on the TX runtime's own threads (`WzRuntime::Tx`), and a paused
+    /// clock does not wait for them. While A's loop waits for that task the test's
+    /// runtime is idle, so the paused clock jumps from B's sweep to B's sweep up to
+    /// A's lease, and B reports `LeaseExpired` for a Close that was carried a moment
+    /// later: 23 of 300 runs on one contended core (six runs at once), and none of
+    /// 50 alone. In real time the lease is a second of margin against a write of
+    /// microseconds.
+    #[tokio::test]
     async fn a_member_that_stops_is_reported_closed_by_the_other() {
         let bus = GroupBus::new(ENDPOINT);
         let (stop_a_tx, stop_a_rx) = watch::channel(false);
