@@ -12,7 +12,9 @@ The links of a session are named as the doors of `switch-doors` name them alread
 `zext_link_set_t` of 64 slots, the dialled link slot 0, the port in row `n` of the listen list
 slot `n + 1`, the group in row `k` of the list of groups slot `32 + k`
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
-every door below takes or answers that value. Every struct a door writes is sized under the
+every door below takes or answers that value. The 64 slots are fixed (the type is in the frozen
+baseline of revision 7): a set of more links is a new type with doors of its own, as a stream's
+slot rows are, and `zext_link_set_t` keeps its size and meaning. Every struct a door writes is sized under the
 header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 `crates/wz-capi-pico/src/sized.rs`); the one array a program hands (item 2's rows) is fixed, as
 `zext_proto_file_t` is, because the program allocates it.

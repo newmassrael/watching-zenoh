@@ -1331,7 +1331,9 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
  * groups the session joins is slot 32 + k. A link no slot names (a port past
  * row 30, a group past row 31) is used by an entity that states no set only.
  * Part of the unstable surface, and present only in a build with the
- * switch-doors capability. */
+ * switch-doors capability. The 64 slots are fixed: a set of more links is a
+ * new type with doors of its own, as a stream's slot rows are, and this one
+ * keeps its size and meaning. */
 typedef struct {
   uint64_t slots;
 } zext_link_set_t;
