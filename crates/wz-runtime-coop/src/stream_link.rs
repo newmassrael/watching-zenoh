@@ -2029,6 +2029,11 @@ where
         self.input_held()
     }
 
+    // A buffer the last read filled holds the part of a batch whose rest is still in the stream.
+    fn holds_whole_unit(&self) -> bool {
+        self.rx.behind.get() == Behind::Whole
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
@@ -3141,6 +3146,39 @@ mod tests {
         );
         full.service();
         assert_eq!(full.socket.waits.get(), 1, "so the loop waits");
+    }
+
+    /// A buffer the last read filled holds input but no whole batch: the rest of the batch it
+    /// holds the part of is still in the stream, which only the next read brings, so a read that
+    /// takes one face's input after another goes on to the next face there. A whole batch behind
+    /// the one handed over is one. Turned red by `holds_whole_unit` answering what `holds_input`
+    /// does for a filled buffer (a listener's read then takes one peer's stream for as long as
+    /// that peer keeps it full), or `false` for a whole batch held.
+    #[test]
+    fn a_filled_buffer_holds_input_but_no_whole_batch() {
+        let link = link();
+        let mut wire = batch(&[7; 32]);
+        wire.extend(batch(b"two"));
+        queue(&link, &wire);
+        assert_eq!(received(&link), Some(std::vec![7; 32]));
+        assert_eq!(
+            link.rx.held.get(),
+            link.rx.len,
+            "the read filled the buffer"
+        );
+        assert!(link.holds_input(), "the stream may hold what followed");
+        assert!(!link.holds_whole_unit(), "the rest is still in the stream");
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+
+        let behind = self::link();
+        let mut wire = batch(b"one");
+        wire.extend(batch(b"two"));
+        queue(&behind, &wire);
+        assert_eq!(received(&behind).as_deref(), Some(&b"one"[..]));
+        assert!(
+            behind.holds_whole_unit(),
+            "CONTROL: the second batch lies behind the first"
+        );
     }
 
     /// The copying receive hands over the batch the lending one would, past an empty batch, and

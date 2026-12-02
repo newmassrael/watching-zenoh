@@ -1905,6 +1905,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
             && !self.waits_for_chain_buffer()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.pump.assume_init_ref() }
+            .link()
+            .holds_whole_unit()
+            && !self.waits_for_chain_buffer()
+    }
+
     fn established(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.handshake_completed()

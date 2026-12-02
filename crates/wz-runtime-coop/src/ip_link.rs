@@ -305,6 +305,10 @@ where
         on_variant!(self, link => link.holds_input())
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        on_variant!(self, link => link.holds_whole_unit())
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         on_variant!(self, link => link.waits_for_buffer())
@@ -694,6 +698,10 @@ where
 
     fn holds_input(&self) -> bool {
         on_added!(self, link => link.holds_input())
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        on_added!(self, link => link.holds_whole_unit())
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -1290,6 +1298,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

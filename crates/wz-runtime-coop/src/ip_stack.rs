@@ -407,6 +407,10 @@ where
         either!(self, link => link.holds_input())
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        either!(self, link => link.holds_whole_unit())
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         either!(self, link => link.waits_for_buffer())

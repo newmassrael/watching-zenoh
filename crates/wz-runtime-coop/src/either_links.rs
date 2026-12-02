@@ -376,6 +376,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.holds_input())
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        on_side!(EitherPump, self, link => link.holds_whole_unit())
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         on_side!(EitherPump, self, link => link.waits_for_buffer())
