@@ -1049,6 +1049,114 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
+/// The take that decides a publisher's first bare put at a send epoch plans its way only when
+/// every link up names the key as the session does, and asks each link by a try of its face's
+/// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face
+/// whose place another sender holds is not asked: the take may not wait for a place under the
+/// lock, so it keeps no plan, and the put still reaches the other face. Once the place is free the
+/// next bare put asks again and keeps the plan, and the put after it is written from the plan.
+/// The place is held by the test's own thread, as a send holds it. Turned red by a try under the
+/// deciding take that a debug build fails on (`found_held`), by a plan kept past a face not
+/// asked, or by one not kept once the place is free. Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[cfg(all(
+    debug_assertions,
+    not(feature = "host-sys"),
+    wz_face_places,
+    feature = "shared-key-ids"
+))]
+#[test]
+fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
+    use wz_capi_port::{BareWrite, FanoutError, FilterPlane, FilteredPut, FilteredWrite};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/plan/**"),
+            counting(&second, "demo/plan/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        let hold = listener
+            .acquire_keyexpr("demo/plan/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/plan/x",
+                &wire,
+                None,
+                false,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let planned = || listener.plan_state(filter).1;
+        let plans = || listener.takes.plans.load(Ordering::SeqCst);
+
+        let asked = listener.plan_links();
+        let held = listener
+            .holding_the_send_place_of(1, || listener.publish_filtered(filter, b"v", bare))
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            held,
+            FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+            "CONTROL: the put is dropped on the held face and its caller told"
+        );
+        assert!(
+            listener.plan_links() > asked,
+            "CONTROL: the first bare put at the epoch asks the links"
+        );
+        assert!(!planned(), "no plan is kept past a face not asked");
+        sim.turns_until("the other client to hear the put", || {
+            heard_each() == [0, 1]
+        });
+        sim.turns_to_rest();
+
+        let (asked, before) = (listener.plan_links(), plans());
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            listener.plan_links() - asked,
+            2,
+            "with the place free each face is asked"
+        );
+        assert!(planned(), "the plan is kept once every face was asked");
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            plans() - before,
+            1,
+            "the put after it is written from the plan"
+        );
+        sim.turns_until("both clients to hear both puts", || heard_each() == [2, 3]);
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [2, 3], "each face was sent each put once");
+    });
+}
+
 /// A batch step of a listener with two clients takes the session once, to read which faces are
 /// up, and steps each face's window under a hold of that face's send place alone
 /// (`CoopEngine::on_face_legs`), so a step waits behind no send on another face; the dial role's
