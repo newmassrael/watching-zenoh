@@ -367,10 +367,17 @@ impl<const N: usize> InlineText<N> {
 
     /// The text.
     pub fn as_str(&self) -> &str {
-        // The bytes up to `len` are those of a `&str`, copied whole by `of` and never written
-        // after, so they read as the text they were.
-        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
+        inline_text(&self.bytes, self.len)
     }
+}
+
+/// The first `len` of `bytes` as the text they hold: [`InlineText::as_str`] of every bound in
+/// one body, where each reader of a face's text inlined the check of its bytes.
+#[inline(never)]
+fn inline_text(bytes: &[u8], len: usize) -> &str {
+    // The bytes up to `len` are those of a `&str`, copied whole by `InlineText::of` and never
+    // written after, so they read as the text they were.
+    core::str::from_utf8(bytes.get(..len).unwrap_or_default()).unwrap_or_default()
 }
 
 impl<const N: usize> PartialEq for InlineText<N> {
