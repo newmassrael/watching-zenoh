@@ -62,6 +62,7 @@ fn answering(session: &dyn SessionEngine) -> Seen {
             None,
             wz_capi_port::EntityOrder::Queryable {
                 complete: false,
+                history: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
                     move |query: &dyn QueryView, out: &mut dyn ReplyOut, _: &dyn QueryHolder| {
