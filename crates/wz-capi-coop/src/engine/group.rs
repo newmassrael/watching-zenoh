@@ -3587,11 +3587,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
         }
     }
 
-    #[inline(always)]
+    // Written once, then admitted by the stage or kept in the queue: one body for every kind,
+    // where each of the sink's methods inlined each kind's writer twice, once for each place.
+    #[inline(never)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        if !self.try_tx(&mut |tx| tx.stage.enqueue_reply(reply)) {
-            let _ = reply.encoded(|message| self.slot.replies().keep(message));
-        }
+        let _ = reply.encoded(|message| {
+            if !self.try_tx(&mut |tx| tx.stage.admit_reply(message)) {
+                let _ = self.slot.replies().keep(message);
+            }
+        });
     }
 }
 
