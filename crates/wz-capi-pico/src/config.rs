@@ -423,6 +423,10 @@ pub(crate) struct ConfigState {
     /// How the session opened from this config is driven (`zext_config_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     pub(crate) drive: crate::drive_mode::Drive,
+    /// The region of the program's memory the session opened from this config reserves its arena
+    /// in (`zext_config_session_region`), in place of the build's memory.
+    #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+    pub(crate) region: Option<crate::session_region::SessionRegion>,
 }
 
 impl ConfigState {
@@ -474,6 +478,8 @@ impl ConfigState {
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             addr_of_mut!((*at).drive).write(Default::default());
+            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            addr_of_mut!((*at).region).write(None);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -489,6 +495,8 @@ impl ConfigState {
             time_base,
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             drive,
+            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            region,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -500,6 +508,8 @@ impl ConfigState {
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
         addr_of_mut!((*at).drive).write(*drive);
+        #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+        addr_of_mut!((*at).region).write(*region);
     }
 }
 

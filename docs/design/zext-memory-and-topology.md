@@ -141,8 +141,8 @@ z_result_t zext_config_session_region(z_loaned_config_t *config, void *base, siz
 
 typedef struct zext_session_region_state_t {
   size_t struct_size;
-  size_t asked_bytes; /* what the last open over the region asked of it, fit or not */
-  size_t held_bytes;  /* what a session's arena holds of it now; 0: the program's again */
+  size_t asked_bytes; /* what the last open asked of it, head included, fit or not */
+  size_t held_bytes;  /* what a session's arena holds of it, head included; 0: free */
 } zext_session_region_state_t;
 
 z_result_t zext_session_region_state(const void *base, zext_session_region_state_t *out);
@@ -175,11 +175,19 @@ struct, a base not aligned, or a head that holds no record.
 state in its arena; its tables take their rows of the allocator as they fill. The region then holds
 that state, and the rows are not the region's.
 
-**Tests.** An open over a region lays its arena in it (`held_bytes` is the engine's
-`arena_bytes`, the arena's first byte past the head); the arena goes back when the session and its
-entities are dropped (`held_bytes` 0); a region one byte short refuses the open with what it asked
-written; a region a session holds refuses a second open; a misaligned base, a length within the
-head and a head the library never wrote are refused; the tokio engine refuses the door.
+**The record's word.** The head holds a mark and two bits: an open is under way (from its claim
+until it ends, opened or refused) and an arena lies there (from its reserve until it is given
+back). Each bit changes by one atomic step, so an arena given back while its open is still ending,
+or an open ending while its arena lives on, leaves the other's bit as it is; the region is free
+when neither is set.
+
+**Tests.** An open over a region of exactly what an open asked lays its arena in it (`held_bytes`
+is what it asked, the head included); the arena goes back when the session is dropped
+(`held_bytes` 0) and the region opens again; a region one byte short refuses the open with what it
+asked written; a region a session holds refuses a second open; a misaligned base, a length within
+the head and a head that is neither zero nor the library's are refused, the last left as it was;
+the region is free only once both its open has ended and its arena is given back, in either order;
+the tokio engine refuses the door.
 
 ## 4. The session's tasks, run on the program's threads
 

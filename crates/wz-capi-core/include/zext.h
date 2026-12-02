@@ -3105,6 +3105,46 @@ z_result_t zext_session_memory_row(const z_loaned_session_t *session,
                                      size_t index,
                                      zext_session_memory_row_t *out);
 
+/* ================================================ a session's region
+ *
+ * In a library built with the object-pool-region capability, a config may
+ * name a region of the program's memory that the session opened from it
+ * reserves its arena in, in place of the build's memory. The library keeps
+ * its record of the region in the region's first
+ * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
+ * lays the arena after them. The region is the session's from the open until
+ * the session and every entity of it are dropped; one open at a time holds
+ * it. An open whose arena does not fit is refused with
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or dialled, what it
+ * asked recorded: a program sizes its region by an open that asks. */
+#define ZEXT_SESSION_REGION_ALIGN 16
+#define ZEXT_SESSION_REGION_HEAD_BYTES 64
+
+typedef struct zext_session_region_state_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t asked_bytes; /* what the last open asked of the region, head
+                         included, fit or not */
+  size_t held_bytes;  /* what a session's arena holds of it now, head
+                         included; 0: the program's again */
+} zext_session_region_state_t;
+
+/* The session opened from config reserves its arena in the len bytes at
+ * base. A second call replaces the first. Z_OK; _Z_ERR_NULL for a NULL
+ * config or base; Z_EINVAL for a base not aligned to
+ * ZEXT_SESSION_REGION_ALIGN, a len not past the head, or a head that is
+ * neither zero nor a record of the library's (left as it is);
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine. z_open over a region another
+ * open or a session holds, or too short for the arena, answers
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY. */
+z_result_t zext_config_session_region(z_loaned_config_t *config, void *base,
+                                      size_t len);
+
+/* The library's record of the region at base, in out. Z_OK; _Z_ERR_NULL for
+ * a NULL argument; Z_EINVAL for a struct_size short of the struct, a base
+ * not aligned, or a head that holds no record. A refusal writes nothing. */
+z_result_t zext_session_region_state(const void *base,
+                                     zext_session_region_state_t *out);
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,

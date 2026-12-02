@@ -629,6 +629,10 @@ mod session_place;
 // (`zext.h`) of the unstable surface, over the session core's rows.
 #[cfg(feature = "session-memory")]
 pub mod session_memory;
+// A session's arena over memory the program hands over: wz doors (`zext.h`) of the unstable
+// surface, over the cooperative engine's arena.
+#[cfg(feature = "object-pool-region")]
+pub mod session_region;
 // How the session a config opens is driven, and the drive thread of one the application drives:
 // a wz door (`zext.h`) of the multi-threaded arm, beside the step.
 #[cfg(feature = "multi-thread")]
