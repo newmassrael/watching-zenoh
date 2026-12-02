@@ -102,17 +102,15 @@ use alloc::vec::Vec;
             all(test, feature = "transport-qos")
         )
     ),
+    // `push_body` and `push_capacity_hint`.
     all(
         feature = "codec-push",
         feature = "alloc",
         any(
             test,
-            feature = "tx-lend-only",
-            all(feature = "storage-profile", feature = "session-unicast"),
             all(
-                feature = "session-multicast",
-                feature = "codec-frame",
-                feature = "storage-profile"
+                feature = "storage-profile",
+                any(feature = "session-unicast", feature = "session-multicast")
             )
         )
     ),
@@ -622,7 +620,6 @@ where
     feature = "alloc",
     any(
         test,
-        feature = "tx-lend-only",
         all(
             feature = "storage-profile",
             any(feature = "session-unicast", feature = "session-multicast")
