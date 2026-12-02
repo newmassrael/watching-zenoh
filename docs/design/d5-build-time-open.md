@@ -144,6 +144,15 @@ plus thin typed wrappers"). It has four `#[inline(never)]` entry pairs over `(si
 The pattern is the one `alloc::raw_vec` uses for its non-generic `finish_grow`. Here it is applied
 to every allocation of the image, not only to growth.
 
+An entry does not make a call site smaller. The allocator's methods are already out of line
+(`CHeap` in `wz-capi-pico/src/os/no_std_host.rs`), so what the line of the `#[global_allocator]`
+static keeps at each of its 162 bodies (breakdown 5) is the call's argument setup: the size, the
+alignment and the call. A call of `object::take` costs the same. What an entry buys is a refusal
+answered as a value at every site that takes through it, and one place each kind's sites can be
+counted. The bytes fall only where sites go away: rows that own no heap (D5.5), a region freed in
+one call (2.3), and drop glue that gives back through an entry instead of each value's
+`dealloc`. So D5.6 is accepted on the count of sites (C3), not on the shape of the entries.
+
 ### 2.5 The two forms over one structure
 
 | | at-open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`, release, D12) | on-use (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, zenoh-pico preset) |
@@ -218,7 +227,7 @@ not kept at a smaller gain.
 | **D5.3** | the image: `Core`, the transport's and the engine's values and the face rows fields of one `#[repr(C)]` type, taken zeroed by `image::take`; the open writes the zid, the texts, the lowered counts and the dial face's life where they lie | `lend_session`, `SessionLent`, `LentHold`, `engine_of`'s second write, `assemble`'s moves, `lend_peer_pools`, `Sets::reserved`, `Departed::lent` at the open; `ArenaPlan` in a build without `runtime-plan` | D5.2; lane U1's S1 (the pump) is read first so the face rows' read half is not laid out twice | -4,000 / -2,500 |
 | **D5.4** | `RegionPlan::of`: the image's tail offsets from one `const fn` of the limits; with `runtime-plan` the same function at the open, its result the head's one plan value, read by the accessors (folded to constants elsewhere) | `lay_out_open`, `OpenPlan`'s run-time walk, `region_plan`/`lay_region_plan` | D5.3 | -1,000 / 0 |
 | **D5.5** | rows own no heap: `GroupSlot`'s and `MemberDeclarations`' vectors, `OwedKeyexprs`, the listener's `Listening` vector, `Arc<dyn Fn>` session callbacks, `Rc<dyn Pace>` become rows of tables the plan counts or plain fields (P11 triples, an enum for the pace) | drop glue of those types; their `dealloc` sites | D5.3 | -3,000 / -500 |
-| **D5.6** | one allocation entry per kind (2.4): every remaining `Box`, `Vec`, `String` and `Arc` of the image goes through `image`, `on_use` or `object`; the census of D5.0 becomes a ratchet | the inlined entry at 162 bodies; `finish_grow` callers | D5.5 | -2,500 / -1,000 |
+| **D5.6** | one allocation entry per kind (2.4): every remaining `Box`, `Vec`, `String` and `Arc` of the image goes through `image`, `on_use` or `object`; the census of D5.0 becomes a ratchet. Accepted on the site count (C3), since an entry leaves a call site's size as it was (2.4). Its first part, the doors' `object` entry with a link's texts refused as a value, is read before D5.5 | allocator call sites, each with its argument setup (162 bodies carry the entry's line today); `finish_grow` callers | D5.5 (the doors' part waits on nothing) | -2,500 / -1,000 |
 
 The sum of the floors is -13,000 on the api twin and -5,500 on the client, inside the breakdown's
 estimate for S5 (8 to 15 KB api, 5 to 8 KB client) plus the allocation sites S5 names. Each
@@ -278,12 +287,13 @@ of zenoh-pico at its best lands on main. Until then C1 and C2 are graded by thei
   replaces them.
 - Pass, end of D5.4: at most 2,216 bytes per cell, zenoh-pico's own assembly (1.1).
 
-**C3 Allocator call sites.**
+**C3 Allocator call sites.** D5.6's acceptance row. The entries' shape is not graded: it does not
+change a site's size (2.4).
 - Measurement: the D5.0 census.
 - Pass, end of D5.6, per cell:
-  - every direct call of the global allocator lies in one of `image`, `on_use`, `object` or
-    `wz_capi_pico::os`;
   - at most 16 sites;
+  - every direct call of the global allocator lies in one of `image`, `on_use`, `object` or
+    `wz_capi_pico::os`, which is where the sites are counted;
   - no drop of an `Arc<dyn ..>` or `Rc<dyn ..>` in `wz-capi-coop`, `wz-session-core` or
     `wz-runtime-coop`.
 - Each step: the count never rises.
