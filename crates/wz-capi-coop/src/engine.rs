@@ -8044,14 +8044,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
         Dispatch::over(&mut self.session)
     }
 
-    /// Whether an operation passes over a face whose link ended under it, which no read has let
-    /// go of yet, as over a face that is not up, rather than answer the link's refusal: a peer's
-    /// does, as it sends to each of its peers and fails for none, as zenoh-pico's peer writes each
-    /// peer's socket and reads no answer (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// Whether an operation passes over a face whose link ended under it, before its send or in
+    /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
+    /// than answer the link's refusal: a peer's does, as it sends to each of its peers and fails
+    /// for none, as zenoh-pico's peer writes each peer's socket and reads no answer
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A client's one link is
     /// its session's, whose failed send is the call's, as zenoh-pico's client answers it.
     fn passes_ended_links(&self) -> bool {
         self.config.whatami != WhatAmI::Client
+    }
+}
+
+/// How one face took a declaration's or a get leg's send ([`face_took`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FaceTook {
+    /// The link took it.
+    Sent,
+    /// The face's link ended under the call and the session passes over such a face
+    /// ([`Core::passes_ended_links`]): its next link is told what this one missed.
+    Ended,
+    /// The link refused it, or ended under it in a session that answers its link's refusal.
+    Refused,
+}
+
+/// What `send` to one face came to, `link_ended` read before it where `passes_ended`, and again
+/// after a refused one: a link that ends in the send (a first message finds its writer gone, which
+/// closes the gate to the next) or beside it is passed over as one that ended before, so which of
+/// the two came first does not decide the call.
+fn face_took(
+    passes_ended: bool,
+    link_ended: impl Fn() -> bool,
+    send: impl FnOnce() -> bool,
+) -> FaceTook {
+    if passes_ended && link_ended() {
+        return FaceTook::Ended;
+    }
+    if send() {
+        FaceTook::Sent
+    } else if passes_ended && link_ended() {
+        FaceTook::Ended
+    } else {
+        FaceTook::Refused
     }
 }
 
@@ -15567,13 +15601,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let ended = core::cell::Cell::new(false);
                 let sent = core.up_wire(face).and_then(|link| {
                     send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                        if passes_ended && !actions.sends_open() {
-                            ended.set(true);
-                            return false;
-                        }
-                        get_key_on_link(actions, keyexpr, abi, |mapping_id, suffix| match request {
-                            Some(query) => {
-                                wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
+                        let send = || {
+                            get_key_on_link(actions, keyexpr, abi, |mapping_id, suffix| {
+                                match request {
+                                    Some(query) => wz_session_core::wire_key::WireKey::from_parts(
+                                        mapping_id, suffix,
+                                    )
                                     .is_some_and(|key| {
                                         actions
                                             .send_get_parts(
@@ -15585,16 +15618,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                             )
                                             .map_err(|why| refused.set(Some(why)))
                                             .is_ok()
-                                    })
-                            }
-                            #[cfg(feature = "liveliness-get")]
-                            None => actions
-                                .send_interest_liveliness_get(u64::from(rid), mapping_id, suffix)
-                                .map_err(|why| refused.set(Some(why)))
-                                .is_ok(),
-                            #[cfg(not(feature = "liveliness-get"))]
-                            None => false,
-                        })
+                                    }),
+                                    #[cfg(feature = "liveliness-get")]
+                                    None => actions
+                                        .send_interest_liveliness_get(
+                                            u64::from(rid),
+                                            mapping_id,
+                                            suffix,
+                                        )
+                                        .map_err(|why| refused.set(Some(why)))
+                                        .is_ok(),
+                                    #[cfg(not(feature = "liveliness-get"))]
+                                    None => false,
+                                }
+                            })
+                        };
+                        let took = face_took(passes_ended, || !actions.sends_open(), send);
+                        ended.set(took == FaceTook::Ended);
+                        took == FaceTook::Sent
                     })
                 }) == Some(true);
                 if !sent {
@@ -19147,6 +19188,73 @@ mod face_ended_tests {
             !face_ended(false, true),
             "nor one whose session is not yet read up"
         );
+    }
+}
+
+#[cfg(test)]
+mod face_took_tests {
+    use super::{face_took, FaceTook};
+    use core::cell::Cell;
+
+    /// A send to a face whose link ends before it or in it is passed over where the session passes
+    /// over ended links, and refused where it does not; a link seen ended before is sent nothing
+    /// there, and a send the link took is taken whatever ended after it. The CONTROLS are a send
+    /// taken and one refused on a link that stays. Turned red by a link that ends in the send read
+    /// as a refusal in a session that passes over it, by one passed over in a session that does
+    /// not, or by a send made to a link seen ended.
+    #[test]
+    fn a_link_that_ends_before_or_in_the_send_is_passed_over_where_the_session_does() {
+        for passes_ended in [true, false] {
+            assert_eq!(
+                face_took(passes_ended, || false, || true),
+                FaceTook::Sent,
+                "CONTROL: a send taken ({passes_ended})"
+            );
+            assert_eq!(
+                face_took(passes_ended, || false, || false),
+                FaceTook::Refused,
+                "CONTROL: a refusal on a link that stays ({passes_ended})"
+            );
+            let ended = Cell::new(false);
+            let ends_in_it = || {
+                ended.set(true);
+                false
+            };
+            let expected = if passes_ended {
+                FaceTook::Ended
+            } else {
+                FaceTook::Refused
+            };
+            assert_eq!(
+                face_took(passes_ended, || ended.get(), ends_in_it),
+                expected,
+                "a link that ends in the send ({passes_ended})"
+            );
+            let ended = Cell::new(false);
+            let taken_then_ends = || {
+                ended.set(true);
+                true
+            };
+            assert_eq!(
+                face_took(passes_ended, || ended.get(), taken_then_ends),
+                FaceTook::Sent,
+                "a send taken before its link ended ({passes_ended})"
+            );
+        }
+        let sent = Cell::new(false);
+        let send = || {
+            sent.set(true);
+            false
+        };
+        assert_eq!(face_took(true, || true, send), FaceTook::Ended);
+        assert!(!sent.get(), "a link seen ended is sent nothing");
+        let sent = Cell::new(false);
+        let send = || {
+            sent.set(true);
+            false
+        };
+        assert_eq!(face_took(false, || true, send), FaceTook::Refused);
+        assert!(sent.get(), "a session that answers the refusal sends");
     }
 }
 

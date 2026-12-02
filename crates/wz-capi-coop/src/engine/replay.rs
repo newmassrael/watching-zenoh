@@ -998,8 +998,8 @@ fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// only once the declaration is made: a refusal that undoes it stops at the face that refused,
 /// takes back what the faces before it were sent and leaves every replay as it was, so nothing is
 /// kept to put back. Where `passes_ended` (`Core::passes_ended_links`), a face whose link ended
-/// under it is passed over as one that is not up: its next link is told everything the session
-/// holds when it comes up.
+/// under it, before its send or in it (`face_took`), is passed over as one that is not up: its
+/// next link is told everything the session holds when it comes up.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
@@ -1032,7 +1032,12 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
             continue;
         };
         let offer = |actions: &LinkActions<C, SinkOf<L>>| {
-            (passes_ended && !actions.sends_open()) || send.send_to(actions)
+            let took = super::face_took(
+                passes_ended,
+                || !actions.sends_open(),
+                || send.send_to(actions),
+            );
+            took != super::FaceTook::Refused
         };
         if emits_now(face, held.row)
             && super::send_through(wire, tx, &offer) == Some(false)
