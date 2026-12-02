@@ -377,8 +377,25 @@ read a message of a link as one of no link.
 
 **Size.** The capability is off by default and named by no release profile. Without it no view,
 marshal or held reply keeps a byte of the peer, so the default build's sample, query and reply
-objects keep their sizes; with it each grows by the `Option<SessionZid>` it keeps, as measured
-below.
+objects keep their sizes; with it each grows by the `Option<SessionZid>` it keeps. Measured on
+x86_64 Linux at d74c07ffb8, the default build against the same build with `link-peer`:
+
+| what | default | with `link-peer` | grows by |
+|---|---:|---:|---:|
+| kept sample (`KeptSample`), its pool slot | 560 | 576 | 16 |
+| reply (`ReplyMarshal`), its pool slot | 624 | 640 | 16 |
+| query (`QueryMarshal`); its pool slot | 392; 400 | 408; 416 | 16 |
+| the process pools of the three, 18 slots each | | | 864 |
+| library `.text` (`capi-nostd`, `size -A`) | 733,276 | 735,676 | 2,400 |
+| library `.data.rel.ro` | 24,176 | 24,584 | 408 |
+| library, all sections (`size -A` total) | 990,117 | 994,207 | 4,090 |
+| library file | 1,517,008 | 1,526,752 | 9,744 |
+
+The objects were read off the pool plan's measurement
+(`cargo test -p wz-capi-pico --lib the_slot_bytes_each_kind_leaves -- --ignored --nocapture`,
+with and without `--features link-peer`); the library is `wz-capi-pico-lib` built with
+`--profile capi-nostd --config crates/.cargo/capi-nostd.toml --target x86_64-unknown-linux-gnu`,
+with and without `--features abi/link-peer`.
 
 ## 8. A hold of the links' transmit admission, for a test
 
