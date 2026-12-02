@@ -1328,3 +1328,219 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
         "an instant zenoh-pico's reader does not read filters nothing"
     );
 }
+
+/// `len` zeroed bytes laid on a record's alignment, and the span over them.
+fn lent_words(len: usize) -> (Vec<u64>, core::ptr::NonNull<[u8]>) {
+    let mut words = vec![0xA5A5_A5A5_A5A5_A5A5u64; len.div_ceil(8)];
+    let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+    (words, core::ptr::NonNull::slice_from_raw_parts(base, len))
+}
+
+/// A cache of `depth` over `span`, with `overflow`.
+///
+/// # Safety
+/// `span` outlives the cache and nothing else touches it.
+unsafe fn lent_cache(
+    span: core::ptr::NonNull<[u8]>,
+    depth: usize,
+    overflow: Overflow,
+) -> LentCache {
+    // SAFETY: the caller's.
+    unsafe {
+        LentCache::over(
+            CacheConfig {
+                max_samples: depth,
+                ..CacheConfig::default()
+            },
+            overflow,
+            span,
+        )
+    }
+    .expect("the span holds a record")
+}
+
+/// A plain body of eight bytes: a record of 104 bytes.
+fn plain_body(sn: u32) -> SampleBody<'static> {
+    const PAYLOADS: [[u8; 8]; 8] = [
+        [0; 8], [1; 8], [2; 8], [3; 8], [4; 8], [5; 8], [6; 8], [7; 8],
+    ];
+    SampleBody {
+        keyexpr: "demo/k",
+        payload: &PAYLOADS[sn as usize % 8],
+        kind: SampleKind::Put,
+        encoding: None,
+        attachment: None,
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    }
+}
+
+/// Admit and keep a plain sample numbered `sn` in `cache`, as a put does: the admission's
+/// answer.
+fn lent_put(cache: &LentCache, sn: u32) -> Result<(), PublishError> {
+    cache.check_room(&plain_body(sn))?;
+    cache.keep(
+        plain_body(sn),
+        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
+    );
+    Ok(())
+}
+
+/// The sequence numbers `cache` answers every sample with, oldest first.
+fn lent_answered(cache: &LentCache) -> Vec<u32> {
+    let mut replies = Rec::default();
+    cache.answer(
+        &query(None),
+        &mut replies,
+        0,
+        &TimeGrammar(wz_session_core::time_range::core_float),
+    );
+    replies
+        .sourced
+        .iter()
+        .map(|source| source.as_ref().map_or(u32::MAX, |(_, _, sn)| *sn))
+        .collect()
+}
+
+/// A cache in lent bytes that lets its oldest go keeps its newest `depth` samples, and the bytes
+/// it is lent are zeroed first, whatever they held. Turned red by a cache made over the bytes as
+/// they were (the garbage reads as records), or a keep that ignores the depth.
+#[test]
+fn a_lent_cache_that_evicts_keeps_its_newest_samples() {
+    let (_words, span) = lent_words(1024);
+    // SAFETY: `_words` outlives the cache.
+    let cache = unsafe { lent_cache(span, 3, Overflow::EvictOldest) };
+    assert_eq!(cache.len(), 0, "the lent bytes were zeroed");
+    for sn in 0..6 {
+        assert_eq!(lent_put(&cache, sn), Ok(()));
+    }
+    assert_eq!(lent_answered(&cache), [3, 4, 5]);
+}
+
+/// A cache in lent bytes that refuses a new sample refuses it past its depth and past its bytes,
+/// keeping what it holds, and counts what it admitted and has not kept yet: a second admission
+/// that would not fit beside the first is refused until the first is withdrawn. Turned red by an
+/// admission that reads only what is kept, or a keep under `Room::Bounded`.
+#[test]
+fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_counts_what_it_admitted() {
+    let (_words, span) = lent_words(lent_span_bytes(2, 14).expect("a size"));
+    assert_eq!(
+        lent_span_bytes(2, 14),
+        Some(ring::RING_HEAD_BYTES + 2 * 104)
+    );
+    // SAFETY: `_words` outlives the cache.
+    let by_bytes = unsafe { lent_cache(span, 9, Overflow::RefuseNew) };
+    assert_eq!(lent_put(&by_bytes, 0), Ok(()));
+    assert_eq!(by_bytes.check_room(&plain_body(1)), Ok(()), "admitted");
+    assert_eq!(
+        by_bytes.check_room(&plain_body(2)),
+        Err(PublishError::ExceedsCacheRoom),
+        "the bytes are kept or admitted"
+    );
+    by_bytes.withdraw(&plain_body(1));
+    assert_eq!(
+        lent_put(&by_bytes, 2),
+        Ok(()),
+        "the withdrawal gave the room back"
+    );
+    assert_eq!(lent_put(&by_bytes, 3), Err(PublishError::ExceedsCacheRoom));
+    assert_eq!(lent_answered(&by_bytes), [0, 2]);
+
+    let (_words, span) = lent_words(1024);
+    // SAFETY: as above.
+    let by_depth = unsafe { lent_cache(span, 2, Overflow::RefuseNew) };
+    for sn in 0..2 {
+        assert_eq!(lent_put(&by_depth, sn), Ok(()));
+    }
+    assert_eq!(lent_put(&by_depth, 2), Err(PublishError::ExceedsCacheRoom));
+    assert_eq!(lent_answered(&by_depth), [0, 1]);
+}
+
+/// A sample kept in lent bytes is answered with everything it was sent with: its key, payload,
+/// encoding and schema, attachment, time and source. Turned red by a lent cache that keeps frames
+/// only.
+#[test]
+fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
+    let (_words, span) = lent_words(1024);
+    // SAFETY: `_words` outlives the cache.
+    let cache = unsafe { lent_cache(span, 4, Overflow::RefuseNew) };
+    let body = || SampleBody {
+        keyexpr: "demo/k",
+        payload: b"payload",
+        kind: SampleKind::Put,
+        encoding: Some(EncodingRef {
+            packed_id: 0x0B,
+            schema: Some(b"utf8"),
+        }),
+        attachment: Some(b"side-band"),
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    };
+    assert_eq!(cache.check_room(&body()), Ok(()));
+    cache.keep(
+        body(),
+        Some(&SourceInfo::new(&[0x07], 9, 41)),
+        &TimestampHint::new(1234, &[1]).unwrap(),
+    );
+    let mut replies = Rec::default();
+    cache.answer(
+        &query(None),
+        &mut replies,
+        0,
+        &TimeGrammar(wz_session_core::time_range::core_float),
+    );
+    assert_eq!(replies.keyed, [("demo/k".to_string(), b"payload".to_vec())]);
+    assert_eq!(replies.sourced, [Some((vec![0x07], 9, 41))]);
+    assert_eq!(
+        replies.metas,
+        [(
+            Some((0x0B, Some(b"utf8".to_vec()))),
+            Some(b"side-band".to_vec())
+        )]
+    );
+}
+
+/// Once a lent cache let its bytes go it reads them no more: it admits, keeps and answers
+/// nothing, and a second let-go does nothing. Turned red by a let-go that only forgets the
+/// records (a later put writes the program's bytes again).
+#[test]
+fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
+    let (words, span) = lent_words(1024);
+    // SAFETY: `words` outlives the cache.
+    let cache = unsafe { lent_cache(span, 4, Overflow::EvictOldest) };
+    assert_eq!(lent_put(&cache, 0), Ok(()));
+    cache.let_go();
+    cache.let_go();
+    assert_eq!(cache.len(), 0);
+    assert!(lent_answered(&cache).is_empty());
+    assert_eq!(
+        cache.check_room(&plain_body(1)),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    let before = words.clone();
+    cache.keep(plain_body(1), None, &TimestampHint::new(1, &[1]).unwrap());
+    assert_eq!(words, before, "nothing was written after the let-go");
+}
+
+/// Bytes too short for one record, or not laid on a record's alignment, make no cache and are
+/// left as they were. Turned red by a cache made over a span it cannot hold a record in, or
+/// bytes zeroed before the refusal.
+#[test]
+fn lent_bytes_too_short_or_misaligned_make_no_cache() {
+    let (words, span) = lent_words(ring::RING_HEAD_BYTES + ring::RECORD_HEAD_BYTES - 8);
+    let config = CacheConfig::default();
+    // SAFETY: `words` outlives the call.
+    assert!(unsafe { LentCache::over(config, Overflow::EvictOldest, span) }.is_none());
+    assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
+    let (words, span) = lent_words(1024);
+    let base = span.cast::<u8>();
+    // SAFETY: one byte past the base stays in the words, which outlive the call.
+    let skewed = core::ptr::NonNull::slice_from_raw_parts(
+        unsafe { core::ptr::NonNull::new_unchecked(base.as_ptr().add(1)) },
+        span.len() - 8,
+    );
+    // SAFETY: as above.
+    assert!(unsafe { LentCache::over(config, Overflow::RefuseNew, skewed) }.is_none());
+    assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
+}

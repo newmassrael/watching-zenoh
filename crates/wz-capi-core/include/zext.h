@@ -3849,6 +3849,88 @@ z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
                                    zext_encoding_parts_t *out);
 #endif
 
+/* ================================================ an advanced publisher's history
+ *
+ * An advanced publisher's cache keeps whole samples (key, payload, encoding,
+ * attachment, timestamp, source info, kind) and answers zenoh's cache
+ * queries with them on the reply QoS of its cache options. By default it
+ * keeps them in its session's ring of cached samples, which every cache of
+ * the session shares and which lets the oldest sample of any of them go for
+ * a new one. A program can lend a cache bytes of its own instead, sized for
+ * that publisher's depth, and choose what a full cache does with a new
+ * sample. It can also set the clock one session's history stamps are read
+ * from. Part of the unstable surface, in a library built with the advanced
+ * capability.
+ *
+ * LENT BYTES. bytes is on ZEXT_HISTORY_STORAGE_ALIGN and len is at least
+ * zext_history_storage_size(1, 0); zext_history_storage_size(n, b) is what
+ * holds n samples whose key, payload, encoding schema and attachment take b
+ * bytes together. The library zeroes them and owns them from the door's call
+ * until it calls release(release_context, bytes), once, on every path once
+ * the struct was read: before the door returns when it refuses, and during
+ * the publisher's undeclare otherwise, after any answer still reading them
+ * finished. release may be NULL. A NULL struct, or one whose struct_size the
+ * library refuses, is not read and not released.
+ *
+ * OVERFLOW. ZEXT_HISTORY_EVICT_OLDEST lets the oldest samples go for a new
+ * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
+ * sample it holds: a put or delete it could keep only by letting one go
+ * (max_samples kept, or its bytes full) is refused before anything is sent
+ * or numbered, with _Z_ERR_SYSTEM_OUT_OF_MEMORY. */
+#define ZEXT_HISTORY_STORAGE_ALIGN 8
+#define ZEXT_HISTORY_EVICT_OLDEST 0 /* a full cache lets its oldest go */
+#define ZEXT_HISTORY_REFUSE_NEW 1   /* a full cache refuses the new sample */
+
+typedef void zext_history_release_fn(void *context, void *bytes);
+
+typedef struct zext_history_storage_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  void *bytes;        /* the first byte, on ZEXT_HISTORY_STORAGE_ALIGN */
+  size_t len;         /* how many bytes */
+  zext_history_release_fn *release; /* gives the bytes back; may be NULL */
+  void *release_context;            /* handed to release */
+  uint8_t overflow; /* ZEXT_HISTORY_EVICT_OLDEST or ZEXT_HISTORY_REFUSE_NEW */
+} zext_history_storage_t;
+
+/* The bytes a history of samples samples (one at least) takes when each
+ * sample's key, payload, encoding schema and attachment take at most
+ * sample_bytes together; 0 when the size overflows. */
+size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
+
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
+/* ze_declare_advanced_publisher whose cache keeps its samples in the bytes
+ * storage lends. options must enable the cache; its max_samples bounds the
+ * samples kept as the bytes do.
+ *
+ * Z_OK; what ze_declare_advanced_publisher answers; Z_ERR_NULL for a NULL
+ * storage or bytes; Z_EINVAL for a struct_size refused, an unknown overflow,
+ * bytes off their alignment or too few, or options with no cache;
+ * ZEXT_ERR_UNSUPPORTED for a longer struct with a field this build lacks. */
+z_result_t zext_declare_advanced_publisher_in(
+    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
+    const z_loaned_keyexpr_t *keyexpr,
+    const ze_advanced_publisher_options_t *options,
+    const zext_history_storage_t *storage);
+#endif
+
+/* Set the clock the advanced publishers of session stamp their samples'
+ * times from, in place of the session's own clock: every put and delete of
+ * every advanced publisher of the session, declared before or after. A NULL
+ * read gives the stamps back to the session's clock. The session's times
+ * still never go back: a clock behind the last time it gave is stamped past
+ * it. While read answers non-zero, a put or delete is refused with
+ * _Z_ERR_TIMESTAMP_GENERATION_FAILED and nothing is sent. The clock is the
+ * program's choice, so a trusted-only policy (zext_clock_report) does not
+ * hold it back. read is called from whichever thread puts; context stays
+ * valid while it is set. After a later call returns, the library starts no
+ * call of the old clock; one already running may still be inside it.
+ *
+ * Z_OK; Z_ERR_NULL for a NULL session. */
+z_result_t zext_session_history_clock(const z_loaned_session_t *session,
+                                        zext_clock_read_fn *read,
+                                        void *context);
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,

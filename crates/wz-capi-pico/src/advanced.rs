@@ -567,8 +567,8 @@ pub(crate) unsafe fn declare_advanced_in(
     keyexpr: &str,
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
-    hlc: wz_node_time::node_clock::NodeHlc,
-    time: crate::last_timestamp::SessionTime,
+    clocks: crate::advanced_block::SessionClocks,
+    storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
     let (publisher, block, cache) = Block::begin(
@@ -576,8 +576,8 @@ pub(crate) unsafe fn declare_advanced_in(
         keyexpr,
         declared,
         options,
-        hlc,
-        time,
+        clocks,
+        storage,
         &mut adv_keyexpr,
     )?;
     let write_state = |at: NonNull<AdvPubState>| {
@@ -631,7 +631,23 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| {
+    guarded(|| declare_advanced_publisher(zs, pub_, keyexpr, options, None))
+}
+
+/// The body of every door that declares an advanced publisher: pico's, and the one whose cache
+/// keeps its samples in bytes the program lends (`storage`, given back on every refusal and once
+/// the publisher is undeclared; refused with `Z_EINVAL` when the options ask for no cache).
+///
+/// # Safety
+/// The doors' arguments, as `ze_declare_advanced_publisher` takes them.
+pub(crate) unsafe fn declare_advanced_publisher(
+    zs: *const z_loaned_session_t,
+    pub_: *mut ze_owned_advanced_publisher_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const ze_advanced_publisher_options_t,
+    storage: Option<crate::history_storage::HistoryStorage>,
+) -> ZResult {
+    {
         if pub_.is_null() {
             return Z_ERR_NULL;
         }
@@ -694,8 +710,11 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             ke,
             declared,
             &block_options,
-            handle.ext.hlc.clone(),
-            handle.ext.time.clone(),
+            crate::advanced_block::SessionClocks {
+                hlc: handle.ext.hlc.clone(),
+                time: handle.ext.time.clone(),
+            },
+            storage,
         ) {
             Ok(state) => {
                 (*pub_).handle = state.cast::<c_void>();
@@ -703,7 +722,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             }
             Err(code) => code,
         }
-    })
+    }
 }
 
 /// What lets go of a live advanced publisher's handle, its family's drop
@@ -3634,6 +3653,272 @@ mod tests {
             };
             assert_eq!(code, Z_OK);
         }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Counts the releases of lent bytes whose context is an `AtomicUsize`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    unsafe extern "C" fn count_release(context: *mut c_void, _bytes: *mut c_void) {
+        // SAFETY: the context is the `AtomicUsize` the test keeps alive past every release.
+        let count = unsafe { &*(context as *const std::sync::atomic::AtomicUsize) };
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A storage struct lending `words` to a history whose full cache handles a new sample by
+    /// `overflow`, its release counted in `released`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lent_storage(
+        words: &mut [u64],
+        overflow: u8,
+        released: &std::sync::atomic::AtomicUsize,
+    ) -> crate::history_storage::zext_history_storage_t {
+        crate::history_storage::zext_history_storage_t {
+            struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
+            bytes: words.as_mut_ptr().cast(),
+            len: core::mem::size_of_val(words),
+            release: Some(count_release),
+            release_context: core::ptr::from_ref(released).cast_mut().cast(),
+            overflow,
+        }
+    }
+
+    /// A cached publisher declared over lent bytes that refuse a new sample keeps its samples
+    /// there: its puts past its depth are refused before they are numbered, the bytes hold its
+    /// records, and its undeclare gives the bytes back once, before it returns. Turned red by a
+    /// lent publisher whose cache lies in the session's ring, or an undeclare that does not
+    /// release the bytes.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_publisher_over_lent_bytes_keeps_its_depth_there_and_gives_them_back_at_its_undeclare() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher_in, ZEXT_HISTORY_REFUSE_NEW};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = vec![0u64; 128];
+        let storage = lent_storage(&mut words, ZEXT_HISTORY_REFUSE_NEW, &released);
+        let mut options = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/lent".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the declaration, which copies the key.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live, and `words` outlives the publisher.
+        let code = unsafe {
+            zext_declare_advanced_publisher_in(loaned, &mut publisher, ke, &options, &storage)
+        };
+        assert_eq!(code, Z_OK);
+        let state = publisher.handle.cast::<AdvPubState>();
+        // SAFETY: the publisher is live and its place stands until its undeclare below.
+        let held = unsafe { &*state };
+        let put = || {
+            held.block.publish(
+                &held.publisher,
+                &engine,
+                b"x",
+                None,
+                None,
+                wz_session_core::sample::SampleKind::Put,
+            )
+        };
+        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Err(PublishError::ExceedsCacheRoom));
+        assert_eq!(
+            held.block.next_number(),
+            Some(2),
+            "the refused put took no number"
+        );
+        assert_eq!(
+            advanced_publish_code(put()),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "the door's answer"
+        );
+        assert!(
+            words.iter().any(|word| *word != 0),
+            "the samples were written into the lent bytes"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "released by the undeclare"
+        );
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Lent bytes the declaration refuses are released before the door answers: options with no
+    /// cache, a null handle, a session with every place held; a storage struct the size rule
+    /// refuses is not released, as its fields are not read. Turned red by a refusal path that
+    /// returns with the program's bytes still the library's.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn lent_bytes_a_declaration_refuses_are_released_before_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{
+            zext_declare_advanced_publisher_in, ZEXT_HISTORY_EVICT_OLDEST,
+        };
+        use crate::object_slot::{Kind, Slot};
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = vec![0u64; 128];
+        let storage = lent_storage(&mut words, ZEXT_HISTORY_EVICT_OLDEST, &released);
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/refused".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let uncached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live or null as the case under test names.
+        let declare = |publisher: *mut ze_owned_advanced_publisher_t,
+                       options: &ze_advanced_publisher_options_t| unsafe {
+            zext_declare_advanced_publisher_in(loaned, publisher, ke, options, &storage)
+        };
+        assert_eq!(declare(&mut publisher, &uncached), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "no cache to lend them to"
+        );
+        assert_eq!(declare(core::ptr::null_mut(), &cached), Z_ERR_NULL);
+        assert_eq!(released.load(Ordering::SeqCst), 2, "no handle to write");
+        let held: alloc::vec::Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher))
+                .collect();
+        assert_eq!(declare(&mut publisher, &cached), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(released.load(Ordering::SeqCst), 3, "no place for it");
+        assert!(
+            publisher.handle.is_null(),
+            "a refused publisher hands nothing back"
+        );
+        drop(held);
+        let mut short = storage;
+        short.struct_size = 8;
+        // SAFETY: as above.
+        let code = unsafe {
+            zext_declare_advanced_publisher_in(loaned, &mut publisher, ke, &cached, &short)
+        };
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            3,
+            "a struct not read is not released"
+        );
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The history clock set on a session stamps its advanced publishers' samples: a fresh
+    /// session's first sample takes the clock's time, ordered by the session's times, and the
+    /// door gives the stamps back to the node clock when unset. Turned red by a door that sets
+    /// the clock on another holder of the session's time than its publishers read.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_history_clock_door_stamps_the_sessions_publishers() {
+        use crate::history_storage::zext_session_history_clock;
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        unsafe extern "C" fn at_ten(_: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+            // SAFETY: the library hands writable places.
+            unsafe {
+                *secs = 10;
+                *nanos = 0;
+            }
+            0
+        }
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let mut publisher = declared_advanced_publisher(
+            loaned,
+            c"demo/adv/clocked",
+            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
+        );
+        // SAFETY: the session is live; the read touches no context.
+        let code =
+            unsafe { zext_session_history_clock(loaned, Some(at_ten), core::ptr::null_mut()) };
+        assert_eq!(code, Z_OK);
+        let state = publisher.handle.cast::<AdvPubState>();
+        // SAFETY: the publisher is live and its place stands until its undeclare below.
+        let engine = unsafe { crate::object_slot::entity_engine(state) };
+        // SAFETY: as above.
+        let held = unsafe { &*state };
+        let put = || {
+            held.block.publish(
+                &held.publisher,
+                engine,
+                b"x",
+                None,
+                None,
+                wz_session_core::sample::SampleKind::Put,
+            )
+        };
+        assert_eq!(put(), Ok(()));
+        assert_eq!(
+            handle.ext.time.give(0),
+            Some((10u64 << 32) + 1),
+            "the sample took the clock's time"
+        );
+        // SAFETY: as above.
+        let code = unsafe { zext_session_history_clock(loaned, None, core::ptr::null_mut()) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(put(), Ok(()));
+        assert!(
+            handle.ext.time.give(0).expect("time left") >> 32 > 1_700_000_000,
+            "unset, the node clock stamps again"
+        );
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
