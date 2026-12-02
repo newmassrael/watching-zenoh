@@ -17712,7 +17712,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// ask, whose members declare nothing, has no peer that declared a match. `None` for a filter
     /// the session does not hold.
     #[cfg(feature = "link-sets")]
-    fn filter_links_in(core: &Core<L, C>, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+    fn filter_links_in(
+        core: &Core<L, C>,
+        published: Published<'_>,
+        id: FilterId,
+    ) -> Option<wz_capi_port::FilterLinks> {
         let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
         let declared = FilterMatch::counting(plane, keyexpr);
@@ -17720,7 +17724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             row.links(),
             FilterMatch::under(core.policy.write_filter_scope(), plane, keyexpr),
         );
-        let goes = !Self::holds_back_in(core, id);
+        let goes = !Self::holds_back_in(core, published, id);
         let mut links = wz_capi_port::FilterLinks::default();
         for (_, place) in core.session.faces.placed() {
             if place.face.up(place.row).is_none() {
@@ -18981,7 +18985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "link-sets")]
     fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
         let core = self.live()?;
-        Self::filter_links_in(&core.0, id)
+        Self::filter_links_in(&core.0, self.core.published(), id)
     }
 
     // Read off the row, which keeps the set only where the build keeps sets (`link-sets`).
