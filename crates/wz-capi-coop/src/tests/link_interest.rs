@@ -33,6 +33,10 @@ const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 /// The host the client dials from.
 const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
+/// The host a client session of the engine itself dials from, beside the stand-in's.
+#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
 const FILTER_KEY_ID: ExprId = 1;
 
@@ -190,6 +194,102 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
             answers,
             [false],
             "one declaration answers the aggregated Interest, and it is not complete"
+        );
+    });
+}
+
+/// A coop client's two queriers on `demo/listener/a`, one counting any queryable and one only a
+/// complete one, against a coop listener that holds an incomplete queryable on
+/// `demo/listener/**`: each querier's write filter asks its aggregated Interest of the listener,
+/// whose answer opens the filter that counts any queryable, and leaves the one that requires a
+/// complete queryable shut. The filters and their matching listeners are declared before the
+/// world turns again, so the answers reach a client whose listeners already wait for them. The
+/// matching listener of the open filter is told it matches once, and the other is told nothing.
+/// Turned red by an answer that makes the client's table lose the queryable, or that tells a
+/// listener a status it then takes back.
+#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+#[test]
+fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_says() {
+    use wz_capi_port::{FilterPlane, QueryHolder, QueryableSink};
+    use wz_session_core::declare_form::InterestAsk;
+    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    const CLIENT_KEY: &str = "demo/listener/a";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, _stand_in, _heard) = a_client_dials_the_listener(&sim, |listener| {
+            listener
+                .declare_entity_on_wire(
+                    "demo/listener/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        allowed_origin: Locality::Any,
+                        sink: QueryableSink::shared(
+                            |_query: &dyn QueryView,
+                             _out: &mut dyn ReplyOut,
+                             _holder: &dyn QueryHolder| {},
+                        ),
+                    },
+                )
+                .expect("the listener declares its queryable");
+        });
+        let client = sim.open_handed(
+            CLIENT_HOST_COOP,
+            CoopConfig {
+                endpoints: vec![format!("tcp/{LISTENER_AT}")],
+                zid: config_zid(0xc2),
+                ..client_config()
+            },
+        );
+        let ask = || {
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(CLIENT_KEY),
+                aggregate: true,
+            })
+        };
+        let mut filters = Vec::new();
+        let mut told = Vec::new();
+        for complete_required in [true, false] {
+            let filter = client
+                .declare_write_filter(
+                    FilterPlane::Queryables { complete_required },
+                    CLIENT_KEY,
+                    &WireKey::literal(),
+                    ask(),
+                    false,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let (sink, log) = super::heard();
+            client
+                .declare_filter_matching_listener(filter, sink)
+                .expect("a filter takes a listener");
+            filters.push(filter);
+            told.push(log);
+        }
+        sim.turns_until("the querier that counts any queryable to match", || {
+            *told[1].lock().unwrap() == [true]
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            *told[1].lock().unwrap(),
+            [true],
+            "told it matches once, and kept"
+        );
+        assert!(
+            !client.write_filter_active(filters[1]),
+            "its filter is open"
+        );
+        assert!(
+            told[0].lock().unwrap().is_empty(),
+            "the querier that requires a complete queryable is told nothing"
+        );
+        assert!(
+            client.write_filter_active(filters[0]),
+            "and its filter stays shut"
         );
     });
 }
