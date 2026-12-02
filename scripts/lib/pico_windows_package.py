@@ -289,19 +289,24 @@ LIKE_PROFILE = "host-peer"
 # and the release keeps, each to a ratchet only. `--size-features` holds the release's features to
 # the two lists, so a feature the release gains without its rows is a finding where they are read.
 RELEASE_DOORS = (
-    "app-transport", "callbacks-refused", "config-document", "config-drive", "config-policy",
-    "conformance-digest", "device-requires", "e2e-receiver", "e2e-sender", "e2e-sender-demux",
-    "e2e-supervision", "get-to-peer", "instance-key", "link-event-cause", "message-catalog",
-    "message-payload", "redeclare", "remote-declaration-watch", "replay-cache", "session-step",
-    "shared-key-ids", "switch-doors", "time-base",
+    "admin-space", "app-transport", "callbacks-refused", "clock-source", "config-document",
+    "config-drive", "config-policy", "conformance-digest", "declarations-synced-event",
+    "device-requires", "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision",
+    "encoding-parts", "event-ring", "get-to-peer", "instance-key", "key-set-closed",
+    "link-event-cause", "link-settings", "locality-check", "message-catalog", "message-payload",
+    "object-pool", "object-pool-region", "placed-channels", "proto-text", "publication-options",
+    "publisher-settings", "redeclare", "remote-declaration-watch", "replay-cache",
+    "resource-snapshot", "segment-sender", "session-memory", "session-step", "shared-key-ids",
+    "supervision", "switch-doors", "time-base", "tls-mbedtls", "token-state",
 )
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
     "advanced-miss-self-retract", "config-limits",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
-    "handshake-regions", "interest-answer", "interest-future", "link-admission",
-    "multicast-locator-keys",
-    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "scouting-ext-read-past",
+    "handshake-regions", "interest-answer", "interest-future", "link-admission", "local-queryable",
+    "local-subscriber", "multicast-declarations", "multicast-locator-keys",
+    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "scout-group-socket",
+    "scout-rx-verdicts", "scouting-ext-read-past",
     "tx-expiry-run", "tx-fragment-credit", "tx-held-wait", "tx-probe", "tx-stream-owed", "udp-listen",
 )
 # Every feature held apart over the twin, the doors first.
@@ -3271,10 +3276,10 @@ def selftest() -> int:
     without_door = [f for f in release if f != RELEASE_DOORS[0]]
     expect("a release that is the like-for-like library and exactly the features with rows is no "
            "finding", door_findings(release, like) == [] and door_findings(list(reversed(release)), like) == [])
-    for features, base, word in ((release + ["proto-text"], like, "proto-text"),
+    for features, base, word in ((release + ["gossip"], like, "gossip"),
                                  (release[:-1], like, RELEASE_BEHAVIOURS[-1]),
                                  (without_door, like, RELEASE_DOORS[0]),
-                                 (release, like + ["admin-space"], "admin-space")):
+                                 (release, like + ["raweth-transport"], "raweth-transport")):
         found = door_findings(features, base)
         expect(f"a feature with no rows, rows of no feature and a like-for-like feature the release "
                f"has not are each one finding naming it ({word}: {found})",

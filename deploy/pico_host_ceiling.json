@@ -1199,6 +1199,246 @@
       "target": "budget",
       "budget": null,
       "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-admin-space": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-clock-source": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-declarations-synced-event": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-encoding-parts": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-event-ring": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-key-set-closed": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-settings": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-locality-check": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-object-pool": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-object-pool-region": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-placed-channels": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-proto-text": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-publication-options": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-publisher-settings": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-resource-snapshot": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-segment-sender": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-session-memory": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-supervision": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-tls-mbedtls": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-token-state": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-local-queryable": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-local-subscriber": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-multicast-declarations": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-scout-group-socket": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-scout-rx-verdicts": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-admin-space": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-clock-source": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-declarations-synced-event": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-encoding-parts": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-event-ring": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-key-set-closed": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-settings": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-locality-check": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-object-pool": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-object-pool-region": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-placed-channels": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-proto-text": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-publication-options": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-publisher-settings": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-resource-snapshot": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-segment-sender": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-session-memory": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-supervision": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-tls-mbedtls": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-token-state": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-local-queryable": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-local-subscriber": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-multicast-declarations": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-scout-group-socket": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-scout-rx-verdicts": {
+      "target": "ratchet",
+      "ratio_at_most": null
     }
   }
 }
