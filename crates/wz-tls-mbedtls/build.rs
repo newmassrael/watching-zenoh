@@ -69,6 +69,15 @@ fn main() {
     if host {
         cmake_config.cflag("-DWZ_TLS_HOST=1");
     }
+    // The cmake crate writes a Visual Studio build's Release flags itself, as the C compiler's flags
+    // less every optimisation flag (cmake 0.1, `set_compiler`: "this *overrides* things like the
+    // optimization flags"), so an MSVC build of Mbed TLS was compiled without optimisation in every
+    // profile, its byte swaps calls of the C runtime's functions rather than instructions. Stated
+    // here, the Release flags are CMake's own for MSVC; the C runtime and the build's definitions
+    // stay in the flags of every configuration, where the cmake crate puts them too.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        cmake_config.define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
+    }
     let dst = cmake_config
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
