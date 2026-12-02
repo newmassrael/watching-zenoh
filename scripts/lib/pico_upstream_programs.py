@@ -40,9 +40,8 @@ for the Unix programs, `msvc-posix/unistd.h`, the POSIX calls they make beside t
 and two thread calls); and `pico_task_calls.c`, zenoh-pico's two task calls of its system layer,
 beside the one test that starts its own tasks, when it is built against the library under test.
 Where a program reads zenoh-pico's private layer, the read is replaced by exact match with the
-public call that means the same: `test_encoding_with_id`'s one line and the client test's reads, the
-integration lane's own replacements read from its file, and the wildcard test's one print of a
-private id. Every program left out is in `NOT_RUN` with its reason, and the selftest holds the table
+public call that means the same: the client test's reads, the integration lane's own replacements
+read from its file, and the wildcard test's one print of a private id. Every program left out is in `NOT_RUN` with its reason, and the selftest holds the table
 to the vendored tree, so a program upstream adds is a red there until it is placed.
 
 THE PEERS are real: a program that talks to another is paired with zenoh-pico's own counterpart
@@ -221,13 +220,6 @@ def win(name: str, **kw) -> Program:
     return Program(f"examples/windows/{name}.c", **kw)
 
 
-# `test_encoding_with_id` drops `e2` and then checks it, where it means the `e4` it just made; the
-# integration lane's `ENCODING_CHECKS_E4` says why the real library passes the text by accident.
-ENCODING_CHECKS_E4 = (
-    'z_encoding_from_substr(&e4, "custom_id;custom_schema", 16);\n    assert(z_internal_encoding_check(&e2));',
-    'z_encoding_from_substr(&e4, "custom_id;custom_schema", 16);\n    assert(z_internal_encoding_check(&e4));',
-)
-
 # The API tests that need no network have no stub arm, so they import no particular call.
 ALONE_TESTS = ("z_api_null_drop_test", "z_api_double_drop_test", "z_api_bytes_test", "z_api_encoding_test")
 ROUTED_TESTS = ("z_api_alignment_test", "z_api_liveliness_test", "z_api_cancellation_test", "z_api_matching_test",
@@ -283,7 +275,7 @@ def example(make, name: str) -> Program:
 
 
 PROGRAM_LIST = (
-    [test(n, body=None, corrections=(ENCODING_CHECKS_E4,) if n == "z_api_encoding_test" else ()) for n in ALONE_TESTS]
+    [test(n, body=None) for n in ALONE_TESTS]
     + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
        for n in ROUTED_TESTS]
     + [test("z_wildcard_subscription_test", corrections=(WILDCARD_PUBLISHER_ID,)),
@@ -1641,20 +1633,16 @@ def selftest() -> int:
     expect("an id narrows to its one scenario",
            [sc.id for sc in selected("windows", None, ["c99/z_sub"])] == ["c99/z_sub"])
 
-    text = ('a\nz_encoding_from_substr(&e4, "custom_id;custom_schema", 16);\n'
-            '    assert(z_internal_encoding_check(&e2));\n')
+    pair = ("check(&e2));", "check(&e4));")
+    text = "a\n    assert(z_internal_encoding_check(&e2));\n"
     expect("the correction replaces its one line",
-           "check(&e4));" in corrected(text, (ENCODING_CHECKS_E4,), "t") and "check(&e2));" not in
-           corrected(text, (ENCODING_CHECKS_E4,), "t"))
-    expect("a correction found twice is refused",
-           refused(lambda: corrected(text + text, (ENCODING_CHECKS_E4,), "t")))
-    expect("a correction not found is refused", refused(lambda: corrected("a\n", (ENCODING_CHECKS_E4,), "t")))
+           "check(&e4));" in corrected(text, (pair,), "t") and "check(&e2));" not in corrected(text, (pair,), "t"))
+    expect("a correction found twice is refused", refused(lambda: corrected(text + text, (pair,), "t")))
+    expect("a correction not found is refused", refused(lambda: corrected("a\n", (pair,), "t")))
     expect("corrections are made in order, a later one reading what an earlier one wrote",
            corrected("a", (("a", "b"), ("b", "c")), "t") == "c")
-    vendored = PICO / "tests" / "z_api_encoding_test.c"
-    expect("the vendored encoding test has the corrected line once",
-           vendored.is_file() and not refused(lambda: corrected(vendored.read_text(encoding="utf-8"),
-                                                                (ENCODING_CHECKS_E4,), "z_api_encoding_test")))
+    expect("the encoding test runs as upstream wrote it",
+           corrections_of(PROGRAMS["tests/z_api_encoding_test.c"]) == ())
     expect("no correction leaves the text as it is", corrected("x", (), "t") == "x")
 
     expect("line ends are made LF", normalized(b"a\r\nb\n") == "a\nb\n")

@@ -44,13 +44,9 @@
 //! by the public calls that mean the same, each one listed where they are stated
 //! (`CLIENT_TEST_PUBLIC_API`), and the rest of its text is upstream's.
 //!
-//! Another carries a correction. `encoding`'s `test_encoding_with_id` checks `e2` after it
-//! dropped it, where it means `e4`. The real library passes the unmodified text by accident:
-//! `_z_encoding_clear` frees the schema and leaves the id, so a dropped encoding still reads as
-//! set (MEASURED: the unmodified program passes against the real library under this arm). wz
-//! frees the handle, as an owned value that was dropped should read as empty. The one line is
-//! replaced, and the replacement is an exact match, so a changed upstream text reds rather than
-//! being skipped.
+//! `encoding` runs as upstream wrote it. Its `test_encoding_with_id` checks `e2` after it
+//! dropped it, and the check holds because a dropped encoding keeps its id and lets go of its
+//! schema, on wz as on zenoh-pico (`_z_encoding_clear`), and `e2`'s id is `zenoh/string`'s.
 //!
 //! A program built against a header arm that lacks its feature compiles to a stub `main` that
 //! exits 0. That is a pass nothing ran, so it is refused here, two ways. Three stubs print
@@ -102,18 +98,6 @@ const WITH_TEST_HOOKS: Build = Build {
     extra_sources: &[],
     defines: &["Z_TEST_HOOKS=1"],
     corrections: &[],
-};
-
-/// `test_encoding_with_id` drops `e2` and then checks it, where it means the `e4` just made.
-const ENCODING_CHECKS_E4: Build = Build {
-    extra_sources: &[],
-    defines: &[],
-    corrections: &[(
-        "z_encoding_from_substr(&e4, \"custom_id;custom_schema\", 16);\n    \
-         assert(z_internal_encoding_check(&e2));",
-        "z_encoding_from_substr(&e4, \"custom_id;custom_schema\", 16);\n    \
-         assert(z_internal_encoding_check(&e4));",
-    )],
 };
 
 /// `z_client_test` reads zenoh-pico's private layer for what it prints and for the lists it keeps
@@ -535,7 +519,7 @@ upstream_tests! {
     alone upstreams_null_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_null_drop_test";
     alone upstreams_double_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_double_drop_test";
     alone upstreams_bytes_test_passes_on_wz_in_the_zenohd_lane => "z_api_bytes_test";
-    alone upstreams_encoding_test_passes_on_wz_in_the_zenohd_lane => "z_api_encoding_test", ENCODING_CHECKS_E4;
+    alone upstreams_encoding_test_passes_on_wz_in_the_zenohd_lane => "z_api_encoding_test";
     routed upstreams_alignment_test_passes_on_wz_beside_a_zenohd => "z_api_alignment_test";
     routed upstreams_liveliness_test_passes_on_wz_beside_a_zenohd => "z_api_liveliness_test";
     routed upstreams_cancellation_test_passes_on_wz_beside_a_zenohd => "z_api_cancellation_test";
