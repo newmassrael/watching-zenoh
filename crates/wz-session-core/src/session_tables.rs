@@ -82,10 +82,14 @@ use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_marked, fire_into_memoized, past_matcher_depth,
     row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, PeerOf, RowRef, SubscriberRows,
 };
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+use crate::query::answer_queryable_interest;
 #[cfg(feature = "storage-profile")]
 use crate::query::any_local_queryable;
-#[cfg(feature = "alloc")]
-use crate::query::stage_queryable_interest;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::{Listener, ListenerKind, RowCallback};
@@ -6480,16 +6484,20 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
         crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
     }
 
-    #[cfg(feature = "alloc")]
-    fn respond_to_queryable_interest(
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: crate::response_sink::DeclareReplySink + ?Sized>(
         &self,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
-        staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         to: FaceLink,
+        sink: &S,
     ) -> usize {
-        stage_queryable_interest(self, interest_id, pattern, aggregate, staged, to)
+        answer_queryable_interest(self, interest_id, pattern, aggregate, to, sink)
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
