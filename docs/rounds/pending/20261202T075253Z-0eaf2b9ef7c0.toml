@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Hosted Platform jobs C ABI (windows, macos) failed on programs::every_test_of_the_files_opens_with_its_programs_permit: two link-cause tests held their program permit inside a shared helper and the step report test took it after its local items. The convention is that a test's first line is its permit, so the permit moves into each test.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/it/files/app_transport_doors.rs: each link-cause test opens with its permit; the helper states the caller holds it.
+- crates/wz-capi-pico/tests/it/files/session_step_door.rs: the permit is the first line of the step report test.
+'''
+verification = '''
+- bx cargo test -p wz-capi-pico --features object-pool --test it -- programs:: a_step_report_is_written: 4 passed (ran=4), the permit scan included.
+- With app-transport,peer,query,queryable,link-event-cause: the datagram link-cause test passes; the stream one fails 2 runs in 4 with cause 255 on the far end on main as well, a race carried to its own lane (link-cause-race-1202).
+'''
+carry = '''
+- link_cause::each_end_of_a_failed_stream_is_told_why_it_went fails 2 in 4 (far end told cause 255): lane link-cause-race-1202.
+- Release lanes in flight: stab-oom, drop-expiry, retry-gap, connect-all, ship-build, ext-hist, ext-obs, ext-memtopo, ext-chan/pubopt/linkset/keyroute.
+'''
