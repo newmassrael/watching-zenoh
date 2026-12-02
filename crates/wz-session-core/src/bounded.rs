@@ -2888,41 +2888,6 @@ impl<'a> TableLender<'a> {
         CellSpans::NONE
     }
 
-    /// A key arena of `bytes` bytes of blocks, as [`Arena::lend_keys`] lends one, as the tables
-    /// that keep their keys in it hold it; no arena, which keeps no key, once a table is refused,
-    /// this one among them. [`Self::finish_keys`] hands back the arena itself.
-    pub fn keys(
-        &mut self,
-        bytes: usize,
-        longest: crate::limits::MaxKeyexprBytesHeld,
-    ) -> crate::key_arena::LentKeys {
-        if self.refused.is_none() {
-            match self.arena.lend_keys(bytes, longest) {
-                Ok(keys) => return crate::key_arena::LentKeys::from(keys),
-                Err(why) => self.refused = Some(why),
-            }
-        }
-        crate::key_arena::LentKeys::default()
-    }
-
-    /// The first refusal, if a table was refused, else the key arena `keys` holds: the one
-    /// [`Self::keys`] lent, which a lend that refused nothing always holds. Refused as an arena
-    /// with no room left when `keys` holds none.
-    pub fn finish_keys(
-        self,
-        keys: crate::key_arena::LentKeys,
-    ) -> Result<crate::key_arena::KeySpace, LendRefused> {
-        match keys.space() {
-            Some(space) => self.finish().map(|()| space),
-            None => {
-                let left = self.arena.bytes().saturating_sub(self.arena.high_water());
-                Err(self
-                    .refused
-                    .unwrap_or(LendRefused::Exhausted { asked: None, left }))
-            }
-        }
-    }
-
     /// The first refusal, if a table was refused.
     pub fn finish(self) -> Result<(), LendRefused> {
         match self.refused {
@@ -3837,21 +3802,16 @@ mod tests {
     }
 
     /// A lender keeps its first refusal for every kind of table it lends: after it a table of
-    /// rows, a table of buffers and a key arena are each lent nothing, the arena lends no byte
-    /// more, and `finish_keys` hands the first refusal back. The CONTROL is the same three lent
-    /// with nothing refused, which take their bytes and hand the key arena back.
+    /// rows and a table of buffers are each lent nothing, the arena lends no byte more, and
+    /// `finish` hands the first refusal back. The CONTROL is the same two lent with nothing
+    /// refused, which take their bytes.
     #[test]
     fn a_lender_lends_no_kind_of_table_after_its_first_refusal() {
-        let longest = crate::limits::SessionLimits::defaults().max_keyexpr_bytes_held();
         let mut whole = arena_of(1 << 12);
         let mut lend = TableLender::new(&mut whole);
         let rows: BoundedVec<u32, 4, Lent> = lend.table(4);
         let cells = lend.byte_cells(8, 2);
-        let keys = lend.keys(64, longest);
-        assert!(
-            lend.finish_keys(keys).is_ok(),
-            "CONTROL: nothing is refused"
-        );
+        assert!(lend.finish().is_ok(), "CONTROL: nothing is refused");
         assert_eq!(rows.free_slots(), 4);
         assert!(cells.claim().is_some());
         assert!(whole.high_water() > 0);
@@ -3861,9 +3821,8 @@ mod tests {
         let past: BoundedVec<u32, 4, Lent> = lend.table(5);
         let rows: BoundedVec<u32, 4, Lent> = lend.table(4);
         let cells = lend.byte_cells(8, 2);
-        let keys = lend.keys(64, longest);
         assert!(matches!(
-            lend.finish_keys(keys),
+            lend.finish(),
             Err(LendRefused::OverCeiling {
                 rows: 5,
                 ceiling: 4
@@ -3872,7 +3831,6 @@ mod tests {
         assert_eq!(short.high_water(), 0);
         assert_eq!((past.free_slots(), rows.free_slots()), (0, 0));
         assert!(cells.claim().is_none());
-        assert!(keys.space().is_none());
     }
 
     /// A table of byte buffers lent over memory that held other bytes, for each form of flag: its
