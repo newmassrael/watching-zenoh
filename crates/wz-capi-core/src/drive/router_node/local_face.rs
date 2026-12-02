@@ -662,6 +662,13 @@ impl LocalLiveliness {
                         };
                         match command {
                             Some(command) => {
+                                // A deadline that passed while the thread waited ends its query
+                                // before the command is read: the command (the router's own
+                                // timeout of the query, which woke the wait) came after it.
+                                let now = state.now_ms();
+                                if state.queries.next_deadline_ms().is_some_and(|d| d <= now) {
+                                    state.queries.sweep_timed_out(now);
+                                }
                                 if !state.handle(command) {
                                     break;
                                 }
