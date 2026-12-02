@@ -9283,26 +9283,67 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Some(self.place_of(DeclaredRow::of(prefix)))
     }
 
-    /// Take back the entity `row` names, just declared, whose declaration failed whole: its row
-    /// goes from the tables as an undeclaration's does, every face's replay is moved past its
-    /// place with nothing told, the key expression declarations it held last are retracted, and
-    /// the row is handed back, with the program's callback, to be let go of after the lock. Nothing
-    /// for a row that stands in no slot.
-    fn take_back_row(
+    /// Take the entity `row` names out of the tables, of any kind: the one body of a row's going,
+    /// an undeclaration's and a declaration's taken back whole alike. Its row goes, every face's
+    /// replay is moved past its place, the key expression declarations it held last are
+    /// retracted, and the row is handed back, with the program's callback, to be let go of after
+    /// the lock (`None` inside while a call of it runs). An undeclaration (`tell`) tells each link
+    /// and group its links admit the entity's retraction; a declaration taken back tells nothing
+    /// of the entity, which no destination holds. Nothing for a row that stands in no slot.
+    // Out of line: the undeclaration of every kind and the declaration's take-back share it.
+    #[inline(never)]
+    fn remove_row(
         &mut self,
         row: DeclaredRow,
+        tell: bool,
         tx: LinkTxOf<'_, C, L>,
-    ) -> Option<wz_session_core::session_tables::TakenRow<CoopRows>> {
-        let (_, (prefix, named)) = tables(&self.session.app).entity_of(row)?;
+    ) -> Option<Option<wz_session_core::session_tables::TakenRow<CoopRows>>> {
+        // What the links are told is read while the row stands. A row of an earlier generation
+        // stands in no slot, and is retracted by nothing.
+        let (id, (prefix, named)) = tables(&self.session.app).entity_of(row)?;
+        // The links are asked while the rows stand, which are their places in the replay's order:
+        // the entity's, then the declarations', which come before every entity.
         let place = self.place_of(row);
         let keyexpr_place = self.prefix_retraction(prefix);
         let named_place = self.prefix_retraction(named);
+        // The faces and groups told it are those its links admit.
         let links = tables(&self.session.app).links_of(row);
+        // A liveliness subscriber ends what it asked the groups; any other entity is retracted
+        // from them from its row, read before the row goes: a group keeps no list of what it was
+        // told (`replay::retract_from_group`).
+        #[cfg(feature = "group")]
+        if tell {
+            #[cfg(feature = "liveliness")]
+            if row.table == DeclaredTable::LivelinessSubscribers {
+                let groups = self.transport.groups();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+                    through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
+                }
+            }
+            let tables = tables(&self.session.app);
+            let groups = self.transport.groups();
+            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+                through_group::<L, C>(group, tx, |push| {
+                    replay::retract_from_group(tables, group, push, row);
+                });
+            }
+        }
         let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
-        self.retract(place, None, links, tx);
+        // The rows went before the links are told: a send never finds the tables borrowed. The
+        // retraction names the key as the row named it, holding the key past the row.
+        let gone = tell
+            .then(|| {
+                let names = undeclared
+                    .retraction
+                    .as_ref()
+                    .map(|retraction| retraction.names());
+                retraction_of(row.table, id, names)
+            })
+            .flatten();
+        self.retract(place, gone, links, tx);
         self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
         self.retract_keyexpr(named_place, undeclared.named, tx);
-        undeclared.taken
+        Some(undeclared.taken)
     }
 
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
@@ -14864,12 +14905,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let counted = unmade
             .as_ref()
             .is_some_and(|order| counted_locally(order.table()));
-        // What a refused declaration hands back, the program's callback among it, let go of after
-        // the lock.
+        // What a refused declaration hands back, the program's callback among it, and the row of
+        // one that failed whole once made: let go of after the lock.
         let mut refused = None;
-        // The row of a declaration that failed whole once made, with the program's callback, let go
-        // of after the lock.
-        let mut taken_back = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -15003,7 +15041,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
                 // Its row goes as an undeclaration's does, nothing of the entity told, and the
                 // program's callback is let go of after the lock.
-                taken_back = core.take_back_row(row, tx);
+                if let Some(taken) = core.remove_row(row, false, tx) {
+                    refused = taken;
+                }
                 return Err(Declined::ExceedsCapacity);
             }
             // Each group a write filter asks (`asks_for_filters`) is asked for its members'
@@ -15049,7 +15089,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         drop(unmade);
         drop(refused);
-        drop(taken_back);
         let declared = match declared {
             Some(Ok(declared)) => declared,
             Some(Err(why)) => return Err(why),
@@ -15074,62 +15113,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn undeclare_row(&self, row: DeclaredRow) {
         let undeclared = self
             .live_on_link(|core, tx| {
-                // What the links are told is read while the row stands. A row of an earlier
-                // generation stands in no slot, and is retracted by nothing.
-                let (id, (prefix, named)) = tables(&core.session.app).entity_of(row)?;
-                // The links are asked while the rows stand, which are their places in the replay's
-                // order: the entity's, then the declarations', which come before every entity.
-                let place = core.place_of(row);
-                let keyexpr_place = core.prefix_retraction(prefix);
-                let named_place = core.prefix_retraction(named);
-                // The faces and groups told it are those its links admit.
-                let links = tables(&core.session.app).links_of(row);
-                // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them from its row, read before the row goes: a group keeps no
-                // list of what it was told (`replay::retract_from_group`).
-                #[cfg(all(feature = "group", feature = "liveliness"))]
-                if row.table == DeclaredTable::LivelinessSubscribers {
-                    let groups = core.transport.groups();
-                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
-                    {
-                        through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
+                let removed = core.remove_row(row, true, tx);
+                // A row that stood in no slot changed nothing more.
+                if removed.is_some() {
+                    // An aggregate answer a subscriber alone stood for is retracted now, as it
+                    // was declared.
+                    #[cfg(wz_interest_answer)]
+                    if row.table == DeclaredTable::Subscribers {
+                        core.settle_faces(tx);
+                        // A face whose link a read holds now is settled by that read's next run.
+                        #[cfg(all(wz_interest_future, not(wz_round)))]
+                        self.owe_settles();
+                    }
+                    // A listener that counted it may now match no more.
+                    if counted_locally(row.table) {
+                        self.read_matching(core);
                     }
                 }
-                #[cfg(feature = "group")]
-                {
-                    let tables = tables(&core.session.app);
-                    let groups = core.transport.groups();
-                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
-                    {
-                        through_group::<L, C>(group, tx, |push| {
-                            replay::retract_from_group(tables, group, push, row);
-                        });
-                    }
-                }
-                let undeclared = tables_mut(&mut core.session.app).undeclare_row(row)?;
-                // The rows went before the links are told: a send never finds the tables borrowed.
-                // The retraction names the key as the row named it, holding the key past the row.
-                let names = undeclared
-                    .retraction
-                    .as_ref()
-                    .map(|retraction| retraction.names());
-                core.retract(place, retraction_of(row.table, id, names), links, tx);
-                core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
-                core.retract_keyexpr(named_place, undeclared.named, tx);
-                // An aggregate answer a subscriber alone stood for is retracted now, as it was
-                // declared.
-                #[cfg(wz_interest_answer)]
-                if row.table == DeclaredTable::Subscribers {
-                    core.settle_faces(tx);
-                    // A face whose link a read holds now is settled by that read's next run.
-                    #[cfg(all(wz_interest_future, not(wz_round)))]
-                    self.owe_settles();
-                }
-                // A listener that counted it may now match no more.
-                if counted_locally(row.table) {
-                    self.read_matching(core);
-                }
-                Some(undeclared.taken)
+                removed
             })
             .flatten();
         match undeclared {
