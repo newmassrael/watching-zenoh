@@ -3083,7 +3083,8 @@ fn session_held_here(lock: *const ()) -> bool {
 
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    guard: StateGuard<'a, Confined<Core<L, C>>>,
+    /// Let go of in the hold's own drop, so the release of the lock is in that one body.
+    guard: core::mem::ManuallyDrop<StateGuard<'a, Confined<Core<L, C>>>>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_capi_port::sync::SessionHeld,
@@ -3124,7 +3125,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     ) -> Self {
         guard.0.session.keys.owner_lock_taken();
         Self {
-            guard,
+            guard: core::mem::ManuallyDrop::new(guard),
             _held: held,
             _rank: rank,
             #[cfg(all(
@@ -3153,8 +3154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L, C> {
     // Out of line where the body marks the arena, in a debug build, or writes the session's due:
-    // every hold of the session is let go through it. Elsewhere a release build's body is empty,
-    // and a call to it would be all it costs.
+    // every hold of the session is let go through it, the lock's release with it. Elsewhere a
+    // release build's body is the release alone, and a call to it would be all it saves.
     #[cfg_attr(
         any(
             debug_assertions,
@@ -3176,8 +3177,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L,
             any(feature = "listen", feature = "group")
         ))]
         self.due.leave(&self.guard.0);
-        // Before the lock is let go of, which the guard's own drop does after this body.
+        // Before the lock is let go of, just below.
         self.guard.0.session.keys.owner_lock_released();
+        // SAFETY: the guard is let go of once, here, and nothing reads it after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.guard) };
     }
 }
 
