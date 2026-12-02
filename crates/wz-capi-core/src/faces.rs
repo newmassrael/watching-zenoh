@@ -2653,6 +2653,12 @@ struct Inner {
     /// the reason the entity ids (`tables`) have one: an id shared with another plane
     /// makes two unrelated undeclares able to collide.
     next_face_watcher_id: u64,
+    /// Whether the program's batch window is open (`zp_batch_start` until `zp_batch_stop`): a
+    /// face admitted while it is opens its own window before it carries anything, since
+    /// zenoh-pico's window is its transport's and every peer that transport takes later sends
+    /// through it (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
+    /// `uint8_t _batch_state;`).
+    batching: bool,
     /// The locators the session's listeners actually got, without the loopback ones: where a
     /// neighbour can dial this node. Set as listeners bind, whether or not the session gossips
     /// ([`SharedSession::set_listen_locators`]).
@@ -4285,6 +4291,10 @@ impl SharedSession {
         // say of it, from now until the replay, must find it (a gossip message for a face the
         // registry does not hold is dropped), and it is the lock that decided its admission
         // that inserts it. What it is owed is replayed by [`Self::face_up_replayed`].
+        // A window the program holds open is the face's too, before its replay is sent.
+        if guard.batching {
+            let _ = actions.batch_start();
+        }
         let replaced = guard.faces.insert(
             id,
             FaceEntry {
@@ -6465,6 +6475,21 @@ impl SharedSession {
             .collect()
     }
 
+    /// [`Self::face_sessions`], with the batch window's state set to `open` first under the
+    /// same lock: a face is then either in the list or admitted after the window's state
+    /// changed, and so takes it (`face_up_announced`).
+    fn face_sessions_batching(&self, open: Option<bool>) -> Vec<TokioSession> {
+        let mut guard = self.lock();
+        if let Some(open) = open {
+            guard.batching = open;
+        }
+        guard
+            .faces
+            .values()
+            .map(|face| face.session.clone())
+            .collect()
+    }
+
     /// The cell this session publishes its faces and groups into ([`TransportsCell`]), for a
     /// reader that must not take the registry lock: one taken once, outside any dispatch, and
     /// read when it is asked.
@@ -6650,7 +6675,8 @@ impl SharedSession {
     /// Open a TX batching window on every face (pico `zp_batch_start`).
     ///
     /// pico has ONE transport, so its batch control is a single call; wz holds N
-    /// faces, so the window is opened on each. Returns the number of faces that
+    /// faces, so the window is opened on each, and on each face admitted until the window
+    /// stops ([`Inner::batching`]). Returns the number of faces that
     /// accepted it — a session with no peer batches nothing and reports 0. Whether
     /// that is an error is the C ABI's to say, from `has_transport`: a listening
     /// peer with no peer yet has a transport and answers `Z_OK`, a client whose
@@ -6661,7 +6687,7 @@ impl SharedSession {
     /// group that opened one is counted as a face is.
     pub fn batch_start_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(Some(true))
             .into_iter()
             .filter(|session| session.batch_start().is_ok())
             .count();
@@ -6675,7 +6701,7 @@ impl SharedSession {
     /// Flush every face's and every group's open batch window (pico `zp_batch_flush`).
     pub fn batch_flush_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(None)
             .into_iter()
             .filter(|session| session.batch_flush().is_ok())
             .count();
@@ -6687,10 +6713,10 @@ impl SharedSession {
     }
 
     /// Close every face's and every group's batch window, draining what it holds (pico
-    /// `zp_batch_stop`).
+    /// `zp_batch_stop`); a face admitted after it opens none.
     pub fn batch_stop_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(Some(false))
             .into_iter()
             .filter(|session| session.batch_stop().is_ok())
             .count();
@@ -12863,6 +12889,75 @@ mod aggregation_tests {
             ),
             (1, 1),
             "the last subscriber under the aggregate retracts it on every face"
+        );
+    }
+}
+
+/// The program's batch window is the session's: a face that comes up while it is open takes it.
+#[cfg(test)]
+mod batch_window_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{establish_capability_pair_between, EstablishedPair};
+
+    fn session() -> SharedSession {
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionResources::under(SessionPolicy::defaults()),
+        )
+        .expect("test host entropy");
+        // Declared before any face exists, so each face is owed its declaration as it comes up.
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .port_subscriber("wz/window/owed".to_owned(), Locality::Any, sink)
+            .expect("a session with ids left declares");
+        shared
+    }
+
+    fn sends(pair: &EstablishedPair) -> usize {
+        pair.resp_driver.snapshot().sends.len()
+    }
+
+    /// A face that comes up while the window is open holds what it is owed until the window is
+    /// flushed, as zenoh-pico's window holds what its transport sends to a peer it takes later.
+    /// CONTROL: `a_face_that_comes_up_after_the_window_stopped_sends_at_once`. Turned red by a
+    /// face admitted with no window (`face_up_announced`) or a start that records none
+    /// (`face_sessions_batching`).
+    #[tokio::test]
+    async fn a_face_that_comes_up_while_the_window_is_open_takes_it() {
+        let late = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = session();
+        assert_eq!(
+            shared.batch_start_all(),
+            0,
+            "no face is up to open a window on"
+        );
+        let before = sends(&late);
+        assert!(shared.face_up(1, &late.resp_actions, false));
+        assert_eq!(sends(&late), before, "the replay lies in the face's window");
+        assert_eq!(
+            shared.batch_flush_all(),
+            1,
+            "the late face's window is flushed"
+        );
+        assert!(sends(&late) > before, "the flush writes the replay");
+        assert_eq!(shared.batch_stop_all(), 1);
+    }
+
+    /// A window stopped before a face comes up is not the face's: what it is owed is written as
+    /// it comes up. The CONTROL of `a_face_that_comes_up_while_the_window_is_open_takes_it`;
+    /// turned red by a stop that leaves the window recorded open.
+    #[tokio::test]
+    async fn a_face_that_comes_up_after_the_window_stopped_sends_at_once() {
+        let late = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = session();
+        assert_eq!(shared.batch_start_all(), 0);
+        assert_eq!(shared.batch_stop_all(), 0);
+        let before = sends(&late);
+        assert!(shared.face_up(1, &late.resp_actions, false));
+        assert!(
+            sends(&late) > before,
+            "the replay is written as the face comes up"
         );
     }
 }

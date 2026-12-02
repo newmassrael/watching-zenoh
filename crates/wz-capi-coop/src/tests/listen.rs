@@ -1020,6 +1020,64 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
     });
 }
 
+/// A listener's put to a client, in a batch window the listener's program opened before the client
+/// dialled in, is held in the client's link until the window is flushed, as zenoh-pico's window
+/// holds what its transport sends to a peer it takes later: the window is the session's, and a link
+/// brought up while it is open opens its own. CONTROL: `a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched`.
+/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `Core::bring_up`) or a
+/// window step that records nothing (`CoopEngine::batch_all`). Run under each seed of `SEEDS`.
+#[test]
+fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert_eq!(
+            listener.batch_all(BatchStep::Start),
+            0,
+            "no link is up to open a window on"
+        );
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        let heard = hearing(&client, "demo/window/**");
+        sim.turns_to_rest();
+        put(&listener, "demo/window/late", b"held");
+        sim.turns_to_rest();
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "the put lies in the window of the link that came up after it opened"
+        );
+        assert_eq!(
+            listener.batch_all(BatchStep::Flush),
+            1,
+            "the late link's window is flushed"
+        );
+        sim.turns_until("the flushed put", || heard.lock().unwrap().len() == 1);
+        assert_eq!(heard.lock().unwrap()[0], b"held".to_vec());
+        assert_eq!(listener.batch_all(BatchStep::Stop), 1);
+    });
+}
+
+/// A window the listener's program opened and stopped before a client dialled in leaves the
+/// client's link unbatched: a put to it arrives with no flush. The CONTROL of
+/// `a_window_opened_before_a_client_dials_in_holds_the_puts_to_it`; turned red by a stop that leaves
+/// the session's window recorded open. Run under each seed of `SEEDS`.
+#[test]
+fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert_eq!(listener.batch_all(BatchStep::Start), 0);
+        assert_eq!(listener.batch_all(BatchStep::Stop), 0);
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        let heard = hearing(&client, "demo/window/**");
+        sim.turns_to_rest();
+        put(&listener, "demo/window/late", b"direct");
+        sim.turns_until("the put", || heard.lock().unwrap().len() == 1);
+        assert_eq!(heard.lock().unwrap()[0], b"direct".to_vec());
+    });
+}
+
 /// An operation on a closed listener runs nothing, and leaves no face's place held: the places
 /// taken before the session was found closed are let go of with the hold. CONTROL: the open
 /// listener runs it. Turned red by a hold that runs the operation on a closed session

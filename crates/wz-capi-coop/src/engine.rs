@@ -1928,6 +1928,15 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// read that waits over those links owes first.
     #[cfg(all(not(wz_round), feature = "group"))]
     groups_rest_owed: AtomicBool,
+    /// Whether the program's batch window is open (`zp_batch_start` until `zp_batch_stop`): a
+    /// link the read brings up while it is opens its own window first, as zenoh-pico's window is
+    /// its transport's, through which every peer the transport takes later sends
+    /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `uint8_t _batch_state;`).
+    /// Apart from the session's lock, so that a step on a session no link of which is up takes
+    /// it not once; written before the step reads which faces are up, under that lock, so a link
+    /// either is among them or is brought up after the write and reads it.
+    #[cfg(not(wz_round))]
+    batching: AtomicBool,
     core: CoreLock<L, C>,
     /// The waits for room of the faces that are up, asked by a publish that may be dropped while
     /// another holds the session ([`Self::live_to_publish`]), how long it waits
@@ -4807,6 +4816,13 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
     released: bool,
+    /// Whether the program's batch window is open (`zp_batch_start` until `zp_batch_stop`),
+    /// written under the session's lock by [`SessionEngine::batch_all`]: a link brought up while
+    /// it is opens its own window first, as zenoh-pico's window is its transport's, through which
+    /// every peer the transport takes later sends
+    /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `uint8_t _batch_state;`).
+    #[cfg(wz_round)]
+    batching: bool,
     /// What the joins of the groups had received when they were replaced by a join again or let go
     /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -6267,6 +6283,16 @@ fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
         BatchStep::Stop => actions.batch_stop(),
     }
     .is_ok()
+}
+
+/// What `step` leaves the program's batch window as: open after a start, closed after a stop,
+/// and as it stood after a flush (`None`).
+fn window_open(step: BatchStep) -> Option<bool> {
+    match step {
+        BatchStep::Start => Some(true),
+        BatchStep::Flush => None,
+        BatchStep::Stop => Some(false),
+    }
 }
 
 /// What a get answers when its session closes while its legs are issued: the legs issued so far,
@@ -8775,13 +8801,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// link says of its peer is read off it in place.
     #[cfg(wz_round)]
     fn bring_up(&mut self, at: usize, now_us: u64) {
+        let batching = self.batching;
         let facts = match self
             .session
             .faces
             .face(at)
             .and_then(|face| face.link.wire())
-            .map(|wire| wire.try_session(|session| UpFacts::of(session)))
-        {
+            .map(|wire| {
+                wire.try_session(|session| {
+                    // Before its replay is sent, so the window holds that too.
+                    if batching {
+                        batch_link(&session.actions, BatchStep::Start);
+                    }
+                    UpFacts::of(session)
+                })
+            }) {
             Some(Lend::Lent(facts)) => facts,
             _ => return,
         };
@@ -10933,6 +10967,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
             addr_of_mut!((*at).released).write(false);
+            #[cfg(wz_round)]
+            addr_of_mut!((*at).batching).write(false);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
@@ -11054,6 +11090,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 config: _,
                 policy: _,
                 released: _,
+                #[cfg(wz_round)]
+                    batching: _,
                 #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                     retired_groups: _,
                 #[cfg(feature = "group")]
@@ -11333,6 +11371,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*at).batching).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
@@ -11430,6 +11470,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     joins_groups: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
                     groups_rest_owed: _,
+                #[cfg(not(wz_round))]
+                    batching: _,
                 core: _,
                 rooms: _,
                 wait_before_drop_us: _,
@@ -17713,6 +17755,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
     /// another face.
     fn batch_all(&self, step: BatchStep) -> usize {
+        // Before the faces that are up are read, so that a link brought up after takes the
+        // window (`direct`'s `DirectIo::bring_up`).
+        #[cfg(not(wz_round))]
+        if let Some(open) = window_open(step) {
+            self.batching.store(open, Ordering::SeqCst);
+        }
         // Where each face keeps its own place, the session is taken once, to read which faces are
         // up, and only where one is: each face's step is made with it let go of, and the groups'
         // rows are stepped under their own places, so a session whose one transport is a group
@@ -17753,6 +17801,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         {
             let links = self
                 .live_on_link(|core, tx| {
+                    #[cfg(wz_round)]
+                    if let Some(open) = window_open(step) {
+                        core.batching = open;
+                    }
                     let links = core
                         .up_wires_at()
                         .filter(|(_, wire)| {

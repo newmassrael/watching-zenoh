@@ -3696,8 +3696,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64) {
-        if let Some(facts) = records_of(self.slot).map(FaceRecords::up_facts) {
-            core.bring_up_with(at, now_us, facts);
+        if let Some(records) = records_of(self.slot) {
+            // The program's open window is the link's too, before its replay is sent: read under
+            // the session's lock, which the window's step reads the faces that are up under after
+            // writing it (`CoopEngine::batching`).
+            if self.engine.batching.load(Ordering::SeqCst) {
+                super::batch_link(&*records.actions, BatchStep::Start);
+            }
+            core.bring_up_with(at, now_us, records.up_facts());
         }
         if let Some(record) = core.transport.links.face_mut(&mut core.session.faces, at) {
             record.brought_up = true;
