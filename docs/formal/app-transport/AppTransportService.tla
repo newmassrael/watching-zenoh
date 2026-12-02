@@ -133,9 +133,6 @@ Init ==
     /\ given = [l \in Links |-> 0]
     /\ refusedFull = [l \in Links |-> FALSE] /\ drainOwed = [l \in Links |-> FALSE]
 
-outV == <<wanted, taken, offEnd, blockedAns, writableSince, failedAns>>
-inV == <<handed, read, given, refusedFull, drainOwed>>
-
 \* The end of a call of the session's may release a link that was leaving.
 Ended(l) == {st, IF st[l] = "leaving" THEN [st EXCEPT ![l] = "released"] ELSE st}
 
@@ -143,20 +140,22 @@ Ended(l) == {st, IF st[l] = "leaving" THEN [st EXCEPT ![l] = "released"] ELSE st
 Reserve(l) ==
     /\ st[l] = "none"
     /\ st' = [st EXCEPT ![l] = "opening"]
-    /\ UNCHANGED <<call, openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 \* The session writes a byte on a link it holds.
 Write(l) ==
     /\ Held(l) /\ wanted[l] < MaxOut
     /\ wanted' = [wanted EXCEPT ![l] = @ + 1]
     /\ UNCHANGED <<st, call, openCalled, closeCalled, taken, offEnd, blockedAns, writableSince,
-                   failedAns, inV>>
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 OpenBegin(l) ==
     /\ st[l] = "opening" /\ call[l] = "none" /\ ~openCalled[l]
     /\ call' = [call EXCEPT ![l] = "open"]
     /\ openCalled' = [openCalled EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<st, closeCalled, outV, inV>>
+    /\ UNCHANGED <<st, closeCalled, wanted, taken, offEnd, blockedAns, writableSince, failedAns,
+                   handed, read, given, refusedFull, drainOwed>>
 
 \* The program's open returns. What it answered takes effect as Up or Gone when the session hears
 \* it; a report the program made from its own thread before its open returned stands.
@@ -164,20 +163,23 @@ OpenEnd(l) ==
     /\ call[l] = "open"
     /\ call' = [call EXCEPT ![l] = "none"]
     /\ st' \in Ended(l)
-    /\ UNCHANGED <<openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 \* The link comes up: the program reported it connected, or the session heard its open up.
 Up(l) ==
     /\ st[l] = "opening"
     /\ st' = [st EXCEPT ![l] = "up"]
-    /\ UNCHANGED <<call, openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 \* The link goes: the program said it is gone or refused its open, or the session heard a send
 \* that ended it.
 Gone(l) ==
     /\ st[l] \in {"opening", "up"}
     /\ st' = [st EXCEPT ![l] = "gone"]
-    /\ UNCHANGED <<call, openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 SendBegin(l) ==
     /\ st[l] = "up" /\ call[l] = "none" /\ ~failedAns[l]
@@ -186,7 +188,8 @@ SendBegin(l) ==
     /\ call' = [call EXCEPT ![l] = "send"]
     /\ writableSince' = [writableSince EXCEPT ![l] = FALSE]
     /\ blockedAns' = [blockedAns EXCEPT ![l] = FALSE]
-    /\ UNCHANGED <<st, openCalled, closeCalled, wanted, taken, failedAns, inV>>
+    /\ UNCHANGED <<st, openCalled, closeCalled, wanted, taken, failedAns, handed, read, given,
+                   refusedFull, drainOwed>>
 
 \* The program's send returns: it took k of the offered bytes, from the first, or answered
 \* would-block, closed or failed.
@@ -203,14 +206,15 @@ SendEnd(l) ==
        \/ /\ failedAns' = [failedAns EXCEPT ![l] = TRUE]
           /\ UNCHANGED <<taken, blockedAns>>
     /\ st' \in Ended(l)
-    /\ UNCHANGED <<openCalled, closeCalled, wanted, offEnd, writableSince, inV>>
+    /\ UNCHANGED <<openCalled, closeCalled, wanted, offEnd, writableSince, handed, read, given,
+                   refusedFull, drainOwed>>
 
 \* The program reports the link writable.
 Writable(l) ==
     /\ Held(l)
     /\ writableSince' = [writableSince EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns,
-                   failedAns, inV>>
+    /\ UNCHANGED <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, failedAns,
+                   handed, read, given, refusedFull, drainOwed>>
 
 \* The program hands in its next k bytes. The session takes all of them or none.
 Hand(l) ==
@@ -224,7 +228,8 @@ Hand(l) ==
                     /\ given' = [given EXCEPT ![l] = @ + k]
                     /\ UNCHANGED refusedFull
           ELSE UNCHANGED <<handed, given, refusedFull>>
-    /\ UNCHANGED <<st, call, openCalled, closeCalled, outV, read, drainOwed>>
+    /\ UNCHANGED <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns,
+                   writableSince, failedAns, read, drainOwed>>
 
 \* The session reads the next byte it took. Read down to half of its bound after a refusal for
 \* full, the link owes the program drained.
@@ -235,20 +240,23 @@ Read(l) ==
        THEN /\ refusedFull' = [refusedFull EXCEPT ![l] = FALSE]
             /\ drainOwed' = [drainOwed EXCEPT ![l] = TRUE]
        ELSE UNCHANGED <<refusedFull, drainOwed>>
-    /\ UNCHANGED <<st, call, openCalled, closeCalled, outV, handed, given>>
+    /\ UNCHANGED <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns,
+                   writableSince, failedAns, handed, given>>
 
 \* The program is told drained only before the session calls its close.
 DrainedBegin(l) ==
     /\ Held(l) /\ ~closeCalled[l] /\ call[l] = "none" /\ drainOwed[l]
     /\ call' = [call EXCEPT ![l] = "drained"]
     /\ drainOwed' = [drainOwed EXCEPT ![l] = FALSE]
-    /\ UNCHANGED <<st, openCalled, closeCalled, outV, handed, read, given, refusedFull>>
+    /\ UNCHANGED <<st, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull>>
 
 DrainedEnd(l) ==
     /\ call[l] = "drained"
     /\ call' = [call EXCEPT ![l] = "none"]
     /\ st' \in Ended(l)
-    /\ UNCHANGED <<openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 \* The session lets the link go: a link that is not gone is to be closed on the program, a gone
 \* link leaves. A link let go may forget the drained it owed.
@@ -259,32 +267,37 @@ Release(l) ==
        \/ st[l] = "gone" /\ call[l] = "none" /\ st' = [st EXCEPT ![l] = "released"]
     /\ refusedFull' \in {refusedFull, [refusedFull EXCEPT ![l] = FALSE]}
     /\ drainOwed' \in {drainOwed, [drainOwed EXCEPT ![l] = FALSE]}
-    /\ UNCHANGED <<call, openCalled, closeCalled, outV, handed, read, given>>
+    /\ UNCHANGED <<call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given>>
 
 CloseBegin(l) ==
     /\ st[l] = "closing" /\ call[l] = "none" /\ ~closeCalled[l]
     /\ call' = [call EXCEPT ![l] = "close"]
     /\ closeCalled' = [closeCalled EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<st, openCalled, outV, inV>>
+    /\ UNCHANGED <<st, openCalled, wanted, taken, offEnd, blockedAns, writableSince, failedAns,
+                   handed, read, given, refusedFull, drainOwed>>
 
 \* A link the session let go owes the program no drained.
 ForgetDrained(l) ==
     /\ st[l] \in {"closing", "leaving", "released"} /\ drainOwed[l]
     /\ drainOwed' = [drainOwed EXCEPT ![l] = FALSE]
-    /\ UNCHANGED <<st, call, openCalled, closeCalled, outV, handed, read, given, refusedFull>>
+    /\ UNCHANGED <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns,
+                   writableSince, failedAns, handed, read, given, refusedFull>>
 
 \* A leaving link the session owes no call is released.
 Leave(l) ==
     /\ st[l] = "leaving" /\ call[l] = "none"
     /\ st' = [st EXCEPT ![l] = "released"]
     /\ drainOwed' \in {drainOwed, [drainOwed EXCEPT ![l] = FALSE]}
-    /\ UNCHANGED <<call, openCalled, closeCalled, outV, handed, read, given, refusedFull>>
+    /\ UNCHANGED <<call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull>>
 
 CloseEnd(l) ==
     /\ call[l] = "close"
     /\ call' = [call EXCEPT ![l] = "none"]
     /\ st' = [st EXCEPT ![l] = "released"]
-    /\ UNCHANGED <<openCalled, closeCalled, outV, inV>>
+    /\ UNCHANGED <<openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
+                   failedAns, handed, read, given, refusedFull, drainOwed>>
 
 Next ==
     \E l \in Links :

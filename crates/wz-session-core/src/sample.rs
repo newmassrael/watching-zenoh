@@ -490,7 +490,12 @@ const _: () = assert!(
 /// [`crate::caps::MAX_ENCODING_SCHEMA_BYTES`] bytes: what a place that holds an encoding past the
 /// call that named it keeps, so that keeping one takes no allocation. A longer schema is refused
 /// when it is kept ([`Self::of`]), never cut short.
+///
+/// The schema's room lies last and is read as a value ([`crate::bounded::room`]), so the fields
+/// before it lie at the same offsets and its code is one body for every
+/// `MAX_ENCODING_SCHEMA_BYTES` (R4800).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct BoundedEncoding {
     packed_id: u32,
     /// The schema's length, `None` for an encoding that carries none (an empty schema is one).
@@ -523,7 +528,8 @@ impl BoundedEncoding {
     ) -> Result<&'room mut Self, SchemaPastBound> {
         let bytes = encoding.schema.unwrap_or_default();
         let past = SchemaPastBound { len: bytes.len() };
-        if bytes.len() > crate::caps::MAX_ENCODING_SCHEMA_BYTES {
+        let bound = crate::bounded::room::<{ crate::caps::MAX_ENCODING_SCHEMA_BYTES }>();
+        if bytes.len() > bound {
             return Err(past);
         }
         let len = u8::try_from(bytes.len()).map_err(|_| past)?;
@@ -540,10 +546,9 @@ impl BoundedEncoding {
             core::ptr::addr_of_mut!((*at).len).write(encoding.schema.map(|_| len));
             let schema = core::ptr::addr_of_mut!((*at).schema).cast::<u8>();
             schema.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-            schema.add(bytes.len()).write_bytes(
-                0,
-                crate::caps::MAX_ENCODING_SCHEMA_BYTES.wrapping_sub(bytes.len()),
-            );
+            schema
+                .add(bytes.len())
+                .write_bytes(0, bound.wrapping_sub(bytes.len()));
             Ok(room.assume_init_mut())
         }
     }
@@ -552,7 +557,12 @@ impl BoundedEncoding {
     pub fn view(&self) -> EncodingRef<'_> {
         EncodingRef {
             packed_id: self.packed_id,
-            schema: self.len.and_then(|len| self.schema.get(..usize::from(len))),
+            // SAFETY: `len` was written by `write_into` with a schema it held within the room, so
+            // the first `len` bytes lie in `schema`; read without a compare with the room, which
+            // would be the build's length in the code.
+            schema: self.len.map(|len| unsafe {
+                core::slice::from_raw_parts(self.schema.as_ptr(), usize::from(len))
+            }),
         }
     }
 }

@@ -72,6 +72,12 @@ pub trait MulticastSocket: DatagramSocket {
         false
     }
 
+    /// Name the socket to a wait over several links again after a receive of it waited
+    /// ([`Self::make_receive_wait`]), where that receive had to take it out of such a wait. The
+    /// provided form has nothing to put back: a descriptor is waited on as it is.
+    #[cfg(feature = "host-multicast")]
+    fn rest_input_wait(&self) {}
+
     /// Whether this host's other members of a group observe what the socket sends, in the option
     /// of its family (`IP_MULTICAST_LOOP`, `IPV6_MULTICAST_LOOP`).
     #[cfg(feature = "host-multicast")]
