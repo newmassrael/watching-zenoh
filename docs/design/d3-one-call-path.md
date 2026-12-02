@@ -477,7 +477,7 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 | **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
 | **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
 | **D3-6** | The port's stores into L3 rows, in the row layout D5 owns: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab`; D5 is told which stores move, in one message, before the step | U1 K1, D3-2, D5.2 | -3 to -6 KB / -0.5 to -1.5 KB |
-| **D3-7** | The platform out of the port: `os`, `sync`, `time_base`, `tls_material`, `runtime_limits` to L0 | none | 0 (structure) |
+| **D3-7** | The platform out of the port: `os`, `sync`, `tls_material` to L0 (`wz-platform`), `time_base` to `wz-node-time`, `runtime_limits` to L3's `process_limits` (11.3) | none | 0 (structure) |
 | **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
 | **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
 | **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection behind the hook D1.6 declares, the registry in the multi-threaded arm and the delivering mark in the others; `zext_callbacks_refused` behind the `zext` door's features | D1.6 | the client: the registry and one export out, a byte of mark in; the api twin: to measure |
@@ -675,3 +675,17 @@ The coordinator ruled on the corrected reading:
 
 Both are recorded in `docs/c-abi-migration/contract-switches.md` as kept in every build, with this
 evidence.
+
+### 11.3 Steps blocked, and the placement of D3-7
+
+- **D3-5 is blocked.** Its preconditions in section 6 (U2 G1, and U6-2's one reply stage) have not
+  landed. The get keeps its door record until they do. The coordinator confirmed this reading.
+- **D3-8 is blocked.** It needs D3-2 to D3-6 in. D3-3 waits for D5 to lay out L3's rows, and D3-6
+  waits for D5.2, so the doors stay over the port's traits until both land.
+- **D3-10 waits on D1.6.** D1 is at D1.5 (the one reader), and D1.6 has no code yet.
+- **D3-7, placed by the coordinator.** `os`, `sync`, `tls_material` and the image's stand-ins
+  go to a new L0 crate, `wz-platform`, which depends on no workspace member but `wz-host-sync`
+  (`layer_direction_gate.py` rule 9). The program's time base goes to `wz-node-time`'s `time_base`
+  under its `time-base` feature. The process's runtime limits go to
+  `wz-session-core::process_limits` under `process-runtime`, over `wz-platform`'s lock (L3 over L0).
+  The port keeps no re-export: callers name the owners, and the port's features forward.
