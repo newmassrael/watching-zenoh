@@ -21,6 +21,7 @@ use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_tables::Plane;
+use wz_session_core::session_zid::SessionZid;
 
 use super::link_sets;
 use super::registry::FaceRow;
@@ -86,7 +87,7 @@ pub(super) struct Reach<'k> {
     matching: Option<FilterMatch<'k>>,
     /// The identity of the one node the write is addressed to, `None` for every node.
     #[cfg(feature = "publish-target")]
-    node: Option<&'k [u8]>,
+    node: Option<SessionZid>,
 }
 
 impl<'k> Reach<'k> {
@@ -117,7 +118,7 @@ impl<'k> Reach<'k> {
         #[cfg(feature = "publish-target")]
         {
             Self {
-                node: opts.target_peer(),
+                node: opts.target_peer.or(self.node),
                 ..self
             }
         }
@@ -128,17 +129,36 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach of a write of an entity whose write filter's row is addressed to `node`
+    /// (`SessionEngine::address_write_filter`): narrowed as [`Self::of_publish`] narrows a write
+    /// addressed to it, unless the write names a node of its own, which it goes to instead. As it
+    /// is for a row addressed to no node, and in a build that sends no addressed write, whose rows
+    /// are addressed to none.
+    pub(super) fn of_row(self, node: Option<SessionZid>) -> Self {
+        #[cfg(feature = "publish-target")]
+        {
+            Self {
+                node: self.node.or(node),
+                ..self
+            }
+        }
+        #[cfg(not(feature = "publish-target"))]
+        {
+            let _ = node;
+            self
+        }
+    }
+
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
     /// where it is addressed to no node, and `peer` is then not read; only to that node's face
     /// where it is. A face whose peer announced no identity is no node's.
-    pub(super) fn reaches_peer<'p>(
-        self,
-        peer: impl FnOnce() -> Option<&'p wz_session_core::session_zid::SessionZid>,
-    ) -> bool {
+    pub(super) fn reaches_peer<'p>(self, peer: impl FnOnce() -> Option<&'p SessionZid>) -> bool {
         #[cfg(feature = "publish-target")]
         {
             self.node.is_none_or(|node| {
-                peer().is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
+                peer().is_some_and(|zid| {
+                    wz_session_core::peer_target::names_node(node.as_slice(), zid)
+                })
             })
         }
         #[cfg(not(feature = "publish-target"))]
@@ -197,7 +217,6 @@ impl<'k> Reach<'k> {
 #[cfg(all(test, feature = "publish-target"))]
 mod tests {
     use super::*;
-    use wz_session_core::session_zid::SessionZid;
 
     /// A write addressed to one node reaches the face of that node and no other, nor a face whose
     /// peer said nothing of itself, and no group; a write addressed to none reads no peer and
@@ -224,5 +243,38 @@ mod tests {
             );
             assert!(every.groups(core::iter::empty()).is_none());
         }
+    }
+
+    /// A write of an entity whose filter's row is addressed to one node reaches that node's face
+    /// alone and no group, whether it states no options or options naming no node; one that names
+    /// a node of its own goes to that node instead; a row addressed to none narrows nothing.
+    /// Turned red by a reach that drops the row's node (`of_row`), or one whose row's node wins
+    /// over the write's own.
+    #[test]
+    fn a_reach_of_an_addressed_row_takes_its_nodes_face_alone() {
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        let other = SessionZid::new(&[0xc7, 0xd2]).expect("a zid");
+        let plain = PublishOptions::put();
+        for addressed in [
+            Reach::every().of_row(Some(node)),
+            Reach::every().of_row(Some(node)).of_publish(&plain),
+            Reach::every().of_publish(&plain).of_row(Some(node)),
+        ] {
+            assert!(addressed.reaches_peer(|| Some(&node)));
+            assert!(!addressed.reaches_peer(|| Some(&other)));
+            assert!(!addressed.reaches_peer(|| None));
+            #[cfg(feature = "group")]
+            assert!(addressed.groups(core::iter::empty()).is_some());
+        }
+        let own = PublishOptions::put().with_target_peer(other);
+        for named in [
+            Reach::every().of_row(Some(node)).of_publish(&own),
+            Reach::every().of_publish(&own).of_row(Some(node)),
+        ] {
+            assert!(named.reaches_peer(|| Some(&other)), "the write's own node");
+            assert!(!named.reaches_peer(|| Some(&node)));
+        }
+        let every = Reach::every().of_row(None);
+        assert!(every.reaches_peer(|| unreachable!("no node is asked of a write to every node")));
     }
 }

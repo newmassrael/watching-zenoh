@@ -4382,6 +4382,7 @@ mod arena_key_tests {
             count_local: false,
             schema: None,
             links: wz_session_core::link_restriction::LinkRestriction::Any,
+            node: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared

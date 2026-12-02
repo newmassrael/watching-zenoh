@@ -108,7 +108,9 @@ impl<'a> PicoSession<'a> {
 /// refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`; a refusal of the engine is
 /// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier;
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
-/// and an engine that cannot honour a set refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
+/// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
+/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_filtered(
     session: PicoSession<'_>,
     plane: FilterPlane,
@@ -117,6 +119,7 @@ pub(crate) fn declare_filtered(
     count_local: bool,
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::LinkRestriction,
+    node: Option<wz_session_core::session_zid::SessionZid>,
 ) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
     let engine = session.engine;
     let declared = engine
@@ -128,6 +131,7 @@ pub(crate) fn declare_filtered(
             count_local,
             schema,
             links,
+            node,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     let filter = WriteFilter {
@@ -394,6 +398,7 @@ impl FilteredKey {
             count_local,
             None,
             wz_session_core::link_restriction::LinkRestriction::Any,
+            None,
         )?;
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {

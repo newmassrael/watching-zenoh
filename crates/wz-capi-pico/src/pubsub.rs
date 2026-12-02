@@ -50,9 +50,9 @@ use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::option_fields::unstable_option_fields;
-use crate::publication::WriteStatements;
+use crate::publication::{DoorNode, WriteStatements};
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
     Z_OK,
 };
@@ -1595,6 +1595,23 @@ impl PublisherQos {
         self.levels.destination.allows_local()
     }
 
+    /// These, of a publisher addressed to one node: its writes reach none of the session's own
+    /// subscribers, so its destination is `Remote`, which its settings read back and its write
+    /// filter counts by. `Z_EINVAL` for a publisher declared for the session's own subscribers
+    /// alone, which no node is.
+    pub(crate) fn addressed(self) -> Result<Self, ZResult> {
+        if self.levels.destination == Locality::SessionLocal {
+            return Err(Z_EINVAL);
+        }
+        Ok(Self {
+            levels: QosLevels {
+                destination: Locality::Remote,
+                ..self.levels
+            },
+            ..self
+        })
+    }
+
     /// What one C `z_publisher_options_t` declares, consuming its moved
     /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),
@@ -1697,6 +1714,7 @@ impl PlainPublisher {
             None,
             declared,
             wz_session_core::link_restriction::LinkRestriction::Any,
+            None,
         )
     }
 
@@ -1715,6 +1733,7 @@ impl PlainPublisher {
         existing: Option<&DeclaredKeyexpr>,
         declared: PublisherQos,
         links: wz_session_core::link_restriction::LinkRestriction,
+        node: Option<wz_session_core::session_zid::SessionZid>,
     ) -> Result<Self, ZResult> {
         let engine = session.engine;
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
@@ -1728,6 +1747,7 @@ impl PlainPublisher {
             declared.counts_local(),
             encoding.and_then(|encoding| encoding.schema),
             links,
+            node,
         )?;
         if let Some(words) = filter.key_loan(engine) {
             // SAFETY: the words lie in the filter's row, which stands until the publisher is
@@ -1740,11 +1760,12 @@ impl PlainPublisher {
             unsafe { words.as_ptr().write([entity.entity as usize]) };
         }
         // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
-        // was declared with, when a declaration names the whole key: the filter's row keeps it.
+        // was declared with, when a declaration names the whole key: the filter's row keeps it. A
+        // publisher addressed to one node keeps none, as the plain way writes to every face.
         let wire = &entity.wire;
         filter.keep_plain(
             engine,
-            matches!(wire.names_in(keyexpr), (id, None) if id != 0)
+            (node.is_none() && matches!(wire.names_in(keyexpr), (id, None) if id != 0))
                 .then(|| {
                     let mut bare = put_options();
                     declared.apply(&mut bare);
@@ -2556,6 +2577,39 @@ mod put_options_tests {
             "the publisher's encoding fills the gap"
         );
         assert_eq!(bare.attachment, None);
+    }
+
+    /// A publisher for one node reaches none of the session's own subscribers: its destination is
+    /// remote whatever else it was declared with, its other levels kept, and one declared for the
+    /// session's own subscribers alone is `Z_EINVAL`. Turned red by an addressed publisher that
+    /// keeps a destination admitting the session's own, or one that drops another level.
+    #[test]
+    fn a_publisher_for_one_node_is_remote_only() {
+        use super::{PublisherQos, QosLevels};
+        use wz_session_core::locality::Locality;
+        let of = |destination: Locality| PublisherQos {
+            encoding: None,
+            levels: QosLevels {
+                is_express: true,
+                destination,
+                ..PublisherQos::pico_default().levels
+            },
+        };
+        for destination in [Locality::Any, Locality::Remote] {
+            let addressed = of(destination).addressed().expect("a remote destination");
+            assert_eq!(
+                addressed.levels,
+                QosLevels {
+                    destination: Locality::Remote,
+                    ..of(destination).levels
+                }
+            );
+            assert!(!addressed.counts_local());
+        }
+        assert_eq!(
+            of(Locality::SessionLocal).addressed().map(|qos| qos.levels),
+            Err(crate::result::Z_EINVAL)
+        );
     }
 
     /// A publisher declared with no options, or with null ones, takes what
@@ -3937,7 +3991,7 @@ unsafe fn declare_publisher_into(
     out: *mut c_void,
 ) -> Result<(), ZResult> {
     // SAFETY: the caller's.
-    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE) }
+    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE, DoorNode::NONE) }
 }
 
 /// [`z_declare_publisher`], every put and delete of the publisher limited to the set of links a
@@ -3968,16 +4022,70 @@ pub(crate) unsafe fn declare_publisher_on(
         );
     }
     // SAFETY: the caller's.
-    match unsafe { declare_publisher_with(zs, keyexpr, options.cast(), publisher.cast(), links) } {
+    match unsafe {
+        declare_publisher_with(
+            zs,
+            keyexpr,
+            options.cast(),
+            publisher.cast(),
+            links,
+            DoorNode::NONE,
+        )
+    } {
         Ok(()) => Z_OK,
         Err(code) => code,
     }
 }
 
-/// The publisher's declaration on the set of links `links` (`DoorLinks::NONE` for none): the
-/// options' moved encoding taken first, then the set's admission, then the publisher declared
-/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set,
-/// and its handle written whole into `out`; refused, nothing is declared or written.
+/// [`z_declare_publisher`], every put and delete of the publisher addressed to the one node a
+/// `zext_declare_publisher` door admitted, which the publisher's write filter keeps, or refused
+/// with the code that admission answered once the options' moved encoding is taken: `publisher`
+/// left null and nothing declared.
+///
+/// # Safety
+/// As [`z_declare_publisher`]'s.
+#[cfg(feature = "publication-options")]
+pub(crate) unsafe fn declare_publisher_addressed(
+    zs: *const z_loaned_session_t,
+    publisher: *mut z_owned_publisher_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_publisher_options_t,
+    node: DoorNode,
+) -> ZResult {
+    if publisher.is_null() {
+        return Z_ERR_NULL;
+    }
+    // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
+    // nulls its block before it declares.
+    unsafe {
+        core::ptr::write_bytes(
+            publisher.cast::<u8>(),
+            0,
+            core::mem::size_of::<z_owned_publisher_t>(),
+        );
+    }
+    // SAFETY: the caller's.
+    match unsafe {
+        declare_publisher_with(
+            zs,
+            keyexpr,
+            options.cast(),
+            publisher.cast(),
+            DoorLinks::NONE,
+            node,
+        )
+    } {
+        Ok(()) => Z_OK,
+        Err(code) => code,
+    }
+}
+
+/// The publisher's declaration on the set of links `links` (`DoorLinks::NONE` for none),
+/// addressed to the node `node` names (`DoorNode::NONE` for every node): the options' moved
+/// encoding taken first, then the set's and the node's admissions, then the publisher declared
+/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set
+/// and the node, and its handle written whole into `out`; refused, nothing is declared or
+/// written.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
@@ -3987,11 +4095,17 @@ unsafe fn declare_publisher_with(
     options: *const c_void,
     out: *mut c_void,
     links: DoorLinks,
+    node: DoorNode,
 ) -> Result<(), ZResult> {
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
     let declared = unsafe { PublisherQos::declared_by(options.cast()) };
     let links = links.admitted()?;
+    let node = node.admitted()?;
+    let declared = match node {
+        Some(_) => declared.addressed()?,
+        None => declared,
+    };
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
     let (handle, ke) = unsafe {
@@ -4000,7 +4114,7 @@ unsafe fn declare_publisher_with(
     let session = PicoSession::of(handle);
     // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
     let existing = unsafe { declared_of(keyexpr) };
-    let publisher = PlainPublisher::declare_on(session, ke, existing, declared, links)?;
+    let publisher = PlainPublisher::declare_on(session, ke, existing, declared, links, node)?;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {
