@@ -2993,6 +2993,10 @@ mod queryable_interest_reply_tests {
     /// A non-aggregate interest gets one reply per queryable that reaches it,
     /// each under its own key, and the completeness of an aggregate reply is
     /// the OR of the matches'.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn a_plain_interest_gets_one_reply_per_match_and_an_aggregate_merges_completeness() {
         let mut observer = ApplicationLayerObserver::new();
