@@ -1121,6 +1121,13 @@ required-features = ["os-host", "app-transport", "peer", "query", "queryable", "
 name = "open_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
+# What a queryable's session leaves on the heap once it answered and closed: none of the blocks
+# it took. An executable of its own because its `#[global_allocator]` keeps each block it hands
+# out with the stack that took it.
+[[test]]
+name = "query_reply_heap"
+required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
+
 # The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
 # the full build to talk to. It asks queries and answers them, so the build has both ends of one.
 [[example]]
