@@ -9675,6 +9675,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         endpoint: Option<&DialEndpoint>,
     ) -> Result<WireOf<C, L>, TransportRefusal> {
         let wire = self.start_wire(session, registry_lend, face, opened, role, endpoint)?;
+        // Placed in its face by the caller, the one reader of the session: a stack whose waits
+        // are registrations takes the link's input once here, for the link's life.
+        if let Some(on) = wz_runtime_coop::faces::FaceWire::input_wait(&wire) {
+            LinkWaits::attach(self.rooms.waits(), on);
+        }
         self.run_tasks(session, registry_lend);
         Ok(wire)
     }
