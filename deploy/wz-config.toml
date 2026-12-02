@@ -6885,6 +6885,54 @@ arm, as zenoh-pico's are. It is the base's engine; a configuration that also tur
 capability only the tokio engine runs is refused when it is resolved, by the capability's name.
 '''
 
+# When a session of the cooperative engine takes the memory of its tables
+# (docs/c-abi-migration/heap-native.md, section 9). A form and not a capability: no door or plane
+# comes or goes with it, so it selects none and the option adds its cargo feature to the build the
+# configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
+# the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
+# tables grow whatever is named. Every original takes each object's memory when it first exists, so
+# each defconfig states `on-use`; a profile that keeps the no-heap contract of the release states
+# `at-open` over its base (configs/profiles/host-peer-ext.conf, host-peer.conf).
+[[axis]]
+id = "table-memory"
+kconfig = "WZ_TABLE_MEMORY"
+prompt = "When a session of the cooperative engine takes the memory of its tables"
+default = "at-open"
+help = '''
+At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
+each table's first row, as the originals allocate. Either way a table holds the build's bound
+of its limit and refuses the one past it; what moves is when its memory is taken, and so whether
+a full heap refuses at the open or at the declaration that needed the room.
+'''
+
+[[axis_option]]
+id = "at-open"
+axis = "table-memory"
+kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
+prompt = "At the open, from the session's limits, and nothing after (D12)"
+help = '''
+The session's tables are laid out at its open (a region the build lays out, or lent from the
+arena the open reserves), and no allocation is made after it. The release's form.
+'''
+
+[[axis_option]]
+id = "on-use"
+axis = "table-memory"
+kconfig = "WZ_TABLE_MEMORY_ON_USE"
+prompt = "At each table's first row and each declaration's key, as the originals allocate"
+# zenoh-pico takes each object from the heap when it first exists
+# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`),
+# and a zenoh session holds its entities in maps that grow with each declaration
+# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`),
+# which zenoh-c's session is.
+upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
+features = ["tables-on-use"]
+help = '''
+`tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
+allocator at its first row, up to the build's bound of its limit. A full heap refuses the
+declaration that needed the room, not the open.
+'''
+
 [[image]]
 id = "zephyr-admin-node"
 dir = "deploy/zephyr-admin-node"
