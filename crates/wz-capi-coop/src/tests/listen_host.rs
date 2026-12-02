@@ -349,6 +349,169 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     );
 }
 
+/// A listener's read task reads its one quiet client face with no look while a chain stands
+/// staged in the face's Router, as it does between two fragments of one message: a run of puts,
+/// each its own batch, costs the face a few turns, not one a batch. The chain's deadline is the
+/// face's pump's due, served by the step that comes then, not a look at every pass. CONTROL: a
+/// chain is open in the face's Router before each put, and the takes are one a put at least.
+/// Turned red by a staged chain that makes the face's look due (`CoopEngine::look_due` reading
+/// the Router) or keeps the face from being found quiet (`CoopEngine::quiet_until`).
+#[test]
+fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::Fragment;
+
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let row = (0..listener.direct_faces().0)
+        .find(|row| listener.face_rx_paths(*row).is_some())
+        .expect("CONTROL: a row holds the client's face");
+    // One fragment of the reliable channel's chain at `sn`, more to come: it begins a chain, or
+    // goes on with the one open, in the client face's Router; the chains open after it.
+    let stage = |sn: u64| {
+        listener
+            .with_face_chain_router(row, |router, now_ms| {
+                let _ = router.ingest(
+                    Fragment {
+                        peer_key: &[0x5c; 16],
+                        reliable: true,
+                        sn,
+                        more: 1,
+                        payload: b"part",
+                        priority: Priority::DEFAULT,
+                        markers: FragmentMarkers::NONE,
+                    },
+                    wz_session_core::sn::mask_from_res(0x02),
+                    now_ms,
+                    |_| {},
+                );
+                router.active_chains()
+            })
+            .expect("the row holds a face")
+    };
+    let from = heard.load(Ordering::SeqCst);
+    let (turns, takes) = (
+        listener.takes.face_turns.load(Ordering::SeqCst),
+        listener.takes.pump_reads.load(Ordering::SeqCst),
+    );
+    for n in 1..=PUTS {
+        assert!(
+            stage(n as u64) > 0,
+            "CONTROL: a chain is open before put {n}"
+        );
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
+    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
+    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    assert!(
+        turns * 4 < PUTS,
+        "the face was turned {turns} times for {PUTS} batches with a chain staged"
+    );
+}
+
+/// A chain staged in a quiet face's Router ends at its deadline though nothing more comes on the
+/// face: the step that comes when the face's pump is due ends the chains past theirs, the
+/// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
+/// a step that neither ends the chains past their deadline nor counts their deadline in the
+/// pump's due (`CoopEngine::walk_pump`), whose chain would then stand for the face's life.
+#[test]
+fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
+
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc4);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let row = (0..listener.direct_faces().0)
+        .find(|row| listener.face_rx_paths(*row).is_some())
+        .expect("CONTROL: a row holds the client's face");
+    let begun = listener
+        .with_face_chain_router(row, |router, now_ms| {
+            router.ingest(
+                Fragment {
+                    peer_key: &[0x5d; 16],
+                    reliable: true,
+                    sn: 1,
+                    more: 1,
+                    payload: b"part",
+                    priority: Priority::DEFAULT,
+                    markers: FragmentMarkers::NONE,
+                },
+                wz_session_core::sn::mask_from_res(0x02),
+                now_ms,
+                |_| {},
+            )
+        })
+        .expect("the row holds a face");
+    assert_eq!(begun, IngestOutcome::Begun, "CONTROL: the chain is open");
+    let open_chains = || {
+        listener
+            .with_face_chain_router(row, |router, _| router.active_chains())
+            .expect("the row holds a face")
+    };
+    until_reporting(
+        "the staged chain to end at its deadline",
+        &[("listener", &*listener)],
+        || open_chains() == 0,
+    );
+}
+
 /// A listener's read task waits for its one quiet face's batches on the set it kept, gathering
 /// nothing under the session's lock for each: a run of puts, each its own batch, is waited for on
 /// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a

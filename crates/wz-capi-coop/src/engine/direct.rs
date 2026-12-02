@@ -3521,8 +3521,6 @@ pub(crate) enum NotQuiet {
     Opened,
     /// The link's end is over.
     Over,
-    /// A chain is staged in the face's Router.
-    ChainStaged,
     /// The link's session is not established.
     NotEstablished,
     /// The bookkeeping is owed whatever the time.
@@ -3536,7 +3534,7 @@ pub(crate) enum NotQuiet {
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
 impl NotQuiet {
     /// Every term, in the order of the judgment.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Ended,
         Self::BroughtUp,
         Self::JobsDue,
@@ -3545,7 +3543,6 @@ impl NotQuiet {
         Self::LinkNotUp,
         Self::Opened,
         Self::Over,
-        Self::ChainStaged,
         Self::NotEstablished,
         Self::LedgerOwed,
         Self::LedgerDue,
@@ -4698,16 +4695,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Whether `face`'s look is due at `pass`'s reading, read off its row and its facts with
     /// nothing of the session held (`Self::row_turn`): its quiet deadline came or no look found it
     /// quiet, its facts say its link owes a write, waits for a buffer, is over or not
-    /// established, a chain is staged in its Router, or its pump's due or its due word came. A
-    /// due word that came (re-armed from elsewhere, or a deadline to judge) is read by a whole
-    /// turn, whose step reads the link's deadlines and holds the word again.
+    /// established, or its pump's due or its due word came. A chain staged in its Router is the
+    /// pump's due (`Self::walk_pump`), not a look. A due word that came (re-armed from elsewhere,
+    /// or a deadline to judge) is read by a whole turn, whose step reads the link's deadlines and
+    /// holds the word again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn look_due(
-        &self,
-        face: &DirectFace<L, C>,
-        slot: &RowRead<L, C>,
-        pass: &QuietPass<'_>,
-    ) -> bool {
+    fn look_due(&self, face: &DirectFace<L, C>, pass: &QuietPass<'_>) -> bool {
         if face
             .read
             .marks
@@ -4722,7 +4715,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             || face.end.over()
             || read.waits_for_buffer
             || !read.established
-            || slot.rx().router().due_ms() != u64::MAX
             || pass.now_us >= face.read.due.pump_us()
             || pass.now_us >= face.wait_due_us(self.epoch_us)
     }
@@ -5247,7 +5239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         turn: &mut LinkTurn,
     ) -> Option<FaceStep> {
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if let Some(pass) = pass.filter(|pass| !self.look_due(face, slot, pass)) {
+        if let Some(pass) = pass.filter(|pass| !self.look_due(face, pass)) {
             #[cfg(test)]
             self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
             let ready = pass.every
@@ -5260,7 +5252,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.pump_turn(face, slot, pass.now_us, pass.now_ms);
             }
             // A step that ended the pump made the life due at once (`Self::pump_turn`).
-            if pass.now_us < face.read.due.life_us() && slot.rx().router().due_ms() == u64::MAX {
+            if pass.now_us < face.read.due.life_us() {
                 return Some(FaceStep::Quiet(slot.rx().input_on));
             }
             #[cfg(test)]
@@ -5599,8 +5591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// A look at the link's life under the session's lock, the read's `wait` handed back first
     /// when this look is the one to hand it back: what the link brings is
     /// told to the life and its effects carried out, with the session's bookkeeping, when the
-    /// link brings something, the life or the ledger is due, or the Router holds a chain past its
-    /// deadline. What it came to is written in `turn`, and the change of the face's send place
+    /// link brings something or the life or the ledger is due. What it came to is written in `turn`, and the change of the face's send place
     /// it owes is handed back, for the caller to pay once the lock is let go of. `None` once the
     /// session closed.
     fn life_turn(
@@ -5632,7 +5623,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "threads")]
             &mut debt,
         );
-        let chains_due = now_ms >= slot.rx().router().due_ms();
         // The life moves on only by what the link brings or at its own time: a link that is up
         // and brings nothing is not looked at for the rest of the bookkeeping.
         let moves_link = input != LinkInput::Tick || now_us >= face.read.due.life_us();
@@ -5641,12 +5631,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut replays = false;
         // Whether this look brought the link up, which owes its peer the replay's first turn.
         let mut brought_up = false;
-        if moves_link || chains_due || core.ledger.owes(now_us, core.seen()) {
+        if moves_link || core.ledger.owes(now_us, core.seen()) {
             #[cfg(test)]
             core.services.set(core.services.get() + 1);
-            if chains_due {
-                slot.rx_mut().router_mut().sweep(now_ms);
-            }
             core.sweep_gets(now_us);
             // A get the sweep timed out is handed out by the delivery after the read.
             #[cfg(feature = "query")]
@@ -5748,8 +5735,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the face (an end, a bring-up, a job due), if anything: the first term the
     /// face fails ([`NotQuiet`]) where it is not quiet. A quiet face's link is up and established,
     /// with no dial, no opened link and no change of its send place owed, and gives a wait of its
-    /// own; no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next
-    /// turn among it. A port to ask is not the face's: the pass whose look found it asks it after
+    /// own, and the bookkeeping owes nothing, a replay's next turn among it. A chain staged in its
+    /// Router keeps it quiet: the chain's deadline is the pump's due (`Self::walk_pump`). A port to ask is not the face's: the pass whose look found it asks it after
     /// its turns (`LinkTurn::accepts`), and one still to ask owes the session a look
     /// (`Core::quiet_due_ms`), which turns the faces whole at the next pass. What the link
     /// currently holds, owes or waits for (`WireLook`) is not judged here: the step after this
@@ -5796,10 +5783,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 NotQuiet::Opened,
             ),
             (face.end.over(), NotQuiet::Over),
-            (
-                slot.rx().router().due_ms() != u64::MAX,
-                NotQuiet::ChainStaged,
-            ),
             (!established_of(slot), NotQuiet::NotEstablished),
             (core.ledger.owed(), NotQuiet::LedgerOwed),
             (now_us >= core.ledger.next_due_us(), NotQuiet::LedgerDue),
@@ -5858,6 +5841,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// to the receive for each unit it takes (`LinkRx`). Whether the pump ended, when it is due next and
     /// whether the walk took a unit of the link's input (`PumpStep`); `None` while no pump is
     /// written.
+    ///
+    /// The Router's chains are the pump's own timer: their earliest deadline is part of the due
+    /// the walk answers, and a walk at or past it ends the chains past theirs first, as a step of
+    /// the transport sweeps its chains before it reads (`UnicastTransport::begin_input`). A pass
+    /// between two fragments of one message then reads the face as it reads any other batch, with
+    /// no look at the face's life for the chain the first fragment staged.
     fn walk_pump(
         &self,
         slot: &mut RowRead<L, C>,
@@ -5871,6 +5860,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ReadInput::Resume
         };
         let read = slot;
+        let router = read.rx_mut().router_mut();
+        if now_ms >= router.due_ms() {
+            router.sweep(now_ms);
+        }
         let before = read.taken();
         let walked = read.walk_beside(input, now_ms, |records| {
             records
@@ -5880,12 +5873,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let taken = read.taken().wrapping_sub(before);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
+        let chains_ms = read.rx().router().due_ms();
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
         let pump = unsafe { read.rx_mut().pump.assume_init_mut() };
-        let due_us = pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
+        let due_ms = pump
+            .due_ms(now_ms)
+            .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
+        let due_us = if due_ms == u64::MAX {
+            u64::MAX
+        } else {
             now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
-        });
+        };
         Some(PumpStep {
             ended: walked == Walked::Ended,
             due_us,
