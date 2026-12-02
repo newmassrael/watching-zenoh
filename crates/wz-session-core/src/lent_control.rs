@@ -1584,24 +1584,24 @@ impl LentDeclaration<'_> {
     }
 
     /// The bytes the declaration encodes to: what a send asks its link to lend for it, since a
-    /// `Declare` has no size constant. Its own frame, so the `Declare` it counts is on the stack
-    /// only while it counts. A declaration that cannot be composed counts as zero: its writer
-    /// then refuses it with the same error.
+    /// `Declare` has no size constant. A declaration that cannot be composed counts as zero: its
+    /// writer then refuses it with the same error.
     ///
-    /// Where the writer writes through a transmit buffer a count can stand in for (a heap with
-    /// lent slots) it is counted by the one writer run into a count, so each kind's encoder is
-    /// compiled once. Where it does not, by the codec's measure of the kind: a build with no heap,
-    /// and a heap build with no lent slot, whose writer's sink is a vector that a count is not.
+    /// Counted by its one layout (`Layout::count`), so each kind's encoder is the one the store
+    /// runs, and no second measure of the kind is compiled.
     #[inline(never)]
     pub fn encoded_len(&self) -> usize {
-        #[cfg(not(all(feature = "alloc", feature = "transport-tx-lend")))]
-        {
-            self.compose(CountDeclaration)
-        }
-        #[cfg(all(feature = "alloc", feature = "transport-tx-lend"))]
-        {
-            crate::tx_buf::encoded_len(self)
-        }
+        let mut out = Layout::count();
+        self.lay(&mut out).map_or(0, |()| out.counted())
+    }
+
+    /// The declaration laid out over `out`, the one layout of its count and its store:
+    /// `LengthOutOfRange`, with nothing laid out, for a keyexpr past the protocol's `u16` length.
+    ///
+    /// Out of line: the count and the store each call it.
+    #[inline(never)]
+    fn lay(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+        self.compose(LayDeclaration(out))
     }
 
     /// Hand the declaration, borrowing the text the arguments borrow, to `with`: each kind as a
@@ -1800,7 +1800,9 @@ impl crate::tx_buf::WireWrite for LentDeclaration<'_> {
     // does not carry a copy of it.
     #[inline(never)]
     fn write_wire(&self, sink: &mut crate::tx_buf::TxSink<'_>) -> Result<(), CodecError> {
-        self.compose(WriteDeclaration(sink))
+        // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
+        // is written in turn.
+        crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| self.lay(out))
     }
 }
 
@@ -1827,55 +1829,7 @@ trait DeclarationWith {
     fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> Self::Out;
 }
 
-/// The bytes a declaration encodes to, zero for one that cannot be composed: the count of a build
-/// whose writer does not write through a count (no heap, or a heap with no lent slot, where the
-/// writer's sink is a vector), which counts by the codec's measure.
-#[cfg(all(
-    not(all(feature = "alloc", feature = "transport-tx-lend")),
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
-struct CountDeclaration;
-
-#[cfg(all(
-    not(all(feature = "alloc", feature = "transport-tx-lend")),
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
-impl DeclarationWith for CountDeclaration {
-    type Out = usize;
-    fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> usize {
-        declaration.map_or(0, |declaration| {
-            wz_codecs::declare::DeclareWire::measure(&declaration).len()
-        })
-    }
-}
-
-/// A declaration written into the transmit sink.
+/// A declaration laid out over the one layout of its count and its store.
 #[cfg(all(
     feature = "codec-declare",
     any(
@@ -1892,7 +1846,7 @@ impl DeclarationWith for CountDeclaration {
         )
     )
 ))]
-struct WriteDeclaration<'s, 'b>(&'s mut crate::tx_buf::TxSink<'b>);
+struct LayDeclaration<'o, 'w>(&'o mut Layout<'w>);
 
 #[cfg(all(
     feature = "codec-declare",
@@ -1910,10 +1864,11 @@ struct WriteDeclaration<'s, 'b>(&'s mut crate::tx_buf::TxSink<'b>);
         )
     )
 ))]
-impl DeclarationWith for WriteDeclaration<'_, '_> {
+impl DeclarationWith for LayDeclaration<'_, '_> {
     type Out = Result<(), CodecError>;
     fn declaration<S: DeclareSource>(self, declaration: Result<S, CodecError>) -> Self::Out {
-        wz_codecs::declare::DeclareWire::encode_source(&declaration?, self.0)
+        let Ok(()) = wz_codecs::declare::DeclareWire::encode_source(&declaration?, self.0);
+        Ok(())
     }
 }
 
