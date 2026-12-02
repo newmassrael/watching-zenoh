@@ -2774,11 +2774,7 @@ pub(super) mod test_faces {
     use super::*;
     #[cfg(any(
         wz_lent,
-        all(
-            feature = "std",
-            feature = "liveliness",
-            any(feature = "listen", feature = "group")
-        )
+        all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     use wz_session_core::face_table::FaceKind;
 
@@ -2800,11 +2796,7 @@ pub(super) mod test_faces {
         wz_round,
         any(
             wz_lent,
-            all(
-                feature = "std",
-                feature = "liveliness",
-                any(feature = "listen", feature = "group")
-            )
+            all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
     fn watches_beside(delivery: &RoundDelivery) -> crate::engine::DeclWatchesOf {
@@ -2821,11 +2813,7 @@ pub(super) mod test_faces {
         not(wz_round),
         any(
             wz_lent,
-            all(
-                feature = "std",
-                feature = "liveliness",
-                any(feature = "listen", feature = "group")
-            )
+            all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
     fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
@@ -2841,11 +2829,7 @@ pub(super) mod test_faces {
         )),
         any(
             wz_lent,
-            all(
-                feature = "std",
-                feature = "liveliness",
-                any(feature = "listen", feature = "group")
-            )
+            all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
     fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
@@ -2954,11 +2938,7 @@ pub(super) mod test_faces {
     /// by the on-use registry's test of owed tokens.
     #[cfg(any(
         wz_lent,
-        all(
-            feature = "std",
-            feature = "liveliness",
-            any(feature = "listen", feature = "group")
-        )
+        all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn put_in(
         state: &mut super::super::SessionState<()>,
@@ -2994,9 +2974,9 @@ pub(super) mod test_faces {
     }
 
     /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
-    #[cfg(all(
-        any(feature = "listen", feature = "group"),
-        any(wz_lent, all(feature = "std", feature = "liveliness"))
+    #[cfg(any(
+        all(wz_lent, any(feature = "listen", feature = "group")),
+        all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn add_in(
         state: &mut super::super::SessionState<()>,
@@ -3055,9 +3035,9 @@ pub(super) mod test_faces {
     }
 
     /// The row of face `id`, which `faces` holds.
-    #[cfg(all(
-        any(feature = "listen", feature = "group"),
-        any(wz_lent, all(feature = "std", feature = "liveliness"))
+    #[cfg(any(
+        all(wz_lent, any(feature = "listen", feature = "group")),
+        all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn row_in(faces: &mut FaceTable<()>, id: FaceId) -> &mut FaceRow {
         let held = faces.held(id);

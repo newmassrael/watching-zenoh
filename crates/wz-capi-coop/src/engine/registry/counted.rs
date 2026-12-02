@@ -57,9 +57,10 @@ mod tests {
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     #[cfg(all(
+        feature = "std",
         feature = "query",
         feature = "liveliness",
-        any(feature = "listen", feature = "group")
+        feature = "listen"
     ))]
     use wz_session_core::slot_observer::RequesterRows;
 
