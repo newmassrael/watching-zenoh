@@ -1,0 +1,13 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"]
+decision = '''
+Owner 2026-12-02 (the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): two release-blocking debts are registered, the freeze of the shipped C surface with the debts it waits on and a baseline gate, and the size bar of the pico api build per job.
+'''
+changes = '''
+- docs/.atomic/workspace.atomic.json: debt-capi-surface-not-frozen (no baseline of exports, layouts and header text, and the eleven release-blocking debts that change the surface or its behaviour), debt-pico-api-size-bar-per-job-parity (582,686 B against 280,287 B on 2026-11-30, per job the bar is parity with zenoh-pico).
+'''
+verification = '''
+- validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after.
+'''
+carry = '''
+- The freeze gate itself (the ABI baseline and the check that only additions covered by a size pass) is built after the debts it names are paid.
+'''
