@@ -2951,8 +2951,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             actions: self.lay_cell_table(2, actions, laid.actions, bytes.actions),
         };
         // A link that runs as a task sends through a gate of the session's gate table, laid out
-        // with the table of the actions it sends: one for each link the session may hold.
-        #[cfg(wz_round)]
+        // with the table of the actions it sends: one for each link the session may hold. Where
+        // the tables take their memory on use the open takes that table of the heap
+        // (`HeapGates`), and the arena lays none out.
+        #[cfg(all(wz_round, not(wz_on_use)))]
         if laid.actions == 0 && bytes.actions != 0 {
             let rows = self.sized(Arena::table_bytes::<RowGateOf>(self.transport.links));
             self.put(ArenaPart::LinkRowGates, 1, rows);
