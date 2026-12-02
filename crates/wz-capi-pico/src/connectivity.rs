@@ -102,13 +102,12 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
-use crate::bytes::store_owned_string;
+use crate::bytes::{store_owned_string, NoRoom};
 use crate::ffi::{catch, guarded, CClosure, HeldIn};
 use crate::link_properties::pico_link_properties;
 use crate::object_slot::{
     count_in_entity, hold_entity, kept_at, retire_entity, Answering, Kind, Slot,
 };
-use crate::prelude::*;
 use crate::pubsub::{
     z_closure_drop_callback_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
@@ -152,9 +151,9 @@ pub struct z_moved_transport_t {
 }
 
 /// pico's `_z_string_t` (32 B measured): a length, a start, and the deleter and
-/// context pico frees it with. Here the start is a leaked `Box<[u8]>` and the
-/// last two words are unused, so the size is the reference's and the ownership
-/// is Rust's; a null start is the null string.
+/// context pico frees it with. Here the start is a block of the text's length that the
+/// text owns (`crate::object::take`) and the last two words are unused, so the size is
+/// the reference's and the ownership is Rust's; a null start is the null string.
 #[repr(C)]
 pub struct ConnText {
     len: usize,
@@ -163,8 +162,8 @@ pub struct ConnText {
     _context: usize,
 }
 
-// SAFETY: the start is either null or the sole owner of a leaked `Box<[u8]>`,
-// so moving the value moves the allocation with it.
+// SAFETY: the start is either null or the sole owner of its block, so moving the value
+// moves the block with it.
 unsafe impl Send for ConnText {}
 
 impl ConnText {
@@ -175,16 +174,27 @@ impl ConnText {
         _context: 0,
     };
 
-    fn new(bytes: &[u8]) -> Self {
-        Self::of_boxed(bytes.into())
+    /// The empty text, which is not the null one: its block is of no bytes, taken from no heap.
+    const EMPTY: Self = Self::owning(NonNull::dangling(), 0);
+
+    /// A copy of `bytes` in a block of its own, or [`NoRoom`] when the heap refuses it.
+    fn new(bytes: &[u8]) -> Result<Self, NoRoom> {
+        let at = core::alloc::Layout::array::<u8>(bytes.len())
+            .ok()
+            .and_then(crate::object::take)
+            .ok_or(NoRoom)?;
+        // SAFETY: a new block of `bytes.len()` bytes, this call's alone and apart from `bytes`.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at.as_ptr(), bytes.len()) };
+        Ok(Self::owning(at, bytes.len()))
     }
 
     /// The text `write` writes, in an allocation of its own of the text's length: a link's end
     /// written once, where it is handed out, from the facts its row holds. Written on the stack,
     /// and past the build's locator bound (a unix socket path, or an IPv6 end with its scope under
     /// a bound shorter than the longest) again, into an allocation of the length the first write
-    /// counted, through the same sink, so nothing grows and no second sink is linked.
-    fn written(write: impl Fn(&mut SliceText<'_>)) -> Self {
+    /// counted, through the same sink, so nothing grows and no second sink is linked. [`NoRoom`]
+    /// when the heap refuses the text's block.
+    fn written(write: impl Fn(&mut SliceText<'_>)) -> Result<Self, NoRoom> {
         let mut inline = [0u8; wz_session_core::caps::MAX_LOCATOR_LEN];
         let mut text = SliceText::new(&mut inline);
         write(&mut text);
@@ -192,19 +202,24 @@ impl ConnText {
             Ok(held) => return Self::new(held.as_bytes()),
             Err(overflow) => overflow.needed,
         };
-        let mut exact = alloc::vec![0u8; needed].into_boxed_slice();
-        let mut text = SliceText::new(&mut exact);
+        let at = core::alloc::Layout::array::<u8>(needed)
+            .ok()
+            .and_then(crate::object::take_zeroed)
+            .ok_or(NoRoom)?;
+        // SAFETY: a new block of `needed` bytes, this call's alone, each of them zero.
+        let exact = unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), needed) };
+        let mut text = SliceText::new(exact);
         write(&mut text);
-        // The writer writes the same facts again, so the text fills the allocation it counted.
+        // The writer writes the same facts again, so the text fills the block it counted.
         debug_assert_eq!(text.finish().map(str::len), Ok(needed));
-        Self::of_boxed(exact)
+        Ok(Self::owning(at, needed))
     }
 
-    fn of_boxed(boxed: Box<[u8]>) -> Self {
-        let len = boxed.len();
+    /// The text of the `len` bytes at `at`, which it owns from here.
+    const fn owning(at: NonNull<u8>, len: usize) -> Self {
         Self {
             len,
-            start: Box::into_raw(boxed) as *const u8,
+            start: at.as_ptr().cast_const(),
             _deleter: 0,
             _context: 0,
         }
@@ -223,9 +238,11 @@ impl ConnText {
         }
     }
 
-    fn duplicate(&self) -> Self {
+    /// A copy of this text with a block of its own, the null text's being null; [`NoRoom`] when
+    /// the heap refuses the block.
+    fn duplicate(&self) -> Result<Self, NoRoom> {
         if self.is_null() {
-            Self::NULL
+            Ok(Self::NULL)
         } else {
             Self::new(self.as_bytes())
         }
@@ -237,11 +254,14 @@ impl ConnText {
     /// Not while another copy of this value is still in use: `duplicate` makes
     /// an independent one, a bitwise copy does not.
     unsafe fn release(&mut self) {
-        if !self.start.is_null() {
-            drop(Box::from_raw(core::ptr::slice_from_raw_parts_mut(
-                self.start as *mut u8,
-                self.len,
-            )));
+        if let Some(at) = NonNull::new(self.start.cast_mut()) {
+            // SAFETY: the caller's: the block this text took at its length, given back once.
+            unsafe {
+                crate::object::give(
+                    at,
+                    core::alloc::Layout::from_size_align_unchecked(self.len, 1),
+                );
+            }
         }
         *self = Self::NULL;
     }
@@ -507,7 +527,10 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 ///
 /// Each end is written here, once, into the string handed out, from the facts the row holds of
 /// it and the texts handed with it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
-fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> z_loaned_link_t {
+/// [`NoRoom`] when the heap refuses either end's block, with neither end kept, as pico's link
+/// keeps neither (`vendor/zenoh-pico/src/api/api.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_string_copy(&link->_dst, &peer->_link_dst), _z_string_clear(&link->_src));`).
+fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, NoRoom> {
     let group = row.group_endpoint(texts);
     let raweth = group.is_some_and(|endpoint| endpoint.starts_with("reth/"));
     let (mtu, is_streamed, is_reliable) = if raweth {
@@ -523,20 +546,27 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> z_loaned_link_t {
             _ => row.write_dst(texts, text),
         })
     };
-    let src = end(true);
+    let mut src = end(true)?;
     let dst = if raweth {
-        ConnText::new(&[])
+        ConnText::EMPTY
     } else {
-        end(false)
+        match end(false) {
+            Ok(dst) => dst,
+            Err(no_room) => {
+                // SAFETY: the text was made here and no copy of it is in use.
+                unsafe { src.release() };
+                return Err(no_room);
+            }
+        }
     };
-    z_loaned_link_t {
+    Ok(z_loaned_link_t {
         zid: z_id_t { id: row.zid },
         src,
         dst,
         mtu,
         is_streamed,
         is_reliable,
-    }
+    })
 }
 
 // ===========================================================================
@@ -993,23 +1023,26 @@ unsafe fn count_closure(object: *const ListenerState) {
 }
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
-/// transport, or its link, its ends written from the row and `texts`.
+/// transport, or its link, its ends written from the row and `texts`. `None` for a link whose
+/// ends the heap has no room for, which is not told, as pico tells no link it could not fill
+/// (`vendor/zenoh-pico/src/api/connectivity.c` @
+/// `if (_z_connectivity_link_fill(&link_event.link, peer, mtu, is_streamed, is_reliable) == _Z_RES_OK) {`).
 fn event_of_row(
     plane: ListenerPlane,
     kind: z_sample_kind_t,
     row: &FaceLinkRow,
     texts: &LinkTexts,
-) -> ConnEvent {
-    match plane {
+) -> Option<ConnEvent> {
+    Some(match plane {
         ListenerPlane::Transports => ConnEvent::Transport(z_loaned_transport_event_t {
             kind,
             transport: transport_of_row(row),
         }),
         ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
             kind,
-            link: link_of_row(row, texts),
+            link: link_of_row(row, texts).ok()?,
         }),
-    }
+    })
 }
 
 /// The transport and link listeners of ONE session, and the watcher that feeds them; see the
@@ -1198,9 +1231,9 @@ impl Connectivity {
             // SAFETY: `hold` keeps the place, and so its listener, standing for the call.
             let listener = unsafe { listener_at(object) };
             if listener.wants(row) {
-                listener
-                    .delivery
-                    .call(event_of_row(plane, kind, row, &told.texts));
+                if let Some(event) = event_of_row(plane, kind, row, &told.texts) {
+                    listener.delivery.call(event);
+                }
             }
             drop(hold);
         }
@@ -1298,9 +1331,9 @@ impl Connectivity {
                 // No engine holds a row at `usize::MAX`, so the walk ends there.
                 at = at.saturating_add(1);
                 if listener.hears(&row) {
-                    listener
-                        .delivery
-                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, &texts));
+                    if let Some(event) = event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, &texts) {
+                        listener.delivery.call(event);
+                    }
                 }
             }
         }
@@ -1624,8 +1657,11 @@ unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult 
     Z_OK
 }
 
-/// Copy the value at `src` into `obj`, a link's texts into allocations of their own (pico
-/// `z_*_clone`); either pointer null copies nothing and answers `Z_ERR_NULL`.
+/// Copy the value at `src` into `obj`, a link's texts into blocks of their own (pico
+/// `z_*_clone`); either pointer null copies nothing and answers `Z_ERR_NULL`. A text the heap
+/// has no room for answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves `obj` null, holding no
+/// text, where pico's copy keeps neither text (`vendor/zenoh-pico/src/api/api.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_string_copy(&dst->_dst, &src->_dst), _z_string_clear(&dst->_src));`).
 ///
 /// # Safety
 /// `src` is null or points at a live value of the type `facts` describes, and `obj` is null or
@@ -1642,8 +1678,18 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
         let texts = obj.add(usize::from(at)).cast::<ConnText>();
         for k in 0..LINK_TEXTS {
             let text = texts.add(k);
-            let copy = (*text).duplicate();
-            text.write(copy);
+            match (*text).duplicate() {
+                Ok(copy) => text.write(copy),
+                Err(no_room) => {
+                    // The texts before this one are the copy's own; this one and those after it
+                    // still name the source's, which are not the copy's to let go.
+                    for made in 0..k {
+                        (*texts.add(made)).release();
+                    }
+                    core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+                    return no_room.code();
+                }
+            }
         }
     }
     Z_OK
@@ -2121,7 +2167,14 @@ pub unsafe extern "C" fn z_info_links(
                     continue;
                 }
             }
-            let mut held = HeldLink(link_of_row(&row, &texts));
+            // A link the heap has no room for ends the walk with pico's code, as pico's walk ends
+            // (`vendor/zenoh-pico/src/api/api.c` @
+            // `ret = _z_info_link_make(&info_link, &peer->common, transport_common);`).
+            let link = match link_of_row(&row, &texts) {
+                Ok(link) => link,
+                Err(no_room) => return no_room.code(),
+            };
+            let mut held = HeldLink(link);
             if let Some(call) = closure.call {
                 call(&mut held.0, closure.context.0);
             }
@@ -2717,7 +2770,7 @@ pub(crate) mod tests {
             links: vec![link.clone()],
         };
         let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
-        link_of_row(&row, &texts)
+        link_of_row(&row, &texts).expect("the test's heap")
     }
 
     fn face(first: u8, multicast: bool, src: &str) -> FaceSnapshot {
@@ -2794,7 +2847,7 @@ pub(crate) mod tests {
                 "reth/30:03:8c:c8:00:a2iface=lo;ethtype=72e0;mapping=a#aa:bb:cc:dd:ee:01#,;whitelist=30:03:8c:c8:00:a1,",
             ),
         ] {
-            let mut text = ConnText::written(|out| write_group_text(joined, out));
+            let mut text = ConnText::written(|out| write_group_text(joined, out)).expect("the test's heap");
             assert_eq!(text.as_bytes(), pico.as_bytes(), "{joined}");
             // SAFETY: the text was made here and no copy of it is in use.
             unsafe { text.release() };
@@ -3819,6 +3872,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod told_tests {
     use super::*;
+    use crate::test_heap::refused;
     use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
 
@@ -3843,7 +3897,7 @@ mod told_tests {
             let mut names = EndNames::default();
             told.ends = names.keep(Some(lent));
             let (told, texts) = LinkTexts::copied(&told, &names);
-            let held = HeldLink(link_of_row(&told, &texts));
+            let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
             let (mut src, mut dst) = (String::new(), String::new());
             lent.write_src(&mut src);
             lent.write_dst(&mut dst);
@@ -3859,7 +3913,7 @@ mod told_tests {
             src: LentEnd::Ip(local),
             dst: LentEnd::Ip(peer),
         };
-        let held = HeldLink(link_of_row(&told, &LinkTexts::none()));
+        let held = HeldLink(link_of_row(&told, &LinkTexts::none()).expect("the test's heap"));
         assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
     }
 
@@ -3871,7 +3925,8 @@ mod told_tests {
         let bound = wz_session_core::caps::MAX_LOCATOR_LEN;
         for len in [0, bound, bound + 1, 2 * bound + 3] {
             let text = "x".repeat(len);
-            let mut written = ConnText::written(|out| out.push_str(&text));
+            let mut written =
+                ConnText::written(|out| out.push_str(&text)).expect("the test's heap");
             assert_eq!(written.as_bytes(), text.as_bytes(), "{len}");
             // SAFETY: the text was made here and no copy of it is in use.
             unsafe { written.release() };
@@ -3892,7 +3947,7 @@ mod told_tests {
     fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
         let (member, texts) = member_of(joined);
-        let held = HeldLink(link_of_row(&member, &texts));
+        let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
             (
@@ -3901,7 +3956,7 @@ mod told_tests {
             )
         );
         let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
-        let held = HeldLink(link_of_row(&unicast, &texts));
+        let held = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
         assert_eq!(held.0.src.as_bytes(), b"tcp/127.0.0.1:7447");
     }
 
@@ -3913,12 +3968,85 @@ mod told_tests {
         let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
         let joined = format!("udp/224.0.0.224:7447#iface={iface}");
         let (member, texts) = member_of(&joined);
-        let held = HeldLink(link_of_row(&member, &texts));
+        let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
         assert_eq!(
             held.0.src.as_bytes(),
             format!("udp/224.0.0.224:7447iface={iface}").as_bytes()
         );
         assert_eq!(held.0.dst.as_bytes(), b"udp/192.0.2.9:7447");
+    }
+
+    /// A text, a link and a link's event the heap has no room for are refused as values: the text
+    /// and the link answer [`NoRoom`] whether the text fits the stack's bound or not, and the link's
+    /// event is not made, where a transport's, which holds no text, still is. The empty text takes
+    /// no block, so a full heap makes it all the same.
+    ///
+    /// # Control
+    ///
+    /// A text written into a block whose refusal ends the program (`alloc::vec!`, `Box::from`)
+    /// aborts the test binary; a link event made of a link whose ends were refused reds the
+    /// `is_none` assertion.
+    #[test]
+    fn a_full_heap_refuses_a_links_texts_as_a_value() {
+        let past = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN + 1);
+        assert!(refused(|| ConnText::written(|out| out.push_str("tcp/a"))).is_err());
+        assert!(refused(|| ConnText::written(|out| out.push_str(&past))).is_err());
+        assert!(refused(|| ConnText::new(b"tcp/a")).is_err());
+        let mut empty = refused(|| ConnText::new(&[])).expect("no block asked for no bytes");
+        assert!(!empty.is_null() && empty.as_bytes().is_empty());
+        // SAFETY: the text was made here and no copy of it is in use.
+        unsafe { empty.release() };
+        let (told, texts) = row(1, "tcp/127.0.0.1:7447");
+        assert!(refused(|| link_of_row(&told, &texts)).is_err());
+        let link = refused(|| event_of_row(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, &told, &texts));
+        assert!(link.is_none());
+        let transport =
+            refused(|| event_of_row(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, &told, &texts));
+        assert!(matches!(transport, Some(ConnEvent::Transport(_))));
+    }
+
+    /// A link's clone the heap has no room for answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves
+    /// the copy null, holding no text, and the link cloned from as it was; with room, the copy's
+    /// texts are its own.
+    ///
+    /// # Control
+    ///
+    /// A clone whose texts are copied into blocks whose refusal ends the program aborts the test
+    /// binary; one that answers the refusal but leaves the copy as the bitwise copy made it reds
+    /// the null check, the copy holding the source's zid and texts.
+    #[test]
+    fn a_full_heap_refuses_a_links_clone_and_leaves_the_copy_null() {
+        let (told, texts) = row(3, "tcp/127.0.0.1:7447");
+        let mut original = z_owned_link_t {
+            _val: link_of_row(&told, &texts).expect("the test's heap"),
+        };
+        // SAFETY: each value is the test's own, live while it is read, and dropped once.
+        unsafe {
+            let mut refused_copy = core::mem::MaybeUninit::<z_owned_link_t>::uninit();
+            let cloned =
+                refused(|| z_link_clone(refused_copy.as_mut_ptr(), z_link_loan(&original)));
+            assert_eq!(cloned, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            let refused_copy = refused_copy.assume_init();
+            assert!(!z_internal_link_check(&refused_copy));
+            assert!(refused_copy._val.src.is_null() && refused_copy._val.dst.is_null());
+            assert!(z_internal_link_check(&original));
+            assert_eq!(original._val.src.as_bytes(), b"tcp/127.0.0.1:7447");
+
+            let mut copy = core::mem::MaybeUninit::<z_owned_link_t>::uninit();
+            assert_eq!(
+                z_link_clone(copy.as_mut_ptr(), z_link_loan(&original)),
+                Z_OK
+            );
+            let mut copy = copy.assume_init();
+            assert_ne!(
+                copy._val.src.start, original._val.src.start,
+                "the src is copied"
+            );
+            assert_eq!(copy._val.src.as_bytes(), original._val.src.as_bytes());
+            assert_eq!(copy._val.dst.as_bytes(), original._val.dst.as_bytes());
+            z_link_drop(z_link_move(&mut copy));
+            z_link_drop(z_link_move(&mut original));
+        }
     }
 
     /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it

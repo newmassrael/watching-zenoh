@@ -109,13 +109,9 @@ pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, NoRoom> {
 /// `make` leaves a valid `T` in the place it is handed, which is valid for writes of one, aligned
 /// for it and holds none.
 pub(crate) unsafe fn try_box_in<T>(make: impl FnOnce(NonNull<T>)) -> Result<Box<T>, NoRoom> {
-    let layout = core::alloc::Layout::new::<T>();
-    let at = if layout.size() == 0 {
-        NonNull::<T>::dangling()
-    } else {
-        // SAFETY: the layout has bytes.
-        NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>()).ok_or(NoRoom)?
-    };
+    let at = crate::object::take(core::alloc::Layout::new::<T>())
+        .ok_or(NoRoom)?
+        .cast::<T>();
     make(at);
     // SAFETY: `at` is a block of `T`'s layout from the global allocator (or the aligned place of
     // a value of no bytes), this call's alone, which `make` wrote whole (the caller's contract)
@@ -216,8 +212,7 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
 fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
     let layout =
         core::alloc::Layout::from_size_align(bytes, core::mem::align_of::<BlockHead>()).ok()?;
-    // SAFETY: a block is never of zero bytes: it has its head.
-    NonNull::new(unsafe { alloc::alloc::alloc(layout) }).map(|at| (at, bytes))
+    crate::object::take(layout).map(|at| (at, bytes))
 }
 
 /// Give back a block [`take_block`] handed out.
@@ -226,8 +221,8 @@ fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 /// `at` and `bytes` are a block [`take_block`] handed out, given back once.
 #[cfg(not(wz_process_pools))]
 unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
-    alloc::alloc::dealloc(
-        at.as_ptr(),
+    crate::object::give(
+        at,
         core::alloc::Layout::from_size_align_unchecked(bytes, core::mem::align_of::<BlockHead>()),
     );
 }

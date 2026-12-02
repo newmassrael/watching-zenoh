@@ -557,6 +557,7 @@ pub mod link_sets;
 pub mod liveliness;
 pub mod locality;
 pub mod matching;
+mod object;
 // A deployment's message catalog, read from one JSON5 declaration: wz doors (`zext.h`) of the
 // unstable surface, over the reader of `wz-app-frame`.
 #[cfg(feature = "message-catalog")]

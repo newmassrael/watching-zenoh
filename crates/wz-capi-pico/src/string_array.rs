@@ -86,8 +86,7 @@ impl StringArrayEntry {
     #[inline(never)]
     fn copy_of(bytes: &[u8]) -> Result<Self, NoRoom> {
         let (layout, offset) = Self::layout(bytes.len()).ok_or(NoRoom)?;
-        // SAFETY: the layout has bytes: a view's at least.
-        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) }).ok_or(NoRoom)?;
+        let block = crate::object::take(layout).ok_or(NoRoom)?;
         let view = block.cast::<z_loaned_string_t>();
         // SAFETY: a new block of `layout`, this call's alone and apart from `bytes`: the bytes are
         // written `offset` in, past the view, and the view at its start, which the layout aligns
@@ -115,7 +114,7 @@ impl Drop for StringArrayEntry {
         // The layout it was made with: the view's length is the length the bytes were copied at.
         if let Some((layout, _)) = Self::layout(self.view()._len) {
             // SAFETY: the block `copy_of` took with this layout, given back once.
-            unsafe { alloc::alloc::dealloc(self.0.as_ptr().cast::<u8>(), layout) };
+            unsafe { crate::object::give(self.0.cast::<u8>(), layout) };
         }
     }
 }
