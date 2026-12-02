@@ -1544,9 +1544,10 @@ implies = ["unstable-api"]
 help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_parts, wz-own door)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
-# on a delete, the one node it goes to (admitted by the session's targeted-query policy) and a report
-# of what became of it (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete). Off by
-# default (docs/design/zext-publication-options.md, section 1).
+# on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
+# report of what became of it (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete),
+# and a publisher declared for one node (zext_declare_publisher). Off by default
+# (docs/design/zext-publication-options.md, sections 1 and 6).
 [[capability]]
 id = "publication-options"
 kconfig = "WZ_CAP_PUBLICATION_OPTIONS"
@@ -1555,7 +1556,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "A write's own QoS, an attachment on a delete, one destination node and a send report (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, wz-own doors)."
+help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, zext_declare_publisher, wz-own doors)."
 
 # A live publisher's settings, read back and changed for its next writes (its destination read and
 # never changed), and the encoding it was declared with read as its parts
@@ -6228,6 +6229,32 @@ engine reads this policy.
 '''
 
 [[policy]]
+id = "targeted-publication"
+kind = "bool"
+kconfig = "WZ_POLICY_TARGETED_PUBLICATION"
+default = "off"
+upstream = "Sends a put or a delete to every link whose peers declared a subscriber it matches, and a caller cannot name the node a write or a publisher is for."
+scope = "message"
+binding = "live"
+mutability = "hot"
+wire = "visible"
+since = 2
+help = '''
+Whether a put or a delete may be addressed to one node by its node identity,
+by the write itself or by the publisher it is made through, which names the
+node when it is declared and keeps it for as long as it stands. Off, the call
+that names a node is refused and a write goes out as upstream's does, to every
+link that wants it. On, a write addressed to a node goes out on the one link
+that reaches that node and on no other; the session's own subscribers and any
+multicast group are left out, a node that has no link is sent nothing, and the
+write is never widened to the others. A publisher declared for one node counts
+only that node's subscribers when it decides whether to send and when it
+reports whether anything matches. The identity names a node, not a link or a
+subscriber. The tokio engine addresses a write but refuses a publisher declared
+for one node; the cooperative engine does both.
+'''
+
+[[policy]]
 id = "publisher-admission-retry"
 kind = "bool"
 kconfig = "WZ_POLICY_PUBLISHER_ADMISSION_RETRY"
@@ -6907,6 +6934,7 @@ multicast-link-requires-iface = "off"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
+targeted-publication = "off"
 publisher-admission-retry = "off"
 multi-route-atomic-tx = "off"
 entity-timestamp-opt-in = "off"
