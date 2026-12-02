@@ -2315,6 +2315,17 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    /// The passes of the read task the kept set served with no walk of the rows (`direct`,
+    /// `CoopEngine::kept_turn`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) kept_turns: core::sync::atomic::AtomicUsize,
+    /// The rows a pass of the pump walked to turn (`direct`, `CoopEngine::face_pass`).
+    #[cfg(not(wz_round))]
+    pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits the read task made on its kept set, with nothing gathered under the session's
     /// lock (`direct`, `CoopEngine::pass_on_kept`).
     #[cfg(all(

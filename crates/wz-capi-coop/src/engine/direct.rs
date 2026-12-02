@@ -1914,6 +1914,9 @@ struct PassReading {
     /// Whether every face is to be read as ready: the read made no wait on its entries, or its
     /// wait found more than the run holds.
     every: bool,
+    /// Whether the pass was served by the kept set before any of its faces' deadlines came: its
+    /// faces are stepped by their entries alone (`CoopEngine::kept_turn`).
+    kept: bool,
 }
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -1925,6 +1928,7 @@ impl PassReading {
             now_ms: self.now_ms,
             ready,
             every: self.every,
+            kept: self.kept,
         }
     }
 }
@@ -1943,6 +1947,9 @@ struct QuietPass<'r> {
     /// Whether every face is to be read as ready: the read made no wait on its entries, or its
     /// wait found more than `ready` holds.
     every: bool,
+    /// Whether the pass was served by the kept set before any of its faces' deadlines came
+    /// (`PassReading::kept`).
+    kept: bool,
 }
 
 /// What the read task keeps across its passes (`CoopEngine::pump`) as the leader of the
@@ -1956,8 +1963,8 @@ struct QuietPass<'r> {
 struct KeptWaits {
     /// The session's buffer of waits, between two passes that hold it.
     set: Option<IdleWait>,
-    /// The faces' own entries the last pass stepped with no look.
-    owns: BoundedVec<wz_runtime_coop::session_drive::WaitOn, QUIET_RUN, Static>,
+    /// The faces' own entries the last pass stepped with no look, each with its face's row.
+    owns: BoundedVec<(wz_runtime_coop::session_drive::WaitOn, usize), QUIET_RUN, Static>,
     /// Whether the last pass turned a face or a group's row whole, or stepped a face whose entry
     /// it could not name.
     turned_whole: bool,
@@ -1990,10 +1997,10 @@ impl KeptWaits {
         self.passes = self.passes.saturating_add(1);
     }
 
-    /// A face was stepped with no look, its wait entry `own`.
-    fn own(&mut self, own: Option<wz_runtime_coop::session_drive::WaitOn>) {
+    /// The face of row `at` was stepped with no look, its wait entry `own`.
+    fn own(&mut self, own: Option<wz_runtime_coop::session_drive::WaitOn>, at: usize) {
         match own {
-            Some(own) if self.owns.push(own).is_ok() => {}
+            Some(own) if self.owns.push((own, at)).is_ok() => {}
             _ => self.turned_whole = true,
         }
     }
@@ -4176,6 +4183,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         kept: &mut KeptWaits,
     ) -> (Result<(), SessionClosed>, bool) {
+        // A pass the kept set served before any deadline came steps the faces it owns by their
+        // entries alone, with no walk of the rows (`Self::kept_turn`).
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if waited.pass.as_ref().is_some_and(|pass| pass.kept) {
+            return self.kept_turn(waited, kept);
+        }
         let Waited {
             mut wait,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -4240,7 +4253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 FacePass::Passed => continue,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 FacePass::Turned(Some(FaceStep::Quiet(own))) => {
-                    kept.own(own);
+                    kept.own(own, face.at());
                     #[cfg(feature = "group")]
                     if let Some(pass) = pass.as_ref() {
                         read_us.set(Some(pass.now_us));
@@ -4317,6 +4330,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         (read, again)
     }
 
+    /// A pass of the read task that the kept set served before any of its faces' deadlines came
+    /// (`PassReading::kept`): each face the last pass stepped with no look is reached by its row
+    /// (`KeptWaits::owns`) and stepped where its entry was found ready or it holds input, as
+    /// [`Self::turn_rows`] steps a quiet face, with no walk of the rows and no look; then the
+    /// records handed out. A face no longer found as the pass left it (its row taken, at rest or
+    /// another kind, its slot held elsewhere) or whose step ended its pump turns the next pass
+    /// whole, which looks at it. The read and whether the read task goes on to another pass on the
+    /// kept set, as [`Self::turn_rows`] answers them.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn kept_turn(
+        &self,
+        waited: Waited<'_>,
+        kept: &mut KeptWaits,
+    ) -> (Result<(), SessionClosed>, bool) {
+        let Waited {
+            mut wait,
+            pass,
+            #[cfg(feature = "group")]
+                awaited_us: _,
+        } = waited;
+        let Some(pass) = pass else {
+            return (self.read_nothing(), false);
+        };
+        kept.passes = kept.passes.saturating_add(1);
+        #[cfg(test)]
+        self.takes.kept_turns.fetch_add(1, Ordering::Relaxed);
+        for &(on, at) in kept.owns.iter() {
+            #[cfg(test)]
+            self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
+            let Some(face) = self
+                .direct
+                .get(at)
+                .filter(|face| face.read.marks.kind() == RowKind::Face && !face.read.marks.rests())
+            else {
+                kept.turned_whole = true;
+                continue;
+            };
+            let ready =
+                pass.every || face.site.facts().read().holds_input || pass.ready.contains(&on);
+            if !ready {
+                continue;
+            }
+            let Some(mut held) = self.try_read_slot(face) else {
+                kept.turned_whole = true;
+                continue;
+            };
+            self.pump_turn(face, &mut held.0, pass.now_us, pass.now_ms);
+            // A step that ended the pump made the life due at once (`Self::pump_turn`).
+            if pass.now_us >= face.read.due.life_us() {
+                kept.turned_whole = true;
+            }
+        }
+        self.deliver();
+        let again = matches!(wait, Some(IdleWait::Input { .. }))
+            && kept.steady(Some(&pass))
+            && self.reader_run.load(Ordering::Acquire) == kept.run
+            && !self.closed.load(Ordering::Acquire);
+        if again {
+            kept.set = wait.take();
+            self.hand_back.handed_back();
+        }
+        if let Some(wait) = wait.filter(|wait| matches!(wait, IdleWait::Input { .. })) {
+            self.hand_back_held(wait);
+        }
+        (self.read_nothing(), again)
+    }
+
     /// One face's row in a pass of the pump (`Self::turn_rows`): passed over where it holds no
     /// face, or where it rests and the pass owes no look (`look_owed`), or where its slot is held
     /// elsewhere; else turned (`Self::row_turn`) with the slot the pass kept across its wait or one
@@ -4333,6 +4413,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         >,
         turn: &mut LinkTurn,
     ) -> FacePass {
+        #[cfg(test)]
+        self.takes.face_passes.fetch_add(1, Ordering::Relaxed);
         #[cfg(any(feature = "listen", feature = "group"))]
         if face.read.marks.kind() != RowKind::Face {
             return FacePass::Passed;
@@ -4471,6 +4553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             now_us,
             now_ms,
             every,
+            kept: false,
         })
     }
 
@@ -4574,7 +4657,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.takes.quiet_wait_ended(!found.is_empty());
             // An entry no face of the pass owns (a port, the session's wake) is served by a pass
             // gathered whole, whose wait is then a look: the wait just made took the wake.
-            if found.iter().any(|entry| !kept.owns.contains(&entry.on)) {
+            if found
+                .iter()
+                .any(|entry| !kept.owns.iter().any(|(on, _)| *on == entry.on))
+            {
                 return ControlFlow::Continue(0);
             }
             for entry in found {
@@ -4603,6 +4689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             now_us,
             now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
             every,
+            kept: now_us < until_us,
         }))
     }
 

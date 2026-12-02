@@ -566,6 +566,69 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
     );
 }
 
+/// A pass of the read task that its kept set serves steps the face it owns by that face's row,
+/// with no walk of the rows to turn it: a run of puts to a quiet face is read by passes that
+/// reach no row through `face_pass`. CONTROL: the run went on the kept set, one kept pass for
+/// every two puts at least, and each put was taken. Turned red by a kept pass that turns the rows
+/// as a gathered pass does (`CoopEngine::turn_rows` reached with a kept pass), one row walked a
+/// put.
+#[test]
+fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let from = heard.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (kept, passes, reads) = (
+        read(&takes.kept_turns),
+        read(&takes.face_passes),
+        read(&takes.pump_reads),
+    );
+    for n in 1..=PUTS {
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let kept = read(&takes.kept_turns) - kept;
+    let passes = read(&takes.face_passes) - passes;
+    let reads = read(&takes.pump_reads) - reads;
+    assert!(reads >= PUTS, "CONTROL: one take a put at least, {reads}");
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} kept passes for {PUTS} puts"
+    );
+    assert!(
+        passes * 4 < PUTS,
+        "{passes} rows walked to turn for {PUTS} puts, {kept} of them on the kept set"
+    );
+}
+
 /// A listener's read task reads the faces' dues only for a wait it gathers under the session's
 /// lock: the passes of a run of puts waited for on the kept set read none, whose wait the faces'
 /// quiet deadlines bound. CONTROL: the run went on the kept set, one wait there for every two
