@@ -880,6 +880,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// without `listen` answers every endpoint so.
     pub fn listen_on_config(&mut self) -> Result<(), TransportRefusal> {
         #[cfg(feature = "listen")]
+        self.links.count_ports(self.endpoints.listens());
+        #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             let endpoint = self.endpoints.listen_text(row);
             let refused =

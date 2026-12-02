@@ -2536,8 +2536,10 @@ impl WaitRoom {
 /// which is never taken out.
 pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     links: L,
+    /// The ports the session listens on, one row for each endpoint the configuration lists
+    /// ([`Self::count_ports`]), taken of the allocator at the first port and never grown.
     #[cfg(feature = "listen")]
-    listeners: Vec<Listening<L::Listener>>,
+    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, OnUse>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -2579,7 +2581,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         Self {
             links,
             #[cfg(feature = "listen")]
-            listeners: Vec::new(),
+            listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -2785,8 +2787,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         crate::dial::begin::<N, L>(endpoint, &self.links)
     }
 
+    /// Hold a row for each of the `rows` ports the session's configuration lists, as the open
+    /// counts them before it listens on the first; until then the build's bound,
+    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
+    #[cfg(feature = "listen")]
+    pub fn count_ports(&mut self, rows: usize) {
+        if self.listeners.is_empty() {
+            self.listeners = BoundedVec::counted(rows);
+        }
+    }
+
     /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
     /// for the endpoint in row `endpoint` of the session's texts when the session states one.
+    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were counted
+    /// ([`Self::count_ports`]) holds one, or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -2794,16 +2808,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
+        if !self.listeners.make_room() {
+            return Err(LinkOpenError::Exhausted);
+        }
         let listener = self.links.open_listener(at)?;
         self.moved();
-        self.listeners.push(Listening {
-            listener,
-            row,
-            endpoint,
-            on: None,
-            ready: false,
-        });
-        Ok(())
+        self.listeners
+            .push(Listening {
+                listener,
+                row,
+                endpoint,
+                on: None,
+                ready: false,
+            })
+            .map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// Whether the session listens on any port: never in a build without `listen`.
@@ -3432,7 +3450,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes.
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             let on = listening.listener.input_wait();
             let was = listening.on;
             listening.on = on.filter(|_| listening.listener.asked_when_ready());
@@ -3523,7 +3541,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = faces;
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             if listening
                 .on
                 .is_some_and(|port| found.iter().any(|ready| ready.on == port))
@@ -7589,6 +7607,39 @@ mod tests {
             "once before any wait, none after a wait that found nothing, once after one that did"
         );
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
+    }
+
+    /// The ports are held in the rows the open counted for them: a port past them is refused for
+    /// want of a row, and the ports listened on before it stay; a count asked once the session
+    /// listens leaves the rows it holds. CONTROL: each port the rows hold is listened on. Turned
+    /// red by a column that grows past its count (`LinkSupervisor::listen` pushing with no row
+    /// checked), or a count that is not kept or is taken anew under the ports
+    /// (`LinkSupervisor::count_ports`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_past_the_rows_the_open_counted_is_refused() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), true),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        faces.links.count_ports(2);
+        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the first port");
+        faces.links.count_ports(1);
+        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the second port");
+        assert_eq!(
+            faces.listen(at(), None),
+            Err(LinkOpenError::Exhausted),
+            "a third port has no row"
+        );
+        assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
     }
 
     /// A port asked only when ready is asked for a connection once a read bounded at nothing found
