@@ -1028,24 +1028,40 @@ pub struct IngestPlan {
 
 /// What one walk of the slots answers for a fragment ([`ReassemblyDispatcher::census`]): the
 /// three questions a first fragment and a continuation ask of the pool, so neither walks it again.
+/// A slot is named by its index in the Router's array, which holds at most `u16::MAX` slots, so
+/// the census is one word, held in registers where a reader keeps it across the gates it asks
+/// before its ingest.
 #[derive(Clone, Copy, Debug)]
 struct SlotCensus {
     /// The slot of the open chain on the fragment's channel, at most one.
-    active: Option<usize>,
+    active: Option<u16>,
     /// The first slot that holds no chain, which a chain start takes.
-    free: Option<usize>,
+    free: Option<u16>,
     /// The open chains of the fragment's peer, which the quota is read against.
     of_peer: u16,
 }
 
 impl SlotCensus {
-    /// The census once the open chain in `idx`, the fragment's channel's and so its peer's, has
-    /// been ended where it lay: no chain on the channel, the slot free, and one chain fewer the
-    /// peer's, as a second walk would find them.
-    fn ended(self, idx: usize) -> Self {
+    /// The slot of the open chain on the fragment's channel.
+    fn active(self) -> Option<usize> {
+        self.active.map(usize::from)
+    }
+
+    /// The first slot that holds no chain.
+    fn free(self) -> Option<usize> {
+        self.free.map(usize::from)
+    }
+
+    /// The census once the channel's open chain, and so one of its peer's, has been ended where
+    /// it lay: no chain on the channel, its slot free, and one chain fewer the peer's, as a second
+    /// walk would find them. A census with no open chain on the channel is as it was.
+    fn ended(self) -> Self {
+        let Some(at) = self.active else {
+            return self;
+        };
         Self {
             active: None,
-            free: Some(self.free.map_or(idx, |free| free.min(idx))),
+            free: Some(self.free.map_or(at, |free| free.min(at))),
             of_peer: self.of_peer.saturating_sub(1),
         }
     }
@@ -1511,7 +1527,7 @@ where
                 Err(judged) => return judged,
             };
         }
-        let (idx, starts) = match census.active {
+        let (idx, starts) = match census.active() {
             Some(idx) => match self.admit_continuation(idx, &frag, ring) {
                 Ok(()) => (idx, false),
                 Err(judged) => return judged,
@@ -1627,13 +1643,13 @@ where
             // A restart supersedes whatever is staged on this key: the open
             // chain is evicted before the marked fragment is admitted, which
             // then starts a chain of its own.
-            let Some(idx) = census.active else {
+            let Some(idx) = census.active() else {
                 return Ok(census);
             };
             self.evict_duplicate_first(idx);
-            return Ok(census.ended(idx));
+            return Ok(census.ended());
         }
-        let Some(idx) = census.active else {
+        let Some(idx) = census.active() else {
             // No marker and no chain in progress: this is not a chain
             // start, whatever its SN says.
             return Err(Judged::Outcome(IngestOutcome::Refused(
@@ -1802,12 +1818,15 @@ where
     /// of the channel's open chain, the first free slot and the peer's open chains. Under
     /// [`OnePeer`] every open chain is the peer's, so the count is of the open slots.
     fn census(&self, peer_key: &[u8], reliable: bool, priority: Priority) -> SlotCensus {
+        const { assert!(SLOTS <= u16::MAX as usize, "a census names a slot in a u16") };
         let mut census = SlotCensus {
             active: None,
             free: None,
             of_peer: 0,
         };
         for (idx, slot) in self.slots.iter().enumerate() {
+            // Below `SLOTS`, which the assertion above holds within a `u16`.
+            let idx = idx as u16;
             match &slot.open {
                 None => census.free = census.free.or(Some(idx)),
                 Some(open) if open.key.same_peer(peer_key) => {
@@ -1846,7 +1865,7 @@ where
         if census.of_peer >= self.config.per_peer_quota {
             return Err(IngestOutcome::Refused(RefuseReason::PeerQuota));
         }
-        let idx = match census.free {
+        let idx = match census.free() {
             Some(i) => i,
             None => match self.make_room() {
                 Some(i) => i,
@@ -2123,7 +2142,7 @@ where
     /// Returns whether a chain was cleared (`false` = nothing in
     /// progress on that channel — the common case).
     pub fn abort_channel(&mut self, peer_key: &[u8], priority: Priority, reliable: bool) -> bool {
-        match self.census(peer_key, reliable, priority).active {
+        match self.census(peer_key, reliable, priority).active() {
             Some(idx) => {
                 self.end_slot(idx, SlotEnding::Abort(ReassemblySlotEvent::FragmentOoo));
                 true
