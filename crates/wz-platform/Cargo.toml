@@ -42,11 +42,12 @@ std = ["dep:wz-host-sync", "wz-host-sync/std"]
 # but its C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the
 # same calls.
 os-sys = ["dep:wz-host-sync"]
-# The functions an MCU image links for `os` and the lock's critical section, made of the test
-# process's own `std` (src/image_stand_in.rs), for the test build of a crate over this one with
-# neither host form, so the kernel arm's callers link as an image's do. Only a dev-dependency names
-# it: an image links its kernel's, and beside `std` or `os-sys` it adds nothing.
-image-stand-in = ["critical-section/std"]
+# The functions an MCU image links for `os` and the lock's critical section, made on the test
+# process's host (src/image_stand_in.rs: its locks are `wz-host-sync`'s, its threads `std`'s), for
+# the test build of a crate over this one with neither host form, so the kernel arm's callers link
+# as an image's do. Only a dev-dependency names it: an image links its kernel's, and beside `std`
+# or `os-sys` it adds nothing.
+image-stand-in = ["critical-section/std", "dep:wz-host-sync"]
 
 [dependencies]
 # The lock of a build of neither host form (src/sync.rs): the image links the implementation, as it
@@ -61,6 +62,8 @@ wz-host-sync = { path = "../wz-host-sync", optional = true }
 # image links and a test binary does not: critical-section's std one, as the runtime's own tests
 # take it (`wz-runtime-posix`). The kernel's functions come from `src/image_stand_in.rs`.
 critical-section = { version = "1", features = ["std"] }
+# The stand-in's locks in this crate's own test build of neither host form, which names no feature.
+wz-host-sync = { path = "../wz-host-sync" }
 
 [lints]
 workspace = true
