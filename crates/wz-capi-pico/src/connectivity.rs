@@ -2599,7 +2599,7 @@ listener_family! {
 }
 
 /// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
-/// declaration body ([`crate::door::declare`]).
+/// declaration body (`crate::door::declare`).
 ///
 /// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
 /// a NULL session is refused BEFORE the closure is taken, so the caller still
@@ -2643,7 +2643,7 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
 }
 
 /// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration
-/// body ([`crate::door::declare`]).
+/// body (`crate::door::declare`).
 ///
 /// The moved transport in the options is consumed on every path. A transport it
 /// holds nothing in refuses with `_Z_ERR_INVALID`, after the closure has been

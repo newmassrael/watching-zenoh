@@ -1085,9 +1085,9 @@ mod group_rejoin_tests {
         assert_eq!(
             lost,
             [
-                "link lost (OsError); re-joining in 1000ms",
-                "link lost (OsError); re-joining in 2000ms",
-                "link lost (OsError); re-joining in 4000ms",
+                "link lost (OsError(0)); re-joining in 1000ms",
+                "link lost (OsError(0)); re-joining in 2000ms",
+                "link lost (OsError(0)); re-joining in 4000ms",
             ],
             "the router face's schedule: zenoh's 1000 / 4000 / x2"
         );

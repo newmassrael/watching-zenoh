@@ -226,6 +226,61 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     }
 }
 
+/// Under the `fixed-keys` profile, whose deployments declare nothing, a write filter asks its
+/// face's peer no Interest and a peer that declares nothing is sent the put. The session holds the
+/// dictionary the profile's `shared` key wire needs; the filter's key is not in it, so the put
+/// goes by its whole key. The CONTROL is the same profile with `write-filter-scope` stated back to
+/// `session`, which asks the Interest and holds the put back. Turned red by a profile whose
+/// `write-filter-scope` is not `off` (`deploy/wz-config.toml`, profile `fixed-keys`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
+    use wz_session_core::shared_key_ids::KeyIds;
+    let fixed = super::fixed_keys_policy();
+    assert_eq!(fixed.write_filter_scope(), WriteFilterScope::Off);
+    let mut control = fixed;
+    control
+        .select_write_filter_scope(WriteFilterScope::Session)
+        .expect("policy-selection keeps every value in the test build's domain");
+    for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
+        let scope = policy.write_filter_scope();
+        let router = Router::start(CatchAll::None);
+        let dictionary =
+            std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
+        let engine = Engine::open_with_key_ids(
+            host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial).waited_by_owner(),
+            wz_runtime_posix::PosixClock,
+            wz_runtime_posix::PosixEntropy,
+            config(&router),
+            policy,
+            crate::OpenKeyIds::shared(dictionary),
+        )
+        .expect("the session opens");
+        let filter = publisher_filter(&engine);
+        assert!(
+            engine.write_filter_active(filter),
+            "{scope:?}: no peer declared anything"
+        );
+        let put = engine.publish_filtered(filter, b"x", Some(&PublishOptions::put()));
+        assert_eq!(
+            matches!(put, FilteredPut::Sent(Ok(_))),
+            sent == 1,
+            "{scope:?}: the put is sent only where nothing holds it back"
+        );
+        barrier(&engine);
+        until(&engine, "the router to receive the barrier", || {
+            router.seen(|s| s.pushes) > sent
+        });
+        step_for(&engine, 200);
+        assert_eq!(
+            (router.seen(|s| s.pushes) - 1, router.seen(|s| s.interests)),
+            (sent, interests),
+            "{scope:?}: (puts, interests) on the face"
+        );
+        SessionDrive::close(&*engine);
+    }
+}
+
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
 /// on its key; under `session`, the CONTROL, of both. Turned red by a walk of the get's faces that
 /// reads no filter (`CoopEngine::get_through_filter`, `Core::next_face_on`). The stand-in declares

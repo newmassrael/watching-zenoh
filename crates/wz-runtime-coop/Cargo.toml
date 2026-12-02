@@ -76,8 +76,10 @@ path = "src/lib.rs"
 # `unixpipe_link`, `app_link`). Each profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the slot selector, every target.
-    { name = "heap", except = ["session-slot"] },
+    # The heap profile: every feature but the slot selector, every target. It keeps `alloc`, the
+    # one form of the task pool it holds: without it the runtime has none, which src/lib.rs
+    # refuses, and what a build without the heap compiles is the slot profile's.
+    { name = "heap", except = ["session-slot"], keeps = ["alloc"] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
 ]

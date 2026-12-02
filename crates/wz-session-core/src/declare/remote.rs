@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! ([`PeerDeclaration`]), one peer
+//! (`PeerDeclaration`), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
 //! types wrap these and pass their kind, so a body has one instance per storage policy.
@@ -914,7 +914,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.apply_declared(kind, peer, id, resolved, complete, local_matching);
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]

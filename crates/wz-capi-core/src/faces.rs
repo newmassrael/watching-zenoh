@@ -7002,7 +7002,7 @@ impl SharedSession {
     /// nothing when the filter holds it back ([`Self::write_filter_holds_back`]) or is one the
     /// registry holds no more, whose entity is gone; else published on the key the filter's row
     /// keeps, named on the wire as the row names it, to the faces and groups the session's
-    /// `write-filter-scope` sends it to ([`Self::filter_match`]).
+    /// `write-filter-scope` sends it to (`Self::filter_match`).
     pub fn publish_through_filter(
         &self,
         filter: FilterId,
@@ -16175,17 +16175,16 @@ mod face_reception_tests {
         use wz_session_core::policy::POLICIES;
         use wz_session_core::policy_document::Profile;
         let mut policy = SessionPolicy::defaults();
-        let Some(profile) = Profile::find("fixed-keys") else {
-            return;
-        };
+        let profile =
+            Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
         for statement in profile.statements {
             let entry = POLICIES
                 .iter()
                 .find(|entry| entry.id() == statement.policy)
                 .expect("declared");
-            if entry.select(&mut policy, statement.value).is_err() {
-                return;
-            }
+            entry
+                .select(&mut policy, statement.value)
+                .expect("the test build keeps every value the profile states");
         }
         both_subscriptions_are_told_under(policy).await;
     }

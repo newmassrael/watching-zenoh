@@ -247,7 +247,7 @@ impl<P: Storage> ReplyAcceptanceStored<P> {
 }
 
 /// Whether a get whose replies must intersect `gate` admits `reply`, `None` being pico's
-/// `_anyke`: the rule of [`ReplyAcceptanceStored::admits`], over a key however the get keeps it.
+/// `_anyke`: the rule of `ReplyAcceptanceStored::admits`, over a key however the get keeps it.
 pub fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
     let Some(keyexpr) = gate else {
         return true;

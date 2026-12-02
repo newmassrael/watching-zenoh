@@ -2265,7 +2265,7 @@ impl z_owned_publisher_t {
 // --- subscriber ------------------------------------------------------------
 
 /// Owned subscriber (pico `z_owned_subscriber_t`), a subscriber's or a liveliness subscriber's:
-/// the entity's handle, its session's engine and its row ([`crate::entity_handle::EntityHandle`]),
+/// the entity's handle, its session's engine and its row (`crate::entity_handle::EntityHandle`),
 /// in the block pico's layout pads to four words.
 #[repr(C)]
 pub struct z_owned_subscriber_t {
@@ -4183,7 +4183,7 @@ pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_o
 }
 
 /// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body
-/// ([`crate::door::declare`]). Consumes the options' moved encoding on every path once
+/// (`crate::door::declare`). Consumes the options' moved encoding on every path once
 /// `publisher` is a valid out-parameter, as pico's declare steals it before anything can fail; a
 /// closed session is met by the declaration.
 #[no_mangle]
@@ -4479,7 +4479,7 @@ unsafe fn subscriber_origin(options: *const crate::session::z_subscriber_options
 }
 
 /// Declare a subscriber (pico `z_declare_subscriber`). Consumes the moved
-/// closure. A row of the one declaration body ([`crate::door::declare`]).
+/// closure. A row of the one declaration body (`crate::door::declare`).
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_subscriber(
     zs: *const z_loaned_session_t,

@@ -88,6 +88,7 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::Resolution(_) => {
             "the open refuses this config: the build refuses a policy or limit it states"
         }
+        OpenRefused::NoOwnedAddress => crate::session::NO_OWNED_ADDRESS,
         OpenRefused::KeyIds(_) => {
             "the open refuses this config: the build refuses the key ids or the key-wire form it \
              states"
@@ -589,12 +590,17 @@ mod tests {
 /// The door against `z_open` on the same config: each config the open refuses before it opens a
 /// link the door refuses with the open's own code, and a config the open opens the door answers.
 /// The links' cases are the cooperative engine's, whose open reads each endpoint before it opens
-/// one; a refusal of the reading is either engine's.
+/// one; a refusal of the reading is either engine's, the tokio engine's where it reads TLS
+/// material.
 #[cfg(all(
     test,
     any(
         not(feature = "engine-tokio"),
-        all(feature = "app-transport", feature = "config-document")
+        all(
+            feature = "app-transport",
+            feature = "config-document",
+            any(feature = "transport-link-tls", feature = "transport-link-quic")
+        )
     )
 ))]
 mod against_the_open {
@@ -770,11 +776,17 @@ mod against_the_open {
     /// before any TLS material is read, by the door and by `z_open` alike: its root certificate
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
-    /// transport.
+    /// transport. Only a build with a TLS backend reads that material (`resolve_tls_config` of a
+    /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
+    /// to none and opens the system's config, so there is no order to hold.
     #[cfg(all(
         feature = "app-transport",
         feature = "config-document",
-        any(feature = "engine-tokio", feature = "tls-mbedtls")
+        any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        )
     ))]
     #[test]
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
