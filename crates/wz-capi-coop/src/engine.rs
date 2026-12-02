@@ -616,11 +616,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// [`crate::arena::admitted_faces`] gives; the open refuses more. Each is lent a set of a
     /// face's tables when the session opens (`listen`).
     pub max_faces: usize,
-    /// The multicast groups the session joins, each a face of its own beside its links, joined
-    /// before anything is dialled: what each advertises and what the session tells it of its
-    /// declarations is the ABI's (`wz_capi_port::group`). A session that dials nothing and joins
-    /// a group is open once the group is joined (`group`; a build without it refuses a group
-    /// with [`OpenError::Group`]).
+    /// The multicast groups the session joins, each a face of its own, joined before anything is
+    /// dialled: what each advertises and what the session tells it of its declarations is the
+    /// ABI's (`wz_capi_port::group`). A session that dials nothing and joins a group is open once
+    /// the group is joined (`group`; a build without it refuses a group with
+    /// [`OpenError::Group`]). One group and no endpoint to dial or listen on, unless the build
+    /// holds groups beside its links (`multicast-beside-unicast`): the open refuses any other.
     pub groups: Vec<wz_capi_port::group::GroupJoin>,
     /// What tells a read that the session's clock moved on, for a clock the program moves (a time
     /// base it supplies): the open has it wake a wake of the links' stack, which a read waits on
@@ -828,6 +829,23 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     config.groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
     })
+}
+
+/// Whether the transport `config` states is one this build holds. Without
+/// `multicast-beside-unicast` a session's transport is its unicast links or one group, as
+/// zenoh-pico's session holds one transport (its `_z_transport_t` is a union of the kinds): a
+/// second group is refused by its row, and a group beside an endpoint to dial or to listen on by
+/// the group's, before anything is reserved, bound, joined or dialled.
+#[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
+    let refused = |row, why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why));
+    if config.groups.len() > 1 {
+        return Err(refused(1, Refusal::SecondGroup));
+    }
+    if !config.groups.is_empty() && (config.endpoints.count > 0 || config.listen.count > 0) {
+        return Err(refused(0, Refusal::GroupBesideLinks));
+    }
+    Ok(())
 }
 
 /// The session limits a session `CoopEngine::open` opens from `config` holds its tables to: the
@@ -10429,6 +10447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let OpenStorage { memory, plan } = storage;
         let OpenInput { config, endpoints } = input;
         admit_sn_widths(&config)?;
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        admit_carrier(&config)?;
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]

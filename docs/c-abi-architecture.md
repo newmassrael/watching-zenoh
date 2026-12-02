@@ -531,7 +531,10 @@ its heap after open (none) and its text.
 - **A read path chosen at run time by configuration** (direct for one face, the round for more):
   two paths of delivery, each with its own ordering and reentrancy rules, both shipped.
 - **A fast path for a session of one face**: the shipped preset is a listening peer in a group, and
-  the one-face path would not be the one measured.
+  the one-face path would not be the one measured. The session's one transport of the zenoh-pico
+  preset (`docs/design/d2-multicast-one-transport.md`) is not this path: its kind, the links or one
+  group, is fixed by the config at the open, as zenoh-pico's is, and every record is delivered by
+  the one path of either kind; a group beside the links is `multicast-beside-unicast`.
 - **Keeping the executor and polling the link tasks less often**: the pass per message is what is
   measured; its count, not its rate, is the cost.
 

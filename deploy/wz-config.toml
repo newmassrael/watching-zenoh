@@ -2322,7 +2322,7 @@ original = "zenoh-pico"
 switch = "Z_FEATURE_MULTICAST_TRANSPORT"
 class = "maps"
 anchor = "wz-capi-pico/multicast-transport"
-note = "z_open joins a group as the session's one transport, held as a group face beside the unicast ones"
+note = "z_open joins a group as the session's one transport, with no unicast link beside it; the cooperative engine holds a group beside unicast links only with its multicast-beside-unicast, which this preset leaves off"
 
 [[upstream_switch]]
 original = "zenoh-pico"

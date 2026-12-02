@@ -260,6 +260,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 /// spawn would be, whether a face set is left for the group or not: `max_faces` of none leaves
 /// none past the groups the cells hold, one leaves a set and the spawn refuses. The CONTROL is the
 /// session told to join as many groups as the cells hold, which opens.
+#[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
     use wz_runtime_coop::executor::SpawnRefusal;
@@ -285,19 +286,19 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
 }
 
 /// The endpoint a [`LateDialStack`] answers late; any other unicast endpoint it refuses.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 const LATE: &str = "tcp/192.0.2.50:7447";
 
 /// A member's stack that also dials: it joins [`GROUP`] as [`MemberStack`] does, answers a dial
 /// of [`LATE`] up only once the session has asked it and gone on, and refuses any other; each
 /// unicast endpoint it is asked to open is recorded.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 struct LateDialStack {
     member: MemberStack,
     dialled: Arc<Mutex<Vec<String>>>,
 }
 
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 impl AppPort for LateDialStack {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         if kind == AppLinkKind::Group {
@@ -333,7 +334,7 @@ impl AppPort for LateDialStack {
 /// to the next endpoint after a late answer whose task was refused, which dials the second
 /// endpoint and ends with that endpoint's refusal. Only where a group's session is a task (the
 /// round's form) do the groups hold the cells.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 #[test]
 fn a_late_answer_refused_a_task_dials_no_further_endpoint() {
     use wz_runtime_coop::executor::SpawnRefusal;
@@ -3739,7 +3740,7 @@ mod member_keyexprs {
 /// group and not the second. The program's stack keeps what the session sends on each group, by the
 /// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
 /// subject of `tests::link_sets`.
-#[cfg(feature = "link-sets")]
+#[cfg(all(feature = "link-sets", feature = "multicast-beside-unicast"))]
 mod link_slots {
     use std::sync::{Arc, Mutex};
 

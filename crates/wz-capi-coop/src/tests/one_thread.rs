@@ -792,6 +792,94 @@ mod group {
         );
     }
 
+    /// A build that holds a group or unicast links, not both (no `multicast-beside-unicast`), opens
+    /// a session whose transport is one group and refuses, by the group's row and before its stack
+    /// is asked to join anything, one that names an endpoint to dial or to listen on beside it.
+    /// The CONTROL is the same member with the group alone, which joins. Turned red by an open that
+    /// joins the group and dials beside it, or one that asks the stack before it refuses.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_group_beside_a_unicast_endpoint_is_refused_before_it_is_joined() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let alone = Arc::clone(&network);
+        let held = OwnThread::open(move || {
+            open_member(&alone, 1, member_config(1, GROUP)).expect("CONTROL: the group alone")
+        });
+        assert_eq!(network.joins_of(1), 1, "CONTROL: the group alone is joined");
+        drop(held);
+        let beside = |tune: fn(&mut CoopConfig)| {
+            let mut config = member_config(2, GROUP);
+            tune(&mut config);
+            open_member(&network, 2, config).err()
+        };
+        let refused = Some(OpenError::Group(EndpointRefusal::new(
+            EndpointAt::Group(0),
+            Refusal::GroupBesideLinks,
+        )));
+        assert_eq!(
+            beside(|config| config.endpoints = vec!["tcp/127.0.0.1:7447".to_owned()]),
+            refused,
+            "a group beside an endpoint to dial"
+        );
+        assert_eq!(
+            beside(|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]),
+            refused,
+            "a group beside an endpoint to listen on"
+        );
+        assert_eq!(
+            network.joins_of(2),
+            0,
+            "no refused member's stack was asked"
+        );
+    }
+
+    /// Without `multicast-beside-unicast` a session joins one group: one that names a second is
+    /// refused by the second's row before the stack is asked to join either. Turned red by an open
+    /// that joins the first and then refuses, or joins both.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_second_group_is_refused_before_either_is_joined() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let second = config.groups[0].clone();
+        config.groups.push(second);
+        assert_eq!(
+            open_member(&network, 1, config).err(),
+            Some(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(1),
+                Refusal::SecondGroup,
+            )))
+        );
+        assert_eq!(network.joins_of(1), 0, "neither group was asked for");
+    }
+
+    /// Without `multicast-beside-unicast` a face attached to a session whose transport is its group
+    /// is refused, naming the endpoint as one named apart, and the group stays the session's one
+    /// face. Turned red by an attach that dials beside the group.
+    #[cfg(all(feature = "listen", not(feature = "multicast-beside-unicast")))]
+    #[test]
+    fn a_face_attached_beside_a_sessions_group_is_refused() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let opened = Arc::clone(&network);
+        let member = OwnThread::open(move || {
+            open_member(&opened, 1, member_config(1, GROUP)).expect("the member joins")
+        });
+        assert_eq!(
+            member.call(|engine| engine.attach_face("tcp/127.0.0.1:7447").err()),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Named,
+                Refusal::GroupBesideLinks,
+            )))
+        );
+        assert_eq!(network.joins_of(1), 1, "the group is joined once");
+    }
+
     /// A group's session lies in the row of the group's place in the read slots' table, the place
     /// its tables hold in the registry, and a join again builds the session in that same row:
     /// the member steps the group from there, so the members learn each other before and after
