@@ -66,14 +66,15 @@ pub const ZEXT_DECL_QUERYABLE: u8 = 1;
 /// A watch of the peers' liveliness tokens.
 pub const ZEXT_DECL_TOKEN: u8 = 2;
 
-/// One event of a declaration watch, as the callback reads it. 48 bytes on a 64-bit target, 40 on
-/// a 32-bit one; the reserved byte is zero. `struct_size` states the bytes the library filled, so a
-/// program built against a later struct reads a field only when it lies under it; it is the 32-bit
-/// word the struct had reserved, so the layout, which the extension interface carries, is the one
-/// both libraries and programs were built against.
+/// One event of a declaration watch, as the callback reads it. 56 bytes on a 64-bit target, 40 on
+/// a 32-bit one; the reserved byte is zero. Sized by its first field: `struct_size` states the
+/// bytes the library filled, and a later build appends its fields at the end, so a program built
+/// against a later struct reads a field only when it ends at or under `struct_size`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct zext_decl_event_t {
+    /// The bytes of this struct the library filled: its size.
+    pub struct_size: usize,
     /// `ZEXT_DECL_DECLARED`, `_UNDECLARED`, `_SYNCED` or `_LOST`.
     pub kind: u8,
     /// The kind of entity the watch was declared for: `ZEXT_DECL_SUBSCRIBER`, `_QUERYABLE` or
@@ -84,8 +85,6 @@ pub struct zext_decl_event_t {
     pub zid_len: u8,
     /// Zero.
     pub reserved: u8,
-    /// The bytes of this struct the library filled: its size.
-    pub struct_size: u32,
     /// The id the peer declared the entity under, which its undeclaration names again; 0 for
     /// `ZEXT_DECL_SYNCED`; how many events were lost for `ZEXT_DECL_LOST`.
     pub id: u64,
@@ -169,11 +168,11 @@ fn record_of(entity: u8, event: &DeclWatchEvent<'_>) -> zext_decl_event_t {
         None => ([0u8; ZID_MAX], 0),
     };
     zext_decl_event_t {
+        struct_size: core::mem::size_of::<zext_decl_event_t>(),
         kind,
         entity,
         zid_len,
         reserved: 0,
-        struct_size: core::mem::size_of::<zext_decl_event_t>() as u32,
         id: event.declaration_id().or(event.lost()).unwrap_or(0),
         keyexpr,
         keyexpr_len,
@@ -352,16 +351,35 @@ mod tests {
     #[test]
     fn the_event_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
-        assert_eq!(size_of::<zext_decl_event_t>(), 48);
-        assert_eq!(offset_of!(zext_decl_event_t, kind), 0);
-        assert_eq!(offset_of!(zext_decl_event_t, entity), 1);
-        assert_eq!(offset_of!(zext_decl_event_t, zid_len), 2);
-        assert_eq!(offset_of!(zext_decl_event_t, struct_size), 4);
-        assert_eq!(offset_of!(zext_decl_event_t, id), 8);
-        assert_eq!(offset_of!(zext_decl_event_t, keyexpr), 16);
-        assert_eq!(offset_of!(zext_decl_event_t, keyexpr_len), 24);
-        assert_eq!(offset_of!(zext_decl_event_t, zid), 32);
+        assert_eq!(size_of::<zext_decl_event_t>(), 56);
+        assert_eq!(offset_of!(zext_decl_event_t, kind), 8);
+        assert_eq!(offset_of!(zext_decl_event_t, entity), 9);
+        assert_eq!(offset_of!(zext_decl_event_t, zid_len), 10);
+        assert_eq!(offset_of!(zext_decl_event_t, reserved), 11);
+        assert_eq!(offset_of!(zext_decl_event_t, id), 16);
+        assert_eq!(offset_of!(zext_decl_event_t, keyexpr), 24);
+        assert_eq!(offset_of!(zext_decl_event_t, keyexpr_len), 32);
+        assert_eq!(offset_of!(zext_decl_event_t, zid), 40);
         assert_eq!(size_of::<zext_owned_decl_watch_t>(), 8);
+    }
+
+    /// The event is sized by its first field, a `size_t`, on every target, and its last field
+    /// ends the struct, so a field a later build appends lies past every byte this build fills.
+    /// Turned red by a field put before `struct_size`, or a `struct_size` narrower than a word.
+    #[test]
+    fn the_event_is_sized_by_its_first_field() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(zext_decl_event_t, struct_size), 0);
+        assert_eq!(
+            offset_of!(zext_decl_event_t, kind),
+            size_of::<usize>(),
+            "struct_size is a size_t"
+        );
+        assert_eq!(
+            offset_of!(zext_decl_event_t, zid) + ZID_MAX,
+            size_of::<zext_decl_event_t>(),
+            "no tail padding"
+        );
     }
 
     #[test]
@@ -373,52 +391,35 @@ mod tests {
         assert_eq!(plane_of(u8::MAX), None);
     }
 
-    /// The program's reading of `struct_size` (`zext.h`, THE STRUCTS A CALLBACK IS HANDED): 0 is
-    /// the struct of a library from before the word was named, which wrote it as 0, every member
-    /// of this layout filled; otherwise the members that end under it.
-    fn program_reads(struct_size: u32, end: usize) -> bool {
-        let filled = match struct_size {
-            0 => core::mem::size_of::<zext_decl_event_t>(),
-            size => size as usize,
-        };
-        end <= filled
-    }
-
-    /// An event of an earlier library, its reserved word 0, and one of this library, its
-    /// `struct_size` set, are both read whole by the program's rule, and a member a later header
-    /// adds past this struct is read from neither. Turned red by a record whose `struct_size`
-    /// leaves a member of this layout out, or a rule that reads 0 as nothing filled.
+    /// Every event the library hands the callback states its own size, so a program reads each
+    /// member of this layout, and none a later header appends past it. Turned red by a record
+    /// whose `struct_size` leaves a member of this layout out, or one that claims more bytes than
+    /// the library filled.
     #[test]
-    fn an_event_of_either_library_is_read_by_the_programs_rule() {
+    fn every_event_states_the_bytes_the_library_filled() {
         use core::mem::{offset_of, size_of};
         let key = "demo/watch/sub";
-        let now = record_of(
-            ZEXT_DECL_QUERYABLE,
-            &DeclWatchEvent::Declared {
-                id: 41,
-                keyexpr: key,
-                peer: Some(&PEER),
-            },
-        );
-        let earlier = zext_decl_event_t {
-            struct_size: 0,
-            ..now
-        };
-        let ends = [
-            offset_of!(zext_decl_event_t, id) + size_of::<u64>(),
-            offset_of!(zext_decl_event_t, keyexpr_len) + size_of::<usize>(),
-            offset_of!(zext_decl_event_t, zid) + ZID_MAX,
+        let records = [
+            record_of(
+                ZEXT_DECL_QUERYABLE,
+                &DeclWatchEvent::Declared {
+                    id: 41,
+                    keyexpr: key,
+                    peer: Some(&PEER),
+                },
+            ),
+            record_of(
+                ZEXT_DECL_SUBSCRIBER,
+                &DeclWatchEvent::Undeclared { id: 7, peer: None },
+            ),
+            record_of(ZEXT_DECL_TOKEN, &DeclWatchEvent::Synced { peer: None }),
+            record_of(ZEXT_DECL_QUERYABLE, &DeclWatchEvent::Lost { count: 5 }),
         ];
-        for record in [earlier, now] {
-            for end in ends {
-                assert!(program_reads(record.struct_size, end), "{end}");
-            }
-            assert!(
-                !program_reads(record.struct_size, size_of::<zext_decl_event_t>() + 8),
-                "a later member is not this library's"
-            );
+        let last_end = offset_of!(zext_decl_event_t, zid) + ZID_MAX;
+        for record in records {
+            assert_eq!(record.struct_size, size_of::<zext_decl_event_t>());
+            assert!(last_end <= record.struct_size, "every member is filled");
         }
-        assert_eq!(now.id, earlier.id);
     }
 
     #[test]
@@ -441,7 +442,7 @@ mod tests {
         assert_eq!(&record.zid[..PEER.len()], &PEER[..]);
         assert!(record.zid[PEER.len()..].iter().all(|b| *b == 0));
         assert_eq!(
-            (record.reserved, record.struct_size as usize),
+            (record.reserved, record.struct_size),
             (0, core::mem::size_of::<zext_decl_event_t>()),
             "the struct states the bytes the library filled"
         );

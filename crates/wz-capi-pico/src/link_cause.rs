@@ -3,7 +3,7 @@
 
 //! Why a link went, across the C ABI (`zext_link_cause_t`): what a program's transport states of a
 //! link it ends (`zext_transport_failed`), and what wz's link events listener tells of a link that
-//! left (`zext_link_event_t`). The kinds' numbers are `wz_link_cause`'s, the one table every
+//! left (`zext_link_event_with_cause_t`). The kinds' numbers are `wz_link_cause`'s, the one table every
 //! engine reads a socket's failure through.
 //!
 //! zenoh-pico's link event has a layout of its own, which a program allocates by pico's header and
@@ -93,7 +93,7 @@ unsafe impl crate::sized::SizedOut for zext_link_cause_t {
 /// `struct_size` first, every field read and written only within it.
 #[cfg(feature = "link-event-cause")]
 #[repr(C)]
-pub struct zext_link_event_t {
+pub struct zext_link_event_with_cause_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
     /// pico's event, read with pico's doors through `z_link_event_loan`.
@@ -107,11 +107,11 @@ pub struct zext_link_event_t {
 /// its `struct_size`.
 #[cfg(feature = "link-event-cause")]
 #[repr(C)]
-pub struct zext_link_event_callback_t {
+pub struct zext_link_event_with_cause_callback_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
     /// Called with each event and `context`.
-    pub call: Option<unsafe extern "C" fn(*const zext_link_event_t, *mut c_void)>,
+    pub call: Option<unsafe extern "C" fn(*const zext_link_event_with_cause_t, *mut c_void)>,
     /// Called with `context` once, after the last call; may be NULL.
     pub drop: Option<unsafe extern "C" fn(*mut c_void)>,
     /// The program's, handed to both.
@@ -121,27 +121,27 @@ pub struct zext_link_event_callback_t {
 #[cfg(feature = "link-event-cause")]
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no call, no drop and no
 // context.
-unsafe impl crate::sized_in::SizedIn for zext_link_event_callback_t {
+unsafe impl crate::sized_in::SizedIn for zext_link_event_with_cause_callback_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The bytes of a whole event of this build, the least a door reads or writes.
 #[cfg(feature = "link-event-cause")]
-const EVENT_BYTES: usize = core::mem::size_of::<zext_link_event_t>();
+const EVENT_BYTES: usize = core::mem::size_of::<zext_link_event_with_cause_t>();
 
 /// Whether the struct at `at` states a size that holds this build's event.
 ///
 /// # Safety
 /// `at` is not null and its first word is readable.
 #[cfg(feature = "link-event-cause")]
-unsafe fn whole(at: *const zext_link_event_t) -> bool {
+unsafe fn whole(at: *const zext_link_event_with_cause_t) -> bool {
     // SAFETY: the caller's; no alignment is assumed.
     unsafe { at.cast::<usize>().read_unaligned() >= EVENT_BYTES }
 }
 
 /// wz's event lent to one call of a listener: pico's event moved in, and handed back after.
 #[cfg(feature = "link-event-cause")]
-pub(crate) struct Lent(zext_link_event_t);
+pub(crate) struct Lent(zext_link_event_with_cause_t);
 
 #[cfg(feature = "link-event-cause")]
 impl Lent {
@@ -153,7 +153,7 @@ impl Lent {
         cause: LinkCause,
     ) -> *mut c_void {
         let event = core::mem::replace(link, z_loaned_link_event_t::null());
-        let lent = slot.insert(Lent(zext_link_event_t {
+        let lent = slot.insert(Lent(zext_link_event_with_cause_t {
             struct_size: EVENT_BYTES,
             event: z_owned_link_event_t { _val: event },
             cause: zext_link_cause_t::of(cause),
@@ -179,7 +179,7 @@ impl Lent {
 #[cfg(feature = "link-event-cause")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_link_event_cause(
-    event: *const zext_link_event_t,
+    event: *const zext_link_event_with_cause_t,
     out: *mut zext_link_cause_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn zext_link_event_cause(
 }
 
 /// Copy `src` into `dst`, pico's event cloned with `z_link_event_clone` and the cause with
-/// it, as an event the program owns and drops with `zext_link_event_drop`; `dst`'s
+/// it, as an event the program owns and drops with `zext_link_event_with_cause_drop`; `dst`'s
 /// `struct_size` is kept and what it held is not released.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `dst` or `src`; Z_EINVAL for a `struct_size` of either short
@@ -213,9 +213,9 @@ pub unsafe extern "C" fn zext_link_event_cause(
 /// `struct_size` writable bytes, aligned for the struct.
 #[cfg(feature = "link-event-cause")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_link_event_clone(
-    dst: *mut zext_link_event_t,
-    src: *const zext_link_event_t,
+pub unsafe extern "C" fn zext_link_event_with_cause_clone(
+    dst: *mut zext_link_event_with_cause_t,
+    src: *const zext_link_event_with_cause_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
         if dst.is_null() || src.is_null() {
@@ -241,7 +241,7 @@ pub unsafe extern "C" fn zext_link_event_clone(
     })
 }
 
-/// Release what an event the program owns holds (one `zext_link_event_clone` wrote): pico's
+/// Release what an event the program owns holds (one `zext_link_event_with_cause_clone` wrote): pico's
 /// event is dropped and the cause is left unstated. A NULL event, and one whose
 /// `struct_size` is short of the struct, are left alone. Not for the event a listener is
 /// lent, which the library releases.
@@ -250,7 +250,7 @@ pub unsafe extern "C" fn zext_link_event_clone(
 /// `event` is null or a wz link event the program owns, of its `struct_size`, aligned.
 #[cfg(feature = "link-event-cause")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_link_event_drop(event: *mut zext_link_event_t) {
+pub unsafe extern "C" fn zext_link_event_with_cause_drop(event: *mut zext_link_event_with_cause_t) {
     let _ = crate::ffi::guarded(|| {
         // SAFETY: the caller's: a non-null event has its size first.
         if event.is_null() || !unsafe { whole(event) } {
@@ -279,8 +279,14 @@ mod tests {
         assert_eq!(core::mem::offset_of!(zext_link_cause_t, kind), word);
         assert_eq!(core::mem::offset_of!(zext_link_cause_t, native), word + 4);
         assert_eq!(core::mem::size_of::<zext_link_cause_t>(), word + 8);
-        assert_eq!(core::mem::offset_of!(zext_link_event_t, struct_size), 0);
-        assert_eq!(core::mem::offset_of!(zext_link_event_t, event), word);
+        assert_eq!(
+            core::mem::offset_of!(zext_link_event_with_cause_t, struct_size),
+            0
+        );
+        assert_eq!(
+            core::mem::offset_of!(zext_link_event_with_cause_t, event),
+            word
+        );
     }
 
     /// The kinds' numbers are the table's, which the C header names. Turned red by a kind

@@ -63,6 +63,7 @@ the optional calls is a whole table.
 | `zext_replay_shape_t` | read | the whole struct |
 | `zext_stream_loss_t` | handed to a callback | the whole struct |
 | `zext_decl_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
+| `zext_session_step_report_t` | written by its door | the whole struct |
 | `zext_replay_sample_t` | handed to a callback | the whole struct |
 | `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |
 
@@ -73,8 +74,16 @@ more per row takes a new type and door) and `zext_proto_file_t` (a pair of strin
 new type). A layout pin holds each size.
 
 **Not touched:** the zenoh-pico-compatible `z_*`/`zp_*` structs, whose layout is upstream's.
-`zext_session_step_report_t` is on the application-driven lane (app-step-1130), not on main: it takes
-`struct_size` under the result rule, by that lane before it lands or by this one after.
+
+**Sized first, as a `size_t`.** A struct is growable only when `struct_size` is its member 0 and a
+`size_t`, which is what the C ABI baseline reads. Three structs did not have that and took it before
+the freeze, their other members kept in their order (ABI revision 7,
+`crates/wz-capi-pico/src/revision.rs`): `zext_session_step_report_t` had no size, and is a result
+struct written through `sized.rs`'s `Out` (`Z_EINVAL` for a short one, the session not stepped);
+`zext_decl_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
+reserved, after their first members, so the library's own size now heads them. A struct also has no
+tail padding: the step report names its last two bytes `reserved` (zero), since a member a later
+header appended in a compiler's padding would lie under the `struct_size` an older library writes.
 
 **The doors' answers.** `Z_ERR_NULL` for a NULL struct or a NULL required call, as today; `Z_EINVAL` for
 a `struct_size` under the base; `ZEXT_ERR_UNSUPPORTED` for a larger one with a member set this library
@@ -211,8 +220,8 @@ thread); a build without the capability exports neither door.
   this kind; it lands first, this lane rebases over it.
 - **app-step-1130** (the application-driven session) adds the drive section, `ZEXT_DRIVE_*` and
   `zext_session_step_report_t`. Item 3's thread rule names its drive thread, so item 3 lands after
-  it. Its report struct is a result struct of section 1: the report gains
-  `struct_size` before the freeze, by that lane or by this one once it has landed.
+  it. Its report struct is a result struct of section 1, and has `struct_size` first (section 1,
+  Sized first).
 - **mgroup-1201** (several groups a session) adds `zext_group_options_t` and text in the transport
   section about `ZEXT_LINK_GROUP`. Item 1 changes `zext_transport_t` in the same section: item 1
   lands first (it is the one the freeze needs), and mgroup's options struct is born with `struct_size`.

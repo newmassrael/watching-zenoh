@@ -17,6 +17,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_READ_TASK_RUNS, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{session_handle, z_loaned_session_t};
+use crate::sized::{Out, SizedOut};
 use wz_capi_port::StepRefused;
 
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
@@ -60,10 +61,15 @@ pub unsafe extern "C" fn zext_session_step(
 }
 
 /// What a step of a session the program runs on its own cycle did and left
-/// (`zext_session_step_report`).
+/// (`zext_session_step_report`). Sized by the program (`crate::sized`): a later build appends its
+/// fields at the end, and the door writes no further than `struct_size`. 24 bytes on a 64-bit
+/// target, 20 on a 32-bit one.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_step_report_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
     /// How long the session can go unstepped, in milliseconds of its clock (its time base's when
     /// the config named one): 0 with input held for the next step, `UINT32_MAX` with nothing due.
     pub next_due_ms: u32,
@@ -76,15 +82,39 @@ pub struct zext_session_step_report_t {
     /// How many of the session's links are up after the step: an application-driven open is done
     /// once this is above 0.
     pub faces_up: u16,
+    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
+    /// appends lies past every byte this build's `struct_size` covers.
+    pub reserved: u16,
+}
+
+impl Default for zext_session_step_report_t {
+    /// Nothing reported, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            next_due_ms: 0,
+            sends_not_made: 0,
+            writes_not_sent: 0,
+            faces_up: 0,
+            reserved: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_session_step_report_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// [`zext_session_step`], and what the step did and left written to `report`: when the session
 /// is next due, so the program can sleep until then, how many links are up, and what was not sent.
-/// The answers are `zext_session_step`'s, and `Z_ERR_NULL` for a NULL report as well; `report`
-/// is written only with `Z_OK`.
+/// The answers are `zext_session_step`'s, and `Z_ERR_NULL` for a NULL report and `Z_EINVAL`
+/// for a `struct_size` short of the struct, the session not stepped then; `report` is written,
+/// no further than its `struct_size`, only with `Z_OK`.
 ///
 /// # Safety
-/// `session` is a loaned session of this library, or null; `report` is writable, or null.
+/// `session` is a loaned session of this library, or null; `report` is null or a struct of
+/// `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_session_step_report(
     session: *const z_loaned_session_t,
@@ -92,23 +122,24 @@ pub unsafe extern "C" fn zext_session_step_report(
     report: *mut zext_session_step_report_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let out = match Out::of(report) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        if report.is_null() {
-            return Z_ERR_NULL;
-        }
         #[cfg(feature = "engine-tokio")]
-        {
+        let reported = {
             let _ = timeout_ms;
-            result_of(Err(if handle.is_closed() {
+            Err(if handle.is_closed() {
                 StepRefused::Closed
             } else {
                 StepRefused::Unsupported
-            }))
-        }
+            })
+        };
         #[cfg(not(feature = "engine-tokio"))]
-        {
+        let reported = {
             let engine = crate::session::engine_held(handle);
             let step = || engine.step_reported(timeout_ms);
             let (stepped, sends_not_made) = match handle.drive_thread.as_ref() {
@@ -120,18 +151,20 @@ pub unsafe extern "C" fn zext_session_step_report(
                 }
                 None => (step(), 0),
             };
-            match stepped {
-                Ok(done) => {
-                    *report = zext_session_step_report_t {
-                        next_due_ms: done.next_due_ms,
-                        sends_not_made,
-                        writes_not_sent: done.writes_not_sent,
-                        faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
-                    };
-                    Z_OK
-                }
-                Err(refused) => result_of(Err(refused)),
+            stepped.map(|done| zext_session_step_report_t {
+                next_due_ms: done.next_due_ms,
+                sends_not_made,
+                writes_not_sent: done.writes_not_sent,
+                faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
+                ..Default::default()
+            })
+        };
+        match reported {
+            Ok(report) => {
+                out.put(&report);
+                Z_OK
             }
+            Err(refused) => result_of(Err(refused)),
         }
     })
 }
@@ -154,8 +187,55 @@ mod tests {
                 zext_session_step_report(core::ptr::null(), 0, &mut report),
                 Z_ERR_NULL
             );
+            assert_eq!(
+                zext_session_step_report(core::ptr::null(), 0, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
         }
         assert_eq!(report.next_due_ms, 7, "nothing written");
+        assert_eq!(
+            report.struct_size,
+            core::mem::size_of::<zext_session_step_report_t>()
+        );
+    }
+
+    /// A report a byte short of its struct is refused untouched, before the session is read.
+    /// Turned red by a door that reads the session, or writes the report, before its size.
+    #[test]
+    fn a_report_short_of_its_struct_is_refused_untouched() {
+        crate::sized::a_short_struct_is_refused_untouched::<zext_session_step_report_t, _>(
+            |report| {
+                // SAFETY: `report` is a live struct of this build's size; no session is named.
+                unsafe { zext_session_step_report(core::ptr::null(), 0, report) }
+            },
+            crate::result::Z_EINVAL,
+        );
+    }
+
+    /// The report is sized by its first field and has no byte a C compiler pads, so a field a
+    /// later build appends lies past this build's `struct_size`. Turned red by a field put before
+    /// `struct_size`, or a struct whose last field leaves tail padding.
+    #[test]
+    fn the_report_has_the_layout_the_header_declares() {
+        use core::mem::{offset_of, size_of};
+        let word = size_of::<usize>();
+        assert_eq!(offset_of!(zext_session_step_report_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_session_step_report_t, next_due_ms), word);
+        assert_eq!(
+            offset_of!(zext_session_step_report_t, sends_not_made),
+            word + 4
+        );
+        assert_eq!(
+            offset_of!(zext_session_step_report_t, writes_not_sent),
+            word + 8
+        );
+        assert_eq!(offset_of!(zext_session_step_report_t, faces_up), word + 12);
+        assert_eq!(offset_of!(zext_session_step_report_t, reserved), word + 14);
+        assert_eq!(size_of::<zext_session_step_report_t>(), word + 16);
+        assert_eq!(
+            <zext_session_step_report_t as SizedOut>::BASE,
+            size_of::<zext_session_step_report_t>()
+        );
     }
 
     /// A null session is refused before anything is read.
