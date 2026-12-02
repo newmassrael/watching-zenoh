@@ -1,0 +1,591 @@
+# D3: one call path from a C door to the session (the façade collapsed onto L3)
+
+Status: design, 2026-12-02, on `origin/main` `2ba62534de`. Deliverable 1 of the D3 lane: the design the
+owner rules before any of its code is written. It is step S3 of
+`claudedocs/size-whole-image-breakdown-2026-12-02.md` (section 6; the report) and finishes step 5 of
+`docs/c-abi-architecture.md` section 5 ("Thin façade (L4)") and its principle P7. It is designed under the
+owner's standing order of 2026-12-02 (design the most long-term correct, textbook structure, ignoring cost,
+then build it, measured) and the coordinator's contract ruling of the same day (a preset's contract is
+exactly the contract of what it replaces; a guarantee stronger than zenoh-pico's is a switch, off in the
+zenoh-pico preset and on where a wz profile states it).
+
+Nothing here was built or measured by this lane. Every "measured" figure is the size ledger's explain run
+of int-1202w2 that the report reads (`explain-api-w2.txt`, `explain-cc-w2b.txt`, `nm-api-w2.txt`,
+`nm-cc-w2b.txt`: case `pico-api-coop-nostd`, the api twin, and `pico-client-coop-nostd`, the client;
+zenoh-pico pin `6a881c21dad1`); every figure a step is expected to move is an estimate and is named one.
+
+## 1. The problem, in the report's numbers
+
+### 1.1 What the doors cost against zenoh-pico
+
+| reading (api twin unless named) | wz | zenoh-pico | source |
+|---|---:|---:|---|
+| doors area | 122,675 | 61,195 (2.00x) | report 3.2 |
+| doors job (the doors' own work, by body name) | 52,844 | 26,222 (2.02x) | report 2.2 |
+| of it, `doors/query-get` | 15,703 | 5,018 (3.13x) | explain job table |
+| of it, `doors/session` | 4,876 | 1,413 (3.45x) | explain job table |
+| of it, `doors/keyexpr` | 5,158 | 2,207 (2.34x) | explain job table |
+| the port's own code in the doors area (`wz_capi_port`, `::ext_listeners`, `::declare_request`, `::query`) | 8,755 | 0 | explain doors modules |
+| language runtime code inlined into the doors (`Option`, `?`, drop glue, moves) | 35,225 | 298 | explain doors header |
+| client doors area | 32,535 | 19,034 (1.71x) | report 3.9; its port 2,806 |
+
+Whole bodies (every area, `nm`; a body is counted whole wherever its bytes are placed):
+
+| holder | api | client | what it does |
+|---|---:|---:|---|
+| `impl SessionEngine for CoopEngine` (17 / 11 bodies) | 12,993 | 5,803 | reads the port's vocabulary back into L3's around the L3 work it calls |
+| `impl KeyHolds / Tickers / SessionDrive` (7 / 3) | 8,311 | 1,078 | the same for keys, tickers, the drive |
+| the port's sinks (`SubscriberSink`, `QueryableSink`, `LivelinessSink`, `MatchingSink`, `ReplyCallback`, `PlainCallback`) | 3,524 | 631 | an enum of every ABI's callback form, matched at each call, dropped at each refusal |
+| the port's stores (`ext_listeners` 2,156, `cancellation` 689, `declare_request` 695, `held_key` 691) | 4,231 | 1,012 | facts L3 also holds, or a second step of an L3 operation |
+| the doors' copies of what L3 holds (`keep_copy`, `keep_reply_copy`, `QueryMarshal`, `queryable_sink::marshal`, `get_callback`) | 7,203 | 0 | an owned copy of a query, a reply, a get's record |
+| `get_door`, `fan_get`, `end_get` | 5,636 | 0 | the get's options read into a typed copy, its record placed in the door |
+
+### 1.2 What is not the problem
+
+- **Dispatch.** The release build reaches the engine as its own type
+  (`crates/wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
+  so no call goes through a table and the trait's methods are statically resolved. Deleting the trait alone
+  removes zero bytes (`docs/design/u1-one-session-core.md` 5.8, read on the twin and the client).
+  "The port as a runtime layer" is therefore not the trait: it is the port's **vocabulary** (values a door
+  builds and an engine reads back: `DeclareRequest`, `EntityOrder`, `WireKey`, `KeyHold`, `KeyView`,
+  `Declared`, `GetAsk`, the sinks, `LetGo`), its **stores** (tables that hold a fact L3 holds too:
+  `ext_listeners`, `held_slab`, `held_tick`, `lodge`, `decl_watch`, `face_record`, `face_rows`,
+  `listeners`, `observation`, the cancellation fan's list), and its **second steps** (an operation of L3
+  split across the boundary: the key step of a declaration, `OwnDeclaration::take` then `settle`).
+- **Monomorphisation.** 889 B of the doors area (explain); one engine type per build.
+- **The C layout.** A sample, a query and a reply handed to a C callback must be read through zenoh-pico's
+  layout prefix (`SampleMarshal`, `crates/wz-capi-pico/src/pubsub.rs` @
+  `"SampleMarshal.pico_payload must sit at offsetof(_z_sample_t, payload)"`). A view built on the stack at
+  the call costs a few stores; it is the façade's one translation and it stays (section 4).
+
+### 1.3 The cost model this design works from
+
+Each crossing of a layer costs three things, which the readings above show separately: a value built in
+the vocabulary of the next layer (stores and moves, `ptr::write` inlined); a drop of that value on every
+path, success and refusal, when it owns anything (the drop glue and `Option` inlined into 354 door bodies);
+and a reading back of that value into the next layer's own vocabulary (the engine's `SessionEngine` bodies).
+zenoh-pico pays none of the three: `z_put` calls `_z_write(_Z_RC_IN_VAL(zs), keyexpr, payload_bytes, ...)`
+with the door's own arguments (`vendor/zenoh-pico/src/api/api.c` @
+`ret = _z_write(_Z_RC_IN_VAL(zs), keyexpr, payload_bytes, encoding, Z_SAMPLE_KIND_PUT, opt.congestion_control,`),
+and `z_declare_subscriber` passes the closure's three words to `_z_declare_subscriber` (@
+`return _z_declare_subscriber(&sub->_val, zs, keyexpr, closure.call, closure.drop, closure.context,`). The
+structure therefore has to remove crossings, not shrink the values that cross.
+
+### 1.4 The estimate, and what of it this lane owns
+
+The report estimates S3 at -25 to -45 KB (api) and -8 to -15 KB (client). That figure includes the
+cooperative engine's per-face ledgers (`Core::dues`, `next_face_on`, `face_link_at`, `next_peer`), which
+are the face row of lane U1 (`u1-one-session-core.md` 2, the face row's columns); they are an interlock of
+this lane, not its step, and are not counted below. Bottom-up from section 1.1, D3's own prediction is
+in section 7.4.
+
+## 2. The call path today and after, per family
+
+Notation: one line a body, or a step inside one; the layer in the right column. "Goes" names the step of
+section 6 that removes the line.
+
+### 2.1 Declaring an entity (`z_declare_subscriber`, `z_declare_queryable`, `z_liveliness_declare_token`, `z_liveliness_declare_subscriber`, their background forms)
+
+Today:
+
+```
+z_declare_subscriber                                   L4 export (U2: a row of the declare family)
+  door::declare (one body, row facts)                  L4
+    door::declare_entity                               L4
+      session::declaration_prologue                    L4: session handle, key loan, closed check
+      (facts.order)(callback, options, engine, then)   L4 -> port: the closure adopted into a port sink
+                                                       (SubscriberSink / QueryableSink / LivelinessSink)
+                                                       inside an EntityOrder, a LetGo for a background door
+      keyexpr::wire_key_of                             L4 -> port: the key described as a WireKey
+      door::declare_by -> DeclareRequest               L4 -> port: the request value
+      SessionEngine::declare_entity                    port
+        declare_request::declare                       port, one body per engine type
+          OwnDeclaration::take -> acquire_keyexpr      engine take 1: a KeyHold (L3 key row, counted)
+          own.naming -> (WireKey, RetractionKey)       port: the key named again
+          CoopEngine::declare_on                       engine take 2: lock, id, L3 row, announce
+          own.settle -> handed_over / release          engine take 3: the hold given to the row
+      Declared { EntityRow, KeyView }                  port -> L4
+    EntityHandle::declared written into the place      L4
+```
+
+After:
+
+```
+z_declare_subscriber                                   L4 export, a row of the family table (U2)
+  door::declare                                        L4: validate, handle -> session, key loan
+    session.declare(&Declaration { kind, key, closure, origin, links })
+                                                       L3, one hold of the session lock:
+                                                       key row, id, entity row with the closure's
+                                                       three words in it, announce through L2
+    -> Result<EntityHandle, Refusal>                   plain data, no drop
+  handle written into the owned block                  L4
+```
+
+zenoh-pico's: `z_declare_subscriber` -> `_z_declare_subscriber` -> `_z_register_subscription` under the
+session mutex (`vendor/zenoh-pico/src/net/primitives.c` @
+`_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
+
+What disappears, and what it did:
+
+| line today | what it did | where it goes |
+|---|---|---|
+| the port sink built by `facts.order` | named the ABI's callback in a type every ABI shares | the row's callback column typed by the ABI's callback set (D3-3) |
+| `EntityOrder`, `DeclareRequest` | carried kind and options across the boundary | L3's `Declaration`, plain data, built on the door's stack (D3-2) |
+| `WireKey` from `wire_key_of` | named the key as a declaration and a rest | L3 reads the key loan's declaration itself (D3-2) |
+| `OwnDeclaration::take` / `settle`, `KeyHold` | the key step as a separate take with a counted hold | inside L3's one declare, no hold crosses (D3-2) |
+| `Declared { EntityRow, KeyView }` | the answer in the port's types | L3's `EntityHandle` and the key loan its row lends (D3-1) |
+| `LetGo` and the session's let-go hold | a background row lets its session's close wait | the row's own latch; the close walks rows (D3-6) |
+
+### 2.2 Undeclaring (`z_undeclare_*`, `z_*_drop` of an entity)
+
+Today: retire family body (U2 R1) -> `EntityHandle`'s drop -> `SessionEngine::undeclare_entity(EntityRow)`
+-> `CoopEngine::undeclare_row` (lock, L3 row out, retraction, latch wait). After: retire body ->
+`session.undeclare(handle)`. The port layer here is one forwarding body; what goes is the `EntityRow`
+round trip (`EntityRow::from_bits`, `DeclaredRow::from_bits`) and the per-kind arms of the port
+(`undeclare_matching_listener`, `undeclare_write_filter` beside `undeclare_entity`), which become kinds of
+the one row table (U1 K1, entity-machine E-steps already landed for most kinds).
+
+### 2.3 Writing (`z_put`, `z_delete`, `z_publisher_put`, `z_publisher_delete`)
+
+Today, a session write (`crates/wz-capi-pico/src/pubsub.rs` @ `unsafe fn session_write(`):
+
+```
+z_put                                                  L4 export
+  session_write                                        L4: options read field by field into
+                                                       PublishOptions and a PutHeld of moved parts
+    read_moved_bytes                                   L4: the payload as a ByteBuf
+    wire_key_of                                        L4 -> port: WireKey
+    SessionEngine::publish_on_wire_all                 port
+      CoopEngine::put_on_links(PutOn { PutNamed, PutBy })  engine: the put described again
+        decide, lay, write per face                    L3 / L2
+```
+
+A publisher's write: `publisher_write` -> `WriteFilter::publish` -> `SessionEngine::publish_filtered` or
+`put_plain_filtered` (`crates/wz-capi-pico/src/write_filter.rs` @ `engine.publish_filtered(self.id, payload, opts)`).
+
+After:
+
+```
+z_put                                                  L4 export
+  door::write (one body of the write family, U2 W1)    L4: options read where they lie into L3's
+                                                       Put { key: KeyLoan, payload: &[u8], opts }
+    session.put(&put)                                  L3: decide, lay, write per face (one hold)
+```
+
+The put stays out of any request value beyond L3's own `Put` view (the hot path is specialised, section 3.5).
+What disappears: `WireKey` (the key loan is L3's `KeyexprRef` and a length, as `arch-l4-facade.md` F10
+designed), `PutOn`/`PutNamed`/`PutBy` (the engine's second description of the same put), and the two
+publisher arms of the port (`publish_filtered`, `put_plain_filtered`) which become one L3 put on the
+filter's row.
+
+### 2.4 Receiving (a sample handed to a C subscriber callback)
+
+Today: L3 pins the subscriber rows (`crates/wz-capi-coop/src/engine/pinned.rs` @ `fn hand_row_by_row(`) ->
+`SubscriberSink::call_ref` (match on the sink's form) -> `PlainCallback`'s marshal, a function pointer
+loaded from the row -> `marshal_sample` (`pubsub.rs` @ `unsafe fn marshal_sample(`) builds the
+`SampleMarshal` on the stack -> the C function. Two indirect calls.
+
+After (`arch-l4-facade.md` 4.7, F7, carried as D3-3): the row's callback is the ABI's type
+(`PicoCallbacks::Sample`, the C closure's three words); L3's delivery calls its `call` as a function item;
+`marshal_sample` is a direct call the compiler may inline; the C function is the one indirect call, as in
+zenoh-pico (`vendor/zenoh-pico/src/session/subscription.c` @ `sub_info->_callback(&sample, sub_info->_arg);`).
+What disappears: the sink enum's match and the marshal's pointer in every row.
+
+### 2.5 Asking (`z_get`, `z_querier_get`, `z_liveliness_get`) and the replies to it
+
+Today (`crates/wz-capi-pico/src/get.rs`):
+
+```
+z_get                                                  L4 export
+  get_door                                             L4: options read into a typed copy (4,128 B)
+    fan_get                                            L4: a GetRecord placed in the door's slot,
+                                                       the fan, the C closure, the reply gate
+      get_callback(place) -> ReplyCallback             L4 -> port: the record wrapped as a port callback
+      SessionEngine::get(GetAsk, Publish, ReplyCallback)  port
+        CoopEngine::get_on -> ask_legs -> hold_leg     engine: the get's row begun in L3, legs, sends
+  reply arrives: GetCall::hand -> ReplyCallback::call  engine -> port
+    get_callback::call                                 L4: ReplyMarshal built, the gate applied
+      keep_reply_copy (when kept)                      L4: an owned copy of the reply
+      the C function
+  end: end_get                                         L4: the place given back
+```
+
+After:
+
+```
+z_get                                                  L4 export (G1 of U2)
+  door::get                                            L4: options read where they lie into L3's Get
+    session.get(&Get { key, params, opts, closure })   L3, one hold: the get row (its callback
+                                                       column holds the closure's three words, its
+                                                       fan entry U6-5's), legs, sends
+  reply: L3 stage -> row.callback.call(&ReplyRef)      L3 -> the ABI's reply type (function item)
+    marshal on the stack -> the C function             L4: the one translation
+  end: the row's end drops the closure once            L3
+```
+
+What disappears: `GetRecord`/`GetPlace` in the door (the get's record is the L3 get row, P1), `GetAsk`,
+`ReplyCallback` (the port's erased callback), `get_callback`'s second marshal, `keep_reply_copy` (a kept
+reply is a count of L3's held reply, as a kept query became a count in U6-3), the reply gate (L3's row
+judges the reply's key, as U6-3 made it judge a query's reply), the door's options copy (U2 G1).
+
+### 2.6 Answering (`z_queryable` callback, `z_query_reply`, `z_query_reply_err`, `z_query_reply_del`, `z_query_clone`)
+
+Today: L3 hands a query to the queryable's sink -> `queryable_sink::marshal` builds a `QueryMarshal`
+(`query.rs` @ `unsafe fn marshal(`) -> the C callback; a reply door -> `QueryMarshal::reply` ->
+`flush_one` -> `&mut dyn ReplyOut` (the session core's `QueryResponder`) while the callback runs, or
+`Deferred::reply` -> `SessionEngine::reply_held` -> `CoopHolder` for a kept query; `z_query_clone` ->
+`keep_copy` (a count since U6-3, with the escaped parts copied into one block).
+
+After (with U6-3b's query row): the C callback is handed a view of L3's query row; every reply door is one
+body (landed: `a50fbd4108`) that calls `session.reply(query_row, &Reply { kind, key, payload, meta })`;
+a clone is a count of the row; the Final leaves with the row's last release (U6-3b). What disappears:
+`QueryMarshal`'s own copy of the key and parameters, the `&mut dyn ReplyOut` object, `Deferred`,
+`reply_held`/`release_held` and the port's `QueryHolder` trait (the held query is L3's row).
+
+### 2.7 Keys (`z_declare_keyexpr`, `z_undeclare_keyexpr`, loans of an entity's key)
+
+Today: `z_declare_keyexpr` -> `acquire_keyexpr` -> a `KeyHold` (`wz_capi_port::held_key`) kept in the
+door's `DeclaredKeyexpr` (`kept_with` 864 B) -> `KeyHolds::retain_keyexpr/release_keyexpr` on clone and
+drop. After: `session.declare_key(text) -> KeyHandle` (L3 key row, counted in L3); the door's owned block
+holds the handle; clone and drop call `session.key_retain/key_release`. What disappears: `KeyHold` with
+its drop, the `KeyHolds` trait, `HeldKey`, `SessionKeys`.
+
+### 2.8 Matching listeners, write filters, declaration watches, connectivity listeners, tickers
+
+Each is an L3 row kind reached today through a port method of its own and, for some, a port store:
+`ext_listeners::ExtListenerRows` (2,156 B, the advanced subscriber's sample-miss listeners),
+`decl_watch`, `listeners`, `face_record`/`face_rows` (the connectivity plane's rows), `held_tick` (a
+ticker's record). After: each is a kind of the one entity row table (U1 K1), declared and undeclared by
+2.1 and 2.2's bodies; the store goes.
+
+### 2.9 Opening, closing, info, scouting
+
+`z_open` -> `open_request` (1,627 B) -> the engine's open over a region plan (U1 R1, landed in part) ->
+the session place. `z_close` -> `SessionDrive::close`. `zp_*` -> `SessionDrive`. After: `z_open` ->
+`Session::open(&plan, config)`; `z_close` -> `session.close()`; `zp_*` -> the session's drive. These
+cross the port once per call already; what goes is `SessionDrive` as a trait of the engine and the
+`EngineHolder` indirection (`downgrade`/`upgrade`/`hold_at`) where the session handle is the place. The
+open's request and region assembly are U1 R1 and U2 S1/S2, interlocks.
+
+### 2.10 Process objects (bytes, encodings, configs, hellos, strings)
+
+No session is crossed; nothing of D3 applies. Their excess is `doors/payload` and the language row, the
+lanes `docs/c-abi-migration/twin-doors-data.md` and S11 of the report.
+
+### 2.11 Advanced (`ze_*`)
+
+The advanced plane is hosted over the port (`EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>>`;
+contract row C20). It moves onto L3 kinds with U4 (`u456-advanced-group-kinds.md`); until then it keeps the
+contract trait as a generic bound (section 4.2) and is the reason the trait survives in a build with
+`advanced`. Its bytes are U4's.
+
+## 3. The structure, and where it comes from
+
+### 3.1 One core, one façade, no third layer between
+
+The façade pattern (Gamma, Helm, Johnson, Vlissides, *Design Patterns*, 1994, "Facade") gives a subsystem
+one simplified interface and keeps the subsystem unaware of it. Its condition is that the façade adds no
+state of its own: P7 says the same. Today there are three layers between the C function and the state
+(the door, the port, the engine's reading of the port), and the middle one holds state (its stores). The
+target has the façade and the core, and the core's API is the interface.
+
+### 3.2 Ports and adapters, bound at build time
+
+The hexagonal architecture (Cockburn, "Hexagonal architecture", 2005) separates the application's port (the
+interface it offers) from the adapters that drive it. wz's port was written as that seam, so that a pico ABI,
+a zenoh-c ABI and a Rust API could drive either engine. A seam with one adapter per build is paid for only
+when it is dynamic; the zero-overhead principle (Stroustrup, *The Design and Evolution of C++*, 1994: what
+you do not use you do not pay for, and what you use you could not hand-code better) requires the binding to
+be resolved at build time **and** the values crossing to be the core's own. P5 already states the first; this
+design adds the second: **the contract is a trait over the core's types, never a vocabulary of its own.**
+
+### 3.3 Data-oriented boundaries: plain data and handles
+
+What crosses the boundary is plain data: requests are borrowed views (`&str`, `&[u8]`, `Copy` option
+words), answers are handles and a one-byte refusal. A handle is a generation-checked index
+(the "generational index" of the entity-component literature; Weissflog, "Handles are the better pointers",
+2018; Fabian, *Data-Oriented Design*, 2018, ch. "Existential processing"), never an owner, so no value
+that crosses has a destructor and no path pays a drop. Ownership moves in one direction only, into a row
+(the closure's three words), and leaves only by the row's end. This is the textbook form of P1 (one fact, one
+owner) and P3 (region memory): a crossing can neither copy nor keep.
+
+### 3.4 Validate once at the boundary ("parse, don't validate")
+
+The door turns raw C arguments into typed views exactly once (null checks, the moved block's state, the
+handle's generation, the key's canon form) and hands L3 types that cannot be wrong (King, "Parse, don't
+validate", 2019; the same idea as the "trusted kernel / untrusted shell" split of capability systems).
+L3 never re-checks what a type states; a door never re-describes what L3 will judge (the key's coverage of a
+reply, ruled 12-01, is L3's).
+
+### 3.5 Interpreter for the cold doors, specialised code for the hot paths
+
+The doors are a family of near-identical functions. A table-driven body ("doors as data", U2) is an
+interpreter of a door row; a per-door function is that interpreter specialised to its row (partial
+evaluation; Futamura, 1971; Jones, Gomard, Sestoft, *Partial Evaluation and Automatic Program Generation*,
+1993). The rule this design takes, measured in U2's ownership family: **interpret where a door runs per
+object (declare, undeclare, clone, drop), specialise where it runs per message (put, receive, reply)**, so
+the per-message path has no table lookup and the per-object path has one body.
+
+### 3.6 Static polymorphism for callbacks, type erasure only at the program's edge
+
+A callback is erased once, at the edge the program supplies it (a C function pointer and context); inside the
+library its type is the ABI's, fixed per build (P5; "thin generics": a non-generic core with a typed
+wrapper, the form of `Vec`'s `RawVec`). The port's sink enums erase it twice (an enum over every ABI's form,
+then a function pointer for the marshal). D3-3 removes the inner erasure.
+
+### 3.7 One critical section per operation; reserve then commit
+
+A door takes the session lock once (the monitor of Hoare, 1974: an operation is one entry). Where a call
+needs both an ABI place and an L3 row, it reserves the row and publishes its name in the same hold, and
+releases an unused reservation by an owned guard (two-phase commit in its single-site form, as U6-5 built for
+a get: reserve, publish, issue). The lock order stays the one `docs/c-abi-architecture.md` 8.4 states;
+the cancellation token's lock is a leaf under it (landed with U6-5).
+
+### 3.8 Errors as values, one table
+
+`Refusal` is one byte (`#[repr(u8)]`, no payload), the door maps it through its preset's one table (P10).
+A refusal carries no owned value back: the closure a refused declaration was handed is dropped once by L3,
+as zenoh-pico's `_z_subscription_clear(&s)` drops it on a failed register
+(`vendor/zenoh-pico/src/net/primitives.c`, the error arms of `_z_declare_subscriber`).
+
+## 4. The layers after D3
+
+### 4.1 The picture
+
+```
+C program
+  │ z_* / zp_* / ze_* / zext_*
+  ▼
+L4  wz-capi-pico     validate once, handle -> row, ONE call of the session, one table of codes;
+                     owns only the process pools of pre-session objects (Q1) and the stack views
+                     a C callback reads (SampleMarshal, the query's and the reply's)
+  │ inherent calls on Session<A> (A: the ABI's callback set), plain data both ways
+  ▼
+L3  wz-session-core  rows: keys, entities of every kind, gets, queries, replies; one lock;
+                     the callback column typed by A
+  ▼
+L2, L1, L0           unchanged by D3 (U1, U3, codec, driver lanes)
+```
+
+`wz-capi-port` after D3 holds no runtime code in the pico release image:
+
+### 4.2 What each module of the port becomes
+
+| module today (`crates/wz-capi-port/src`) | what it is | after D3 |
+|---|---|---|
+| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one trait `SessionApi` in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico release image. |
+| `drive.rs`: `SessionDrive` | the drive as a trait | part of `SessionApi` (open, close, read, step) |
+| `lib.rs` vocabulary: `WireKey`, `KeyHold`, `KeyView`, `BytesView`, `Declared`, `EntityRow`, `OwnKey`, `KeyAnchor`, `LinkKey`, `FilteredPut`, `FanoutError` | values that cross | L3's own types (`KeyexprRef`, `EntityHandle`, `Refusal`); gone from the crate |
+| `lib.rs` sinks: `SubscriberSink`, `LivelinessSink`, `MatchingSink`, `PlainCallback`, `SampleMarshal` type, `LetGo`, `Tick`, `RawTick` | callbacks erased in a shared form | L3's `AbiCallbacks` trait (one associated type per kind); the shared forms are the Rust ABIs' and the tokio engine's set |
+| `declare_request.rs` | the key step and the request | L3's one declare (D3-2) |
+| `query.rs`: `QueryHolder`, `QueryableSink`, `ReplyCallback`, `HeldQueryId` | the query and the get across the seam | L3's query row and get row (U6-3b, D3-4, D3-5) |
+| `held_key.rs`, `held_slab.rs`, `held_tick.rs` | second holders of a key, a query, a ticker | L3 rows; gone |
+| `ext_listeners`, `decl_watch`, `listeners`, `face_record`, `face_rows`, `observation` | stores of rows L3 owns | L3 row kinds (D3-6) |
+| `column.rs` | the advanced subscriber's machine walked under the session's lock | U4 (advanced on L3 kinds) |
+| `cancellation.rs` | the token, its list of get names (U6-5) | stays: the token is a process object of the ABI whose meaning is a count (`_Z_OWNED_TYPE_RC` in zenoh-pico); it moves to L4's objects |
+| `lodge.rs`, `entity_place.rs` | counted places of the doors' objects in the session's memory | L4's places (the object pools Q1); the counted form only where the ABI's meaning is a count |
+| `refusal.rs` | the refusal | L3's `Refusal`, `#[repr(u8)]` |
+| `os.rs`, `sync.rs`, `time_base.rs`, `tls_material.rs`, `runtime_limits.rs`, `image_stand_in.rs` | the platform (locks, threads, time, the image's limits) | L0 (`wz-runtime-coop` or a platform crate of its own); not a port, no bytes move |
+| `group.rs`, `peers.rs`, `scout_ask.rs`, `deliveries.rs` | engine facts read by doors | L3 views read by the session's inherent methods |
+
+The contract crate is what `docs/c-abi-architecture.md` section 3 calls "the trait remains only where a
+second engine is genuinely selected at build time, and then as a generic parameter instantiated once". It
+leaves the pico crate graph with phase P5 of `docs/c-abi-engine-and-memory.md` (D3-9).
+
+### 4.3 Zero overhead: the generality D3 keeps, and where the pico preset cuts it
+
+The rule (Stroustrup's zero-overhead principle, 3.2, made a criterion by the coordinator on 12-02): a
+generality that a preset does not use leaves no byte in that preset's image, and the absence is read off
+the image (criterion 9), not promised. D3 keeps four generalities and removes the rest outright. Each kept
+one is paid for at compile time (a type parameter instantiated once, or a `cfg`), never at run time in
+the zenoh-pico preset's image. The one run-time erasure left is the C function pointer of a closure, which
+is the ABI's own and which zenoh-pico has too (3.6).
+
+| | generality | who uses it | kept as | cut from the zenoh-pico preset by | absence in both pico cases | presence (the control) |
+|---|---|---|---|---|---|---|
+| G1 | a second engine behind the doors | the tokio C libraries until P5 | `SessionApi`, a type parameter of the doors instantiated once, each method `#[inline(always)]` forwarding to L3's inherent one (4.2) | `cfg(feature = "engine-tokio")`, refused beside `os-host` / `os-zephyr` by `src/lib.rs`; P5 deletes it (D3-9) | `TOKIO_ENGINE` (held today); new `as [a-z_:]*SessionApi>::`: an out-of-line forwarder is a body the trait costs, and none may exist; new `as wz_capi_port::`: no port trait has a body in the image (D3-8) | `capic-client` requires `TOKIO_ENGINE` today; a case that links a port trait body is the second pattern's control until P5 (D3-0 reads which); after D3-8 and P5 none, and the patterns move to `REMOVED` |
+| G2 | callbacks of one shape shared by several ABIs (the erased sinks) | the Rust ABI, the zenoh-c ABI, the tokio engine | L3's `AbiCallbacks`: `Session<A>`'s callback column is `A`'s types; the erased set is one `A` | the type parameter: the pico library instantiates `Session<PicoCallbacks>` alone (D3-3) | new `wz_capi_port::(query::)?(SubscriberSink\|QueryableSink\|LivelinessSink\|MatchingSink\|ReplyCallback\|PlainCallback)\b`, path-qualified because `wz-session-core` and `wz-capi-core` hold namesakes; if D3-3 moves the shared set to another crate the pattern follows it in that commit | a case of the Rust or zenoh-c ABI that D3-0 reads a body of the pattern in; else a `CONTROL_PENDING` row saying why |
+| G3 | the synchronous undeclaration (K1) | the zenoh-c and Rust presets, `host-peer-ext` | the latch in L3 (`arch-l3-rows.md` D6) | switch `undeclare-waits`, off in `host-peer` (the zenoh-pico preset) and in the client (D3-10) | the latch's wait, a cold body (once per undeclaration, never per delivery) kept out of line by `#[inline(never)]` as the gate's other witnesses are, its name the L3 lane's; and today's door wait `wz_capi_pico::ffi::.*::wait_(none\|at_most)` | a case built from `host-peer-ext`, which D3-10 adds; `capic-default` |
+| G4 | the registry of threads inside a callback (K5) | G3's wait, which must not wait for its own callback (`ffi.rs`, `wait_at_most` returns at once when `InCallback::here()`), and `zext_interface_run_in_callback` | `ffi::callback_table` | switch `callback-thread-registry`, implied by `undeclare-waits` and by the `zext` interface door; off in the zenoh-pico preset (D3-10) | `wz_capi_pico::ffi::callback_table::`; the export `zext_callbacks_refused` (the client's pinned export count falls by one) | the `host-peer-ext` case of D3-10 |
+
+What D3 removes rather than keeps (the port's second holders and second steps, section 2's tables) is no
+generality any preset uses, so it has no switch: each name goes into the gate's `REMOVED` table in the
+commit that takes it out of the source, with the source definition that may not return (`removed_defined`),
+forbidden for good in every case that builds the cooperative engine. The names, by step: D3-1 the drop glue
+of each value it makes `Copy` (`drop_in_place<` of `Refusal`, `Declared`, `EntityRow`, `KeyView`); D3-2
+`wz_capi_port::declare_request::OwnDeclaration` and `wz_capi_port::KeyHold`; D3-4 `QueryHolder`,
+`reply_held` and `wz_capi_pico::query::Deferred`; D3-5 `wz_capi_pico::get::GetPlace` and
+`keep_reply_copy`; D3-6 `wz_capi_port::held_key::HeldKey`, `HeldSlab`, `HeldTick` and the port's stores by
+module path. Three of these names have namesakes elsewhere (`OwnDeclaration` in `session_tables.rs`,
+`HeldKey` in `wire_key.rs`, `Deferred` in three crates), so their symbol patterns are path-qualified, and
+their source definitions cannot be held by name: `Removed.definition` is read over every crate's source
+(`removed_defined`), so D3-0 gives a `REMOVED` row an optional file path the definition is read in. Each
+pattern is written against the step's own symbol table, since a name the compiler never emitted as a body
+forbids nothing; that is what the byte check below is for.
+
+The port's stores that hold planes zenoh-pico has not (the advanced subscriber's miss listeners, the
+declaration watch, connectivity rows) become L3 row kinds under the same capability features they have
+today (`advanced`, `remote-declaration-watch` / `declarations-synced-event`, `connectivity`). D3-6 gives
+each row kind a witness pattern, put in `forbid` of every case whose features leave the capability out
+(`pico-client-coop-nostd` already forbids `ADVANCED` and `CONNECTIVITY`) and in `require` of one that has it.
+
+**A symbol check cannot see an inlined body.** Under fat LTO most of what D3 removes was never a body of
+its own: it was inlined into a door. So the absence is also read by bytes. The size ledger attributes each
+byte of the image to the source file its line table names (`size_ledger_gate.py`, `wz_source_owners`), inlined code included, and that is the check: in both pico
+cases, the bytes whose line-table source is under `crates/wz-capi-port/src/` read 0, except
+`cancellation.rs` until it moves to L4. The witnesses above say which names may not come back; the byte
+check says that nothing of the crate came back under another name.
+
+**Unreached bytes.** The analysis agent's addendum gives the doors area's unreached bytes in the zenoh-pico
+preset image (bytes of the area that no zenoh-pico API test or example reaches): **[to be filled from the
+addendum; this note does not estimate it]**. D3 is expected to remove part of them (the port's stores and
+second holders for planes the preset does not drive) and to leave the rest to U4 and the payload families;
+the reading is taken again at D3-0 and at D3-8 by the addendum's method, on the same image, and reported
+beside criterion 9 (7.3).
+
+## 5. Contracts this design touches, and the switch that keeps each stronger one
+
+The rule applied (coordinator, 12-02): a preset's contract is exactly zenoh-pico's; a stronger guarantee is a
+switch, off in the zenoh-pico preset, on where a wz profile states it. Rows are numbered K1 to K7 here and
+are proposed as rows of `docs/c-abi-migration/contract-switches.md` where they are new.
+
+| | contract | zenoh-pico's | wz today | after D3 | switch |
+|---|---|---|---|---|---|
+| K1 | **an undeclaration returns after the last running call of its callback returned and its drop ran** (P11) | the delivery copies the matching rows by count under the session mutex and calls them after it (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_cache_data_t sub_infos = _z_subscription_cache_data_null();`); `_z_unregister_subscription` drops the session's count (@ `_z_subscription_rc_drop(sub);`), so the closure's drop runs when the last count goes, possibly after the undeclaration returned and on the delivering thread | waits (L3's latch, `arch-l3-rows.md` D6) | the latch is L3's; the door holds no part of it | **new: `undeclare-waits`**, off in the zenoh-pico preset (the row's end is deferred to its last holder, zenoh-pico's count form), on in `host-peer-ext` and the Rust/zenoh-c presets (upstream zenoh's undeclare waits for its callbacks). Built in the L3 lane that owns the latch; D3 only stops the door from depending on it. |
+| K2 | a stale handle is refused | the session's weak upgrade only (`Z_FEATURE_SESSION_CHECK`) | generation-checked (C30) | unchanged; the door checks the generation once (3.4) | C30, already the owner's row |
+| K3 | a refused declaration drops the closure once | yes (`_z_subscription_clear` on each error arm) | yes, by the port's sink drop | yes, by L3, once | none: equal |
+| K4 | a callback may call the session, from any thread | yes in the threaded build (callbacks called outside the mutex) | yes | yes | none: equal |
+| K5 | the library knows which threads run a callback (`ffi::callback_table`, 668 B `enter` in the twin) and offers `zext_interface_run_in_callback` | no such registry | compiled into every build with callbacks | compiled only where a reader is built: K1's wait (which returns at once inside a callback, so as not to wait for itself) and the `zext` interface door; with it off no callback is ever refused for a full table, which is zenoh-pico's contract (it runs every callback) | **new: `callback-thread-registry`**, implied by `undeclare-waits` and by the `zext` interface door; off in the zenoh-pico preset |
+| K6 | the advanced plane is one neutral host over both engines (C20) | the plane calls the library's own doors | yes, over the port | unchanged until U4 | C20, the owner's row |
+| K7 | the pico ABI runs on the tokio engine (`engine-tokio`) | n/a | yes, through the trait | through the contract trait until P5 | P5 deletes it; no switch |
+
+Equal contracts D3 must keep and its tests hold: the result code of every refusal (P10's one table), the
+drop of every moved argument on every path, `Z_ERR_SESSION_CLOSED` before anything is read on a closed
+session, a kept query's Final after its last clone (U6-3b), a cancelled get's end (U6-5).
+
+## 6. Migration: each step lands alone
+
+Each step keeps every test green, is measured by section 7's criteria on the two cases, and names the
+line whose undoing turns a test red. Order follows dependencies; steps in one row are independent.
+
+| step | change | depends on | prediction (api / client, estimate) |
+|---|---|---|---|
+| **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment by `--toggle-collect` on the entry; two door cells added: `z_put` (one call) and `z_declare_subscriber`+`z_undeclare_subscriber` (one pair), each by toggle-collect on the export; stack bound; MCU footprint; the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), and the line-table check of criterion 9 added to the size ledger's reading | the ruler's reference build (owner's step 7 of 12-02) | 0 |
+| **D3-1** | Plain data at the seam: `Refusal` `#[repr(u8)]` and payload-free; `Declared`, `EntityRow`, `KeyView` `Copy`; no value crossing the seam implements `Drop` in the pico build (the sinks' drops move to the row's end) | none | -3 to -8 KB / -1 to -2 KB (drop glue and `Option` inlined into door bodies) |
+| **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration` | D3-1; U1 K1 (one entity row table) | -2 to -4 KB / -1 to -2 KB |
+| **D3-3** | Callbacks typed by the ABI (F7a, F7b of `arch-l4-facade.md` 4.7): `AbiCallbacks` in L3, `PicoCallbacks` in L4, the port's sinks only in the shared set | D3-1 | -1 to -3 KB / -0.3 to -0.8 KB; receive Ir -2 to -8 a subscriber |
+| **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
+| **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
+| **D3-6** | The port's stores into L3 rows: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab` | U1 K1, D3-2 | -3 to -6 KB / -0.5 to -1.5 KB |
+| **D3-7** | The platform out of the port: `os`, `sync`, `time_base`, `tls_material`, `runtime_limits` to L0 | none | 0 (structure) |
+| **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
+| **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
+| **D3-10** | K1 `undeclare-waits` and K5 `callback-thread-registry` as switches (rows of `contract-switches.md`; K1's code in the L3 latch's lane) | owner's ruling of K1, K5 | K1 off: to measure; K5 off: about -1 KB api |
+
+The doc amendments of section 8 land with D3-0, before code. Each step's absence patterns (4.3) land in
+the step's own commit, so criterion 9 judges the step by the claim it makes.
+
+## 7. Acceptance (fixed before any code or measurement of this lane)
+
+### 7.1 Criteria, for each step and for the lane
+
+A step is accepted when it **dominates** its parent on both cases, `pico-client-coop-nostd` and
+`pico-api-coop-nostd`, the two sides being the step's commit and its parent, built in one run of the
+harness, one host, one toolchain (fat LTO; figures deterministic, no tolerance):
+
+1. **Size, by the 12-02 ruler.** In the stripped shared library, the bytes of every allocated section that
+   holds contents (`SHF_ALLOC` and not `SHT_NOBITS`) are lower in total, and no area of the size ledger
+   is higher; the ledger's job ceilings of the doors and sessions jobs are not raised. Static RAM
+   (`.data` + `.bss`) is not higher. zenoh-pico is read at its best build (its public API alone exported,
+   the same compiler, opt-level, LTO and gc-sections); where that reference is not yet the gate's, the two
+   sides are still compared with each other and the ratio is reported against whichever reference the gate
+   holds, named.
+2. **Receive.** callgrind of one received message, collected by `--toggle-collect` on the entry that takes
+   one received message, divided by the messages: not higher.
+3. **Open.** The same for one handshake: not higher.
+4. **Fragmented message.** The same for one fragmented message: not higher.
+5. **The doors' own cells** (new in D3-0): one `z_put` and one declare/undeclare pair, toggle-collected on
+   the export: not higher.
+6. **Stack.** The image's stack bound (`deploy/stack_call_contracts.json`'s gate): not higher.
+7. **MCU.** The firmware ruler (`deploy/upstream_parity.json`, the linked small-app image's text, rodata
+   and data): not higher.
+8. **Behaviour, a precondition not a criterion.** zenoh-pico's API tests and examples on the release library
+   with their controls (P12), the lane's own tests, and until D3-9 the `engine-tokio` legs, all green.
+9. **Absence (zero overhead, 4.3).** In both cases the capability-cost gate (`scripts/lib/capability_cost_gate.py`)
+   passes with the step's patterns added: each forbidden pattern of 4.3 matches no defined symbol, each
+   `REMOVED` name matches no symbol in any cooperative case and no crate's source, each control case
+   matches its pattern; and the size ledger's line-table attribution reads 0 bytes from
+   `crates/wz-capi-port/src/` (outside `cancellation.rs`) once D3-8 is in. A step that adds a pattern adds
+   it in its own commit, so the gate that judges the step is the one that holds its claim.
+
+No axis may be worse, and criterion 1's total must fall. A step that fails one is followed first by the
+step that repairs that axis; a step's prediction (section 6) accepts and rejects nothing.
+
+### 7.2 The lane's target
+
+The lane is done when D3-1 to D3-8 are accepted and, on the api twin, the port's crate holds no byte of the
+release image (the ledger's owner rows `wz_capi_port*` read 0 outside `cancellation`, which moves to L4)
+and no body of the image is an `impl ... for CoopEngine` of a port trait, both read by criterion 9 (the
+line-table byte check and the `as wz_capi_port::` pattern), not asserted. The doors area ratio is reported
+against zenoh-pico at its best build; this design predicts it, it does not set it.
+
+### 7.3 What is measured that no criterion judges
+
+The waits between messages (criterion 2 to 4's uncollected part), the language row, the doors area's
+ratio against the export-all reference (history column only, ruling 12-02 item 2), and the doors area's
+unreached bytes in the zenoh-pico preset image (4.3), at D3-0 and at D3-8.
+
+### 7.4 Prediction (tests the model; accepts nothing)
+
+Section 6's sum: api -19 to -41 KB, client -4 to -11 KB, against the report's -25 to -45 / -8 to -15 (which
+includes U1's face ledgers). On the current reference the api doors area would fall from 122,675 to about
+88,000 to 100,000 (1.44x to 1.63x of 61,195); the rest of the doors' excess is U4 (advanced, +14.7 KB),
+the payload and serde families, and the language row's share that is Rust's own (`?` and `Option` that
+are the logic itself).
+
+## 8. Documents this design amends (landed with D3-0, before code)
+
+| document | section | amendment | why |
+|---|---|---|---|
+| `docs/c-abi-architecture.md` | 3, the L4 bullet | "the port trait disappears from the release build" becomes: the port's vocabulary, stores and second steps leave; the trait survives as a compile-time contract over L3's types until P5 | the trait costs no dispatch (U1 5.8); the cost is what crosses |
+| same | 4, row "`wz-capi-port` trait objects between doors and engine" | "no trait object exists; the port's values, stores and second steps go to L3, its platform modules to L0" | the row names a cost the build does not have |
+| same | 5, step 5 | points to D3's steps | one plan for the step |
+| same | P10 | `Refusal` is one byte with no payload | 3.8 |
+| same | P11 | the synchronous undeclaration is the switch `undeclare-waits` (K1), off in the zenoh-pico preset | the contract ruling of 12-02 |
+| `docs/c-abi-migration/arch-l4-facade.md` | 3.5, 4.7 | F7 is carried as D3-3, F8 as D3-4/D3-5, F10 as D3-2/D3-8, F11 as D3-9 | one owner per step |
+| `docs/design/u1-one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
+| `docs/design/u2-doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
+| `docs/c-abi-migration/contract-switches.md` | 3 | rows K1 `undeclare-waits` and K5 `callback-thread-registry` | section 5 |
+
+## 9. Alternatives considered and rejected
+
+- **Keep the port and diet each crossing.** Measured by the architecture note: 2 to 6 KB a change against
+  the excess; the three costs of 1.3 are paid per crossing, so only removing the crossing removes them.
+- **Make the trait dynamic (`dyn SessionEngine`) and share one door build across engines.** Pays a dispatch
+  per call and prevents inlining of the hot paths; P5 refuses it.
+- **Make L3's views the C layout** (the sample row read by the C program directly). Couples L3 to one preset:
+  zenoh-c's layout differs, and L3 serves both. The on-stack view at the call costs a few stores (1.2) and
+  stays.
+- **Delete the tokio path first (P5), then remove the port.** P5's preconditions (every upstream suite graded
+  on the cooperative engine) are not met; the contract trait lets D3-1 to D3-8 land now and P5 later.
+- **Generate the doors from an IDL by a build script.** U2 rejected it (the row's `cfg`, clippy and the
+  totality lints read the expansion; the header stays the one statement of the ABI); nothing here changes
+  that.
+- **A crate per preset holding its own L3.** Two cores diverge (`c-abi-engine-and-memory.md` E1).
+- **Copy-on-keep everywhere** (a kept query, reply or sample copied as today). zenoh-pico counts a kept
+  query and reply (`_Z_OWNED_TYPE_RC`) and copies a sample; D3 does the same, the copy only where zenoh-pico
+  copies.
+
+## 10. What this note does not claim
+
+- No figure here was measured by this lane; the readings are int-1202w2's, before the 12-02 ruler's
+  reference build exists.
+- The split of the engine's `SessionEngine` bodies into read-back and L3 work is estimated, not measured;
+  D3-8's range is wide for that reason.
+- The unreached-bytes figure of 4.3 is the analysis agent's; this note leaves its place empty rather than
+  estimate it.
+- Whether each control of 4.3 exists today (a Rust or zenoh-c case that links the shared sinks, a case
+  that links a port trait body) is read at D3-0, not here; a missing one is a `CONTROL_PENDING` row with
+  its reason, as the gate already requires.
+- K1's cost when off is not estimated: the latch is L3's and its off form (a deferred end) has not been
+  designed to the line.
