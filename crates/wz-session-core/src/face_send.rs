@@ -222,6 +222,10 @@ pub struct Pass {
     pub from: u64,
     /// Whether a send that finds no slot is left unsent and the fan-out stops there.
     pub probe: bool,
+    /// Whether the publish's wait was spent with nothing of the session held, so each send asks
+    /// its link for room without waiting and one that finds none is past its wait
+    /// ([`FaceSend::Spent`]).
+    pub spent: bool,
 }
 
 /// How one face of a fan-out is sent the publish.
@@ -233,6 +237,9 @@ pub enum FaceSend {
     Probe,
     /// By the caller's own send.
     Send,
+    /// By a send whose wait was spent before it, with nothing of the session held: its link is
+    /// asked for room without a wait, and one with none is the send's congestion past its wait.
+    Spent,
 }
 
 /// What a send that does not wait for a slot found.
@@ -266,6 +273,7 @@ impl Pass {
         Self {
             from: FIRST_FACE,
             probe,
+            spent: false,
         }
     }
 
@@ -280,6 +288,8 @@ impl Pass {
             FaceSend::Skip
         } else if self.probe {
             FaceSend::Probe
+        } else if self.spent {
+            FaceSend::Spent
         } else {
             FaceSend::Send
         }
@@ -345,6 +355,9 @@ pub struct PublishRun {
     deadline_us: Option<u64>,
     /// The face the last fan-out stopped at.
     stuck: Option<FaceId>,
+    /// Whether the wait for a slot or for room is made with nothing of the session held, so a
+    /// send after it has no wait left to make ([`Self::spending_its_wait`]).
+    spends: bool,
 }
 
 impl PublishRun {
@@ -360,6 +373,18 @@ impl PublishRun {
             dial_face,
             deadline_us: None,
             stuck: None,
+            spends: false,
+        }
+    }
+
+    /// This run, where a face that found no room is waited on for it with nothing of the session
+    /// held, as a face that found no slot is: a send past that wait has spent it, and asks its link
+    /// for room without waiting again ([`FaceSend::Spent`]), where a send that waited for no
+    /// room of its own would wait the publish's whole wait over again under the session.
+    pub const fn spending_its_wait(self) -> Self {
+        Self {
+            spends: true,
+            ..self
         }
     }
 
@@ -411,6 +436,7 @@ impl PublishRun {
                 .stuck
                 .map_or(FIRST_FACE, |stuck| order_key(stuck, self.dial_face)),
             probe: waited && in_time,
+            spent: self.spends && waited && !in_time,
         }
     }
 }
@@ -524,6 +550,7 @@ mod tests {
         let probing = Pass {
             from: 4,
             probe: true,
+            spent: false,
         };
         assert_eq!(probing.face_send(3, false), FaceSend::Skip);
         assert_eq!(probing.face_send(4, false), FaceSend::Probe);
@@ -532,6 +559,14 @@ mod tests {
             Pass::first(true).face_send(FIRST_FACE, false),
             FaceSend::Probe
         );
+        let spent = Pass {
+            from: 4,
+            probe: false,
+            spent: true,
+        };
+        assert_eq!(spent.face_send(3, false), FaceSend::Skip);
+        assert_eq!(spent.face_send(4, false), FaceSend::Spent);
+        assert_eq!(spent.face_send(9, true), FaceSend::Skip);
     }
 
     /// No slot stops the fan-out at the face; a send that went or was refused goes on; a chain is
@@ -604,14 +639,16 @@ mod tests {
             run.waited(true, 2_000),
             Pass {
                 from: 7,
-                probe: true
+                probe: true,
+                spent: false
             }
         );
         assert_eq!(
             run.waited(false, 2_000),
             Pass {
                 from: 7,
-                probe: false
+                probe: false,
+                spent: false
             },
             "no link was waited on"
         );
@@ -627,7 +664,8 @@ mod tests {
             run.waited(true, 6_000),
             Pass {
                 from: 9,
-                probe: false
+                probe: false,
+                spent: false
             },
             "past the deadline every send is the caller's own"
         );
@@ -641,6 +679,54 @@ mod tests {
         assert_eq!(run.fanned(None, || 6_500).then, Then::Done);
     }
 
+    /// A run whose waits are made with nothing of the session held goes on past its deadline with
+    /// sends whose wait is spent, and with the caller's own sends where no link was waited on,
+    /// which had no wait to spend. Red if a send past such a wait is the caller's own, which would
+    /// wait the publish's whole wait again, or one with no wait made is taken for spent.
+    #[test]
+    fn a_run_that_waits_with_nothing_held_spends_its_wait() {
+        let mut run = PublishRun::new(true, true, 5_000, DIAL).spending_its_wait();
+        assert_eq!(
+            run.begin().pass,
+            Pass::first(true),
+            "CONTROL: it begins probing"
+        );
+        let _ = run.fanned(Some(7), || 1_000);
+        assert_eq!(
+            run.waited(true, 2_000),
+            Pass {
+                from: 7,
+                probe: true,
+                spent: false
+            },
+            "within the deadline it probes again"
+        );
+        assert_eq!(
+            run.waited(true, 6_000),
+            Pass {
+                from: 7,
+                probe: false,
+                spent: true
+            },
+            "past the deadline its wait is spent"
+        );
+        assert_eq!(
+            run.waited(false, 6_000),
+            Pass {
+                from: 7,
+                probe: false,
+                spent: false
+            },
+            "no link was waited on"
+        );
+        assert!(
+            !PublishRun::new(true, true, 5_000, DIAL)
+                .waited(true, 6_000)
+                .spent,
+            "a run that waits under the session spends nothing"
+        );
+    }
+
     /// A fan-out that stopped at the dial role's face goes on from the first face, which it is.
     #[test]
     fn a_fan_out_stopped_at_the_dial_face_goes_on_from_the_first() {
@@ -650,7 +736,8 @@ mod tests {
             run.waited(true, 10),
             Pass {
                 from: FIRST_FACE,
-                probe: true
+                probe: true,
+                spent: false
             }
         );
     }

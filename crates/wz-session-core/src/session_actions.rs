@@ -2687,6 +2687,12 @@ enum DispatchStage {
     /// held is a lane with no room, and is answered `NoRoom` the same way.
     #[cfg(feature = "tx-probe")]
     Probe,
+    /// The caller's own send after it waited for room with nothing of the session held and spent
+    /// the wait: observed as `Self::Fresh` is, every ask is made with a wait of zero, and a
+    /// message that finds none is its congestion past its wait (a drop, or a blocking message's
+    /// expiry), as an ordinary send's is.
+    #[cfg(feature = "tx-probe")]
+    Spent,
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
     /// a congestion drop for want of it.
@@ -4395,6 +4401,35 @@ impl Receipt for TurnTime {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
+    /// Whether `stage` is a send whose wait was spent with nothing held
+    /// (`DispatchStage::Spent`); none is in a build without the probe stage.
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    const fn spent_stage(stage: DispatchStage) -> bool {
+        #[cfg(feature = "tx-probe")]
+        {
+            matches!(stage, DispatchStage::Spent)
+        }
+        #[cfg(not(feature = "tx-probe"))]
+        {
+            let _ = stage;
+            false
+        }
+    }
+
     /// Whether this session's link would lend a slot now as far as its pool goes
     /// ([`BoxedLinkDriver::tx_slot_claimable`](crate::link::BoxedLinkDriver::tx_slot_claimable)).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -10459,8 +10494,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the conduit its frame rides, as a group labels its own: the statistics describe the
         // transport. R2952 — observed once, on the caller's pass: a scheduled push is the same
         // message.
+        // A send whose wait was spent is the caller's own; a probe is observed once it is pushed
+        // (`count_pushed`), since one that finds no room is the caller's to send again.
         #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved {
+        if stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage) {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -10525,6 +10562,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // a message its link had no room for is a congestion drop instead,
         // never both.
         let count_pushed = || {
+            #[cfg(all(feature = "transport-stats", feature = "tx-probe"))]
+            if stage == DispatchStage::Probe {
+                self.observe_payload(
+                    crate::stats_registry::StatsDirection::Tx,
+                    priority,
+                    _count.class(),
+                );
+            }
             // A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no
             // bound there is no run to end.
             #[cfg(feature = "tx-expiry-run")]
@@ -10708,6 +10753,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "tx-probe")]
         let deadline = if probing {
             PushDeadline::probe(droppable)
+        } else if stage == DispatchStage::Spent {
+            PushDeadline::spent(droppable)
         } else {
             deadline
         };
@@ -12968,6 +13015,54 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             other => other,
         };
         probed.map(|sent| sent.map(Probed::of))
+    }
+
+    /// [`Self::send_push_qos`] that waits for nothing: a link with no room for it now, whether its
+    /// pool has no slot or its stack takes no more, leaves it unsent and the caller's
+    /// ([`Probed::NoRoom`]), with nothing counted as dropped and nothing closed. For a caller that
+    /// waits for the link's room itself with nothing of the session held, and sends it again then
+    /// ([`Self::spent_push_qos`] once that wait is spent).
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn probe_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<Probed, SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Probe,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(Probed::of))
+    }
+
+    /// [`Self::send_push_qos`] by a caller that spent the message's wait for room before it, with
+    /// nothing of the session held ([`Self::probe_push_qos`]): the link is asked for room without a
+    /// wait, and one with none is the message's congestion past its wait, a drop, or a blocking
+    /// message's expiry ([`Self::settle_blocking_expiry`]), as a send that waited its whole wait
+    /// here would end.
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn spent_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<(), SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Spent,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(|_| ()))
     }
 
     /// R311y215 — the express (priority-carrying) twin of
