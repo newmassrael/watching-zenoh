@@ -1230,6 +1230,44 @@ mod tests {
         }
     }
 
+    /// A line that names its input's handle and nothing more.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    struct NamedLine;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    impl SerialDevice for NamedLine {
+        type Error = ();
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            Ok(None)
+        }
+
+        fn discard_queued(&self) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+            Some(crate::session_drive::WaitOn::Socket(5))
+        }
+    }
+
+    /// A line that names only its input's handle names its room by the same handle. Turned red
+    /// by a provided `SerialDevice::room_wait` that names nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_line_that_names_its_input_names_its_room_by_the_same_handle() {
+        assert_eq!(
+            NamedLine.room_wait(),
+            Some(crate::session_drive::WaitOn::Socket(5))
+        );
+    }
+
     /// The opener of the test: every line it opens is the one line, whose far end the test is.
     #[derive(Clone, Default)]
     struct TestOpen {

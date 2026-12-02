@@ -317,8 +317,10 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// ([`LinkWaits::wait_room`]), with nothing of the session held: a sender that finds the
     /// session held by another, which may be waiting for room on this link up to
     /// `wait_before_close`, asks this instead of waiting for the session, so that a message it may
-    /// drop is not held behind one it may not. `None` for a link that cannot tell. The heap
-    /// profile's, as [`Self::input_wait`] is.
+    /// drop is not held behind one it may not. `None` for a link that cannot tell, and for one
+    /// whose ask for room answers at once (a datagram link, whose socket takes a datagram whole):
+    /// a link over a device that waits for room forwards the device's handle. The heap profile's,
+    /// as [`Self::input_wait`] is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
         None

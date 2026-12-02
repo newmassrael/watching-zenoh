@@ -230,12 +230,14 @@ pub trait StreamSocket: Sized {
     }
 
     /// What a thread other than the link's waits on for room on this stream
-    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies;
-    /// `None` when the platform gives none, and then a sender that finds the session held waits
-    /// for it.
+    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies. By
+    /// default the handle [`Self::input_wait`] names, since a handle names the stream and the wait
+    /// made on it ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; a stream that
+    /// withholds its input's handle (a secure channel) names its room apart. `None` when the
+    /// platform gives none, and then a sender that finds the session held waits for it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 
@@ -2576,6 +2578,66 @@ mod tests {
             looped.input_wait(),
             None,
             "CONTROL: and names its owner no wait"
+        );
+    }
+
+    /// A stream that names only its input's handle names its room by the same handle, so a link
+    /// over it names its room whoever waits for its input. Turned red by a provided
+    /// `StreamSocket::room_wait` that names nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_stream_that_names_its_input_names_its_room_by_the_same_handle() {
+        /// The test's pipe, naming its input's handle and nothing more.
+        struct Named(Pipe);
+
+        impl StreamSocket for Named {
+            type Error = Broken;
+
+            type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>
+                = StreamDriver<Self, B, X, LengthPrefix, W>
+            where
+                Self: 'static;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(PIPE_HANDLE))
+            }
+        }
+
+        let link =
+            <StreamDriver<Named, [u8; 34], Slots, LengthPrefix, WaitsInLoop> as StreamLink<
+                Named,
+                [u8; 34],
+                Slots,
+            >>::over(
+                Named(Pipe::default()),
+                [0u8; 34],
+                Slots(UnsafeCell::new([0; 64])),
+            );
+        assert_eq!(link.room_wait(), Some(WaitOn::Socket(PIPE_HANDLE)));
+        assert_eq!(
+            link.input_wait(),
+            None,
+            "CONTROL: its own loop waits for its input"
         );
     }
 
