@@ -135,7 +135,13 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 ## 6. Left as they are
 
 - A retry on the arms that keep one send place (`wz_one_send_place`), keep the round
-  (`wz_round`), dial alone, or take groups and no ports: refused by name.
+  (`wz_round`), dial alone, or take groups and no ports: refused by name
+  (`wz_capi_coop::CARRIES_ADMISSION_RETRY` is false there).
+- A publish the probe stage does not offer (a chain of fragments; a delete or a put with
+  metadata where the build sends no lent publication) is sent as the publish's own send on each
+  pass's first offer, which waits for room as without a retry.
+- The round's form (`wz_round`) asks a group nothing again after a gap: the asks are the read's
+  turn's (`GroupNotes`), which that form has not.
 - A declared publisher's retry (section 2).
 - The tokio engine's group asks nothing again after a gap; a write filter's own Interest is not
   asked again either, as on a join again.
