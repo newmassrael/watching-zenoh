@@ -5048,6 +5048,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
+            #[cfg(test)]
+            if state
+                .transport
+                .group_at(place)
+                .is_some_and(GroupFace::link_did_not_open)
+            {
+                self.takes
+                    .group_links_unopened
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            // A join of a group none of whose joins was joined whose link did not open is judged
+            // as one the stack refused: a refusal that ends the session ends it here.
+            if !state.group_link_judged(place, read_us) {
+                drop(held);
+                drop(row);
+                self.end_with_links();
+                self.leave_group_row(face, slot);
+                return false;
+            }
+        }
+        // A join is joined once its session went past its first step; what the judgment or that
+        // changed is kept where the transport is read with no take of the session's lock
+        // (`CoopEngine::has_transport`).
+        let went_on = !ended
+            && state
+                .transport
+                .group_at_mut(place)
+                .is_some_and(GroupFace::went_on);
+        if ended || went_on {
+            let joined = state.transport.groups().any(|group| group.joined());
+            self.groups_joined.store(joined, Ordering::Release);
         }
         let asks = state
             .transport
@@ -5280,9 +5311,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
     /// first JOIN, made while the open holds the dial role's slot, so no read of the rows can make
     /// it. A group whose session ended at it (its link did not open) is judged as a join the stack
-    /// refused (`Core::group_refused`), and so is one whose join the stack refused before its turn
-    /// (`Core::group_join_judged`): [`OpenError::Group`] for the first whose judgment ends the
-    /// session.
+    /// refused (`Core::group_link_judged`), and so is one whose join the stack refused before its
+    /// turn (`Core::group_join_judged`): [`OpenError::Group`] for the first whose judgment ends
+    /// the session.
     #[cfg(feature = "group")]
     fn first_group_steps(&self) -> Result<(), OpenError> {
         if !self.joins_groups {
@@ -5307,26 +5338,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Err(named.map_or(OpenError::NoEndpoint, did_not_open));
             }
         }
-        let mut live = self.live().ok_or(OpenError::NoEndpoint)?;
-        let core = &mut live.0;
-        let now_us = core.clock.now_us();
-        loop {
-            let unopened = core
-                .transport
-                .placed_groups()
-                .find(|(_, group)| group.link_did_not_open())
-                .map(|(at, group)| (at, group.row()));
-            let Some((at, row)) = unopened else {
-                break;
-            };
-            if !core.group_refused(at, now_us) {
-                return Err(did_not_open(row));
-            }
-        }
-        // What the judgments changed is kept where the transport is read with no take of the
-        // session's lock (`CoopEngine::has_transport`).
-        let joined = core.transport.groups().any(|group| group.joined());
-        self.groups_joined.store(joined, Ordering::Release);
         Ok(())
     }
 

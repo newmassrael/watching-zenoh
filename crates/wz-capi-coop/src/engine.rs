@@ -2244,6 +2244,10 @@ pub(crate) struct Takes {
     /// session, to let the session's link go and read the end (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
+    /// The joins of a group none of whose joins was joined yet whose session ended at its first
+    /// step, each judged as a join the stack refused (`Core::group_link_judged`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_links_unopened: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -10500,6 +10504,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .group_at(at)
             .is_some_and(|group| group.first_join_refused())
+        {
+            return true;
+        }
+        self.group_refused(at, now_us)
+    }
+
+    /// Judge, at `now_us` on the session's clock, the group at place `at` if its session ended at
+    /// its first step before any of its joins was joined (`GroupFace::link_did_not_open`), at the
+    /// open or after it: as a join the stack refused (`Self::group_refused`), not as a group
+    /// lost once joined, which is joined again at the redial. `false` when that ends the session;
+    /// any other group at `at` is let be.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn group_link_judged(&mut self, at: usize, now_us: u64) -> bool {
+        if !self
+            .transport
+            .group_at(at)
+            .is_some_and(|group| group.link_did_not_open())
         {
             return true;
         }

@@ -2249,7 +2249,9 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                reported CLOSED while the open is under way fails the open
  *                as a group whose link did not open. A step that ends the
  *                session so answers Z_ERR_SESSION_CLOSED, as every step after
- *                it does.
+ *                it does. Where Z_CONFIG_LISTEN_TIMEOUT_KEY is -1 the tries
+ *                never end, so an open whose listener or group the program
+ *                keeps refusing does not return, as zenoh-pico's does not.
  *   the thread   that called z_open is the session's drive thread. Every call
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the

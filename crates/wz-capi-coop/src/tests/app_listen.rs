@@ -113,6 +113,29 @@ mod under_way {
         sent: Mutex<Vec<LinkHandle>>,
         #[cfg(feature = "group")]
         joins: Mutex<Vec<Join>>,
+        /// A link the program lets go of once the session has taken its open, and how many more
+        /// takes of the table that waits for (`Hooked`).
+        #[cfg(feature = "group")]
+        lose: Mutex<Option<(LinkHandle, usize)>>,
+    }
+
+    /// The program's table of links behind a lock of the test's own, which closes the link the
+    /// program of [`Late`] marks (`Asked::lose`) once the session has read its open: as a stack
+    /// that lets a group's link go after it joined the group, before the session's first step.
+    struct Hooked {
+        table: Mutex<AppLinkTable>,
+        #[cfg(feature = "group")]
+        asked: Arc<Asked>,
+    }
+
+    impl TableLock for Hooked {
+        fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+            let mut table = self.table.lock().unwrap();
+            let called = f(&mut table);
+            #[cfg(feature = "group")]
+            self.asked.lose_now(&mut table);
+            called
+        }
     }
 
     /// How the program of [`Late`] answers a join of a group, where it does not answer it as
@@ -121,6 +144,12 @@ mod under_way {
     enum Join {
         /// Under way, as a join it is told nothing of.
         UnderWay,
+        /// Joined at once.
+        Up,
+        /// Joined at once, the link let go of once the session has read the answer: after the
+        /// take of the table that ends the call, the one that records the answer, and the one
+        /// that reads it.
+        UpThenLost,
         /// Refused at once.
         Refused,
         /// Under way, the join of the group asked before it for `.1` reported failed first, from
@@ -163,15 +192,34 @@ mod under_way {
             self.joins.lock().unwrap().extend(joins);
         }
 
-        /// How the program answers the join of a group it is asked now.
+        /// Close the link marked to be let go of once its takes of the table are over.
         #[cfg(feature = "group")]
-        fn join(&self) -> ProgramOpen {
+        fn lose_now(&self, table: &mut AppLinkTable) {
+            let mut lose = self.lose.lock().unwrap();
+            match lose.as_mut() {
+                Some((_, left)) if *left > 0 => *left -= 1,
+                Some((link, _)) => {
+                    let _ = table.event(*link, ProgramEvent::Closed);
+                    *lose = None;
+                }
+                None => {}
+            }
+        }
+
+        /// How the program answers the join of `link` it is asked now.
+        #[cfg(feature = "group")]
+        fn join(&self, link: LinkHandle) -> ProgramOpen {
             let next = {
                 let mut joins = self.joins.lock().unwrap();
                 (!joins.is_empty()).then(|| joins.remove(0))
             };
             match next {
                 Some(Join::Refused) => ProgramOpen::Refused,
+                Some(Join::Up) => ProgramOpen::Up,
+                Some(Join::UpThenLost) => {
+                    *self.lose.lock().unwrap() = Some((link, 2));
+                    ProgramOpen::Up
+                }
                 Some(Join::ClosesFrom(transport, locator)) => {
                     let transport = transport.upgrade().expect("the transport asks");
                     let first = self.port(locator);
@@ -205,7 +253,7 @@ mod under_way {
                     ProgramOpen::Up
                 }
                 #[cfg(feature = "group")]
-                AppLinkKind::Group => self.0.join(),
+                AppLinkKind::Group => self.0.join(link),
                 #[cfg(not(feature = "group"))]
                 AppLinkKind::Group => ProgramOpen::Pending,
                 AppLinkKind::StreamListen | AppLinkKind::DatagramListen => ProgramOpen::Pending,
@@ -238,7 +286,11 @@ mod under_way {
         let asked = Arc::new(Asked::default());
         let transport = Arc::new(
             AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                Box::new(Hooked {
+                    table: Mutex::new(AppLinkTable::new()),
+                    #[cfg(feature = "group")]
+                    asked: Arc::clone(&asked),
+                }),
                 Box::new(Late(Arc::clone(&asked))),
             )
             .with_thread_reader(this_thread),
@@ -692,6 +744,64 @@ mod under_way {
             SessionDrive::step_once(&*engine, 0),
             Err(StepRefused::Closed),
             "the retry is over and the group was required"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group the stack joins whose link goes before the session's first step on it, none of its
+    /// joins joined yet, is judged as a join the stack refused, the open's join and each join of
+    /// it again alike: joined again at the pace of the open's persistence, counted from its first
+    /// refusal, until the bound passes, which ends the session that required it; never read as a
+    /// group lost once joined, which waits for the redial. Nothing is a transport meanwhile. The
+    /// CONTROL is a join whose link stays, which the session holds as a transport from the open.
+    /// Turned red by a join again whose link did not open read as a lost group
+    /// (`CoopEngine::group_turn` not asking `Core::group_link_judged`, or
+    /// `GroupFace::take_seat` ending the group's open at the seat), whose next join waits a
+    /// second, and by a join counted as a transport before its first step (`GroupFace::joined`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_whose_link_goes_before_its_first_step_is_joined_again_at_the_opens_pace() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 150 },
+            ..OpenPersistence::default()
+        };
+        let sim = Sim::new(SEED);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert!(engine.has_transport(), "CONTROL: the join's link stays");
+        assert_eq!(engine.takes.group_links_unopened.load(Relaxed), 0);
+        drop(engine);
+        transport.release_drive(word);
+
+        // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::UpThenLost, Join::UpThenLost, Join::UpThenLost]);
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert!(!engine.has_transport(), "a join whose link did not open");
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "joined again after the first wait"
+        );
+        sim.advance_ms(50);
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "joined again after the 50 ms left; the bound passed and the group was required"
+        );
+        assert_eq!(asked.opens(group_at), 3);
+        assert_eq!(
+            engine.takes.group_links_unopened.load(Relaxed),
+            3,
+            "each join's link went before its first step"
         );
         drop(engine);
         transport.release_drive(word);

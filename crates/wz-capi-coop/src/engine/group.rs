@@ -1396,14 +1396,18 @@ where
 }
 
 /// Where the open of a group stands until a join of it is joined: a join the stack refuses before
-/// any was joined is judged as the open judges a group it could not join
-/// (`Core::group_refused`), and is tried again at the pace of the open's persistence, counted
-/// from the group's first refusal, as a port is.
+/// any was joined, or one whose session ends at its first step (its link did not open), is judged
+/// as the open judges a group it could not join (`Core::group_refused`), and is tried again at
+/// the pace of the open's persistence, counted from the group's first refusal, as a port is. A
+/// join is joined once its session went past its first step.
 #[cfg(not(wz_round))]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GroupOpening {
     /// No join of the group was joined yet.
     first: bool,
+    /// The session of the group's join the stack joined is seated, and has not gone past its first
+    /// step yet: its link may still not open (`GroupFace::went_on`).
+    seated: bool,
     /// The stack refused a join of the group again when asked for it, not judged yet.
     refused: bool,
     /// The pace the group's joins are tried again at, from its first refusal on.
@@ -1418,6 +1422,7 @@ impl GroupOpening {
     /// The open of a group none of whose joins was made yet.
     const FIRST: Self = Self {
         first: true,
+        seated: false,
         refused: false,
         pace: None,
         again_us: None,
@@ -2171,12 +2176,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.opening.first && (self.opening.refused || self.seat_opening() == GroupOpen::Refused)
     }
 
-    /// Whether the session of a join the stack joined ended before the open's first turn of the
-    /// group was over (`CoopEngine::first_group_steps`), the group not judged yet: its link did
-    /// not open.
+    /// Whether the session of a join the stack joined, none of the group's joins joined before
+    /// it, ended at its first step, the group not judged yet: its link did not open.
     #[cfg(not(wz_round))]
     pub(super) fn link_did_not_open(&self) -> bool {
-        !self.opening.first && !self.passed_over && self.has_ended()
+        self.opening.first && self.opening.seated && !self.passed_over && self.has_ended()
+    }
+
+    /// The session of the join seated went past its first step without ending: the group is
+    /// joined, its open over. Whether that changed what the group is.
+    #[cfg(not(wz_round))]
+    pub(super) fn went_on(&mut self) -> bool {
+        if !(self.opening.first && self.opening.seated) || self.has_ended() {
+            return false;
+        }
+        self.opening = GroupOpening::JOINED;
+        true
     }
 
     /// Where the open of the group stands, for the join again that takes this one's place.
@@ -2314,7 +2329,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
     /// builds the join's session in its row (`CoopEngine::group_turn`): not while the stack has
     /// not said whether it joined (`Self::join_under_way`).
-    /// A join the stack joined is the end of the group's open.
+    /// A join the stack joined is seated; the group is joined once its session went past its
+    /// first step (`Self::went_on`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C, G>> {
         let opening = self.seat_opening();
@@ -2323,7 +2339,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
         let seat = self.seat.take();
         if seat.is_some() && opening == GroupOpen::Joined {
-            self.opening = GroupOpening::JOINED;
+            self.opening.seated = true;
         }
         seat
     }
