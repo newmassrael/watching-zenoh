@@ -1012,6 +1012,10 @@ unsafe impl ZeroSeqs for Static {}
 unsafe impl ZeroSeqs for Lent {}
 // SAFETY: as `Lent`'s.
 unsafe impl ZeroSeqs for Region {}
+// SAFETY: a `FirstUse` column, whose zero bytes are an empty column of the build's bound, and a
+// `PlacedText`, both `ZeroEmpty`.
+#[cfg(feature = "alloc")]
+unsafe impl ZeroSeqs for OnUse {}
 // SAFETY: its ids are a `FixedIdMap` and its pooled sequences a `BoundedVec` of the static policy,
 // both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
 // to compose in a `ComposeInline` (`ZeroEmpty`).

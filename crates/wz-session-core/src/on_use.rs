@@ -6,7 +6,10 @@
 //!
 //! # The column
 //!
-//! A [`FirstUse`] is made with its count and no memory. Its first value takes all its count's rows
+//! A [`FirstUse`] is made with its count and no memory. The count is kept as how far it lies under
+//! the build's bound, so a column of all zero bytes is an empty one of the build's bound
+//! ([`ZeroEmpty`]): a zeroed block holds such columns as the session's open would make them, with
+//! nothing written. Its first value takes all its count's rows
 //! in one allocation, taken and given back by one body for every row type (`take_column`,
 //! `give_rows`); it never grows, so a row stays where it was put while it stands, and a value past
 //! the count, or one the allocator refuses, is handed back as a value past a fixed table's capacity
@@ -47,6 +50,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
     drop_row, drop_rows, ByteBacking, CapacityFull, KeyBacking, KeyMaker, KeyUnkept, SeqBacking,
+    ZeroEmpty,
 };
 #[cfg(debug_assertions)]
 use crate::key_arena::OwnerLock;
@@ -107,12 +111,18 @@ pub struct FirstUse<T, const N: usize> {
     /// The rows, once the first value took them (`take_column`, which knows no row type): `None`
     /// before, and a dangling mark for rows of no bytes, which take none.
     rows: Option<NonNull<u8>>,
-    /// The rows that hold values: never more than `count`.
+    /// The rows that hold values: never more than the count.
     len: u32,
-    /// The rows the first value takes, and the most values the column holds.
-    count: u32,
+    /// How many rows the count lies under the build's bound ([`Self::BOUND`]), never more than the
+    /// bound: zero for a column of the bound, so all zero bytes are an empty column of `N`. The
+    /// count is the rows the first value takes, and the most values the column holds.
+    lowered: u32,
     _owns: PhantomData<T>,
 }
+
+// SAFETY: zero bytes are no rows taken (`None`), no value held and a count of the build's bound;
+// a column that took no rows and holds no value gives nothing back.
+unsafe impl<T, const N: usize> ZeroEmpty for FirstUse<T, N> {}
 
 // SAFETY: the column owns its values and the rows it took, which nothing else reaches, as a `Vec`
 // owns its buffer: it may move to another thread when its values may, and be shared when they may be.
@@ -121,18 +131,26 @@ unsafe impl<T: Send, const N: usize> Send for FirstUse<T, N> {}
 unsafe impl<T: Sync, const N: usize> Sync for FirstUse<T, N> {}
 
 impl<T, const N: usize> FirstUse<T, N> {
-    /// A column of at most `rows` values, held to the build's `N`, that has taken no memory.
+    /// The most values a column holds: the build's `N`, at most what a `u32` counts.
+    const BOUND: u32 = if N > u32::MAX as usize {
+        u32::MAX
+    } else {
+        N as u32
+    };
+
+    /// A column of at most `rows` values, held to the build's `N`, that has taken no memory; one
+    /// of `N` rows is all zero bytes.
     pub const fn counted(rows: usize) -> Self {
-        let most = if rows < N { rows } else { N };
-        let count = if most > u32::MAX as usize {
-            u32::MAX
+        let count = if rows < Self::BOUND as usize {
+            rows as u32
         } else {
-            most as u32
+            Self::BOUND
         };
         Self {
             rows: None,
             len: 0,
-            count,
+            // `count` is at most the bound, chosen above.
+            lowered: Self::BOUND.wrapping_sub(count),
             _owns: PhantomData,
         }
     }
@@ -144,7 +162,8 @@ impl<T, const N: usize> FirstUse<T, N> {
 
     /// The most values the column holds.
     pub fn count(&self) -> usize {
-        self.count as usize
+        // `lowered` never passes the bound.
+        Self::BOUND.wrapping_sub(self.lowered) as usize
     }
 
     /// The rows that hold values.
@@ -1217,6 +1236,37 @@ mod tests {
         assert!(none.extend_from_slice(&[1]).is_err());
         assert!(none.resize(1, 0).is_err());
         assert!(!none.holds_rows());
+    }
+
+    /// A column of all zero bytes is an empty column of the build's bound, as one counted to the
+    /// bound is, and the on-use policy's sequences are empty at zero bytes (`ZeroSeqs`), so a zeroed
+    /// block holds its tables as the open would make them; a column counted under the bound keeps
+    /// its count, and a bound past a `u32` is held to what one counts. Turned red by a count kept as
+    /// itself (zero bytes would be a column of no rows) or a lowered count read the wrong way round.
+    #[test]
+    fn a_column_of_zero_bytes_is_an_empty_one_of_the_builds_bound() {
+        fn zero_seqs<P: crate::bounded::ZeroSeqs>() {}
+        zero_seqs::<crate::bounded::OnUse>();
+        let at_bound = FirstUse::<u64, 8>::counted(8);
+        assert_eq!(
+            (at_bound.rows, at_bound.len, at_bound.lowered),
+            (None, 0, 0),
+            "a column of the bound is all zero bytes"
+        );
+        // SAFETY: `FirstUse` is `ZeroEmpty`: all zero bytes are a valid, empty column.
+        let mut zeroed: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.count(), 8);
+        assert_eq!(zeroed.free_slots(), 8);
+        assert!(!zeroed.holds_rows());
+        assert!(zeroed.push(7).is_ok());
+        assert!(zeroed.holds_rows());
+        assert_eq!(zeroed.as_slice(), &[7]);
+        let lowered = FirstUse::<u64, 8>::counted(3);
+        assert_eq!((lowered.lowered, lowered.count()), (5, 3));
+        assert_eq!(FirstUse::<u8, { usize::MAX }>::counted(5).count(), 5);
+        // SAFETY: as above.
+        let widest: FirstUse<u8, { usize::MAX }> = unsafe { core::mem::zeroed() };
+        assert_eq!(widest.count(), u32::MAX as usize);
     }
 
     /// Order, removal and the bulk forms keep the shape every policy's sequence keeps, and the
