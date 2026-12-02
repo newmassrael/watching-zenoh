@@ -224,8 +224,9 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
 /// A declaration request that states a set reaches the engine's declaration on that set: on a
 /// session whose policy admits a set, the subscriber on slot 1 is not declared to the dial role's
 /// face and the one on slot 0 is, after it; on a session whose policy is off the request is refused
-/// by name, as the entity's refusal. Turned red by a request whose set is dropped on the way
-/// (`wz_capi_port`'s `declare_request::declare` making the declaration that states no set).
+/// by name at its key's declaration on the set, before anything is declared or told. Turned red by
+/// a request whose set is dropped on the way (`wz_capi_port`'s `declare_request::declare` making
+/// the declaration that states no set).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_declaration_request_carries_its_set_to_the_engine() {
@@ -272,7 +273,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
     assert!(
         matches!(
             refusing.declare_entity(request("demo/req/off", slots([0]))),
-            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(
                 StatementNotHonoured::Links
             )))
         ),
