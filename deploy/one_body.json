@@ -54,6 +54,61 @@
           "helper": "wz_session_core::slot_map::next_lent_row",
           "count": 1,
           "why": "the one walk body of every table over lent columns"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::find",
+          "count": 1,
+          "why": "the slot map's core: a slot found by its place and generation, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::take_free",
+          "count": 1,
+          "why": "the slot map's core: a free slot taken, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::retire",
+          "count": 1,
+          "why": "the slot map's core: a row removed or retired, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::take",
+          "count": 1,
+          "why": "a slot taken apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::remove",
+          "count": 1,
+          "why": "a slot let go of apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::take_lent_slot",
+          "count": 1,
+          "why": "a lent table's slot taken by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::add_free_lent_slot",
+          "count": 1,
+          "why": "a lent table grown by a free slot by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::take_row_erased",
+          "count": 1,
+          "why": "a lent table's next row taken by its stride (LentSeq::push), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_tail_erased",
+          "count": 1,
+          "why": "a lent table cut by its stride (LentSeq::truncate), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_rows",
+          "count": 1,
+          "why": "a table's rows dropped by their stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::remove_erased",
+          "count": 1,
+          "why": "a lent table's value moved out by its stride (LentSeq::remove), one body for every row type"
         }
       ]
     },
@@ -109,6 +164,56 @@
           "helper": "wz_session_core::slot_map::next_lent_row",
           "count": 1,
           "why": "the one walk body of every table over lent columns"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::find",
+          "count": 1,
+          "why": "the slot map's core: a slot found by its place and generation, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::take_free",
+          "count": 1,
+          "why": "the slot map's core: a free slot taken, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::retire",
+          "count": 1,
+          "why": "the slot map's core: a row removed or retired, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::take",
+          "count": 1,
+          "why": "a slot taken apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::remove",
+          "count": 1,
+          "why": "a slot let go of apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::take_lent_slot",
+          "count": 1,
+          "why": "a lent table's slot taken by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::add_free_lent_slot",
+          "count": 1,
+          "why": "a lent table grown by a free slot by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::take_row_erased",
+          "count": 1,
+          "why": "a lent table's next row taken by its stride (LentSeq::push), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_tail_erased",
+          "count": 1,
+          "why": "a lent table cut by its stride (LentSeq::truncate), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_rows",
+          "count": 1,
+          "why": "a table's rows dropped by their stride, one body for every row type"
         }
       ]
     }
