@@ -36,6 +36,7 @@ use wz_ext_pubsub::advanced_publisher::{
     SamplePayload, SampleStamps, Sequencing,
 };
 use wz_node_time::node_clock::NodeHlc;
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reliability::Reliability;
@@ -55,6 +56,43 @@ use crate::result::{
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
 
+/// The sets of links the parts the block of the advanced publisher at `place` declared stand on,
+/// read off `engine`, its session: its token's, its cache's queryable's and its heartbeat's
+/// publisher's, `None` for a part it does not hold. For a test that reads where they were declared.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place whose block is `block`.
+#[cfg(all(
+    test,
+    feature = "switch-doors",
+    not(feature = "engine-tokio"),
+    feature = "peer",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+pub(crate) unsafe fn part_sets(
+    block: &Block,
+    place: *mut AdvPubState,
+    engine: &EngineHold,
+) -> [Option<LinkRestriction>; 3] {
+    let entity = |row: Option<EntityRow>| {
+        row.and_then(|row| {
+            wz_capi_port::SessionEngine::entity_link_set(EngineHold::as_ref(engine), row)
+        })
+    };
+    // SAFETY: the caller's: the kept part lies in the place, read through a shared borrow.
+    let kept = unsafe { &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place) };
+    let beacon = kept
+        .beacon
+        .as_ref()
+        .and_then(|beacon| beacon.publisher.filter_on(engine).link_set());
+    [
+        entity(block.token),
+        entity(block.cache.as_ref().map(|cache| cache.queryable.row())),
+        beacon,
+    ]
+}
+
 /// What a program's `ze_advanced_publisher_options_t` asks of the block, read once at the
 /// declaration and kept nowhere: the metadata is lent from the program's key for the call.
 pub(crate) struct BlockOptions<'a> {
@@ -69,6 +107,10 @@ pub(crate) struct BlockOptions<'a> {
     pub(crate) heartbeat: Option<(u64, bool)>,
     /// What stands in the `@adv` key in place of its `_` chunk.
     pub(crate) metadata: Option<&'a str>,
+    /// The links the publisher and every part of it are declared on (`entity-link-restriction`):
+    /// the set its session's config gives its key, or every link. The parts are one entity's, so
+    /// none is told where the publisher is not.
+    pub(crate) links: LinkRestriction,
 }
 
 /// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
@@ -346,6 +388,7 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
+    links: LinkRestriction,
 ) -> Result<PlainQueryable, ZResult> {
     // SAFETY: the caller's: the kept part lies in the place, written once here before anything
     // reads it; the keep taken for the queryable holds the place until `let_go_cache_answer`
@@ -361,7 +404,7 @@ unsafe fn declare_cache_queryable(
         )
     };
     // INCOMPLETE, the only honest answer a bounded ring can give.
-    PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare(session, keyexpr, None, false, sink, links).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// Declare the cache's queryable on the `@adv` key, answering out of the heap's samples: one
@@ -375,6 +418,7 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
+    links: LinkRestriction,
 ) -> Result<PlainQueryable, ZResult> {
     let _ = place;
     let answer = cache.query_handler_reading(
@@ -386,7 +430,7 @@ unsafe fn declare_cache_queryable(
             answer(query, out)
         },
     );
-    PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare(session, keyexpr, None, false, sink, links).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
@@ -485,7 +529,7 @@ impl Block {
             }
             None => None,
         };
-        let publisher = match PlainPublisher::declare(session, keyexpr, declared) {
+        let publisher = match PlainPublisher::declare(session, keyexpr, declared, options.links) {
             Ok(publisher) => publisher,
             Err(_) => {
                 if let Some(cache) = cache {
@@ -525,14 +569,15 @@ impl Block {
     ) -> Result<(), ZResult> {
         if let Some(store) = cache {
             // SAFETY: the caller's.
-            let queryable =
-                match unsafe { declare_cache_queryable(session, adv_keyexpr, &store, place) } {
-                    Ok(queryable) => queryable,
-                    Err(code) => {
-                        let_go_of(store, session.engine);
-                        return Err(code);
-                    }
-                };
+            let queryable = match unsafe {
+                declare_cache_queryable(session, adv_keyexpr, &store, place, options.links)
+            } {
+                Ok(queryable) => queryable,
+                Err(code) => {
+                    let_go_of(store, session.engine);
+                    return Err(code);
+                }
+            };
             self.cache = Some(Cache {
                 queryable,
                 store,
@@ -547,7 +592,7 @@ impl Block {
         }
         if options.detection {
             self.token = Some(
-                crate::liveliness::declare_token(session, adv_keyexpr, None)
+                crate::liveliness::declare_token(session, adv_keyexpr, None, options.links)
                     .map_err(|_| Z_ERR_GENERIC)?,
             );
         }
@@ -567,8 +612,13 @@ impl Block {
         // The heartbeat's publisher is declared with pico's defaults, not the program's options
         // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
         // `z_publisher_options_default(&heatbeat_opts);`).
-        let beacon = PlainPublisher::declare(session, adv_keyexpr, PublisherQos::pico_default())
-            .map_err(|_| Z_ERR_GENERIC)?;
+        let beacon = PlainPublisher::declare(
+            session,
+            adv_keyexpr,
+            PublisherQos::pico_default(),
+            options.links,
+        )
+        .map_err(|_| Z_ERR_GENERIC)?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -1110,6 +1160,7 @@ mod engine_tests {
             detection: false,
             heartbeat: None,
             metadata: None,
+            links: LinkRestriction::Any,
         }
     }
 

@@ -1685,7 +1685,8 @@ impl PublisherBits {
 
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
-    /// itself, its key declared on its own.
+    /// itself, its key declared on its own, on the links of `links` (the composite's set, `Any`
+    /// for none).
     // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
     // this one body, and each copy inlined carried the key's declaration and the filter's.
     #[cfg(feature = "advanced")]
@@ -1694,14 +1695,9 @@ impl PlainPublisher {
         session: PicoSession<'_>,
         keyexpr: &str,
         declared: PublisherQos,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
-        Self::declare_on(
-            session,
-            keyexpr,
-            None,
-            declared,
-            wz_session_core::link_restriction::LinkRestriction::Any,
-        )
+        Self::declare_on(session, keyexpr, None, declared, links)
     }
 
     /// Declare a publisher on `keyexpr`: its key's declaration, then the write filter that names

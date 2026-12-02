@@ -459,10 +459,11 @@ pub(crate) unsafe fn wire_key_on(
 }
 
 /// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
-/// `shared`'s wire: the declaration `ke`'s key begins with and the rest of `joined`, while `joined`
-/// still begins with the bytes that declaration covers, as a key made of a loan keeps it
-/// (`DeclaredKeyexpr::kept_with`); the literal otherwise. It holds nothing, as [`wire_key_of`]'s
-/// key holds nothing: the session's record of the entity announced on it holds the declaration.
+/// `shared`'s wire to the links of `links` ([`wire_key_on`]): the declaration `ke`'s key begins
+/// with and the rest of `joined`, while `joined` still begins with the bytes that declaration
+/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::kept_with`); the literal otherwise.
+/// It holds nothing, as [`wire_key_of`]'s key holds nothing: the session's record of the entity
+/// announced on it holds the declaration.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
@@ -471,6 +472,7 @@ pub(crate) unsafe fn joined_wire_key_of(
     ke: *const z_loaned_keyexpr_t,
     joined: &str,
     shared: &Engine,
+    links: RowLinks,
 ) -> WireKey {
     // SAFETY: the caller's.
     let lent = unsafe { lent_of(ke) };
@@ -481,7 +483,7 @@ pub(crate) unsafe fn joined_wire_key_of(
                 .get(..covering.prefix_len)
                 .is_some_and(|head| Some(head) == lent.named.get(..covering.prefix_len)) =>
         {
-            covering.wire(joined.len(), shared, RowLinks::ANY)
+            covering.wire(joined.len(), shared, links)
         }
         _ => WireKey::literal(),
     }
@@ -3226,9 +3228,14 @@ mod tests {
         // SAFETY: `key` is a live owned key, loaned for the calls; a null loan is a view.
         let (named, elsewhere, viewed) = unsafe {
             (
-                joined_wire_key_of(z_keyexpr_loan(&key), joined, on),
-                joined_wire_key_of(z_keyexpr_loan(&key), "demo/kd/other/@adv/pub/**", on),
-                joined_wire_key_of(core::ptr::null(), joined, on),
+                joined_wire_key_of(z_keyexpr_loan(&key), joined, on, RowLinks::ANY),
+                joined_wire_key_of(
+                    z_keyexpr_loan(&key),
+                    "demo/kd/other/@adv/pub/**",
+                    on,
+                    RowLinks::ANY,
+                ),
+                joined_wire_key_of(core::ptr::null(), joined, on, RowLinks::ANY),
             )
         };
         assert_eq!(named.names_in(joined), (id, Some("/@adv/pub/**")));

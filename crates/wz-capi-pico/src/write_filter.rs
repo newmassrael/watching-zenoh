@@ -117,13 +117,18 @@ pub(crate) fn declare_filtered(
     links: wz_session_core::link_restriction::LinkRestriction,
 ) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
     let engine = session.engine;
+    // The filter's Interest names the key by the caller's declaration, which must then be told to
+    // every link the Interest is asked of: the entity's set where the engine asks only the set's
+    // links, every link where it asks every link whatever set the writes go by.
+    let asked_on = if links.is_restricted() && engine.asks_write_filters_on_link_set() {
+        wz_session_core::link_restriction::RowLinks::keeping(links)
+    } else {
+        wz_session_core::link_restriction::RowLinks::ANY
+    };
     let declared = engine
         .declare_filtered(FilteredRequest {
             keyexpr,
-            // The filter's Interest names the key on every link, whatever set its writes go by.
-            held: existing.and_then(|existing| {
-                existing.held_on(engine, wz_session_core::link_restriction::RowLinks::ANY)
-            }),
+            held: existing.and_then(|existing| existing.held_on(engine, asked_on)),
             plane,
             interest: interest_rule(session.mode),
             count_local,
@@ -349,7 +354,9 @@ impl FilteredKey {
     /// Refused with nothing held or declared: a refused key at the key's door; a session that has
     /// handed out every id with `Z_ERR_GENERIC`, the code a refused declaration gets here; a
     /// refused filter with the code pico's filter answers for the cause ([`Door::WriteFilter`]).
-    /// One body for the publisher and the querier.
+    /// One body for the publisher and the querier. `links` is the set the entity's writes are
+    /// limited to, which the filter's record keeps from its declaration and its key and Interest
+    /// are told on ([`declare_filtered`]); `Any` for none.
     #[cfg(any(
         feature = "query",
         all(test, not(feature = "engine-tokio"), feature = "peer")
@@ -360,6 +367,7 @@ impl FilteredKey {
         keyexpr: &str,
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         let mut filtered = core::mem::MaybeUninit::<Self>::uninit();
         // SAFETY: room for one, which a refusal leaves holding none.
@@ -371,6 +379,7 @@ impl FilteredKey {
                 keyexpr,
                 existing,
                 count_local,
+                links,
             )?;
             Ok(filtered.assume_init())
         }
@@ -389,16 +398,10 @@ impl FilteredKey {
         keyexpr: &str,
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<(), ZResult> {
-        let (filter, declared) = declare_filtered(
-            session,
-            plane,
-            keyexpr,
-            existing,
-            count_local,
-            None,
-            wz_session_core::link_restriction::LinkRestriction::Any,
-        )?;
+        let (filter, declared) =
+            declare_filtered(session, plane, keyexpr, existing, count_local, None, links)?;
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {
             core::ptr::addr_of_mut!((*at).filter).write(filter);
@@ -523,9 +526,15 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let filtered =
-            FilteredKey::declare(pico, FilterPlane::Subscribers, "demo/filtered", None, false)
-                .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
+        let filtered = FilteredKey::declare(
+            pico,
+            FilterPlane::Subscribers,
+            "demo/filtered",
+            None,
+            false,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        )
+        .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
         assert_eq!(filtered.keyexpr(), "demo/filtered");
         let (id, rest) = filtered.wire.names_in(filtered.keyexpr());
         assert_ne!(id, 0, "the wire names the key's own declaration");

@@ -57,6 +57,7 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
+use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
@@ -64,7 +65,7 @@ use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
+use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure,
@@ -490,6 +491,8 @@ unsafe fn advanced_publisher_options<'a>(
         detection: false,
         heartbeat: None,
         metadata: None,
+        // The options state no set; the door gives the one its session's config gives the key.
+        links: wz_session_core::link_restriction::LinkRestriction::Any,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -676,6 +679,15 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
         let block_options = advanced_publisher_options(options);
+        // The set its session's config gives the publisher's key, which every part of it takes.
+        #[cfg(feature = "switch-doors")]
+        let block_options = BlockOptions {
+            links: handle
+                .ext
+                .entity_links
+                .entity_set(ke, wz_session_core::link_restriction::LinkRestriction::Any),
+            ..block_options
+        };
         match declare_advanced_in(
             slot,
             session,
@@ -1133,16 +1145,28 @@ struct PlainEntities {
     caller: *const z_loaned_keyexpr_t,
     /// The session's role, which decides whether a subscription's retraction names its key.
     mode: WhatAmI,
+    /// The links every entity of the subscriber is declared on: the set its session's config gives
+    /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
+    /// where the subscription is not.
+    links: LinkRestriction,
 }
 
 impl PlainEntities {
     /// The entities of a subscriber on the caller's key `caller` of a session whose role is
-    /// `mode`.
+    /// `mode`, declared on the links of `links`.
     ///
     /// # Safety
     /// `caller` is null or a live loan for as long as these stand.
-    unsafe fn new(caller: *const z_loaned_keyexpr_t, mode: WhatAmI) -> Self {
-        Self { caller, mode }
+    unsafe fn new(
+        caller: *const z_loaned_keyexpr_t,
+        mode: WhatAmI,
+        links: LinkRestriction,
+    ) -> Self {
+        Self {
+            caller,
+            mode,
+            links,
+        }
     }
 
     /// The caller's key when this crate keeps it, whose declaration an entity's key shares when it
@@ -1164,15 +1188,18 @@ impl Declarer<EngineHold> for PlainEntities {
         let facts = facts_of(role);
         // The facts say whether the entity is announced on the caller's key; the role says which
         // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
+        // The caller's key names the entity by its declaration only where that was told every link
+        // the entity is told to.
         let announced_on = facts.on_callers_key.then(|| {
             let session = EngineHold::as_ref(engine);
+            let told = RowLinks::keeping(self.links);
             match role {
                 // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
                 EntityRole::Heartbeat => unsafe {
-                    joined_wire_key_of(self.caller, keyexpr, session)
+                    joined_wire_key_of(self.caller, keyexpr, session, told)
                 },
                 // SAFETY: as the heartbeat's.
-                _ => unsafe { wire_key_of(self.caller, session) },
+                _ => unsafe { wire_key_on(self.caller, session, told) },
             }
         });
         crate::door::declare_by(
@@ -1183,7 +1210,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            self.links,
         )
         .map(|declared| declared.id)
         .map_err(entity_refused)
@@ -1459,11 +1486,16 @@ unsafe fn declare_subscriber_state(
             core::ptr::from_mut(hold).cast::<c_void>(),
         )
     };
+    // The set its session's config gives the subscriber's key, which every entity of it takes.
+    #[cfg(feature = "switch-doors")]
+    let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
+    #[cfg(not(feature = "switch-doors"))]
+    let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
     let entities =
-        unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle)) };
+        unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
     let opts = advanced_subscriber_options(options);
     // SAFETY: the context is the state in its place, which the host's part, where the registry
     // lies, holds until after the part goes; the rows are read through a shared borrow, which they
@@ -2513,8 +2545,13 @@ mod tests {
                 .collect()
         };
         // SAFETY: a null caller's key is a view, which lends nothing.
-        let entities =
-            unsafe { PlainEntities::new(core::ptr::null(), wz_session_core::WhatAmI::Peer) };
+        let entities = unsafe {
+            PlainEntities::new(
+                core::ptr::null(),
+                wz_session_core::WhatAmI::Peer,
+                wz_session_core::link_restriction::LinkRestriction::Any,
+            )
+        };
         // SAFETY: the callbacks hold no context and let nothing go.
         let (samples, more_samples, changes) = unsafe {
             (
@@ -2636,8 +2673,13 @@ mod tests {
             .store(true, core::sync::atomic::Ordering::SeqCst);
         let engine = shared.as_engine();
         // SAFETY: a null caller's key is a view, which lends nothing.
-        let entities =
-            unsafe { PlainEntities::new(core::ptr::null(), wz_session_core::WhatAmI::Peer) };
+        let entities = unsafe {
+            PlainEntities::new(
+                core::ptr::null(),
+                wz_session_core::WhatAmI::Peer,
+                wz_session_core::link_restriction::LinkRestriction::Any,
+            )
+        };
         // SAFETY: the callbacks hold no context; their let-go only counts.
         let (samples, more_samples, changes) = unsafe {
             (
@@ -3158,6 +3200,92 @@ mod tests {
         );
         assert_eq!(cache.priority, crate::qos::Z_PRIORITY_DEFAULT);
         assert!(!cache.is_express);
+    }
+
+    /// An advanced publisher declared on a key a row of its session's table includes takes the
+    /// row's set, and so does every part of it, whose `@adv` keys no row includes: its token, its
+    /// cache's queryable and its heartbeat's publisher. A publisher on a key no row includes, and
+    /// each part of it, keeps none (the CONTROL). Turned red by a door that reads no table
+    /// (`ze_declare_advanced_publisher`) or a part declared on every link (`Block::begin`,
+    /// `Block::declare_rest`).
+    #[cfg(all(
+        feature = "switch-doors",
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    #[test]
+    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
+        use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
+        use crate::link_sets::zext_link_set_t;
+        use crate::link_table::{zext_config_entity_links, zext_entity_links_row_t};
+        use crate::session::{engine_held, session_handle};
+        use crate::{
+            z_config_loan_mut, z_config_move, z_open, z_owned_session_t, z_session_loan,
+            Z_CONFIG_LISTEN_KEY,
+        };
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        let rows = [zext_entity_links_row_t {
+            keyexpr: c"demo/adv/table/**".as_ptr(),
+            links: zext_link_set_t { slots: 1 << 1 },
+        }];
+        let one = LinkRestriction::only([1]).expect("one slot");
+        // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
+        // each owned block starts null and is let go of once below.
+        unsafe {
+            let mut config = config_for(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+            assert_eq!(
+                zext_config_entity_links(z_config_loan_mut(&mut config), rows.as_ptr(), rows.len()),
+                Z_OK
+            );
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            let zs = z_session_loan(&session);
+            let engine =
+                engine_held(session_handle(zs).expect("an open session has its handle")).clone();
+            let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 2;
+            options.publisher_detection = true;
+            options.sample_miss_detection.is_enabled = true;
+            options.sample_miss_detection.heartbeat_mode =
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
+            options.sample_miss_detection.heartbeat_period_ms = 60_000;
+            for (text, expected) in [
+                ("demo/adv/table/p", one),
+                ("demo/adv/other", LinkRestriction::Any),
+            ] {
+                let on = key(text);
+                let mut publisher = ze_owned_advanced_publisher_t::null_value();
+                assert_eq!(
+                    ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
+                    Z_OK
+                );
+                let state = publisher.handle.cast::<AdvPubState>();
+                assert_eq!(
+                    (*state).publisher.filter_on(&engine).link_set(),
+                    Some(expected),
+                    "the publisher on {text}"
+                );
+                assert_eq!(
+                    crate::advanced_block::part_sets(&(*state).block, state, &engine),
+                    [Some(expected); 3],
+                    "every part of the publisher on {text}"
+                );
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+            }
+            drop(engine);
+            close(session);
+        }
     }
 
     /// An advanced publisher lies in a place of its session's from its declaration to its
