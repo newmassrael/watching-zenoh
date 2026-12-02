@@ -1201,6 +1201,8 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
                 .is_none_or(|receive| receive.read.is_some())
     }
 
+    // Out of line: each holder of a group's transport inlined the stop of both halves.
+    #[inline(never)]
     fn close(&mut self) {
         self.write = None;
         if let Some(receive) = &mut self.receive {
