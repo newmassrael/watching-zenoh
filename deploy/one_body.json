@@ -16,9 +16,9 @@
           "why": "the host lock let go of in one body for every lock of the library"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoreLock>::lock",
+          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
           "count": 1,
-          "why": "the session's lock taken in one body (ce8cb6bc53)"
+          "why": "the session's lock taken in one body at the sites off a message's path; where threads take it; on its path the take is in line"
         },
         {
           "helper": "<wz_capi_coop::engine::CoreGuard as core::ops::drop::Drop>::drop",
@@ -126,9 +126,9 @@
           "why": "the host lock let go of in one body for every lock of the library"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoreLock>::lock",
-          "count": 1,
-          "why": "the session's lock taken in one body (ce8cb6bc53)"
+          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
+          "count": 0,
+          "why": "on one thread the flag's take is in line at every site, smaller than a call"
         },
         {
           "helper": "<wz_capi_coop::engine::CoreGuard as core::ops::drop::Drop>::drop",

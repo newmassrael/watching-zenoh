@@ -106,7 +106,7 @@ measures. For each listed helper it reads the count of bodies by name (`nm -C`, 
 
 | helper | twin (`pico-api-coop-nostd`) | client (`pico-client-coop-nostd`) |
 |---|---|---|
-| `<wz_capi_coop::engine::CoreLock>::lock` | 1 | 1 |
+| `<wz_capi_coop::engine::CoreLock>::lock_called` (off a message's path; `lock` stays in line) | 1 | 0 (one thread: the flag's take in line) |
 | `<wz_runtime_posix::multicast::HostGroupReceive<_> as Drop>::drop` | 1 | 0 (no group) |
 | `<wz_capi_port::lodge::Kept as Drop>::drop` | 1 where `key-anchors` is on | 0 where it is off |
 | `wz_session_core::multicast_dispatch::...::find_by_src` | 1 | 0 (no group) |

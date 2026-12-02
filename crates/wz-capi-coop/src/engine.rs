@@ -3056,6 +3056,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// site off the paths a message takes (an open, a close, an undeclaration's wait), as the
     /// host's lock takes a lock of many such sites (`Mutex::lock_called`). Where every call runs
     /// on one thread the take is the flag's, in line as [`Self::lock`]'s is.
+    ///
+    /// Out of line where threads take the lock: inlined, each site held the hold's mark, rank and
+    /// guard as well as the take. On one thread the flag's take is smaller than a call.
+    #[cfg_attr(feature = "threads", inline(never))]
     fn lock_called(&self) -> CoreGuard<'_, L, C> {
         self.hold(|lock| {
             #[cfg(feature = "threads")]
