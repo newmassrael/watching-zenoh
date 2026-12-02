@@ -11790,6 +11790,22 @@
       "carry_forward_bullets": [
         "Layer C1cn is red in wz-capi-coop (SessionLimits not in scope in its all-features lib test) and in wz-capi-pico's zephyr set (lock, try_lock and take unused in wz-capi-coop); neither is moved by this round and neither was read further here."
       ]
+    },
+    "Round 4854": {
+      "decision_summary": "Layer C1cn's compile and clippy reds on main are paid by taking the two fixes already written on unlanded branches by cherry-pick, keeping their Change-Ids: the registry's test watches name SessionLimits by its path, and the form's lock, try_lock and take are gated to the forms that make them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs: watches_beside names wz_session_core::limits::SessionLimits.",
+        "crates/wz-capi-coop/src/form.rs and src/form/one_thread_lock.rs: lock, try_lock and take built only where a form takes them."
+      ],
+      "verification_bullets": [
+        "On c5d8c7df2b (origin/main 1b35c8053c plus these two commits) Layer C1cn through bx: 48 of 49 crates are clippy-clean with all features on (wz is excluded by gate 7) and wz-capi-pico's zephyr set builds; the layer still ends red in its nondefault-tests census."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's nondefault-tests census, reached now that the compile reds are gone, leaves 89 tests in 10 crates claimed by no leg and no SKIPS row (wz-capi-coop 32, wz-capi-pico 20, wz-session-core 14, wz-runtime-tokio 10, wz-capi-core 5, wz-tls-mbedtls 3, wz-runtime-posix 2, wz-link-cause, wz-runtime-coop and wz-session-mcu 1 each)."
+      ]
     }
   },
   "inventory_entries": {
