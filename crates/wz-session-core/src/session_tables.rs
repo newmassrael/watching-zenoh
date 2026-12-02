@@ -5134,6 +5134,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
+    // Out of line: each end of a get's leg, by its answer, its timeout or its face, inlined it.
+    #[inline(never)]
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
         let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
         if row.end != GetEnd::Standing {
