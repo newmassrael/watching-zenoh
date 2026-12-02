@@ -1267,7 +1267,7 @@ mod tests {
             reliable: true,
             sn: 0,
             messages: alloc::vec![
-                ask(42, true, Some((0, Some("demo/**")))),
+                ask(42, true, Some((0, Some("demo/a/x")))),
                 ask(43, false, None),
                 ask(44, true, Some((9, Some("x")))),
             ],

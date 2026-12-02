@@ -628,17 +628,47 @@ mod tests {
         RequestRead { view, wire, exts }
     }
 
+    /// A registry with a recording queryable for each key the cases resolve to, and the log they
+    /// write. Each ordinary key is answered by a literal of its own, so a build without wildcards
+    /// dispatches the cases too; the key past the bounded buffer is reached by a pattern shorter
+    /// than it where the build matches a one-chunk wildcard, and by none elsewhere.
     fn recording() -> (Registry, Arc<Mutex<Vec<Seen>>>) {
         let mut registry = Registry::new();
         let log = Arc::new(Mutex::new(Vec::new()));
-        let into = log.clone();
-        registry
-            .register("demo/**", move |view, out| {
-                into.lock().expect("not poisoned").push(seen_of(view));
-                let _ = out.send(crate::query_sink::AnswerParts::put(b"answer"));
-            })
-            .expect("no quota is stated on this table");
+        for key in [
+            "demo/a",
+            "demo/full",
+            "demo/mapped",
+            "demo/mapped/more",
+            "demo/repeated",
+        ] {
+            let into = log.clone();
+            registry
+                .register(key, move |view, out| record_query(&into, view, out))
+                .expect("no quota is stated on this table");
+        }
+        // Only a wildcard reaches the key past the bounded buffer: a literal that long is past
+        // what a pattern may hold, on every backing.
+        #[cfg(feature = "keyexpr-wildcard-single")]
+        {
+            let into = log.clone();
+            registry
+                .register("demo/*/tail", move |view, out| {
+                    record_query(&into, view, out)
+                })
+                .expect("no quota is stated on this table");
+        }
         (registry, log)
+    }
+
+    /// What a recording queryable writes of `view` to `log`, and its one reply.
+    fn record_query(
+        log: &Mutex<Vec<Seen>>,
+        view: &crate::query_sink::QueryRef<'_>,
+        out: &mut dyn crate::query_sink::ReplyOut,
+    ) {
+        log.lock().expect("not poisoned").push(seen_of(view));
+        let _ = out.send(crate::query_sink::AnswerParts::put(b"answer"));
     }
 
     /// The peer's id space: one alias, and one whose expansion together with a
@@ -906,7 +936,7 @@ mod tests {
             let seen = Arc::new(Mutex::new(None));
             let into = seen.clone();
             registry
-                .register("demo/**", move |view, _out| {
+                .register("demo/kept", move |view, _out| {
                     *into.lock().expect("not poisoned") =
                         Some((held(view.payload_shared), held(view.attachment_shared)));
                 })
@@ -1162,8 +1192,15 @@ mod tests {
                         lent.2[0],
                         "case {i}: the Final the walk owes is the dispatch's"
                     );
-                    let first = lent.0.first().expect("the dispatch reached its queryable");
-                    assert_eq!(&seen_of(&query.record()), first, "case {i}");
+                    // Without a one-chunk wildcard no queryable reaches the key past the buffer;
+                    // its query is pinned all the same.
+                    match lent.0.first() {
+                        Some(first) => assert_eq!(&seen_of(&query.record()), first, "case {i}"),
+                        None => assert!(
+                            !cfg!(feature = "keyexpr-wildcard-single") && i == cases.len() - 1,
+                            "case {i}: the dispatch reached its queryable"
+                        ),
+                    }
                     shown += 1;
                 }
                 Ok(None) => assert_eq!(staged, lent.2, "case {i}"),

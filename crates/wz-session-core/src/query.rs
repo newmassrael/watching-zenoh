@@ -8619,6 +8619,10 @@ mod local_matching_tests {
     /// Both sides may be wildcards, so the ordinary arm is a two-pattern
     /// INTERSECTION and not a pattern-vs-literal match: `home/*/temp` and
     /// `home/kitchen/**` share `home/kitchen/temp`.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn has_local_matching_is_a_two_pattern_intersection() {
         let mut reg = QueryableRegistry::new();
@@ -9490,10 +9494,10 @@ mod storage_policy_tests {
         let log = Log::new();
         let mut reg: QueryableRegistry<Tag<'_>, P> = QueryableRegistry::default();
         let table = [
-            ("a/**", Locality::Any, 1u8),
+            ("a/b", Locality::Any, 1u8),
             ("a/b", Locality::Any, 2),
             ("c/d", Locality::Any, 3),
-            ("**", Locality::Any, 4),
+            ("a/b", Locality::Any, 4),
             ("a/b", Locality::SessionLocal, 5),
             ("a/b", Locality::Remote, 6),
         ];

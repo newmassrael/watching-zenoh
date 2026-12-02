@@ -9610,12 +9610,13 @@ fn the_rows_one_pin_reaches_are_those_its_hold_of_the_tables_found() {
     assert!(tables.subscribers().contains(three.handle));
 }
 
-/// Three subscribers that hear peers, on `a/b`, `a/*` and `a/c` (numbered 1, 2, 3), in tables
-/// whose key gate is `gate`. Of the keys of the test catalogue, `a/b` is one and `a/c` is not.
+/// Three subscribers that hear peers, two on `a/b` and one on `a/c` (numbered 1, 2, 3), in
+/// tables whose key gate is `gate`. Of the keys of the test catalogue, `a/b` is one and `a/c`
+/// is not.
 #[cfg(feature = "key-set-closed")]
 fn gated_tables(gate: KeyGate<'static>) -> LatchedTables {
     let mut tables = latched_tables();
-    for (n, key) in [(1, "a/b"), (2, "a/*"), (3, "a/c")] {
+    for (n, key) in [(1, "a/b"), (2, "a/b"), (3, "a/c")] {
         tables
             .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
             .unwrap();
@@ -9687,7 +9688,7 @@ fn a_closed_key_set_drops_a_peers_message_outside_it_from_the_fan_out() {
     let mut open = gated_tables(KeyGate::open());
     assert_eq!(
         fanned_out(&mut open, "a/c", None),
-        2,
+        1,
         "CONTROL: an open gate admits every key"
     );
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
@@ -9774,7 +9775,7 @@ fn a_closed_key_set_drops_a_peers_message_outside_it_from_the_pinned_walk() {
     let mut open = gated_tables(KeyGate::open());
     assert_eq!(
         pinned_in_turn(&mut open, &mut PinnedFanOut::new("a/c", None)),
-        std::vec![2, 3],
+        std::vec![3],
         "CONTROL: an open gate admits every key"
     );
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
@@ -9796,7 +9797,7 @@ fn a_closed_key_set_drops_a_peers_message_outside_it_from_the_pinned_walk() {
     );
     assert_eq!(
         pinned_in_turn(&mut tables, &mut PinnedFanOut::local("a/c")),
-        std::vec![2, 3],
+        std::vec![3],
         "the session's own message is not gated"
     );
     assert_eq!(tables.key_gate_refused().total, 1);
