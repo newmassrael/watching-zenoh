@@ -1245,6 +1245,8 @@ unsafe fn count_closure(object: *const ListenerState) {
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
 /// transport, or its link, its ends written from the row and `texts`.
+// Out of line: the transport's and the link's events each inlined the event's making.
+#[inline(never)]
 fn event_of_row(
     plane: ListenerPlane,
     kind: z_sample_kind_t,
