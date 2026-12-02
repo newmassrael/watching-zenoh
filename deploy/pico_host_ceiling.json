@@ -468,6 +468,10 @@
       "target": "ratchet",
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-concurrent-reads": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-config-limits": {
       "target": "ratchet",
       "ratio_at_most": 1.9445,
@@ -924,6 +928,10 @@
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-advanced-miss-self-retract": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-concurrent-reads": {
       "target": "ratchet",
       "ratio_at_most": null
     },
