@@ -95,12 +95,11 @@ type Tables = SessionTables<Calls>;
 
 /// How many write filters of `tables` hold an Interest open.
 fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> usize {
-    tables.kept_write_filters().map_or(0, |filters| {
-        filters
-            .iter()
-            .filter(|(_, row)| row.interest().is_some())
-            .count()
-    })
+    tables
+        .write_filters()
+        .iter()
+        .filter(|(_, row)| row.interest().is_some())
+        .count()
 }
 
 /// Every table at the build's bound, for a test to lower one of.
@@ -6308,43 +6307,53 @@ fn entity_ids_of_zero_hand_out_one_first_and_end_at_the_last() {
     assert_eq!(EntityIds::from_next(Some(7)).next(), Some(7));
 }
 
-/// Plane bounds of zero bytes bind no plane; bounds from rows bind an entity's filter to its
-/// plane's count and a key listener's to the key listeners' rows. Turned red by `of_filter`
-/// reading a bound uninverted.
+/// Kind bounds of zero bytes bind no kind; bounds from rows bind an entity's filter to its plane's
+/// count, a key listener's to the key listeners' rows and a matching listener to the listeners'
+/// rows, each at the byte of its kind, and a byte no kind has to nothing at all. Turned red by
+/// `of_kind` reading a bound uninverted, or a bound read at another kind's byte.
 #[test]
-fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
-    let unbound = PlaneBounds::UNBOUND;
+fn kind_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_kind() {
+    let querier = Plane::Queryables {
+        complete_required: false,
+    };
+    let unbound = KindBounds::UNBOUND;
     assert_eq!(
-        unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
+        unbound
+            .of_kind(filter_kind(Plane::Subscribers, FilterOwner::Entity))
+            .0,
         usize::MAX
     );
-    #[cfg(feature = "key-matching-listener")]
-    assert_eq!(
-        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
-        usize::MAX
-    );
+    assert_eq!(unbound.of_kind(MATCHING_LISTENER).0, usize::MAX);
     let rows = TableRows {
         publishers: 3,
         queriers: 2,
         key_listeners: 1,
+        matching_listeners: 4,
         ..small_rows()
     };
-    let bound = PlaneBounds::of(&rows);
-    assert_eq!(bound.of_filter(Plane::Subscribers, FilterOwner::Entity), 3);
+    let bound = KindBounds::of(&rows);
     assert_eq!(
-        bound.of_filter(
-            Plane::Queryables {
-                complete_required: false
-            },
-            FilterOwner::Entity
-        ),
-        2
+        bound.of_kind(filter_kind(Plane::Subscribers, FilterOwner::Entity)),
+        (3, FILTER_ROWS)
+    );
+    assert_eq!(
+        bound.of_kind(filter_kind(querier, FilterOwner::Entity)),
+        (2, FILTER_ROWS)
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
-        1
+        bound.of_kind(filter_kind(querier, FilterOwner::KeyListener)),
+        (1, FILTER_ROWS)
     );
+    assert_eq!(
+        bound.of_kind(MATCHING_LISTENER),
+        (4, caps::MAX_MATCHING_LISTENERS)
+    );
+    assert_eq!(
+        bound.of_kind(ListenerKind::Samples.index()),
+        (rows.subscribers, caps::MAX_SUBSCRIPTIONS)
+    );
+    assert_eq!(bound.of_kind(8), (0, 0), "a byte no kind has");
 }
 
 /// A session's tables of the region policy, their rows and their key arena, as a region of the
@@ -6392,7 +6401,7 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     assert_eq!(tables.next_entity_id(), Some(1));
     // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
     // rows are held to their own bound in it, which the declaration past them meets.
-    assert_eq!(tables.subscribers().capacity(), SUBSCRIBER_ROWS);
+    assert_eq!(tables.subscribers().capacity(), ENTITY_ROWS);
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();

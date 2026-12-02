@@ -162,11 +162,18 @@ impl<K> fmt::Debug for Handle<K> {
 pub struct Slots<'a> {
     meta: &'a [Meta],
     held: u16,
+    /// The kinds whose rows are the table's: a table of several kinds names the rows of some
+    /// of them ([`KindSlots::slots`]), and no slot of another kind is among them.
+    kinds: KindMask,
 }
 
 impl Slots<'_> {
     /// The slots of a table a build keeps none of: no row.
-    pub const NONE: Slots<'static> = Slots { meta: &[], held: 0 };
+    pub const NONE: Slots<'static> = Slots {
+        meta: &[],
+        held: 0,
+        kinds: KindMask::NONE,
+    };
 
     /// How many slots hold a row, retired rows among them, as [`SlotMap::len`] counts them.
     pub fn len(self) -> usize {
@@ -181,24 +188,32 @@ impl Slots<'_> {
     /// The rank among the live rows, in slot order, of the live row `row` names, `row` the bits
     /// of its handle: [`SlotMap::rank_of`] of it. `None` when it names none.
     pub fn rank_of(self, row: NonZeroU32) -> Option<usize> {
-        let handle = Handle::<()>::from_bits(row)?;
-        let at = Core::find(self.meta, handle.place(), handle.generation, false)?;
-        Some(Core::rank(self.meta, at))
+        let at = self.find(row, false)?;
+        Some(Core::rank(self.meta, at, self.kinds))
     }
 
     /// Whether a slot holds the row `row` names, `row` the bits of its handle, live or retired
     /// while it is pinned: [`SlotMap::holds_slot`] of it.
     pub fn holds(self, row: NonZeroU32) -> bool {
-        Handle::<()>::from_bits(row).is_some_and(|handle| {
-            Core::find(self.meta, handle.place(), handle.generation, true).is_some()
-        })
+        self.find(row, true).is_some()
     }
 
     /// The bits of the handle of the live row at `rank` in slot order: the row
     /// [`SlotMap::nth_live`] finds.
     pub fn nth_live(self, rank: usize) -> Option<NonZeroU32> {
-        let (at, generation) = Core::nth_live(self.meta, rank)?;
+        let (at, generation) = Core::nth_live(self.meta, rank, self.kinds)?;
         Handle::<()>::at(at, generation).map(Handle::to_bits)
+    }
+
+    /// The place of the slot that holds the row `row` names, live or with `retired_too` retired,
+    /// when the row is of one of the table's kinds.
+    fn find(self, row: NonZeroU32, retired_too: bool) -> Option<usize> {
+        let handle = Handle::<()>::from_bits(row)?;
+        let at = Core::find(self.meta, handle.place(), handle.generation, retired_too)?;
+        self.meta
+            .get(at)
+            .filter(|slot| self.kinds.holds(slot.kind))
+            .map(|_| at)
     }
 }
 
@@ -533,22 +548,22 @@ impl Core {
         }
     }
 
-    /// How many slots before `place` hold a live row: the rank of a live row at `place` in slot
-    /// order, the order every table walks its rows in.
+    /// How many slots before `place` hold a live row of a kind in `kinds`: the rank of a live row
+    /// at `place` in slot order among those kinds' rows, the order every table walks its rows in.
     #[inline(never)]
-    fn rank(meta: &[Meta], place: usize) -> usize {
+    fn rank(meta: &[Meta], place: usize, kinds: KindMask) -> usize {
         meta.iter()
             .take(place)
-            .filter(|slot| slot.state == State::Live)
+            .filter(|slot| slot.state == State::Live && kinds.holds(slot.kind))
             .count()
     }
 
-    /// The place and the generation of the live row at `rank` in slot order.
+    /// The place and the generation of the live row of a kind in `kinds` at `rank` in slot order.
     #[inline(never)]
-    fn nth_live(meta: &[Meta], rank: usize) -> Option<(usize, u16)> {
+    fn nth_live(meta: &[Meta], rank: usize, kinds: KindMask) -> Option<(usize, u16)> {
         meta.iter()
             .enumerate()
-            .filter(|(_, slot)| slot.state == State::Live)
+            .filter(|(_, slot)| slot.state == State::Live && kinds.holds(slot.kind))
             .nth(rank)
             .map(|(at, slot)| (at, slot.generation))
     }
@@ -2050,7 +2065,7 @@ impl<K, T, const N: usize, P: Storage, const KINDS: usize> SlotMap<K, T, N, P, K
     /// every table answers it with one body whatever its rows are.
     pub fn rank_of(&self, handle: Handle<K>) -> Option<usize> {
         let at = Core::find(&self.meta, handle.place(), handle.generation, false)?;
-        Some(Core::rank(&self.meta, at))
+        Some(Core::rank(&self.meta, at, KindMask::ALL))
     }
 
     /// The table's slots apart from its rows ([`Slots`]).
@@ -2058,13 +2073,14 @@ impl<K, T, const N: usize, P: Storage, const KINDS: usize> SlotMap<K, T, N, P, K
         Slots {
             meta: &self.meta,
             held: self.core.held,
+            kinds: KindMask::ALL,
         }
     }
 
     /// The live row at `rank` in slot order, with its handle: the one [`Self::iter`] hands
     /// `rank`-th, found off the slots alone as [`Self::rank_of`] is.
     pub fn nth_live(&self, rank: usize) -> Option<(Handle<K>, &T)> {
-        let (at, generation) = Core::nth_live(&self.meta, rank)?;
+        let (at, generation) = Core::nth_live(&self.meta, rank, KindMask::ALL)?;
         let handle = Handle::at(at, generation)?;
         // SAFETY: `at` is a slot of the metadata column, whose rows' column is at least as long;
         // the row is read while the table is borrowed.

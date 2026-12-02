@@ -99,9 +99,14 @@ mod tests {
         } else {
             0
         };
+        // And the write filters' and the matching listeners' rows.
         assert_eq!(
             tables.subscribers().capacity(),
-            rows.subscribers + liveliness + queryables
+            rows.subscribers
+                + liveliness
+                + queryables
+                + rows.write_filters()
+                + rows.matching_listeners
         );
         assert!(
             !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
