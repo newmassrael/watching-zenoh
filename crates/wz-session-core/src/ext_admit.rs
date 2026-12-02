@@ -2248,6 +2248,83 @@ pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a> {
     ChainAdmission::new(ExtCarrier::Transport(mid))
 }
 
+/// The hook [`transport_read_hook`] makes: what a read of a JOIN takes when its caller holds none
+/// (`crate::join_decode::join_at`).
+#[cfg(all(
+    any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    ),
+    feature = "codec-join"
+))]
+pub(crate) type TransportReadHook<'a> = ChainAdmission<'a>;
+
 /// Whether the slot profile keeps the chain of the message `carrier` names, and so refuses an
 /// entry its keeping refuses: a handshake message's, whose read the step takes the chain of. A
 /// JOIN or a transport OAM is refused whatever it says and keeps nothing, and a network message's
@@ -2350,6 +2427,82 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     )
 ))]
 pub(crate) fn transport_read_hook(_mid: u8) {}
+
+/// `TransportReadHook` of a build that compiles no chain hook: none.
+#[cfg(all(
+    not(any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    )),
+    feature = "codec-join"
+))]
+pub(crate) type TransportReadHook<'a> = ();
 
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
