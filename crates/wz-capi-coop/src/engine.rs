@@ -7967,7 +7967,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     /// What a dispatch of a face is handed of the session ([`Dispatch`]): its state and its face
-    /// table, each borrowed for the dispatch.
+    /// table, each borrowed for the dispatch. A build whose read task reaches the faces
+    /// (`wz_round`) hands it only to a get, a local queryable or a local subscriber.
+    #[cfg(any(not(wz_round), feature = "query", feature = "local-subscriber"))]
     fn hand(&mut self) -> Dispatch<'_, FaceRec<C, L>> {
         Dispatch::over(&mut self.session)
     }
