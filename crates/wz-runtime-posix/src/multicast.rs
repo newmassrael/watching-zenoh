@@ -1307,6 +1307,12 @@ wz_runtime_coop::with_heap_link_seams! {
             self.waits && self.read.is_some()
         }
 
+        fn rest_input_wait(&mut self) {
+            if let Some(read) = self.read.as_ref().filter(|_| self.waits) {
+                read.rest_input_wait();
+            }
+        }
+
         fn await_input(
             &mut self,
             timeout_us: u64,

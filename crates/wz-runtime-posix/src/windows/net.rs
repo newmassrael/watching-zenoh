@@ -241,6 +241,24 @@ impl WindowsUdpSocket {
         true
     }
 
+    /// Name this socket to a wait over several links again after its receive waited in its
+    /// `recvfrom`, which ended the event's association to block (`Self::waits_in_receive`): the
+    /// event a wait named it by is associated anew, which makes the socket non-blocking again and,
+    /// where a datagram is queued, sets the event at once, so a wait over the event made after it
+    /// is woken by the input. Unassociated, the event is set by nothing, or stays set by what came
+    /// before the association ended, and such a wait would sleep to its bound or never sleep. A
+    /// socket no wait named has no event to put back, and the next receive that waits ends the
+    /// association again.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn rest_input_wait(&self) {
+        if self.nonblocking.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.event.select_again(self.socket, ws::FD_READ) {
+            self.nonblocking.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, each a `DWORD` on Windows.
     #[cfg(feature = "host-multicast")]
@@ -1053,6 +1071,52 @@ mod tests {
                 started.elapsed() < Duration::from_millis(2_500),
                 "the datagram on the set's last socket ended the wait, took {:?}",
                 started.elapsed()
+            );
+        }
+
+        /// A socket whose receive waited in its `recvfrom` is out of the wait over its event, and
+        /// naming its input again puts it back: a datagram queued after the receive sets the event
+        /// once the socket is named again, and a read that must not wait takes it with no poll, the
+        /// socket returning at once again. CONTROL: before it is named again, a wait over the
+        /// event does not find the datagram. Turned red by a naming that leaves the association
+        /// ended (`WindowsUdpSocket::rest_input_wait`, `SocketEvent::select_again`), or one that
+        /// leaves the socket marked blocking.
+        #[cfg(feature = "host-multicast")]
+        #[test]
+        fn a_socket_whose_receive_waited_is_named_to_its_wait_again() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
+            let waits = super::super::WindowsWaits;
+            let (a, b) = pair();
+            b.make_nonblocking().expect("non-blocking");
+            let on = LinkWait::input(b.input_wait().expect("a socket names its event"));
+            assert!(b.make_receive_wait());
+            assert!(b.set_receive_timeout(20));
+            let mut buf = [0u8; 16];
+            assert_eq!(b.recv_waiting(&mut buf), Ok(None), "nothing was sent");
+
+            a.send_to(b.local(), b"late").expect("a send");
+            assert_eq!(
+                waits.wait_ready(&mut [on], 200),
+                0,
+                "CONTROL: out of the wait, the datagram sets no event"
+            );
+            b.rest_input_wait();
+            assert_eq!(
+                waits.wait_ready(&mut [on], 5_000),
+                1,
+                "named again, the queued datagram sets the event"
+            );
+            let polls = super::super::readable_polls();
+            let (len, _) = b
+                .try_recv(&mut buf)
+                .expect("no error")
+                .expect("the queued datagram");
+            assert_eq!(&buf[..len], b"late");
+            assert_eq!(
+                super::super::readable_polls(),
+                polls,
+                "read at once again, with no poll"
             );
         }
 

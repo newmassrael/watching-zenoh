@@ -3251,6 +3251,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
     }
 
+    /// Name the group's input to a wait over the session's links again, after a read waited in
+    /// the group's receive (`GroupReceive::rest_input_wait`).
+    pub(super) fn rest_input_wait(&mut self) {
+        // SAFETY: as `Self::place_mut`.
+        if let Some(rx) = unsafe { self.place.as_mut() }.receive_mut() {
+            rx.rest_input_wait();
+        }
+    }
+
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
         self.place().read_to_bound()
