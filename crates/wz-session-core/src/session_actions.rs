@@ -5421,18 +5421,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         buf: &mut crate::tx_buf::EncodeBuf<'_>,
         body: ControlBody,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let start = buf.len();
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let mut answer = false;
         match body {
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5445,6 +5433,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
+                let start = buf.len();
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5464,7 +5453,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
-                answer = holds_answer(role);
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5482,6 +5471,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
+                let start = buf.len();
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5511,7 +5501,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
-                answer = holds_answer(role);
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
             ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
@@ -5548,15 +5538,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
             }
         }
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        if answer {
+        Ok(())
+    }
+
+    /// Hold what `write_control` wrote for `role` from `start` on, when it is the establishment
+    /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
+    /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
+    /// the others leave unset.
+    #[cfg(all(
+        feature = "tx-lend-only",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+    ))]
+    fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
+        if holds_answer(role) {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
         }
-        Ok(())
     }
 
     /// Fixed-memory step S4 — the sends this lend-only session refused for want
