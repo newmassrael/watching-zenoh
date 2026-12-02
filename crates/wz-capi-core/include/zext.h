@@ -2041,6 +2041,26 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     zext_session_step_report_t *report);
 #endif
 
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_TRANSMIT_HOLD) && WZ_FEATURE_TRANSMIT_HOLD == 1
+/* For a test: with hold true, take the transmit admission of every link of
+ * the session up now (the place each send on the link holds), on the calling
+ * thread, waiting at most timeout_ms in all for one another send holds (0: one
+ * try of each); a put of another thread then finds its links held, as one
+ * behind a slow writer does, and answers as its congestion control says. With
+ * hold false, let go of it, from the thread that took it. A link that comes up
+ * after the take is not held. The holding thread makes no send of its own on
+ * the session meanwhile (a blocking put, a declaration would wait for its own
+ * hold); its close of the session lets go of the hold first. Z_OK;
+ * Z_ERR_GENERIC when a link was not taken in time, none then held;
+ * Z_ERR_INVALID for a take while a hold is held, a let go with none held or
+ * from another thread; Z_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
+ * engine keeps no such hold (the tokio engine, the single-threaded arm);
+ * Z_ERR_NULL for a NULL session. */
+z_result_t zext_session_hold_transmit(const z_loaned_session_t *session,
+                                      bool hold, uint32_t timeout_ms);
+#endif
+
 /* ================================================ callbacks
  *
  * This section states how the cooperative engine calls a program's

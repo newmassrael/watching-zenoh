@@ -960,6 +960,11 @@ link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-core?/link-facts", "wz-capi-coop?/link-facts"]
+# `transmit-hold`: `zext_session_hold_transmit`, a hold of every link's transmit admission kept by
+# the calling thread across its calls, for a test that makes another thread's sends find their links
+# held. Named by no release profile; the cooperative engine keeps the hold in its multi-threaded
+# arm, and every other build answers the door unsupported.
+transmit-hold = ["multi-thread", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.

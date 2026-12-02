@@ -646,6 +646,10 @@ pub mod drive_mode;
 // needs none of it.
 #[cfg(feature = "session-step")]
 pub mod session_step;
+// A hold of every link's transmit admission kept across the program's calls, for a test: a wz door
+// (`zext.h`) of the multi-threaded arm.
+#[cfg(feature = "transmit-hold")]
+pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(

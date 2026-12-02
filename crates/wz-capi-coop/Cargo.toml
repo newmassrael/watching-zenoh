@@ -596,6 +596,13 @@ resource-snapshot = [
 # the observers, the queue and the settling after each frame are not in the text.
 remote-declaration-watch = []
 declarations-synced-event = []
+# A hold of the links' transmit admission kept across the program's calls
+# (`SessionDrive::hold_transmit`), for a test that makes another thread's sends find every link
+# held. Kept where each link's send place is a lock of its own beside a read task (`threads` with
+# the host's value locks): a build of one thread has no other thread to hold the place against,
+# and the round's sends hold the session's lock, which no hold of the program may keep. Elsewhere
+# the drive answers the port's refusal.
+transmit-hold = []
 # The lend-only send (`wz-session-core`'s `tx-lend-only`): every frame is encoded into a slot the
 # link lends from the session's arena, and a send that finds every slot out is refused and counted
 # (`SessionLinkActions::tx_refusals`), never built on the heap. A SELECTOR, off by default, named by

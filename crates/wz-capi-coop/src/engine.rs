@@ -140,7 +140,7 @@ use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink, PeerIdentity,
     PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
-    SubscriberSink, WireKey,
+    SubscriberSink, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
@@ -1904,6 +1904,11 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
     #[cfg(wz_face_places)]
     hold_marks: core::sync::atomic::AtomicUsize,
+    /// The word of the thread that keeps the faces' send places across its calls (`direct`'s
+    /// `keep_transmit`), `0` while none does: claimed before a place is tried, so two takes
+    /// never interleave.
+    #[cfg(wz_transmit_hold)]
+    transmit_holder: core::sync::atomic::AtomicUsize,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
     #[cfg(wz_face_places)]
@@ -11386,6 +11391,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
                 addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             }
+            #[cfg(wz_transmit_hold)]
+            addr_of_mut!((*at).transmit_holder).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(
                 not(wz_round),
                 test,
@@ -11485,6 +11492,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     hold_marks: _,
                 #[cfg(wz_face_places)]
                     put_takes: _,
+                #[cfg(wz_transmit_hold)]
+                    transmit_holder: _,
                 #[cfg(all(
                     not(wz_round),
                     test,
@@ -18204,6 +18213,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 
     fn close(&self) {
+        // A hold of the links' places this thread keeps goes first: the read task may wait on a
+        // held place, and the close waits for the read task. A hold of another thread is that
+        // thread's to let go of.
+        #[cfg(wz_transmit_hold)]
+        let _ = self.let_go_transmit();
         // The read task stops first, so the close is the last thing the session does. A close
         // from the read task itself stops nothing and leaves the thread to see the session
         // closed.
@@ -18380,6 +18394,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
             return Err(StepRefused::ReadTaskRuns);
         }
         self.read_within(most_ms).map_err(StepRefused::from)
+    }
+
+    #[cfg(wz_transmit_hold)]
+    fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
+        if hold {
+            self.keep_transmit(most_ms)
+        } else {
+            self.let_go_transmit()
+        }
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -18593,6 +18616,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopDrive<L, C> {
     /// [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
         SessionDrive::step_once(self.engine_ref(), most_ms)
+    }
+
+    /// [`SessionDrive::hold_transmit`].
+    pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
+        SessionDrive::hold_transmit(self.engine_ref(), hold, most_ms)
     }
 }
 

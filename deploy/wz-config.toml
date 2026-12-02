@@ -1450,6 +1450,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A session's declarations told to its peers again (zext_redeclare, wz-own door)."
 
+# A hold of every link's transmit admission, kept by the calling thread across its calls, for a test
+# that makes another thread's sends find their links held. Off by default and named by no profile: a
+# program's sessions never need it. The cooperative engine keeps the hold in its multi-threaded
+# arm; every other build answers the door unsupported.
+[[capability]]
+id = "transmit-hold"
+kconfig = "WZ_CAP_TRANSMIT_HOLD"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door)."
+
 # A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
 # targeted-query policy; without it no door names a target and the policy's refusal of one stays in
 # the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has

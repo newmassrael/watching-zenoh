@@ -384,6 +384,22 @@ already held, a release with none, or a release from another thread; `Z_ERR_SESS
 that comes up after is not held. A capability of its own, `transmit-hold`, which no release profile
 names.
 
+**Engines.** The cooperative engine keeps the hold where each link's send place is a lock of its own
+that a read task beside the program's calls waits on: the multi-threaded arm without the round
+(`wz_transmit_hold`), on the dial role's face alone or on every face of a listening session. The
+take claims the session's holder word first, so two takes never interleave, then tries each face's
+place in the order of the face table, with no session's lock held, sleeping a millisecond between
+tries of a place another send holds, `timeout_ms` sleeps in all; each hold is kept in its face
+(`TransmitKept`) and let go of by the thread that took it. The holding thread makes no send of its
+own meanwhile: a blocking put or a declaration would wait for the hold it keeps. The session's close made by the
+holding thread lets go of the hold before it stops the read task, which may wait on a held place; a
+hold of another thread is that thread's to let go of, and one still kept when the face drops is
+forgotten there rather than let go of by a thread that does not hold its lock. The single-threaded
+arm has no other thread to hold a link against, and the round's sends hold the session's lock,
+which no hold of the program may keep: both answer `ZEXT_ERR_UNSUPPORTED`, the port's provided
+answer (`SessionDrive::hold_transmit`). The tokio engine answers it too: its path of the C library
+is to be removed (`docs/c-abi-engine-and-memory.md`, P5).
+
 ## 9. A session opened with its declarations, as one step
 
 **The doors.**
@@ -434,8 +450,8 @@ session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
   landed with this lane is carried by the debt under its section. What each needs:
   - 7: the link's peer carried by the sample, query and reply views of the session core and kept by
     the pico objects that hold them, whose sizes are pico's and need a ruling to grow.
-  - 8: a hold of each face's send place kept across calls on the cooperative engine's every form of
-    send places (each face's own, or the session's one), and the tokio engine's answer.
+  - 8: landed in its own commit, on the forms section 8 names; the single-threaded arm, the round
+    and the tokio engine refuse it.
   - 9: an open that holds its links until its declarations are in, so the first replay of every
     link carries the whole set, on both engines.
 - The generated configuration (the Kconfig, the `WZ_FEATURE_*` defines) and the ABI baselines are

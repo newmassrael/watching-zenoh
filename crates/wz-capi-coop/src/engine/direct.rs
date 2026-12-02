@@ -58,7 +58,12 @@ use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
-#[cfg(any(wz_face_places, feature = "group", not(feature = "listen")))]
+#[cfg(any(
+    wz_face_places,
+    wz_transmit_hold,
+    feature = "group",
+    not(feature = "listen")
+))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
     Dial, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
@@ -1373,6 +1378,97 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
         self.by.store(0, Ordering::Relaxed);
         // SAFETY: as in `Self::wire_for`: the mark was this thread's, so it alone reaches the cell.
         drop(unsafe { (*self.send.get()).take() });
+    }
+}
+
+/// A hold of a face's send place the program keeps across its calls (`CoopEngine::keep_transmit`),
+/// with the thread that took it: the place's hold is a lock of that thread, let go of by it alone.
+#[cfg(wz_transmit_hold)]
+pub(super) struct TransmitKept<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    /// The word of the thread that keeps the hold (`os::current_word`), `0` while none is kept.
+    by: core::sync::atomic::AtomicUsize,
+    /// The hold, reached only by the thread whose word `by` holds.
+    send: core::cell::UnsafeCell<Option<SiteSend<'static, DirectLock, DirectParts<L, C>>>>,
+}
+
+// SAFETY: `send` is written and emptied only by the thread whose word `by` holds, from its take
+// of the place to its let go of it (`CoopEngine::keep_transmit`, `CoopEngine::let_go_transmit`),
+// so no two threads reach it at once; a drop on any other thread forgets the hold rather than let
+// go of a lock it does not hold. Every other thread reads `by` alone, an atomic.
+#[cfg(wz_transmit_hold)]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Send for TransmitKept<L, C> {}
+// SAFETY: as `Send`.
+#[cfg(wz_transmit_hold)]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Sync for TransmitKept<L, C> {}
+
+#[cfg(wz_transmit_hold)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> TransmitKept<L, C> {
+    /// No hold kept.
+    fn new() -> Self {
+        Self {
+            by: core::sync::atomic::AtomicUsize::new(0),
+            send: core::cell::UnsafeCell::new(None),
+        }
+    }
+
+    /// Try `site`'s send place once, waiting for nothing, and keep its hold here for the thread
+    /// whose word is `me`, the calling one. A place that holds no parts is not held: a link put
+    /// in it later is not held either.
+    ///
+    /// # Safety
+    ///
+    /// `site` is the place of the face this lies in, which lies where it is until it is dropped,
+    /// and `me` is the calling thread's word. Nothing reaches the send part through the hold.
+    unsafe fn try_keep(&self, site: &DirectSite<L, C>, me: usize) -> Lend<()> {
+        // SAFETY: the hold reaches nothing of the link's send part (the caller's contract): no
+        // handle on a cell of the link leaves the parts and none comes into them.
+        let send = match unsafe { site.try_hold_send() } {
+            Lend::Lent(send) => ManuallyDrop::new(send),
+            Lend::Empty => return Lend::Empty,
+            Lend::Held => return Lend::Held,
+        };
+        let at: *const SiteSend<'_, DirectLock, DirectParts<L, C>> = &*send;
+        // SAFETY: read once out of a value that is not dropped. The hold borrows `site`, which lies
+        // where it is for as long as the face does, and the face's field order drops this before
+        // `site`: the lifetime it is kept under is not relied on past that.
+        let send = unsafe {
+            at.cast::<SiteSend<'static, DirectLock, DirectParts<L, C>>>()
+                .read()
+        };
+        // SAFETY: this thread holds the place, so no hold is kept here by another, and none by this
+        // thread either: its hold of every face is taken once (`CoopEngine::keep_transmit`).
+        unsafe { *self.send.get() = Some(send) };
+        self.by.store(me, Ordering::Release);
+        Lend::Lent(())
+    }
+
+    /// Let go of the hold kept here by the thread whose word is `me`, the calling one, paying
+    /// what the place was owed meanwhile; nothing where that thread keeps none here.
+    fn let_go(&self, me: usize) {
+        if self.by.load(Ordering::Acquire) != me {
+            return;
+        }
+        self.by.store(0, Ordering::Release);
+        // SAFETY: the word was this thread's, so it alone reaches the cell.
+        drop(unsafe { (*self.send.get()).take() });
+    }
+}
+
+#[cfg(wz_transmit_hold)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for TransmitKept<L, C> {
+    fn drop(&mut self) {
+        let by = *self.by.get_mut();
+        if by == 0 {
+            return;
+        }
+        let kept = self.send.get_mut().take();
+        if by == wz_capi_port::os::current_word() {
+            drop(kept);
+        } else {
+            // The place's lock is the keeping thread's: let go of here it would be let go of by a
+            // thread that does not hold it. The place goes with the face, so nothing waits on it.
+            core::mem::forget(kept);
+        }
     }
 }
 
@@ -3054,6 +3150,10 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// at the open, so it is read with no hold of the face.
     row: usize,
     slot: StateLock<Confined<RowRead<L, C>>>,
+    /// The hold of `site` the program keeps across its calls (`CoopEngine::keep_transmit`).
+    /// Declared before `site`, so a hold still kept as the face drops goes before the place.
+    #[cfg(wz_transmit_hold)]
+    transmit: TransmitKept<L, C>,
     /// The link's send part, apart from the session's state and from the receive part: every send
     /// holds it, from any thread, and the session's record of the face holds a handle on it
     /// (`DirectWire`).
@@ -3301,6 +3401,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             addr_of_mut!((*at).gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).row).write(row);
             addr_of_mut!((*at).site).write(FaceSite::empty());
+            #[cfg(wz_transmit_hold)]
+            addr_of_mut!((*at).transmit).write(TransmitKept::new());
             addr_of_mut!((*at).end).write(EndFlags::default());
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).actions_placed).write(AtomicBool::new(false));
@@ -6499,6 +6601,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core: ManuallyDrop::new(core),
             faces: ManuallyDrop::new(faces),
         })
+    }
+
+    /// Take the send place of every face whose link is up, in the order of the face table, each by
+    /// a try that waits for nothing, and keep each hold across the program's calls for the calling
+    /// thread (`TransmitKept`): a send of another thread then finds each link held, as one behind
+    /// a slow writer does. A place another send holds is tried again after a millisecond's sleep,
+    /// `most_ms` sleeps in all; once they are spent every place taken is let go of and the take
+    /// answers busy. No session's lock is held meanwhile, so a holder of a place that waits for the
+    /// session is never waited on.
+    #[cfg(wz_transmit_hold)]
+    pub(super) fn keep_transmit(&self, most_ms: u32) -> Result<(), TransmitHoldRefused> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(TransmitHoldRefused::Closed);
+        }
+        let me = wz_capi_port::os::current_word();
+        if self
+            .transmit_holder
+            .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(TransmitHoldRefused::AlreadyHeld);
+        }
+        let mut sleeps = most_ms;
+        for face in self.direct.walked() {
+            loop {
+                // SAFETY: `face.site` is the place of the face `face.transmit` lies in, which lies
+                // in the engine's place until the engine drops; `me` is this thread's word, and
+                // the hold reaches nothing of the link.
+                match unsafe { face.transmit.try_keep(&face.site, me) } {
+                    Lend::Lent(()) | Lend::Empty => break,
+                    Lend::Held if sleeps > 0 => {
+                        sleeps = sleeps.saturating_sub(1);
+                        wz_capi_port::os::sleep_ms(1);
+                    }
+                    Lend::Held => {
+                        self.let_go_transmit_of(me);
+                        return Err(TransmitHoldRefused::Busy);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Let go of the hold [`Self::keep_transmit`] kept, from the thread that took it.
+    #[cfg(wz_transmit_hold)]
+    pub(super) fn let_go_transmit(&self) -> Result<(), TransmitHoldRefused> {
+        let me = wz_capi_port::os::current_word();
+        match self.transmit_holder.load(Ordering::Acquire) {
+            0 if self.closed.load(Ordering::Acquire) => Err(TransmitHoldRefused::Closed),
+            0 => Err(TransmitHoldRefused::NoneHeld),
+            holder if holder != me => Err(TransmitHoldRefused::OtherThread),
+            _ => {
+                self.let_go_transmit_of(me);
+                Ok(())
+            }
+        }
+    }
+
+    /// Let go of every face's place the thread whose word is `me` keeps, in the reverse of the
+    /// order they were taken in, then of the claim of the hold.
+    #[cfg(wz_transmit_hold)]
+    fn let_go_transmit_of(&self, me: usize) {
+        for face in self.direct.iter().rev() {
+            face.transmit.let_go(me);
+        }
+        self.transmit_holder.store(0, Ordering::Release);
     }
 
     /// Number the take of a publish that holds `core`, and mark each face whose link is up and

@@ -915,6 +915,28 @@ impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
             mark,
         })
     }
+
+    /// [`Self::hold_send`] that waits for nothing ([`FacePlace::try_hold_lent`]): the send,
+    /// [`Lend::Empty`] while the place holds no parts, and [`Lend::Held`] while another thread
+    /// holds the place or the calling thread is inside a hold of it.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::hold_send`].
+    pub unsafe fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
+        match self.place.try_hold_lent() {
+            Lend::Lent(held) => {
+                let mark = self.facts.write_mark();
+                Lend::Lent(SiteSend {
+                    site: self,
+                    held: ManuallyDrop::new(held),
+                    mark,
+                })
+            }
+            Lend::Empty => Lend::Empty,
+            Lend::Held => Lend::Held,
+        }
+    }
 }
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the

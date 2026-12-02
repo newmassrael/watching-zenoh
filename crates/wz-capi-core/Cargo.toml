@@ -633,6 +633,10 @@ redeclare = ["unstable-api"]
 get-to-peer = []
 get-options = ["unstable-api"]
 callbacks-refused = []
+# A hold of every link's transmit admission for a test: a door the cooperative engine of the pico
+# ABI keeps and the model answers unsupported, a feature here because every capability is one of
+# the core's.
+transmit-hold = ["multi-thread"]
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

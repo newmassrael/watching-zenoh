@@ -5068,6 +5068,8 @@ mod step_host;
 #[cfg(feature = "ticker")]
 mod ticker;
 mod timestamps;
+// The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
+mod transmit_hold;
 // A short pool's blocking publish waits for its slot with nothing of the session held only where
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
