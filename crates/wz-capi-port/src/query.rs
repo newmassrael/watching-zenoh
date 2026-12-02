@@ -268,7 +268,7 @@ pub enum ReplyCallback {
     /// heap ([`Self::raw`]).
     Raw(RawReplyCallback),
     /// A Rust program's closure, shared ([`Self::shared`]).
-    Shared(Arc<SharedReplyFn>),
+    Shared(ManuallyDrop<Arc<SharedReplyFn>>),
     /// A get of an owner the engine finds its gets by, with the tag its end hands back
     /// ([`Self::of_owner`]).
     Owned(OwnedReplyCallback),
@@ -323,7 +323,7 @@ impl ReplyCallback {
 
     /// A Rust program's closure, shared.
     pub fn shared(call: impl Fn(&dyn ReplyView) + Send + Sync + 'static) -> Self {
-        Self::Shared(Arc::new(call))
+        Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
     /// A get of `owner`: `call` with `owner` for each reply, and `end` with `owner` and `tag`
@@ -368,25 +368,29 @@ impl ReplyCallback {
 }
 
 impl Drop for ReplyCallback {
-    // Out of line, as a plain closure's letting go is: each get's end carried the match.
+    // Out of line, every form's parts let go of here and nowhere else: each get's end carried
+    // the match and the shared form's count.
     #[inline(never)]
     fn drop(&mut self) {
-        match *self {
+        match self {
             Self::Raw(RawReplyCallback {
                 context,
                 drop: Some(drop),
                 ..
             }) => {
                 // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
-                unsafe { drop(context) };
+                unsafe { drop(*context) };
             }
+            Self::Raw(_) => {}
             Self::Owned(OwnedReplyCallback {
                 owner, tag, end, ..
             }) => {
                 // SAFETY: `Self::of_owner`'s contract: this is its one end, with the tag it kept.
-                unsafe { end(owner, tag) };
+                unsafe { end(*owner, *tag) };
             }
-            _ => {}
+            // SAFETY: the count is held in no other place and let go of here alone, once, as the
+            // callback is; nothing reads it after.
+            Self::Shared(call) => unsafe { ManuallyDrop::drop(call) },
         }
     }
 }
@@ -582,5 +586,58 @@ mod tests {
         sink.call(&Query, &mut Out, &Holder(false));
         sink.call(&Query, &mut Out, &Holder(true));
         assert_eq!(closed_seen.load(Ordering::SeqCst), 1);
+    }
+
+    /// The shared forms of a queryable's and a get's callbacks let their closure go with the
+    /// sink, once, and not while it is held; a get's raw form runs its drop once and an owner's
+    /// get its end once, with the tag it kept. Turned red by a drop that keeps a shared form's
+    /// count (the closure never let go of), lets it go while the sink is held, or runs a raw
+    /// drop or an owner's end twice or not at all.
+    #[test]
+    fn every_form_of_a_callback_lets_its_parts_go_once_with_the_sink() {
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let queryable = QueryableSink::shared(move |_query, _out, _holder| {
+            let _ = &kept;
+        });
+        let kept = Arc::clone(&held);
+        let shared = ReplyCallback::shared(move |_reply| {
+            let _ = &kept;
+        });
+        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        drop(queryable);
+        assert_eq!(
+            Arc::strong_count(&held),
+            2,
+            "the queryable's closure let go"
+        );
+        drop(shared);
+        assert_eq!(Arc::strong_count(&held), 1, "the get's closure let go");
+
+        unsafe fn no_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+        unsafe fn ended(owner: *mut c_void, tag: u64) {
+            (*(owner as *const Counts))
+                .drops
+                .fetch_add(usize::try_from(tag).unwrap_or(0), Ordering::SeqCst);
+        }
+        let counts = Counts::default();
+        let context = &counts as *const Counts as *mut c_void;
+        // SAFETY: `counts` outlives both callbacks, and its counters may be touched from anywhere.
+        let raw = unsafe { ReplyCallback::raw(no_reply, context, Some(count_drop)) };
+        // SAFETY: as above.
+        let owned = unsafe { ReplyCallback::of_owner(no_reply, context, 10, ended) };
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "held, not let go of"
+        );
+        drop(raw);
+        assert_eq!(counts.drops.load(Ordering::SeqCst), 1, "the raw drop, once");
+        drop(owned);
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            11,
+            "the owner's end, with its tag"
+        );
     }
 }

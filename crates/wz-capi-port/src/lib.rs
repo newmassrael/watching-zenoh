@@ -72,6 +72,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -661,10 +662,10 @@ impl<H: Deref<Target: Tickers>> Drop for Ticker<H> {
 pub enum LivelinessSink {
     /// A closure given as plain functions over one context, with no heap, as a subscriber's
     /// ([`SubscriberSink::Plain`]).
-    Plain(PlainCallback<LivelinessMarshal>),
+    Plain(ManuallyDrop<PlainCallback<LivelinessMarshal>>),
     /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
     /// ([`Self::per_leg`]).
-    Shared(Arc<dyn SharedLiveliness>),
+    Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
 }
 
 /// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it and as
@@ -765,13 +766,13 @@ impl LivelinessSink {
         // SAFETY: two function pointers of one size; `raw_liveliness_call` alone calls it, as the
         // type it is erased from here.
         let call = unsafe { core::mem::transmute::<RawLivelinessFn, CCall>(call) };
-        Self::Plain(PlainCallback::<LivelinessMarshal> {
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal> {
             marshal: raw_liveliness_call,
             call,
             context,
             drop: None,
             then: drop.map(|run| LetGo { run, at: context }),
-        })
+        }))
     }
 
     /// A C program's closure as its ABI holds it, as a subscriber's ([`SubscriberSink::c`]).
@@ -785,19 +786,19 @@ impl LivelinessSink {
         drop: Option<CDrop>,
         then: Option<LetGo>,
     ) -> Self {
-        Self::Plain(PlainCallback::<LivelinessMarshal>::new(
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal>::new(
             marshal,
             no_liveliness_call,
             call,
             context,
             drop,
             then,
-        ))
+        )))
     }
 
     /// A Rust program's closure, shared.
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        Self::Shared(Arc::new(EveryLeg(call)))
+        Self::Shared(ManuallyDrop::new(Arc::new(EveryLeg(call))))
     }
 
     /// A Rust program's closure minted by `mint` for each leg an engine tells the subscription
@@ -808,7 +809,7 @@ impl LivelinessSink {
     /// through ([`Self::call`]).
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
-        Self::Shared(Arc::new(PerLeg { mint, first }))
+        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
@@ -827,6 +828,21 @@ impl LivelinessSink {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, sample) },
             Self::Shared(shared) => shared.call(sample),
+        }
+    }
+}
+
+impl Drop for LivelinessSink {
+    // Out of line, every form's parts let go of here and nowhere else: the sink is held in the
+    // rows of several tables, and the drop of each wrote the forms' drops out in line.
+    #[inline(never)]
+    fn drop(&mut self) {
+        match self {
+            // SAFETY: the parts are held in no other place and dropped here alone, once, as the
+            // sink is; nothing reads them after.
+            Self::Plain(plain) => unsafe { ManuallyDrop::drop(plain) },
+            // SAFETY: as the plain form's.
+            Self::Shared(shared) => unsafe { ManuallyDrop::drop(shared) },
         }
     }
 }
@@ -2615,6 +2631,41 @@ mod tests {
                 .is_none(),
             "a shared callback is one for every leg"
         );
+    }
+
+    /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
+    /// one and the one minted per leg let their closures go, and the plain one runs its drop
+    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
+    /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
+    #[test]
+    fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            let _ = &kept;
+        });
+        let kept = Arc::clone(&held);
+        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
+            let _ = &kept;
+            Box::new(|_sample: LivelinessSample<'_>| {})
+        });
+        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
+        drop(per_leg);
+        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `told` reads nothing of its context, and `dropped` only counts.
+        let plain = unsafe { LivelinessSink::raw(told, core::ptr::null_mut(), Some(dropped)) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
+        drop(plain);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
     }
 
     #[test]
