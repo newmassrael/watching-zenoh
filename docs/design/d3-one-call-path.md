@@ -472,7 +472,7 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 |---|---|---|---|
 | **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment; the doors' cells of criterion 5 (`scripts/pico-compare.sh opprofile put declare-sub`, already in the tree); stack bound; MCU footprint; static RAM; the coordinator takes every reading (section 11); the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), with its selftest; the amendments of section 8 that do not wait on 11.2 | the ruler's reference build (owner's step 7 of 12-02) | 0 |
 | **D3-1** | Plain data at the seam, held when the port is compiled: what a declaration answers (`Declared<EntityRow>`, `Refusal`) needs no drop, and `Refusal` is one byte. Read at D3-1 against the tree: all of it holds already (`Declared`, `EntityRow`, `KeyView` and `Refusal` are `Copy`; `Refusal`'s statement packs into its byte), and the api image's one drop glue of a port value is `EntityOrder`'s (284 B, `nm-api-w2`), the request carrying the sinks, whose drop is K3's refusal path; it moves with the sinks in D3-3. So D3-1 adds the assertions alone | none | 0 / 0 (the design's -3 to -8 / -1 to -2 rested on drop glue the image does not have) |
-| **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration` | D3-1; U1 K1 (one entity row table) | -2 to -4 KB / -1 to -2 KB |
+| **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration`. Measured in the cooperative engine and not dominating (6.1): the coordinator's ruling of 12-02 lands no code for it, and its one declare becomes the insert of the entity relation D2 designs for `session_tables` (`docs/design/d9-entity-relation.md`), whose acceptance carries it | D3-1; U1 K1 (one entity row table); the entity relation's insert | -2 to -4 KB / -1 to -2 KB predicted; measured +2,032 B / +976 B in the one form read on both (6.1) |
 | **D3-3** | Callbacks typed by the ABI (F7a, F7b of `arch-l4-facade.md` 4.7): `AbiCallbacks` in L3, `PicoCallbacks` in L4, the port's sinks only in the shared set | D3-1 | -1 to -3 KB / -0.3 to -0.8 KB; receive Ir -2 to -8 a subscriber |
 | **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
 | **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
@@ -484,6 +484,38 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 
 The doc amendments of section 8 land with D3-0, before code. Each step's absence patterns (4.3) land in
 the step's own commit, so criterion 9 judges the step by the claim it makes.
+
+### 6.1 D3-2 in the cooperative engine: not dominating
+
+The one declare was built in the cooperative engine and measured against its parent (`befa8222dd`) by
+local builds of the gate's form (profile `capi-nostd`, its configuration files, fat LTO, line tables),
+whose parent reproduces the D3-0 readings' symbol table exactly (`declare_row` 6,124 B client, 11,690 B
+api). The port's step leaves the image in every form (`OwnDeclaration::take` -339, `settle` -72,
+`has_router_peer` -196, `declare_filtered` -481 client and -722 api), and the step itself grows more
+than that. The figures are the growth of `.text`, except the D3-2a row, which is the readings' total of
+the size ledger:
+
+| form | client | api |
+|---|---|---|
+| D3-2a: the key step and the row under one lock, the order renamed after the step | +1,210 (readings) | +1,668 (readings) |
+| D3-2a+b: the filter too, its body `row_in` under the caller's lock by reference | +1,872 | not read |
+| one body for every kind and the filter, the key named by `Core::named` out of line | +1,888 | not read |
+| one body, a kind of no row refused before the lock | +1,568 | not read |
+| one body, the key read as plain `KeyNames`, no `WireKey` under the lock | +928 | not read |
+| the same, the filter's entity id taken in its own arm | +1,088 | not read |
+| the same, the key's form made before the filter's id | +976 | +2,032 |
+
+Where it goes, by each instruction's outermost inlined frame in the closure under the lock: the bytes
+that grew sit at the closure's call line (client, the +928 form: 1,742 B against the parent's 732 B), the spills and
+re-packs of the step's values (the key's names, its anchor, the step) and of the filter's branches
+across L3's `declare_entity_on`, which is inlined into the same frame (4.1 to 4.4 KB of it). Each
+rearrangement moves the total by about 100 B; none removes the 1 to 2 KB. The step pays for itself only
+where the hold and the row are one table operation, which is the entity relation's insert: the
+relation declares and holds the entity's own-prefix declaration as it admits the row, hands back a
+declaration it made new for the engine to announce before the row, and undoes it on a link refusal.
+Then `KeyStep`, `Core::take_keyexpr`'s second caller and the key's naming leave the engine. The
+measured forms are kept on the branches `d3-2-two-locks` (`04d4917903`) and `d3-2-one-body`
+(`ec145765ae`); neither lands.
 
 ## 7. Acceptance (fixed before any code or measurement of this lane)
 
