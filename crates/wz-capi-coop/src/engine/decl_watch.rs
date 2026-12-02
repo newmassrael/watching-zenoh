@@ -754,9 +754,19 @@ impl DeclWatches {
         Ok(Self::holding(watches, round))
     }
 
-    /// No watch, and room for `watches` of them, at most the build's, their events held in `round`.
-    #[cfg(wz_round)]
-    fn holding(watches: usize, round: &PlacedRef<Round>) -> Self {
+    /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
+    /// build's.
+    #[cfg(not(wz_round))]
+    pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
+        let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
+        Ok(Self::holding(watches))
+    }
+
+    /// No watch, and room for `watches` of them, at most the build's, their events held in `round`
+    /// where the links are read by a task or a listener. The table's lock is made where it stays
+    /// (`os::mutex_in`): a kernel's lock may point at itself, so it is never made in a frame and
+    /// moved.
+    fn holding(watches: usize, #[cfg(wz_round)] round: &PlacedRef<Round>) -> Self {
         let shared = Arc::<Shared>::new_uninit();
         let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared>();
         // SAFETY: the count was just made and is the only one, so nothing else reaches the place,
@@ -766,28 +776,11 @@ impl DeclWatches {
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).table)), |table| {
                 table.write(Table::holding(watches))
             });
+            #[cfg(wz_round)]
             addr_of_mut!((*at).round).write(*round);
             shared.assume_init()
         };
         Self { shared }
-    }
-
-    /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
-    /// build's.
-    #[cfg(not(wz_round))]
-    pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
-        let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
-        Ok(Self::holding(watches))
-    }
-
-    /// No watch, and room for `watches` of them, at most the build's.
-    #[cfg(not(wz_round))]
-    fn holding(watches: usize) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                table: Mutex::new(Table::holding(watches)),
-            }),
-        }
     }
 
     /// A watch of `plane` told through `sink` from now on, owed first what the peers hold now
