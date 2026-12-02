@@ -52,9 +52,9 @@
 //! which `_z_scout` then drains (`src/net/primitives.c:81-90`) — after the
 //! window, and newest-first, because the list is built by prepending. So the
 //! shape that looked like a wz concession is upstream's own, and wz matches it
-//! deliberately in `wz_session_core::scouting_host::deliver_in_upstream_order` rather
-//! than firing per-Hello, which would have been a divergence in wz's favour.
-//! The order is the session's too, so both engines hand the peers over the same way.
+//! deliberately in `wz_session_core::scouting_host::hello_table::HelloTable::
+//! deliver_in_upstream_order` rather than firing per-Hello, which would have been a
+//! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
 
 use core::ffi::c_void;
 use wz_capi_port::ScoutAsk;
@@ -62,8 +62,12 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
+#[cfg(not(feature = "engine-tokio"))]
+use wz_session_core::scouting_host::hello_table::TableHello;
+#[cfg(feature = "engine-tokio")]
+use wz_session_core::scouting_host::ScoutedHello;
 use wz_session_core::scouting_host::{
-    parse_multicast_locator, HelloFacts, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
+    parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
     SCOUTING_WHAT_DEFAULT,
 };
 
@@ -110,7 +114,7 @@ mod window {
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     #[cfg(not(feature = "engine-tokio"))]
-    use wz_session_core::scouting_host::HelloRow;
+    use wz_session_core::scouting_host::hello_table::TableHello;
     #[cfg(feature = "engine-tokio")]
     use wz_session_core::scouting_host::ScoutedHello;
 
@@ -121,29 +125,28 @@ mod window {
 
     /// The process's one table of a cooperative window's Hellos, and the buffer the window reads
     /// each datagram into: in the library's static memory, reserved when it is built, never on a
-    /// stack and never on the heap. Neither has an initial value the library's file holds: the
-    /// buffer is zero and the table is made where it lies for each window that holds it
-    /// ([`wz_session_core::scouting_host::HelloTable::init_in`]), so a process that never scouts
-    /// never writes their pages. A window holds both for its run and its delivery. A window that
-    /// finds them held by another thread's window waits for them, at most its own budget, on a
-    /// condition variable the holder signals when it lets go; one that finds them held by its own
-    /// thread, a scout asked from inside a scout's callback, is refused at once.
+    /// stack and never on the heap. Neither has an initial value the library's file holds: an
+    /// empty table is all zero, as the buffer is, and a window clears the table it is lent, so a
+    /// process that never scouts never writes their pages. A window holds both for its run and
+    /// its delivery. A window that finds them held by another thread's window waits for them, at
+    /// most its own budget, on a condition variable the holder signals when it lets go; one that
+    /// finds them held by its own thread, a scout asked from inside a scout's callback, is refused
+    /// at once.
     #[cfg(not(feature = "engine-tokio"))]
     pub(in crate::scout) mod table {
         use core::cell::UnsafeCell;
-        use core::mem::MaybeUninit;
 
         use wz_platform::os;
         use wz_session_core::caps;
         use wz_session_core::limits::SessionLimits;
-        use wz_session_core::scouting_host::HelloTable;
+        use wz_session_core::scouting_host::hello_table::HelloTable;
 
-        struct Region(UnsafeCell<MaybeUninit<HelloTable>>);
+        struct Region(UnsafeCell<HelloTable>);
 
         // SAFETY: the table is reached only by the one holder of the claim, through it.
         unsafe impl Sync for Region {}
 
-        static TABLE: Region = Region(UnsafeCell::new(MaybeUninit::uninit()));
+        static TABLE: Region = Region(UnsafeCell::new(HelloTable::new()));
 
         /// The buffer a window reads each datagram into: the build's multicast batch, which
         /// zenoh-pico reads a scout into, and of which a window uses its session limits' value.
@@ -201,29 +204,23 @@ mod window {
             }
 
             /// The table and the read buffer the claim holds, the buffer as long as the multicast
-            /// batch `limits` state, at most the build's. The table is made anew, as a window
-            /// begins with none: a claim asks this once, before its window runs.
+            /// batch `limits` state, at most the build's.
             pub(in crate::scout) fn parts(
                 &mut self,
                 limits: &SessionLimits,
             ) -> (&mut HelloTable, &mut [u8]) {
                 // SAFETY: one claim exists at a time, and it lends the table and the buffer through
                 // `&mut self`.
-                let (place, buffer) = unsafe { (&mut *TABLE.0.get(), &mut *BUFFER.0.get()) };
+                let (table, buffer) = unsafe { (&mut *TABLE.0.get(), &mut *BUFFER.0.get()) };
                 let room = limits.pico_multicast_batch_bytes().min(buffer.len());
-                (
-                    HelloTable::init_in(place),
-                    buffer.get_mut(..room).unwrap_or_default(),
-                )
+                (table, buffer.get_mut(..room).unwrap_or_default())
             }
 
             /// The table a window recorded in, read after it ran.
-            ///
-            /// # Safety
-            /// [`Self::parts`] made the table for this claim, which nothing lends mutably now.
-            pub(in crate::scout) unsafe fn table(&self) -> &HelloTable {
-                // SAFETY: the caller's: the table is made, and the claim lends it alone.
-                unsafe { (*TABLE.0.get()).assume_init_ref() }
+            pub(in crate::scout) fn table(&self) -> &HelloTable {
+                // SAFETY: one claim exists at a time, and its `parts` lend the table mutably only
+                // through `&mut self`, which this borrow excludes.
+                unsafe { &*TABLE.0.get() }
             }
         }
 
@@ -337,7 +334,7 @@ mod window {
         ask: ScoutAsk,
         _policy: &SessionPolicy,
         limits: &SessionLimits,
-        on_hello: impl FnMut(&HelloRow),
+        on_hello: impl FnMut(TableHello<'_>),
     ) -> Result<usize, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(0);
@@ -377,7 +374,7 @@ mod window {
         ask: ScoutAsk,
         _policy: &SessionPolicy,
         limits: &SessionLimits,
-        on_hello: impl FnMut(&HelloRow),
+        on_hello: impl FnMut(TableHello<'_>),
     ) -> Result<usize, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(0);
@@ -417,23 +414,22 @@ pub(crate) struct FirstHello {
 
 #[cfg(not(feature = "engine-tokio"))]
 impl FirstHello {
-    /// The node's row, where the window's table keeps it.
-    fn row(&self) -> Option<&wz_session_core::scouting_host::HelloRow> {
-        // SAFETY: a `FirstHello` is made only from a claim whose window ran over the table its
-        // `parts` made, and it lends the table to nothing else.
-        unsafe { self.claim.table() }.first()
+    /// The node's Hello, where the window's table keeps it.
+    fn hello(&self) -> Option<TableHello<'_>> {
+        self.claim.table().first()
     }
 
-    /// Whether the node named a locator to dial.
+    /// Whether the node named a locator to dial: one the open can lend.
     fn names_a_locator(&self) -> bool {
-        self.row()
-            .is_some_and(|row| HelloFacts::locator_count(row) != 0)
+        self.views(&mut [""]) != 0
     }
 
-    /// The node's locators written into `out` as views of its row, in the order its Hello carried
-    /// them, as many as `out` holds; how many were written (`HelloRow::locator_views`).
+    /// The node's locators written into `out` as views of its Hello, in the order it carried
+    /// them, as many as `out` holds; how many were written (`TableHello::read`).
     pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {
-        self.row().map_or(0, |row| row.locator_views(out))
+        self.hello()
+            .and_then(|hello| hello.read(out))
+            .map_or(0, |read| read.kept)
     }
 }
 
@@ -460,11 +456,13 @@ pub(crate) struct HelloState {
 
 impl HelloState {
     /// A hello that owns copies of `locators`.
+    #[cfg(any(feature = "engine-tokio", test))]
     fn new(zid: z_id_t, whatami: z_whatami_t, locators: Vec<String>) -> Box<Self> {
         Self::owning(zid, whatami, StringArrayState::new(locators))
     }
 
     /// A hello that owns `locators`.
+    #[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
     fn owning(zid: z_id_t, whatami: z_whatami_t, locators: Box<StringArrayState>) -> Box<Self> {
         let locators_loan = loan_of(&locators);
         Box::new(Self {
@@ -501,40 +499,76 @@ fn loan_of(locators: &StringArrayState) -> z_loaned_string_array_t {
     }
 }
 
-/// Hand `on_hello` the scouted `hello` as pico's callback reads it, its locators lent from the
-/// Hello's own strings (the window's row, or the host's Hello), so a delivery copies none of them.
-/// A Hello with more locators than a table of views holds (`MAX_ADMIN_LOCATORS`) is handed through
-/// an array of its own copies.
-fn lend_hello(hello: &impl HelloFacts, on_hello: &mut impl FnMut(&mut HelloState)) {
-    let whatami = hello.whatami().map_or(0, |w| u32::from(w.to_api()));
-    let zid = z_id_t::from_wire(hello.zid());
-    let count = hello.locator_count();
-    if count > caps::MAX_ADMIN_LOCATORS {
-        let copies = (0..count)
-            .filter_map(|k| hello.locator(k))
-            .map(String::from)
-            .collect();
-        on_hello(&mut HelloState::new(zid, whatami, copies));
-        return;
-    }
+/// The value pico's callback reads for `whatami`: `0` for bits no role maps to.
+fn whatami_of(whatami: Option<wz_codecs::whatami::WhatAmI>) -> z_whatami_t {
+    whatami.map_or(0, |w| u32::from(w.to_api()))
+}
+
+/// Hand `on_hello` the hello of `zid` and `whatami` as pico's callback reads it, its locators
+/// lent from where the scout keeps them: a table of views on this frame, filled in one loop, so a
+/// delivery copies no locator. One body for every delivery, whatever holds the Hello.
+fn lend_locators(
+    zid: z_id_t,
+    whatami: z_whatami_t,
+    locators: &[&str],
+    on_hello: &mut dyn FnMut(&mut HelloState),
+) {
     const EMPTY: z_loaned_string_t = z_loaned_string_t {
         _start: core::ptr::null(),
         _len: 0,
     };
-    // Filled over the Hello's own count: a fill over the table's bound is unrolled once per view,
-    // each with its own copy of the Hello's `locator`.
-    let mut views = [EMPTY; caps::MAX_ADMIN_LOCATORS];
-    for (k, view) in views.iter_mut().enumerate().take(count) {
-        if let Some(locator) = hello.locator(k) {
-            *view = z_loaned_string_t {
-                _start: locator.as_ptr(),
-                _len: locator.len(),
-            };
-        }
+    let mut views = [EMPTY; caps::SCOUT_HELLO_LOCATORS];
+    let count = locators.len().min(views.len());
+    for (view, locator) in views.iter_mut().zip(locators) {
+        *view = z_loaned_string_t {
+            _start: locator.as_ptr(),
+            _len: locator.len(),
+        };
     }
-    // SAFETY: `views` and the Hello's strings outlive the array, which this frame keeps.
-    let array = unsafe { StringArrayState::lent(views.get(..count).unwrap_or(views.as_slice())) };
+    // SAFETY: `views` and the strings they view outlive the array, which this frame keeps.
+    let array = unsafe { StringArrayState::lent(views.get(..count).unwrap_or_default()) };
     on_hello(&mut HelloState::lent(zid, whatami, &array));
+}
+
+/// Hand `on_hello` a Hello the window's table recorded, its locators lent from the table's own
+/// bytes. The table keeps the Hello whole; a delivery lends at most `SCOUT_HELLO_LOCATORS` of its
+/// locators, as many as a kept hello holds, and allocates nothing.
+#[cfg(not(feature = "engine-tokio"))]
+fn lend_hello(hello: TableHello<'_>, on_hello: &mut impl FnMut(&mut HelloState)) {
+    let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
+    let Some(read) = hello.read(&mut locators) else {
+        return;
+    };
+    lend_locators(
+        z_id_t::from_wire(&read.zid),
+        whatami_of(read.whatami),
+        locators.get(..read.kept).unwrap_or_default(),
+        on_hello,
+    );
+}
+
+/// Hand `on_hello` a Hello the tokio engine decoded onto the heap, its locators lent from its own
+/// strings. Such a Hello has no bound, so one with more locators than a table of views holds is
+/// handed through an array of its own copies.
+#[cfg(feature = "engine-tokio")]
+fn lend_hello(hello: &ScoutedHello, on_hello: &mut impl FnMut(&mut HelloState)) {
+    let whatami = whatami_of(hello.whatami);
+    let zid = z_id_t::from_wire(&hello.zid);
+    if hello.locators.len() > caps::SCOUT_HELLO_LOCATORS {
+        on_hello(&mut HelloState::new(zid, whatami, hello.locators.clone()));
+        return;
+    }
+    let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
+    for (view, locator) in locators.iter_mut().zip(&hello.locators) {
+        *view = locator;
+    }
+    let count = hello.locators.len();
+    lend_locators(
+        zid,
+        whatami,
+        locators.get(..count).unwrap_or_default(),
+        on_hello,
+    );
 }
 
 /// Owned hello (pico `z_owned_hello_t`, 56 B measured).
@@ -1229,8 +1263,8 @@ pub unsafe extern "C" fn z_scout(
 /// its own re-scouting provoked. The FSM carries pico's `exit_on_first == false` survey arm now,
 /// so the shared drive is a single window, and the WHEN and the ORDER of the callbacks — after
 /// the window, last responder first — are settled once in
-/// `wz_session_core::scouting_host::deliver_in_upstream_order` against upstream rather than
-/// twice here and there.
+/// `wz_session_core::scouting_host::hello_table::HelloTable::deliver_in_upstream_order` against
+/// upstream rather than twice here and there.
 ///
 /// All this side keeps is the ABI mapping: a scouted hello becomes the `HelloState` behind
 /// pico's `z_loaned_hello_t`. `policy` and `limits` are the scout's snapshots, handed to the
@@ -1280,7 +1314,8 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
 mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
-    use wz_session_core::scouting_host::{HelloRow, ScoutedHello};
+    #[cfg(not(feature = "engine-tokio"))]
+    use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
 
     /// The three C-allocated structs of this plane, pinned against the sizes
     /// MEASURED off the pinned zenoh-pico headers on a 64-bit host (56 / 32 / 24). A C
@@ -1515,77 +1550,96 @@ mod tests {
         }
     }
 
-    /// A Hello of `count` locators from the node whose id is all `7`s.
+    /// The locators of a Hello of `count` of them.
+    fn locators(count: usize) -> Vec<String> {
+        (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect()
+    }
+
+    /// A Hello of `count` locators from the node whose id is all `7`s, as the tokio engine
+    /// decodes it.
+    #[cfg(feature = "engine-tokio")]
     fn scouted(count: usize) -> ScoutedHello {
         ScoutedHello {
             version: 9,
             whatami: None,
             zid: SessionZid::from([7; 16]),
-            locators: (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect(),
+            locators: locators(count),
         }
+    }
+
+    /// A table that recorded one Hello of `count` locators from a peer whose id is all `7`s, as
+    /// the cooperative engine's window records it.
+    #[cfg(not(feature = "engine-tokio"))]
+    fn recorded(count: usize) -> Box<HelloTable> {
+        let locators = locators(count);
+        // [S_MID_HELLO | L][version][cbyte: peer, a zid of 16 bytes][zid][n]([len][locator])*
+        let mut bytes = vec![0x02 | 0x20, 0x09, 0x01 | (15 << 4)];
+        bytes.extend_from_slice(&[7; 16]);
+        bytes.push(locators.len() as u8);
+        for locator in &locators {
+            bytes.push(locator.len() as u8);
+            bytes.extend_from_slice(locator.as_bytes());
+        }
+        let mut table = Box::new(HelloTable::new());
+        assert!(table.stage(&bytes, false), "the test's own Hello is taken");
+        table.commit();
+        assert_eq!(table.len(), 1, "the test's own Hello is recorded");
+        table
+    }
+
+    /// The locators lent to the callback, as `(start, len)` of each view, and the role it reads.
+    ///
+    /// # Safety
+    /// `state` is a live hello, lent for this call.
+    unsafe fn lent_views(state: &mut HelloState) -> (Vec<(*const u8, usize)>, z_whatami_t) {
+        let loaned = lent_to_callback(state);
+        let locators = zp_hello_locators(&loaned);
+        let views = (0..z_string_array_len(locators))
+            .map(|k| {
+                let view = &*z_string_array_get(locators, k);
+                (view._start, view._len)
+            })
+            .collect();
+        assert_eq!(z_hello_zid(&loaned).id[0], 7);
+        (views, z_hello_whatami(&loaned))
     }
 
     /// A scouted Hello is handed to the callback with its locators lent from its own strings:
     /// each view the callback reads points at the bytes the window decoded, so a delivery copies
     /// none of them. Turned red by a delivery that copies the locators.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_delivered_hello_lends_the_scouted_locators() {
-        let hello = scouted(caps::MAX_ADMIN_LOCATORS.min(2));
-        let mut seen = 0;
-        lend_hello(&hello, &mut |state: &mut HelloState| {
-            let loaned = lent_to_callback(state);
-            // SAFETY: a live hello, lent for this call.
-            unsafe {
-                let locators = zp_hello_locators(&loaned);
-                assert_eq!(z_string_array_len(locators), hello.locators.len());
-                for (k, locator) in hello.locators.iter().enumerate() {
-                    let view = &*z_string_array_get(locators, k);
-                    assert_eq!(view._start, locator.as_ptr(), "locator {k} is lent");
-                    assert_eq!(view._len, locator.len());
-                }
-                assert_eq!(z_hello_zid(&loaned).id[0], 7);
-                assert_eq!(z_hello_whatami(&loaned), 0);
-            }
-            seen += 1;
-        });
-        assert_eq!(seen, 1);
-    }
-
-    /// A Hello of as many locators as the table of views holds, the most it lends, is handed
-    /// with each of them lent from its own strings.
-    ///
-    /// # Control
-    ///
-    /// A fill that stops short of the Hello's count leaves the last view empty: its start is not
-    /// the locator's and reds.
-    #[test]
-    fn a_hello_as_long_as_the_views_lends_each_locator() {
-        let hello = scouted(caps::MAX_ADMIN_LOCATORS);
-        let mut seen = 0;
-        lend_hello(&hello, &mut |state: &mut HelloState| {
-            let loaned = lent_to_callback(state);
-            // SAFETY: a live hello, lent for this call.
-            unsafe {
-                let locators = zp_hello_locators(&loaned);
-                assert_eq!(z_string_array_len(locators), caps::MAX_ADMIN_LOCATORS);
-                for (k, locator) in hello.locators.iter().enumerate() {
-                    let view = &*z_string_array_get(locators, k);
-                    assert_eq!(view._start, locator.as_ptr(), "locator {k} is lent");
-                    assert_eq!(view._len, locator.len());
-                }
-            }
-            seen += 1;
-        });
-        assert_eq!(seen, 1);
+        for count in [
+            caps::SCOUT_HELLO_LOCATORS.min(2),
+            caps::SCOUT_HELLO_LOCATORS,
+        ] {
+            let hello = scouted(count);
+            let mut seen = 0;
+            lend_hello(&hello, &mut |state: &mut HelloState| {
+                // SAFETY: a live hello, lent for this call.
+                let (views, whatami) = unsafe { lent_views(state) };
+                let wanted: Vec<_> = hello
+                    .locators
+                    .iter()
+                    .map(|l| (l.as_ptr(), l.len()))
+                    .collect();
+                assert_eq!(views, wanted, "each of {count} locators is lent");
+                assert_eq!(whatami, 0, "a role no bits map to reads as none");
+                seen += 1;
+            });
+            assert_eq!(seen, 1);
+        }
     }
 
     /// A Hello with more locators than the table of views holds is handed whole, through copies,
     /// and a clone of a delivered hello, lent or not, owns copies that outlive the scouted Hello.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_long_hello_is_handed_whole_and_a_clone_outlives_the_scouted_one() {
         for count in [
-            caps::MAX_ADMIN_LOCATORS.min(2),
-            caps::MAX_ADMIN_LOCATORS + 1,
+            caps::SCOUT_HELLO_LOCATORS.min(2),
+            caps::SCOUT_HELLO_LOCATORS + 1,
         ] {
             let hello = scouted(count);
             let mut cloned = z_owned_hello_t::null_value();
@@ -1599,44 +1653,91 @@ mod tests {
             });
             drop(hello);
             // SAFETY: the clone is a live owned hello, dropped once.
-            unsafe {
-                let locators = zp_hello_locators(z_hello_loan(&cloned));
-                assert_eq!(z_string_array_len(locators), count, "{count} locators");
-                if count > 0 {
-                    let first = &*z_string_array_get(locators, 0);
-                    let bytes = core::slice::from_raw_parts(first._start, first._len);
-                    assert_eq!(bytes, b"tcp/10.0.0.0:7447");
-                }
-                z_hello_drop(z_hello_move(&mut cloned));
-            }
+            unsafe { assert_the_clone_holds(&mut cloned, count) };
         }
     }
-    /// A window's row is lent as a host's Hello is: each view points into the row's own text, so a
-    /// scout over the cooperative engine copies no locator either. Turned red by a delivery that
-    /// copies the row's locators.
+
+    /// A recorded Hello is lent from the table's own bytes: each view the callback reads points
+    /// into the bytes the Hello arrived in, so a delivery copies no locator, and its role is the
+    /// API's. Turned red by a delivery that copies the locators or lends a view short of the
+    /// Hello's count.
+    #[cfg(not(feature = "engine-tokio"))]
     #[test]
-    fn a_window_row_lends_its_own_text() {
-        let hello = scouted(caps::MAX_ADMIN_LOCATORS.min(2));
-        let row = HelloRow::of(&hello);
-        let start = (&row as *const HelloRow).cast::<u8>();
-        let span = start..start.wrapping_add(core::mem::size_of::<HelloRow>());
-        let mut seen = 0;
-        lend_hello(&row, &mut |state: &mut HelloState| {
-            let loaned = lent_to_callback(state);
-            // SAFETY: a live hello, lent for this call.
-            unsafe {
-                let locators = zp_hello_locators(&loaned);
-                assert_eq!(z_string_array_len(locators), hello.locators.len());
-                for (k, locator) in hello.locators.iter().enumerate() {
-                    let view = &*z_string_array_get(locators, k);
-                    assert!(span.contains(&view._start), "locator {k} is the row's");
-                    let bytes = core::slice::from_raw_parts(view._start, view._len);
+    fn a_recorded_hello_lends_the_tables_bytes() {
+        for count in [
+            caps::SCOUT_HELLO_LOCATORS.min(2),
+            caps::SCOUT_HELLO_LOCATORS,
+        ] {
+            let table = recorded(count);
+            let hello = table.first().expect("a recorded Hello");
+            let span = hello.bytes().as_ptr_range();
+            let wanted = locators(count);
+            let mut seen = 0;
+            lend_hello(hello, &mut |state: &mut HelloState| {
+                // SAFETY: a live hello, lent for this call.
+                let (views, whatami) = unsafe { lent_views(state) };
+                assert_eq!(views.len(), count, "each of {count} locators is lent");
+                for (k, ((start, len), locator)) in views.into_iter().zip(&wanted).enumerate() {
+                    assert!(span.contains(&start), "locator {k} is the table's");
+                    // SAFETY: the view lends `len` bytes the table keeps.
+                    let bytes = unsafe { core::slice::from_raw_parts(start, len) };
                     assert_eq!(bytes, locator.as_bytes());
                 }
-            }
-            seen += 1;
-        });
-        assert_eq!(seen, 1);
+                assert_eq!(whatami, 2, "a peer reads as the API's peer");
+                seen += 1;
+            });
+            assert_eq!(seen, 1);
+        }
+    }
+
+    /// A recorded Hello with more locators than a delivery's views lends as many as they hold, in
+    /// the order it carried them, and the clone of a delivered hello owns copies that outlive the
+    /// table. Turned red by a delivery that drops the Hello or lends past its views.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_long_recorded_hello_lends_its_first_locators_and_a_clone_outlives_the_table() {
+        for count in [
+            caps::SCOUT_HELLO_LOCATORS.min(2),
+            caps::SCOUT_HELLO_LOCATORS + 1,
+        ] {
+            let lent = count.min(caps::SCOUT_HELLO_LOCATORS);
+            let mut table = recorded(count);
+            let mut cloned = z_owned_hello_t::null_value();
+            let mut seen = 0;
+            lend_hello(
+                table.first().expect("a recorded Hello"),
+                &mut |state: &mut HelloState| {
+                    let loaned = lent_to_callback(state);
+                    // SAFETY: a live hello, lent for this call, and a writable destination.
+                    unsafe {
+                        assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), lent);
+                        assert_eq!(z_hello_clone(&mut cloned, &loaned), crate::result::Z_OK);
+                    }
+                    seen += 1;
+                },
+            );
+            assert_eq!(seen, 1, "a Hello of {count} locators is delivered");
+            table.clear();
+            drop(table);
+            // SAFETY: the clone is a live owned hello, dropped once.
+            unsafe { assert_the_clone_holds(&mut cloned, lent) };
+        }
+    }
+
+    /// `cloned` holds `count` locators, the first of them the first a test Hello carries; it is
+    /// dropped.
+    ///
+    /// # Safety
+    /// `cloned` is a live owned hello.
+    unsafe fn assert_the_clone_holds(cloned: &mut z_owned_hello_t, count: usize) {
+        let locators = zp_hello_locators(z_hello_loan(cloned));
+        assert_eq!(z_string_array_len(locators), count, "{count} locators");
+        if count > 0 {
+            let first = &*z_string_array_get(locators, 0);
+            let bytes = core::slice::from_raw_parts(first._start, first._len);
+            assert_eq!(bytes, b"tcp/10.0.0.0:7447");
+        }
+        z_hello_drop(z_hello_move(cloned));
     }
 
     /// The cooperative engine's table of Hellos is one: a scout asked on the thread whose window
