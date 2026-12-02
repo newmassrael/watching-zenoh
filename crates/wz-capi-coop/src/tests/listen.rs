@@ -285,6 +285,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
@@ -1365,6 +1366,7 @@ fn beside_a_keeping_client(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(

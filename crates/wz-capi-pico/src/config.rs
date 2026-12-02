@@ -563,6 +563,10 @@ pub(crate) struct ConfigState {
     /// the program and judged whole when they were handed.
     #[cfg(feature = "key-set-closed")]
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
+    /// The region of the program's memory the session opened from this config reserves its arena
+    /// in (`zext_config_session_region`), in place of the build's memory.
+    #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+    pub(crate) region: Option<crate::session_region::SessionRegion>,
 }
 
 impl ConfigState {
@@ -637,6 +641,8 @@ impl ConfigState {
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
+            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            addr_of_mut!((*at).region).write(None);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -658,6 +664,8 @@ impl ConfigState {
             entity_links,
             #[cfg(feature = "key-set-closed")]
             key_set,
+            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            region,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -675,6 +683,8 @@ impl ConfigState {
         addr_of_mut!((*at).entity_links).write(entity_links.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
+        #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+        addr_of_mut!((*at).region).write(*region);
     }
 }
 

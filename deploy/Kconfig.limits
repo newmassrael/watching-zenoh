@@ -123,6 +123,17 @@ config WZ_LIMIT_MAX_QUERYABLES
 	  The queryables a session holds at once, a background one included until
 	  the session closes. Declaring one more is refused while the table is full.
 
+config WZ_LIMIT_MAX_HISTORY_QUERYABLES
+	int "MAX_HISTORY_QUERYABLES"
+	default 0
+	help
+	  The queryables of history caches (an advanced publisher's cache, a replay
+	  publisher's) a session keeps rows for beside MAX_QUERYABLES. A cache's
+	  queryable takes one of these rows while the session's share of them has one
+	  free, and otherwise a row of MAX_QUERYABLES, as every cache's does where none
+	  is reserved; an application's queryable never takes one. 0 (the default)
+	  reserves none.
+
 config WZ_LIMIT_MAX_PENDING_QUERIES
 	int "MAX_PENDING_QUERIES"
 	default 16

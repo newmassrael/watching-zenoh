@@ -4705,6 +4705,22 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
+    // A config that names a region of the program's memory has the arena reserved there in place
+    // of the build's memory, the region taken for this open until it ends (`crate::session_region`):
+    // one held by another open or a session refuses this one before anything is bound or dialled,
+    // as a memory with none to give does.
+    #[cfg(feature = "object-pool-region")]
+    let (storage, _region_claim) = match config.region.map(|region| region.claim()) {
+        None => (storage, None),
+        Some(Some((memory, claim))) => (
+            wz_capi_coop::arena::OpenStorage {
+                memory,
+                plan: storage.plan,
+            },
+            Some(claim),
+        ),
+        Some(None) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    };
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
     let mut dial_views = [""; REGION_DIALS];

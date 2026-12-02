@@ -2290,6 +2290,63 @@ typedef struct zext_session_step_report_t {
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
                                     zext_session_step_report_t *report);
+
+/* The tasks of a session, run on threads the program makes. The cooperative
+ * engine runs one task per session, its read task ("read"), which reads
+ * every link of the session, keeps each lease, dials a lost link again and
+ * runs what is due; a session the application drives runs none. A program
+ * that places its threads itself arms the task before it makes the thread,
+ * and on that thread runs it until it is told to stop (zp_stop_read_task,
+ * z_close, the session's drop), which waits for the run to return; a program
+ * that could not make its thread withdraws the arm. Once run has returned the
+ * library holds nothing of the thread. Every door answers _Z_ERR_NULL for a
+ * NULL session or out, Z_EINVAL for an index past the count, and
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine. */
+
+/* How many tasks session runs, in out: 1, or 0 when the application drives
+ * it. */
+z_result_t zext_session_task_count(const z_loaned_session_t *session,
+                                   size_t *out);
+
+/* The name of task index, a static string of the library, in out. */
+z_result_t zext_session_task_name(const z_loaned_session_t *session,
+                                  size_t index, const char **out);
+
+/* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
+ * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
+ * library's read task runs or the task is armed already;
+ * Z_ERR_SESSION_CLOSED for a closed session. */
+z_result_t zext_session_task_arm(const z_loaned_session_t *session,
+                                 size_t index);
+
+/* Run armed task index on the calling thread until it is told to stop or the
+ * session ends. Z_OK once the run ended, also for a task stopped before its
+ * run began; Z_EINVAL for a task not armed or run already;
+ * Z_ERR_SESSION_CLOSED for a session closed before the run began. */
+z_result_t zext_session_task_run(const z_loaned_session_t *session,
+                                 size_t index);
+
+/* Withdraw the arm of task index. Z_OK; Z_EINVAL for a task not armed or
+ * whose run has begun. */
+z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
+                                    size_t index);
+#endif
+
+/* The rows of a session's queryables kept for history caches (an advanced
+ * publisher's cache, a replay publisher's). A build that states
+ * MAX_HISTORY_QUERYABLES keeps that many rows at each open, beside
+ * MAX_QUERYABLES: a cache's queryable takes one while the session's share of
+ * them has one free, and otherwise a row of MAX_QUERYABLES, as every cache's
+ * does where none is kept; an application's queryable never takes one. The
+ * share is every kept row at the open. This states the share from now on: a
+ * lower share keeps the caches declared, and the kept rows it no longer covers
+ * stay out of an application's reach. Z_OK; _Z_ERR_NULL for a NULL session;
+ * Z_EINVAL for a share past the rows kept, nothing changed;
+ * Z_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on the
+ * tokio engine, which keeps no row for caches. */
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
+                                           size_t share);
 #endif
 
 /* ================================================ callbacks
@@ -3161,6 +3218,73 @@ bool zext_internal_channel_reply_check(
 #endif
 #endif /* WZ_FEATURE_PLACED_CHANNELS */
 
+/* The numbers zext_object_pool_kind reports one pool by: each kind of object
+ * the program holds keeps its number in every build (a number between them is
+ * a kind whose objects take no slot), and after the kinds come the pools of
+ * payload blocks, small, middle and largest. */
+#define ZEXT_OBJECT_POOL_KIND_SESSION 0
+#define ZEXT_OBJECT_POOL_KIND_SAMPLE 6
+#define ZEXT_OBJECT_POOL_KIND_REPLY 7
+#define ZEXT_OBJECT_POOL_KIND_QUERY 8
+#define ZEXT_OBJECT_POOL_KIND_CONFIG 10
+#define ZEXT_OBJECT_POOL_KIND_HELLO 11
+#define ZEXT_OBJECT_POOL_KIND_QUERIER 12
+#define ZEXT_OBJECT_POOL_KIND_KEYEXPR 13
+#define ZEXT_OBJECT_POOL_KIND_ENCODING 14
+#define ZEXT_OBJECT_POOL_KIND_GET 15
+#define ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET 16
+#define ZEXT_OBJECT_POOL_KIND_DECL_WATCH 18
+#define ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER 19
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER 20
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER 21
+#define ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER 22
+#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK 23
+#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK 24
+#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK 25
+#define ZEXT_OBJECT_POOL_KINDS 26
+
+typedef struct zext_object_pool_kind_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t slot_bytes;
+  size_t slots;
+  size_t in_use;
+  size_t high_water;
+  size_t refused;
+  size_t bytes;
+} zext_object_pool_kind_t;
+
+/* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes
+ * of one of its slots, and while pools are reserved its slots, the bytes
+ * those take (bytes), those in use, the most in use at once and the objects
+ * it refused. Z_OK; _Z_ERR_NULL for a NULL out; Z_EINVAL for a struct_size
+ * short of the struct or a number no kind has (a gap, or past the last);
+ * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
+ * the cooperative engine lies in its own arena). A refusal writes nothing. */
+z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
+
+/* ================================================ the TLS library's memory
+ *
+ * In a library built with the TLS channel of tls/ links, the first tls/
+ * link of the process starts the TLS library on an arena: by default a
+ * block of the heap the library sizes (4 MiB on a host), or the memory the
+ * program placed before then. Once the library has started on placed
+ * memory, the memory is the library's for the process: its allocator is
+ * process-wide and what it made from it is lent for the program's life. */
+
+/* Hand the TLS library the len bytes at base for its arena, which the
+ * program must not touch until zext_tls_memory_release gives them back and,
+ * once the library has started on them, never again. A second call before
+ * the start replaces the first, whose memory is the program's again. Z_OK;
+ * _Z_ERR_NULL for a NULL base; Z_EINVAL for a len of 0, or once the library
+ * has started. A refusal takes nothing. */
+z_result_t zext_tls_memory_place(void *base, size_t len);
+
+/* Give the placed memory back while the library has not started on it, so
+ * that the first start takes the heap's block. Z_OK, also with nothing
+ * placed or when the library started without it; Z_EINVAL once the library
+ * has started on the placed memory, which it keeps. */
+z_result_t zext_tls_memory_release(void);
+
 /* ================================================ the message catalog
  *
  * A deployment's messages, declared once as data: one JSON5 text names the
@@ -3930,6 +4054,46 @@ z_result_t zext_declare_advanced_publisher_in(
 z_result_t zext_session_history_clock(const z_loaned_session_t *session,
                                         zext_clock_read_fn *read,
                                         void *context);
+
+/* ================================================ a session's region
+ *
+ * In a library built with the object-pool-region capability, a config may
+ * name a region of the program's memory that the session opened from it
+ * reserves its arena in, in place of the build's memory. The library keeps
+ * its record of the region in the region's first
+ * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
+ * lays the arena after them. The region is the session's from the open until
+ * the session and every entity of it are dropped; one open at a time holds
+ * it. An open whose arena does not fit is refused with
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or dialled, what it
+ * asked recorded: a program sizes its region by an open that asks. */
+#define ZEXT_SESSION_REGION_ALIGN 16
+#define ZEXT_SESSION_REGION_HEAD_BYTES 64
+
+typedef struct zext_session_region_state_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t asked_bytes; /* what the last open asked of the region, head
+                         included, fit or not */
+  size_t held_bytes;  /* what a session's arena holds of it now, head
+                         included; 0: the program's again */
+} zext_session_region_state_t;
+
+/* The session opened from config reserves its arena in the len bytes at
+ * base. A second call replaces the first. Z_OK; _Z_ERR_NULL for a NULL
+ * config or base; Z_EINVAL for a base not aligned to
+ * ZEXT_SESSION_REGION_ALIGN, a len not past the head, or a head that is
+ * neither zero nor a record of the library's (left as it is);
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine. z_open over a region another
+ * open or a session holds, or too short for the arena, answers
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY. */
+z_result_t zext_config_session_region(z_loaned_config_t *config, void *base,
+                                      size_t len);
+
+/* The library's record of the region at base, in out. Z_OK; _Z_ERR_NULL for
+ * a NULL argument; Z_EINVAL for a struct_size short of the struct, a base
+ * not aligned, or a head that holds no record. A refusal writes nothing. */
+z_result_t zext_session_region_state(const void *base,
+                                     zext_session_region_state_t *out);
 
 /* ================================================ the extension interface
  *

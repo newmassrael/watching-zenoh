@@ -220,6 +220,27 @@ const _: LimitDomain = MaxQueryables::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxQueryablesHeld = Limited<MaxQueryables, { MaxQueryables::HELD }>;
 
+/// `MAX_HISTORY_QUERYABLES`: The queryables of history caches (an advanced publisher's
+/// cache, a replay publisher's) a session keeps rows for beside MAX_QUERYABLES.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxHistoryQueryables;
+
+impl LimitSpec for MaxHistoryQueryables {
+    type Value = Quota;
+    const LIMIT: &'static str = "MAX_HISTORY_QUERYABLES";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_HISTORY_QUERYABLES);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = MaxHistoryQueryables::DOMAIN;
+
+/// How `MAX_HISTORY_QUERYABLES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type MaxHistoryQueryablesHeld = Limited<MaxHistoryQueryables, { MaxHistoryQueryables::HELD }>;
+
 /// `MAX_PENDING_QUERIES`: The queries (gets) a session has waiting for their replies at
 /// once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1825,6 +1846,7 @@ impl SessionLimits {
         limits.keep(&DeliveryLaneBytesHeld::build_default());
         limits.keep(&DeliveryLaneCallbacksHeld::build_default());
         limits.keep(&MaxQueryablesHeld::build_default());
+        limits.keep(&MaxHistoryQueryablesHeld::build_default());
         limits.keep(&MaxPendingQueriesHeld::build_default());
         limits.keep(&LinkNotedRequestsHeld::build_default());
         limits.keep(&MaxDeclObserversHeld::build_default());
@@ -2046,6 +2068,26 @@ impl SessionLimits {
     /// Selects `MAX_QUERYABLES`, when the build's domain holds `value`.
     pub fn select_max_queryables(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxQueryablesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `MAX_HISTORY_QUERYABLES` as this snapshot holds it.
+    pub const fn max_history_queryables(&self) -> Quota {
+        self.max_history_queryables_held().get()
+    }
+
+    /// `MAX_HISTORY_QUERYABLES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn max_history_queryables_held(&self) -> MaxHistoryQueryablesHeld {
+        self.limit()
+    }
+
+    /// Selects `MAX_HISTORY_QUERYABLES`, when the build's domain holds `value`.
+    pub fn select_max_history_queryables(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MaxHistoryQueryablesHeld::select(value)?);
         Ok(())
     }
 
@@ -3270,8 +3312,14 @@ unsafe impl LimitField<SessionLimits> for MaxQueryables {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxPendingQueries {
+unsafe impl LimitField<SessionLimits> for MaxHistoryQueryables {
     const WORD: usize = word_after::<MaxQueryables, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxPendingQueries {
+    const WORD: usize = word_after::<MaxHistoryQueryables, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3641,7 +3689,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 70;
+pub const SESSION_LIMIT_COUNT: usize = 71;
 
 /// Every limit of [`SessionLimits`] as a reader that names it by its id sees it, in the order of
 /// its words.
@@ -3654,6 +3702,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<DeliveryLaneBytes>(),
     LimitEntry::of::<DeliveryLaneCallbacks>(),
     LimitEntry::of::<MaxQueryables>(),
+    LimitEntry::of::<MaxHistoryQueryables>(),
     LimitEntry::of::<MaxPendingQueries>(),
     LimitEntry::of::<LinkNotedRequests>(),
     LimitEntry::of::<MaxDeclObservers>(),

@@ -232,6 +232,7 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
@@ -348,6 +349,7 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         WireKey::literal(),
         None,
         wz_capi_port::EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
             sink: answer(),
@@ -424,6 +426,7 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
@@ -1377,6 +1380,7 @@ fn a_kept_query_answers_and_ends_through_the_port(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
@@ -1752,7 +1756,7 @@ mod shared_memory {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable { complete: // Not complete, so that a query of best matching is routed to every one.
+                wz_capi_port::EntityOrder::Queryable { history: false, complete: // Not complete, so that a query of best matching is routed to every one.
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
                     move |query: &dyn QueryView,
                           _out: &mut dyn ReplyOut,
@@ -1924,6 +1928,7 @@ mod shared_memory {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
@@ -2027,6 +2032,7 @@ mod shared_memory {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
@@ -2309,6 +2315,7 @@ fn the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(|_, _, _| {}),

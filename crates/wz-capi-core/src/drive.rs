@@ -7505,6 +7505,7 @@ mod multicast_face_tests {
                     crate::faces::WireKey::literal(),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: true,
                         allowed_origin: Locality::Any,
                         sink: answering_queryable(),

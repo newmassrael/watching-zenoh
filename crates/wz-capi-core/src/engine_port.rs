@@ -956,7 +956,9 @@ impl SessionEngine for SharedSession {
                 Ok(declared.by_id())
             }
             #[cfg(feature = "queryable")]
+            // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
             EntityOrder::Queryable {
+                history: _,
                 complete,
                 allowed_origin,
                 sink,

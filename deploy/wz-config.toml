@@ -3109,6 +3109,34 @@ reason = "No key of upstream's configuration bounds it: a zenoh session holds it
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queryables: HashMap<Id, Arc<QueryableState>>,`"]
 
 [[limit]]
+id = "MAX_HISTORY_QUERYABLES"
+kconfig = "WZ_LIMIT_MAX_HISTORY_QUERYABLES"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 0
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The queryables of history caches (an advanced publisher's cache, a replay
+publisher's) a session keeps rows for beside MAX_QUERYABLES. A cache's
+queryable takes one of these rows while the session's share of them has one
+free, and otherwise a row of MAX_QUERYABLES, as every cache's does where none
+is reserved; an application's queryable never takes one. 0 (the default)
+reserves none.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a zenoh history cache declares its queryable as an application declares one, into the session's one map of queryables (`zenoh-ext/src/advanced_cache.rs` @ `.declare_queryable(&queryable_key_expr)`), and zenoh-pico's through its public door, onto the session's one list of queryables, which no constant of its own bounds (`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `res = z_declare_queryable(zs, &cache->_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`). Neither keeps room for a cache apart from the application's queryables, so the default reserves none and a cache takes a row of MAX_QUERYABLES, as it does there."
+cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queryables: HashMap<Id, Arc<QueryableState>>,`"]
+
+[[limit]]
 id = "MAX_PENDING_QUERIES"
 kconfig = "WZ_LIMIT_MAX_PENDING_QUERIES"
 kind = "bound"

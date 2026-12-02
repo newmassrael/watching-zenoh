@@ -761,6 +761,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         WireKey::literal(),
         None,
         wz_capi_port::EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(

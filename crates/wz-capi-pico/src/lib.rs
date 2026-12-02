@@ -672,6 +672,14 @@ mod session_place;
 // (`zext.h`) of the unstable surface, over the session core's rows.
 #[cfg(feature = "session-memory")]
 pub mod session_memory;
+// The rows of a session's queryables kept for history caches: a wz door (`zext.h`) of the
+// unstable surface, over the session's tables.
+#[cfg(feature = "queryable")]
+pub mod history_queryables;
+// A session's arena over memory the program hands over: wz doors (`zext.h`) of the unstable
+// surface, over the cooperative engine's arena.
+#[cfg(feature = "object-pool-region")]
+pub mod session_region;
 // How the session a config opens is driven, and the drive thread of one the application drives:
 // a wz door (`zext.h`) of the multi-threaded arm, beside the step.
 #[cfg(feature = "multi-thread")]
@@ -681,6 +689,10 @@ pub mod drive_mode;
 // needs none of it.
 #[cfg(feature = "session-step")]
 pub mod session_step;
+// The tasks of a session, run on threads the program makes: wz doors (`zext.h`) of the
+// multi-threaded arm, beside the step.
+#[cfg(feature = "session-step")]
+pub mod session_task;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(
@@ -784,6 +796,10 @@ pub mod time_base;
 // unstable surface, a family of its own apart from the doors that state a set.
 #[cfg(feature = "token-state")]
 pub mod token_state;
+// The memory the TLS library's arena lies in, which the program may place before the library
+// starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
+#[cfg(feature = "tls-mbedtls")]
+pub mod tls_memory;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

@@ -968,6 +968,10 @@ pub(crate) struct Pools {
     ends: [usize; POOLS],
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
+    /// What each pool has done, the same counts as [`Self::counts`] kept pool by pool, so a
+    /// report names the kind that holds or was refused a slot and not only its class.
+    #[cfg(any(test, feature = "object-pool"))]
+    by_pool: [ClassCount; POOLS],
 }
 
 impl Pools {
@@ -982,6 +986,8 @@ impl Pools {
             ends: [0; POOLS],
             #[cfg(any(test, feature = "object-pool"))]
             counts: [ClassCount::default(); CLASSES + 1],
+            #[cfg(any(test, feature = "object-pool"))]
+            by_pool: [ClassCount::default(); POOLS],
         }
     }
 
@@ -1033,7 +1039,7 @@ impl Pools {
         let size = pool.size;
         // SAFETY: the pool was laid over the memory at `base`.
         let slot = unsafe { pool.take(base) };
-        self.counted(size, slot)
+        self.counted(Some(kind as usize), size, slot)
     }
 
     /// A block of at least `bytes` bytes from the pools of payload blocks, and the bytes it has:
@@ -1042,41 +1048,58 @@ impl Pools {
     /// the bytes' own class when no pool's blocks hold them.
     fn take_payload(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         let base = self.base;
+        // The smallest pool whose blocks hold the bytes, by its place among the pools and its
+        // blocks' size: where a refusal is counted.
         let mut home = None;
         let mut taken = None;
-        for pool in self.pools.iter_mut().skip(KINDS) {
+        for (at, pool) in self.pools.iter_mut().enumerate().skip(KINDS) {
             if pool.size < bytes {
                 continue;
             }
-            home = home.or(Some(pool.size));
+            home = home.or(Some((at, pool.size)));
             // SAFETY: the pool was laid over the memory at `base`.
             if let Some(block) = unsafe { pool.take(base) } {
-                taken = Some((block, pool.size));
+                taken = Some((at, block, pool.size));
                 break;
             }
         }
         match taken {
-            Some((block, size)) => self.counted(size, Some(block)).map(|block| (block, size)),
+            Some((at, block, size)) => self
+                .counted(Some(at), size, Some(block))
+                .map(|block| (block, size)),
             None => {
-                self.counted(home.unwrap_or(bytes), None);
+                self.counted(
+                    home.map(|(at, _)| at),
+                    home.map_or(bytes, |(_, size)| size),
+                    None,
+                );
                 None
             }
         }
     }
 
-    /// Count a take from a pool of slots of `size` bytes in its class: one more in use, or one
-    /// more refused for a `slot` of none. Out of line: an object's take and a payload's both end
-    /// here.
+    /// Count a take from `pool`, of slots of `size` bytes, in that pool and in its class: one
+    /// more in use, or one more refused for a `slot` of none. A refusal no pool's slots would
+    /// have held names no pool and is counted in the class of its bytes alone. Out of line: an
+    /// object's take and a payload's both end here.
     #[cfg(any(test, feature = "object-pool"))]
     #[inline(never)]
-    fn counted(&mut self, size: usize, slot: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
-        let count = self.counts.get_mut(count_of(size))?;
-        match slot {
-            Some(_) => {
-                count.in_use = count.in_use.saturating_add(1);
-                count.high_water = count.high_water.max(count.in_use);
+    fn counted(
+        &mut self,
+        pool: Option<usize>,
+        size: usize,
+        slot: Option<NonNull<u8>>,
+    ) -> Option<NonNull<u8>> {
+        let by_pool = pool.and_then(|pool| self.by_pool.get_mut(pool));
+        let by_class = self.counts.get_mut(count_of(size));
+        for count in [by_pool, by_class].into_iter().flatten() {
+            match slot {
+                Some(_) => {
+                    count.in_use = count.in_use.saturating_add(1);
+                    count.high_water = count.high_water.max(count.in_use);
+                }
+                None => count.refused = count.refused.saturating_add(1),
             }
-            None => count.refused = count.refused.saturating_add(1),
         }
         slot
     }
@@ -1085,7 +1108,12 @@ impl Pools {
     /// refusal write nothing more than the pool's own list.
     #[cfg(not(any(test, feature = "object-pool")))]
     #[inline(always)]
-    fn counted(&mut self, _size: usize, slot: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
+    fn counted(
+        &mut self,
+        _pool: Option<usize>,
+        _size: usize,
+        slot: Option<NonNull<u8>>,
+    ) -> Option<NonNull<u8>> {
         slot
     }
 
@@ -1131,8 +1159,13 @@ impl Pools {
         };
         pool.free = Some(place);
         #[cfg(any(test, feature = "object-pool"))]
-        if let Some(count) = self.counts.get_mut(count_of(pool.size)) {
-            count.in_use = count.in_use.saturating_sub(1);
+        {
+            let size = pool.size;
+            let by_pool = self.by_pool.get_mut(kind);
+            let by_class = self.counts.get_mut(count_of(size));
+            for count in [by_pool, by_class].into_iter().flatten() {
+                count.in_use = count.in_use.saturating_sub(1);
+            }
         }
         true
     }
@@ -1146,12 +1179,12 @@ impl Pools {
             self.pools
                 .get(row.pool)
                 .filter(|pool| count > pool.slots)
-                .map(|pool| pool.size)
+                .map(|pool| (row.pool, pool.size))
         });
-        let Some(size) = short else {
+        let Some((pool, size)) = short else {
             return Ok(());
         };
-        self.counted(size, None);
+        self.counted(Some(pool), size, None);
         Err(OpenRefusal::PastCounts)
     }
 
@@ -1162,6 +1195,25 @@ impl Pools {
             .iter()
             .map(|count| count.in_use)
             .fold(0, usize::saturating_add)
+    }
+
+    /// The pool at `pool` among the pools (a kind's number, or a pool of payload blocks after
+    /// the kinds) alone: its slots' size, its slots and their bytes, and its own counts.
+    #[cfg(any(test, feature = "object-pool"))]
+    fn pool_report(&self, pool: usize) -> ClassReport {
+        let count = self.by_pool.get(pool).copied().unwrap_or_default();
+        let (slots, size) = self
+            .pools
+            .get(pool)
+            .map_or((0, 0), |pool| (pool.slots, pool.size));
+        ClassReport {
+            slot_bytes: size,
+            slots,
+            bytes: slots.saturating_mul(size),
+            in_use: count.in_use,
+            high_water: count.high_water,
+            refused: count.refused,
+        }
     }
 
     /// The pools of size class `class` together.
@@ -1796,6 +1848,168 @@ pub(crate) fn report(class: usize) -> ClassReport {
             ..Default::default()
         },
     })
+}
+
+/// Why a number names no pool `zext_object_pool_kind` reports.
+#[cfg(any(test, feature = "object-pool"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KindNotReported {
+    /// No kind has the number: past the last, or a kind whose objects take no slot any longer.
+    NoSuchKind,
+    /// A kind this build keeps no pool of.
+    NotKept,
+}
+
+/// How many numbers the kinds and the pools of payload blocks take, the kinds' first: the numbers
+/// `zext.h` names them by, which [`pool_of_kind`] spells out.
+#[cfg(any(test, feature = "object-pool"))]
+pub(crate) const KIND_NUMBERS: usize = KINDS + PAYLOAD_CLASSES;
+
+#[cfg(any(test, feature = "object-pool"))]
+const _: () = assert!(
+    KINDS == 23 && PAYLOAD_CLASSES == 3,
+    "the header numbers the pools of payload blocks 23, 24 and 25"
+);
+
+/// A pool as the index of the pools, where this build lays it out: `None` for [`POOLS`], the
+/// index of a kind the build has none of, and for a kind whose objects lie elsewhere, which the
+/// build's plans give no slot bytes (an entity of the cooperative engine lies in its session's
+/// arena).
+#[cfg(any(test, feature = "object-pool"))]
+fn kept(pool: usize) -> Option<usize> {
+    Plan::SIZES
+        .get(pool)
+        .is_some_and(|&bytes| bytes > 0)
+        .then_some(pool)
+}
+
+/// The pool of the tokio engine's sessions, or none on the cooperative engine, whose sessions lie
+/// in their own arenas.
+#[cfg(any(test, feature = "object-pool"))]
+const SESSION_POOL: usize = {
+    #[cfg(feature = "engine-tokio")]
+    let pool = Kind::Session as usize;
+    #[cfg(not(feature = "engine-tokio"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of queriers, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const QUERIER_POOL: usize = {
+    #[cfg(feature = "query")]
+    let pool = Kind::Querier as usize;
+    #[cfg(not(feature = "query"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of gets, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const GET_POOL: usize = {
+    #[cfg(feature = "query")]
+    let pool = Kind::Get as usize;
+    #[cfg(not(feature = "query"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of liveliness gets, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const LIVELINESS_GET_POOL: usize = {
+    #[cfg(feature = "liveliness-get")]
+    let pool = Kind::LivelinessGet as usize;
+    #[cfg(not(feature = "liveliness-get"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of declaration watches, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const DECL_WATCH_POOL: usize = {
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    let pool = Kind::DeclWatch as usize;
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pools of transport and of link events listeners, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const EVENTS_LISTENER_POOLS: [usize; 2] = {
+    #[cfg(feature = "connectivity")]
+    let pools = [
+        Kind::TransportEventsListener as usize,
+        Kind::LinkEventsListener as usize,
+    ];
+    #[cfg(not(feature = "connectivity"))]
+    let pools = [POOLS; 2];
+    pools
+};
+
+/// The pools of advanced publishers and subscribers, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const ADVANCED_POOLS: [usize; 2] = {
+    #[cfg(feature = "advanced")]
+    let pools = [
+        Kind::AdvancedPublisher as usize,
+        Kind::AdvancedSubscriber as usize,
+    ];
+    #[cfg(not(feature = "advanced"))]
+    let pools = [POOLS; 2];
+    pools
+};
+
+/// The pool the door's number of a kind names, the numbers being the kinds' own
+/// (`crate::object_slot::Kind`) and after them the pools of payload blocks, small, middle and
+/// largest: `Ok` with its index among the pools; [`KindNotReported::NoSuchKind`] for a number no
+/// kind has; [`KindNotReported::NotKept`] for a kind this build keeps no pool of.
+#[cfg(any(test, feature = "object-pool"))]
+pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
+    let pool = match number {
+        0 => SESSION_POOL,
+        6 => Kind::Sample as usize,
+        7 => REPLY_POOL,
+        8 => QUERY_POOL,
+        10 => Kind::Config as usize,
+        11 => HELLO_POOL,
+        12 => QUERIER_POOL,
+        13 => Kind::Keyexpr as usize,
+        14 => Kind::Encoding as usize,
+        15 => GET_POOL,
+        16 => LIVELINESS_GET_POOL,
+        18 => DECL_WATCH_POOL,
+        19 => EVENTS_LISTENER_POOLS[0],
+        20 => ADVANCED_POOLS[0],
+        21 => ADVANCED_POOLS[1],
+        22 => EVENTS_LISTENER_POOLS[1],
+        // The pools of payload blocks follow the kinds, by the class their counts are stated in.
+        23 => payload_pool(0),
+        24 => payload_pool(1),
+        25 => payload_pool(2),
+        _ => return Err(KindNotReported::NoSuchKind),
+    };
+    kept(pool).ok_or(KindNotReported::NotKept)
+}
+
+/// The pool of the kind `number` names ([`pool_of_kind`]) alone; with none reserved, the size of
+/// its slots alone.
+#[cfg(feature = "object-pool")]
+pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported> {
+    let pool = pool_of_kind(number)?;
+    Ok(RESERVED.with(|reserved| match &reserved.pools {
+        Some(pools) => pools.pool_report(pool),
+        None => ClassReport {
+            slot_bytes: Plan::SIZES.get(pool).copied().unwrap_or(0),
+            ..Default::default()
+        },
+    }))
 }
 
 /// Give the pools up, and on the cooperative engine the count of sessions they were reserved with,
@@ -3287,5 +3501,136 @@ mod tests {
             let found = ids.iter().filter(|&&held| held == *id).count();
             assert_eq!(found, 1, "{id} among the held values");
         }
+    }
+
+    /// Each pool counts its own takes, give-backs and refusals, apart from a pool of another kind
+    /// whose slots are of the same size and so of the same class. Turned red by a count kept by
+    /// class alone, or a give-back uncounted in the pool the place lies in.
+    #[test]
+    fn each_pool_counts_its_own_objects_apart_from_a_kind_of_the_same_size() {
+        let mut memory = Memory([0; 512]);
+        let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Config, 2, 16)]);
+        let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
+        // SAFETY: the memory is aligned, long enough and used by nothing else.
+        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let sample = pools.take(Kind::Sample, 16).expect("the one sample slot");
+        assert_eq!(
+            pools.take(Kind::Sample, 16),
+            None,
+            "the sample pool is full"
+        );
+        let config = pools.take(Kind::Config, 16).expect("a config slot");
+        let samples = pools.pool_report(Kind::Sample as usize);
+        let configs = pools.pool_report(Kind::Config as usize);
+        assert_eq!(
+            (
+                samples.slots,
+                samples.in_use,
+                samples.high_water,
+                samples.refused
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(
+            (
+                configs.slots,
+                configs.in_use,
+                configs.high_water,
+                configs.refused
+            ),
+            (2, 1, 1, 0)
+        );
+        assert_eq!((samples.slot_bytes, samples.bytes), (16, 16));
+        assert_eq!((configs.slot_bytes, configs.bytes), (16, 32));
+        let class = pools.report(0);
+        assert_eq!(
+            (class.in_use, class.refused),
+            (2, 1),
+            "CONTROL: the class sums both kinds"
+        );
+        assert!(pools.give_back(config));
+        assert_eq!(pools.pool_report(Kind::Config as usize).in_use, 0);
+        assert_eq!(
+            pools.pool_report(Kind::Sample as usize).in_use,
+            1,
+            "a give-back of a config leaves the sample counted"
+        );
+        assert!(pools.give_back(sample));
+        assert_eq!(pools.pool_report(Kind::Sample as usize).in_use, 0);
+        assert_eq!(pools.pool_report(Kind::Config as usize).high_water, 1);
+    }
+
+    /// An open that states more of a held value than its pool holds is a refusal of that pool.
+    /// Turned red by a refusal counted in the class alone.
+    #[test]
+    fn an_open_past_a_held_value_is_a_refusal_of_its_pool() {
+        let mut pools = Pools::unlaid(NonNull::dangling(), Origin::Program);
+        let (at, row) = HELD_ROWS
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.pool < POOLS)
+            .expect("the build keeps a pool of some held value");
+        let mut one = Held([0; HELD]);
+        one.0[at] = 1;
+        assert_eq!(pools.admit(&one), Err(OpenRefusal::PastCounts));
+        assert_eq!(pools.pool_report(row.pool).refused, 1, "{}", row.id);
+        let others: usize = (0..POOLS)
+            .filter(|&pool| pool != row.pool)
+            .map(|pool| pools.pool_report(pool).refused)
+            .sum();
+        assert_eq!(others, 0, "no other pool counts it");
+    }
+
+    /// A payload no free block takes is a refusal of the smallest pool whose blocks hold it, and
+    /// one no pool's blocks hold is a refusal of none. Turned red by a refusal counted in the pool
+    /// the search ended at, or in a pool whose blocks are too small.
+    #[test]
+    fn a_payload_refused_is_counted_in_the_smallest_pool_that_holds_it() {
+        let mut memory = Memory([0; 512]);
+        let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 0)]);
+        let (small, _) = pools.take_payload(32).expect("the small block");
+        let (middle, _) = pools.take_payload(32).expect("the middle block");
+        assert_eq!(pools.pool_report(KINDS).in_use, 1);
+        assert_eq!(pools.pool_report(KINDS + 1).in_use, 1);
+        assert_eq!(pools.take_payload(16), None);
+        assert_eq!(pools.pool_report(KINDS).refused, 1);
+        assert_eq!(pools.pool_report(KINDS + 1).refused, 0);
+        assert_eq!(pools.take_payload(100), None);
+        assert_eq!(pools.pool_report(KINDS + 2).refused, 1);
+        assert_eq!(pools.take_payload(129), None, "no pool's blocks hold it");
+        let refused: usize = (0..POOLS).map(|pool| pools.pool_report(pool).refused).sum();
+        assert_eq!(refused, 2, "the third refusal is no pool's");
+        assert!(pools.give_back(small) && pools.give_back(middle));
+        assert_eq!(pools.pool_report(KINDS).in_use, 0);
+        assert_eq!(pools.pool_report(KINDS + 1).in_use, 0);
+    }
+
+    /// The door's numbers name the kinds' own pools and, after them, the pools of payload blocks
+    /// by the class their counts are stated in; a gap and a number past the last name none. Turned
+    /// red by a number moved off its kind, or a gap read as a kind.
+    #[test]
+    fn the_doors_numbers_name_each_kinds_own_pool() {
+        assert_eq!(pool_of_kind(6), Ok(Kind::Sample as usize));
+        assert_eq!(pool_of_kind(10), Ok(Kind::Config as usize));
+        assert_eq!(pool_of_kind(13), Ok(Kind::Keyexpr as usize));
+        assert_eq!(pool_of_kind(14), Ok(Kind::Encoding as usize));
+        for class in 0..PAYLOAD_CLASSES {
+            assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
+        }
+        for gap in [1, 2, 3, 4, 5, 9, 17, KIND_NUMBERS, usize::MAX] {
+            assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
+        #[cfg(feature = "engine-tokio")]
+        assert_eq!(pool_of_kind(0), Ok(Kind::Session as usize));
+        // A querier lies in a pool on the tokio engine only; on the cooperative engine it lies in
+        // its session's arena, and a build without queries has none.
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        assert_eq!(pool_of_kind(12), Ok(Kind::Querier as usize));
+        #[cfg(not(all(feature = "engine-tokio", feature = "query")))]
+        assert_eq!(pool_of_kind(12), Err(KindNotReported::NotKept));
+        #[cfg(feature = "query")]
+        assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }
 }

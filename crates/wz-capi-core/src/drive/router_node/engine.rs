@@ -556,7 +556,9 @@ impl SessionEngine for RouterState {
                 allowed_origin,
                 sink,
             } => self.declare_subscription(keyexpr, allowed_origin, sink),
+            // The router keeps no rows for history caches: a cache's queryable is any queryable.
             EntityOrder::Queryable {
+                history: _,
                 complete,
                 allowed_origin,
                 sink,

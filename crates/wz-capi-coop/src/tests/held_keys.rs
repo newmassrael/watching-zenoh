@@ -596,6 +596,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     WireKey::aliased_tail(id, rest.len()),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: sink(),
@@ -1164,6 +1165,7 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
                 order: EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(

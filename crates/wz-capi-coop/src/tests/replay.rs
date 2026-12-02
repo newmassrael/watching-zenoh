@@ -743,6 +743,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: QueryableSink::shared(move |query, _out, holder| {
