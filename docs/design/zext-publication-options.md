@@ -14,6 +14,7 @@ The items of the debt and the section that pays each:
 | per-call QoS on a put and a delete | 1 | `publication-options` |
 | an attachment on a delete | 1 | `publication-options` |
 | a per-call destination by zid | 1 | `publication-options` |
+| a publisher declared for one node | 1 | `publication-options` |
 | a send report | 1 | `publication-options` |
 | change and read back a live publisher's settings | 2 | `publisher-settings` |
 | change a subscriber's or a queryable's options without undeclaring | 3 | `entity-settings` |
@@ -105,12 +106,11 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
   established link reaches is sent nothing and the door answers `Z_OK` with outcome
   `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
   `zext_get_to_peer` never widens a get. An all-zero id is `Z_ERR_INVALID`. The session's
-  `targeted-query` policy admits it, the policy that admits a call addressed to one node
-  (`ZEXT_ERR_POLICY_OFF` while it is off); see the ruling asked in section 6. A publisher's write
-  is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is what its write
-  filter counts and its matching listeners report, fixed when it is declared (section 2 refuses
-  changing it for the same reason), and its write reaches no policy of its session; a program that
-  addresses one write to one node makes it through `zext_put`.
+  `targeted-publication` policy admits it (`ZEXT_ERR_POLICY_OFF` while it is off; section 6). A
+  publisher's write is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is
+  what its write filter counts and its matching listeners report, fixed when it is declared (below,
+  and section 2 refuses changing it for the same reason); a program that addresses one write to one
+  node makes it through `zext_put`.
 - **Report.** Written last, before the door returns, on every path that reads the options: the code
   says whether the call succeeded, the outcome what became of the write. A `struct_size` of the
   report under its base refuses the call with `Z_EINVAL` before anything is sent.
@@ -144,8 +144,43 @@ every statement of a publish. Whether an established link reaches the node is re
 (`each_peer` of the session's engine) as the write is made: a node none reaches is reported
 `ZEXT_SEND_NO_ROUTE` and the engine is not asked.
 
+**A publisher declared for one node.**
+
+```c
+typedef struct zext_publisher_declare_options_t {
+  size_t struct_size;              /* set by the program */
+  const z_id_t *destination;       /* borrowed; NULL for every node */
+} zext_publisher_declare_options_t;
+
+void zext_publisher_declare_options_default(zext_publisher_declare_options_t *options);
+z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+                                  const z_loaned_keyexpr_t *keyexpr,
+                                  const z_publisher_options_t *options,
+                                  const zext_publisher_declare_options_t *declaration);
+```
+
+`zext_declare_publisher` is `z_declare_publisher` when `declaration` is NULL or states no
+destination. A destination is a property of the publisher, fixed when it is declared, as upstream's
+`allowed_destination` locality is: every put and delete of it goes to that node as a session's write
+addressed to it goes, and its write filter and its matching listeners count that node's subscribers
+alone, so its matching status says whether the node it writes to wants the key. Its locality is
+remote (`allowed_destination` reads back `Z_LOCALITY_REMOTE`), since no node is the session's own;
+options declaring it `Z_LOCALITY_SESSION_LOCAL` are `Z_EINVAL`. It is admitted by the session's
+`targeted-publication` policy (`ZEXT_ERR_POLICY_OFF` while it is off), an all-zero id is
+`Z_ERR_INVALID`, and a refused declaration leaves `publisher` null with the options' moved
+encoding spent, as `z_declare_publisher` spends it. The node is held in the publisher's write
+filter row (`WriteFilterRow::node`, set by `SessionEngine::address_write_filter` as the
+declaration's `FilteredRequest::node` asks), which every write and every matching read consults:
+the cooperative engine sends each write to the face whose peer is that node (`Reach::of_row`) and
+counts a face's declarations only where its peer is that node (`PeerDeclarations::declares_at`);
+an addressed row keeps no plain form, so every write of it goes the general way that reads the row.
+The tokio engine refuses the declaration by name (`StatementNotHonoured::TargetPeer`,
+`ZEXT_ERR_UNSUPPORTED`): its matching listeners watch the session's declarations across every
+face, and one that counts a single face is a change to that engine's half of the session, not to
+the door.
+
 **No heap.** Nothing in this section allocates: the options are read in place, the report written
-in place, the zid held by value.
+in place, the zid held by value in the options and in the filter's row.
 
 **Why this shape.** zenoh-pico's options structs are upstream's layout, which cannot grow; what wz
 adds to a write rides beside them in one sized struct, so a statement added later (a set of links, a
@@ -197,7 +232,8 @@ sent wholly with the settings before the change or wholly with those after it. T
 of zenoh-pico's values, as in section 1, and `reserved` keeps the struct free of padding on every
 target; a value an enum does not name is `Z_EINVAL`, and a `stated` bit or a reserved byte this
 library does not have is `ZEXT_ERR_UNSUPPORTED`. A destination other than the publisher's is refused
-with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was: a publisher's destination is what its write
+with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was, and no member names the node a publisher
+was declared for (section 1), which no change moves: a publisher's destination is what its write
 filter counts and its matching listeners report, fixed when it is declared, and a destination that
 changed under them would make their answers lie. The destination it has is taken, so the settings
 read back are taken whole. `zext_publisher_encoding` writes the encoding the publisher was declared
@@ -346,22 +382,27 @@ library renders encodings from, the schema the bytes the encoding holds.
 written beside the text so an id the table does not name is still read, and a library whose table
 grows names more ids through the same member.
 
-## 6. What needs a ruling
+## 6. Rulings
 
-- **The policy that admits a write addressed to one node.** Every statement of a call beyond
-  upstream's options is admitted by a policy of the session (`entity-link-restriction`,
-  `publisher-admission-retry`, `multi-route-atomic-tx`, `targeted-query`). A write addressed to one
-  node is admitted here by `targeted-query`, whose help text names a query. The textbook form is a
-  policy of its own (`targeted-publication`, off by default as upstream sends a write to every link
-  that wants it); adding it is a change to `deploy/wz-config.toml` and the code the generator writes
-  from it, which this lane cannot regenerate. The C surface is the same either way: the door answers
-  `ZEXT_ERR_POLICY_OFF` while the admitting policy is off.
-
-- **A publisher's write addressed to one node.** No policy of the session is reachable from a
-  publisher's handle, and a publisher's reach is what its write filter counts and its matching
-  listeners report, fixed when it is declared; `zext_publisher_put` and `zext_publisher_delete`
-  refuse a destination with `ZEXT_ERR_UNSUPPORTED` (section 1). Admitting one needs a ruling on
-  which policy admits it and on what the filter and the listeners report for that write.
+- **A write addressed to one node is admitted by `targeted-publication`.** A policy of its own,
+  off by default, as upstream sends a put or a delete to every link that wants it; not
+  `targeted-query`, which admits a query. Its row is in `deploy/wz-config.toml` beside
+  `targeted-query`, and every door that addresses a write reads it
+  (`wz_session_core::peer_target::admit_publication_by`): `zext_put`, `zext_delete` and
+  `zext_declare_publisher` answer `ZEXT_ERR_POLICY_OFF` while it is off.
+- **A publisher's destination is a property of the declared publisher.** Fixed when it is
+  declared, as upstream's `allowed_destination` locality is, and stated in the publisher's own
+  sized declaration struct (`zext_publisher_declare_options_t`, section 1), since zenoh-pico's
+  `z_publisher_options_t` is upstream's layout and cannot grow. It is admitted by
+  `targeted-publication`; the publisher's write filter and its matching listeners then count only
+  that node, so its matching status stays truthful.
+- **A write of a publisher names no node of its own.** `zext_publisher_put` and
+  `zext_publisher_delete` refuse a destination with `ZEXT_ERR_UNSUPPORTED`: a write that went
+  elsewhere than the publisher's node would not be what its filter and its listeners counted. A
+  one-off addressed write is made through `zext_put`.
+- **A live publisher's destination is not changed.** `zext_publisher_set_settings` refuses a
+  locality other than the publisher's (section 2) and has no member for its node, like the rest of
+  its reach.
 - **A subscriber's and a queryable's settings (section 3).** Carried to a lane of its own: the
   entity row's origin and completeness read and written as a call's shared row allows, a re-telling
   under the same id in both engines, and the matching listeners re-read. The C surface of section 3
@@ -370,8 +411,11 @@ grows names more ids through the same member.
   a port call that replaces the plain form's QoS alone is left for a measurement that shows its
   gain.
 - **The generated configuration.** The capabilities `publication-options` and `publisher-settings`
-  are in `deploy/wz-config.toml`; the files its generator writes from it (the Kconfig, the
-  `WZ_FEATURE_*` header defines) are written by the integration, as this lane cannot run it.
+  and the policy `targeted-publication` are in `deploy/wz-config.toml`; the files its generator
+  writes from it (the Kconfig, the schema, the `WZ_FEATURE_*` header defines, the statement
+  vectors) are written once by the integration. `wz-session-core`'s `policy_generated.rs` carries
+  the policy as the generator writes a boolean policy, so the integration's run rewrites it to the
+  same text.
 
 ## 7. Tests
 
@@ -383,4 +427,8 @@ node no link reaches reports `ZEXT_SEND_NO_ROUTE` and reaches no subscriber; a s
 and a short report are refused before anything is sent; a publisher's settings read back what it was
 declared with and, once changed, what the next put is sampled with; the locality predicates answer
 zenoh-pico's table, an unnamed value included; an encoding's parts are its id, its table text and its
-schema, read where they lie, and an id past the table reads with a NULL text.
+schema, read where they lie, and an id past the table reads with a NULL text. A publisher declared
+for one of two nodes that dialled its session writes to that node and not to the other, which hears
+a plain put made after it; its matching status reads nothing on a key only the other node
+subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key
+matches; a session whose `targeted-publication` is off declares none, and leaves the block null.
