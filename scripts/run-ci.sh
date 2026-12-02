@@ -12652,7 +12652,9 @@ layer_c1g_cargo_test_observer() {
     # Default features, the three the writers need.
     # 10 -> 12 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
-    _runci_guarded_test C1g 15 \
+    # 15 -> 19, printed on cd9782b597: b106f42e6a, c6317c40fa, 4dc5de5750 and 3bb42ddc5d each
+    # added a case after 20ee0c0a1 while the hosted lane stopped at an earlier red.
+    _runci_guarded_test C1g 19 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
