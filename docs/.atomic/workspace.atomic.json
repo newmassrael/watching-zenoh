@@ -11415,6 +11415,23 @@
       "carry_forward_bullets": [
         "The drive thread of the application-driven mode and trace validation are the remaining items of the transport debt; the interface freeze blockers come first (owner 2026-12-02)."
       ]
+    },
+    "Round 4836": {
+      "decision_summary": "Owner 2026-12-02 (clear the C ABI freeze blockers first; the library must cover zenoh-pico's behaviour and the extension surface a product compares against): the gaps a function-by-function parity check found are registered as eight release-blocking debts, one per capability, and the freeze waits on them.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-capi-pico-liveliness-token-clone-missing, debt-capi-ext-link-settings-per-link, debt-capi-ext-channels-in-caller-memory, debt-capi-ext-publication-options, debt-capi-ext-history-options, debt-capi-ext-session-observability, debt-capi-ext-key-routes-and-closed-declarations, debt-capi-ext-memory-and-topology-doors; debt-capi-surface-not-frozen names them."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after.",
+        "Each gap read against zext.h, zenoh-pico 1.10.2's headers and crates/wz-capi-pico with file:line evidence; 78 of the compared functions have no or a partial counterpart."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "debt-capi-pico-liveliness-token-clone-missing is a zenoh-pico drop-in gap and the smallest; the others are extension-surface designs."
+      ]
     }
   },
   "inventory_entries": {
