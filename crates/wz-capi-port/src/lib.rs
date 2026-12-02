@@ -1200,9 +1200,9 @@ pub struct WireKey {
     /// The keyexpr declaration the wire names, `0` for none.
     pub mapping_id: wz_session_core::wire_id::ExprId,
     /// What follows the declared prefix ([`Self::names_in`]).
-    suffix: Suffix,
+    suffix: KeyPart<Suffix>,
     #[cfg(feature = "key-anchors")]
-    keeps: Keeps,
+    keeps: ManuallyDrop<Keeps>,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
     /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
     /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
@@ -1287,9 +1287,9 @@ impl core::fmt::Debug for WireKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut key = f.debug_struct("WireKey");
         key.field("mapping_id", &self.mapping_id)
-            .field("suffix", &self.suffix);
+            .field("suffix", self.rest());
         #[cfg(feature = "key-anchors")]
-        key.field("keeps", &!matches!(self.keeps, Keeps::Nothing));
+        key.field("keeps", &!matches!(*self.keeps, Keeps::Nothing));
         key.field("own", &self.own)
             .field("own_handed", &self.own_handed)
             .field("row", &self.row)
@@ -1731,6 +1731,30 @@ pub struct KeyAnchor {
     _keeps: Keeps,
 }
 
+/// The rest of a key as the key holds it: for the key's own drop to let go of, in a build where
+/// a key owns rests ([`WireKey`]'s `Drop`), and as it is in one where it has nothing to let go of.
+#[cfg(feature = "owned-key-rests")]
+type KeyPart<T> = ManuallyDrop<T>;
+#[cfg(not(feature = "owned-key-rests"))]
+type KeyPart<T> = T;
+
+// Out of line, the rest and what the key keeps let go of here alone: a key is made and dropped
+// by every declaration, write and get, and each wrote out the drop of both. A build that owns no
+// rest (and so keeps nothing: `key-anchors` owns rests) has nothing to let go of, and no drop.
+#[cfg(feature = "owned-key-rests")]
+impl Drop for WireKey {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the rest and what the key keeps are held in no other place and dropped here
+        // alone, once, as the key is; nothing reads them after.
+        unsafe {
+            ManuallyDrop::drop(&mut self.suffix);
+            #[cfg(feature = "key-anchors")]
+            ManuallyDrop::drop(&mut self.keeps);
+        }
+    }
+}
+
 /// A key as one link names it: the ABI's own, lent, or one the link's own form made, which holds
 /// nothing of the session's.
 pub enum LinkKey<'w> {
@@ -1757,6 +1781,12 @@ impl WireKey {
         Self::default()
     }
 
+    /// What follows the declared prefix, however the build holds it ([`KeyPart`]).
+    #[inline(always)]
+    fn rest(&self) -> &Suffix {
+        &self.suffix
+    }
+
     /// Declaration `mapping_id` followed by `suffix`, a copy the key owns: the form of an ABI
     /// whose rest lies in no key the engine is handed beside it (the Rust API's publication), so
     /// only with `owned-key-rests`.
@@ -1767,9 +1797,9 @@ impl WireKey {
     ) -> Self {
         Self {
             mapping_id,
-            suffix: suffix.map_or(Suffix::None, Suffix::Owned),
+            suffix: ManuallyDrop::new(suffix.map_or(Suffix::None, Suffix::Owned)),
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1798,8 +1828,8 @@ impl WireKey {
         };
         Self {
             mapping_id,
-            suffix,
-            keeps: Keeps::Anchor { _held: kept },
+            suffix: ManuallyDrop::new(suffix),
+            keeps: ManuallyDrop::new(Keeps::Anchor { _held: kept }),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1808,25 +1838,26 @@ impl WireKey {
 
     /// Declaration `mapping_id`, which names the whole key: nothing follows it on the wire.
     pub fn aliased_whole(mapping_id: wz_session_core::wire_id::ExprId) -> Self {
-        Self {
-            mapping_id,
-            ..Self::default()
-        }
+        Self::aliased_tail(mapping_id, 0)
     }
 
     /// Declaration `mapping_id` followed by the last `rest_len` bytes of the key the wire key is
     /// handed with (none when it is `0`): the key holds no text, and every engine call that takes
     /// it takes that key beside it ([`Self::names_in`]).
     pub fn aliased_tail(mapping_id: wz_session_core::wire_id::ExprId, rest_len: usize) -> Self {
+        let suffix = if rest_len == 0 {
+            Suffix::None
+        } else {
+            Suffix::Tail(rest_len)
+        };
         Self {
             mapping_id,
-            suffix: if rest_len == 0 {
-                Suffix::None
-            } else {
-                Suffix::Tail(rest_len)
-            },
+            #[cfg(feature = "owned-key-rests")]
+            suffix: ManuallyDrop::new(suffix),
+            #[cfg(not(feature = "owned-key-rests"))]
+            suffix,
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1846,7 +1877,7 @@ impl WireKey {
         if self.mapping_id == 0 {
             return (0, Some(keyexpr));
         }
-        match self.suffix {
+        match *self.rest() {
             Suffix::Tail(len) => match keyexpr
                 .len()
                 .checked_sub(len)
@@ -1863,8 +1894,8 @@ impl WireKey {
     /// keep, so it stays as it is.
     #[cfg(feature = "key-anchors")]
     fn own_suffix(&mut self) {
-        if let Suffix::Lent { .. } = self.suffix {
-            self.suffix = self
+        if let Suffix::Lent { .. } = *self.suffix {
+            *self.suffix = self
                 .suffix
                 .held()
                 .map_or(Suffix::None, |rest| Suffix::Owned(rest.into()));
@@ -1875,7 +1906,7 @@ impl WireKey {
     #[cfg(feature = "key-anchors")]
     pub fn keeping(mut self, anchor: lodge::Kept) -> Self {
         self.own_suffix();
-        self.keeps = Keeps::Anchor { _held: anchor };
+        *self.keeps = Keeps::Anchor { _held: anchor };
         self
     }
 
@@ -1940,9 +1971,16 @@ impl WireKey {
     /// What the key kept alive, the key let go of: the one place an anchor leaves a key, so the
     /// row that records an entity keeps it, and lets it go with the row.
     pub fn into_anchor(self) -> KeyAnchor {
-        KeyAnchor {
-            #[cfg(feature = "key-anchors")]
-            _keeps: self.keeps,
+        #[cfg(feature = "key-anchors")]
+        {
+            let mut key = self;
+            KeyAnchor {
+                _keeps: core::mem::take(&mut *key.keeps),
+            }
+        }
+        #[cfg(not(feature = "key-anchors"))]
+        {
+            KeyAnchor::default()
         }
     }
 
@@ -2890,6 +2928,56 @@ mod tests {
         assert_eq!(Arc::strong_count(&anchor), 2, "what the key kept keeps it");
         drop(kept);
         assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key let go of lets go, once, of what it keeps and of the text its rest is lent from, and
+    /// a key whose anchor was taken from it lets go of nothing more.
+    ///
+    /// # Control
+    ///
+    /// A drop of the key that leaves its keep behind reds the first count; one that lets the keep
+    /// go twice, or a taken anchor go again, reds the counts after it.
+    #[cfg(feature = "key-anchors")]
+    #[test]
+    fn a_key_lets_what_it_keeps_go_once_with_it() {
+        let anchor: Arc<dyn Send + Sync> = Arc::new(());
+        let key = WireKey::aliased(7, Some(String::from("/rest")))
+            .keeping(crate::lodge::Kept::shared(anchor.clone()));
+        drop(key);
+        assert_eq!(Arc::strong_count(&anchor), 1, "the key let its keep go");
+
+        let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
+        let rest = text.get("demo/data".len()..).expect("the rest of the key");
+        // SAFETY: `rest` lies in the string the keep counts, which nothing changes.
+        let key = unsafe { WireKey::aliased_in(9, rest, crate::lodge::Kept::shared(text.clone())) };
+        assert_eq!(Arc::strong_count(&text), 2);
+        drop(key);
+        assert_eq!(Arc::strong_count(&text), 1, "the text the rest lay in");
+
+        let key = WireKey::aliased_whole(3).keeping(crate::lodge::Kept::shared(anchor.clone()));
+        let kept = key.into_anchor();
+        assert_eq!(
+            Arc::strong_count(&anchor),
+            2,
+            "only what the key kept holds it"
+        );
+        drop(kept);
+        assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key with a rest of its own lets the rest go in its own drop; a build that owns no rest
+    /// has no drop (`a_key_holds_no_text_of_its_own_where_no_abi_makes_one`).
+    ///
+    /// # Control
+    ///
+    /// Taking the `Drop` of `WireKey` off a build with `owned-key-rests` reds the assertion.
+    #[cfg(feature = "owned-key-rests")]
+    #[test]
+    fn a_key_with_a_rest_of_its_own_lets_it_go() {
+        assert!(core::mem::needs_drop::<WireKey>());
+        let key = WireKey::aliased(7, Some(String::from("/rest")));
+        assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));
+        drop(key);
     }
 
     /// A build in which no ABI keeps an anchor makes one of no size, so the row of every entity,
