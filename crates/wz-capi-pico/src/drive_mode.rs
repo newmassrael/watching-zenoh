@@ -626,4 +626,30 @@ mod world_tests {
             world.end([listening]);
         }
     }
+
+    /// An application-driven client whose dial the program answers as under way and then reports
+    /// refused (`zext_transport_failed`): the open required its endpoints to dial (a client's
+    /// default, `Z_CONFIG_CONNECT_EXIT_ON_FAILURE`) and tries none again, so the step that hears
+    /// the refusal ends the session and answers zenoh-pico's code for a closed session, as every
+    /// step after it does, and the program opens again. The CONTROL is the step before the
+    /// report. Turned red by a refused dial no step judges, which leaves the session stepping
+    /// with no link and every put refused.
+    #[test]
+    fn a_dial_the_program_reports_refused_after_the_open_ends_the_session() {
+        let world = World::new();
+        let driven = world.driven_dial_late();
+        assert_eq!(
+            step(&driven),
+            Z_OK,
+            "CONTROL: a step with the dial under way"
+        );
+        world.report_dial_refused();
+        assert_eq!(
+            step(&driven),
+            Z_ERR_SESSION_CLOSED,
+            "the dial the open required was refused"
+        );
+        assert_eq!(step(&driven), Z_ERR_SESSION_CLOSED);
+        world.end([driven]);
+    }
 }
