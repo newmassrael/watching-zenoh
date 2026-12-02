@@ -133,14 +133,15 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_
   zenoh-pico, so `zext_subscriber_link_set` reads it.
 - `Z_OK` and the set; `Z_ERR_NULL` for a NULL entity or struct; `Z_EINVAL` for a `struct_size`
   under the base (the whole struct), writing nothing; `Z_ERR_SESSION_CLOSED` for an entity whose
-  session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A key with no
-  declaration on a session answers `restricted = false`.
+  session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A key that holds no
+  declaration (a view, a key made with no session, an entity's key) answers `Z_ERR_INVALID`; a
+  key declared with no set answers `restricted = false`.
 - Where it is read: a subscriber's, a queryable's and a token's set from its row
   (`SessionEngine::entity_link_set`), a publisher's and a querier's from its write filter's record
   (`SessionEngine::write_filter_link_set`), which keeps it (`limit_write_filter_links`): the
   querier's door limits its filter to the set its gets are asked on, so item 3's `routed` of a
-  querier names its set too. A key's is read from its declaration's object, and lands with item 1,
-  which gives a declaration a set.
+  querier names its set too. A key's is read from its declaration's object, which keeps the set
+  item 1 gives it, so a copy of the key and a key of a closed session read the same.
 
 **Both engines.** The cooperative engine reads the row's `RowLinks`; the tokio engine reads the
 set its entry keeps (`TokenEntry::links` and the subscriber's and queryable's entries). Both
@@ -187,7 +188,8 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
 
 **Both engines.** The table is read by the C ABI, before the declaration reaches an engine: the
 engine is handed a set as if the door had stated it (`DeclareRequest::links`), so neither engine
-reads the table.
+reads the table. A querier's set from the table is limited onto its write filter as it is
+declared, which the set a `*_on_links` door states then replaces.
 
 **Why this shape.** A row is the pair the configuration names (`{ key, links }`) and the set is
 the value every door takes; a program that later states sets by configured ids builds the same

@@ -445,7 +445,8 @@ pub(crate) unsafe fn declare_querier_on(
     };
     // SAFETY: the caller's.
     let declared = unsafe { z_declare_querier(zs, querier, keyexpr, options) };
-    if declared != Z_OK {
+    // A door that stated no set keeps what the declaration gave it: the config's set, or none.
+    if declared != Z_OK || !links.is_restricted() {
         return declared;
     }
     // SAFETY: a querier declared just now: its block's first word is its place, a live querier no
@@ -535,6 +536,22 @@ unsafe fn declare_querier_row(
         declared_of(keyexpr),
         shape.qos.destination.allows_local(),
     )?;
+    // The set its session's config gives the key, if any, kept by its write filter as a set its
+    // door states is (`declare_querier_on`), which then replaces it; a refusal retracts the filter.
+    #[cfg(feature = "switch-doors")]
+    let links = handle
+        .ext
+        .entity_links
+        .entity_set(ke, wz_session_core::link_restriction::LinkRestriction::Any);
+    #[cfg(feature = "switch-doors")]
+    if links.is_restricted() {
+        session
+            .engine
+            .limit_write_filter_links(filtered.filter.id(), links)
+            .map_err(|refused| {
+                crate::refusal::refusal_code(refused, crate::refusal::Door::WriteFilter)
+            })?;
+    }
     // Written where it stays: the querier's token holds a lock made in its place.
     let write_state = |place: NonNull<QuerierState>| {
         let at = place.as_ptr();
@@ -554,8 +571,7 @@ unsafe fn declare_querier_row(
             addr_of_mut!((*at).encoding).write(encoding);
             CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
             #[cfg(feature = "switch-doors")]
-            addr_of_mut!((*at).links)
-                .write(wz_session_core::link_restriction::LinkRestriction::Any);
+            addr_of_mut!((*at).links).write(links);
         }
     };
     let write = |at: *mut Answering<QuerierState>| {

@@ -423,6 +423,10 @@ pub(crate) struct ConfigState {
     /// How the session opened from this config is driven (`zext_config_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     pub(crate) drive: crate::drive_mode::Drive,
+    /// The rows that give an entity declared with no set of links its set
+    /// (`zext_config_entity_links`), borrowed from the program.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) entity_links: crate::link_table::LinkTable,
 }
 
 impl ConfigState {
@@ -474,6 +478,8 @@ impl ConfigState {
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             addr_of_mut!((*at).drive).write(Default::default());
+            #[cfg(feature = "switch-doors")]
+            addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -489,6 +495,8 @@ impl ConfigState {
             time_base,
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             drive,
+            #[cfg(feature = "switch-doors")]
+            entity_links,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -500,6 +508,8 @@ impl ConfigState {
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
         addr_of_mut!((*at).drive).write(*drive);
+        #[cfg(feature = "switch-doors")]
+        addr_of_mut!((*at).entity_links).write(*entity_links);
     }
 }
 

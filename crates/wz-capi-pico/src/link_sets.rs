@@ -86,9 +86,11 @@ pub unsafe extern "C" fn zext_link_set_from_slots(
 
 /// The set `links` states: no set for no pointer, `Z_ERR_INVALID` for a value that names no slot.
 fn shape(links: Option<&zext_link_set_t>) -> Result<LinkRestriction, ZResult> {
-    let Some(links) = links else {
-        return Ok(LinkRestriction::Any);
-    };
+    links.map_or(Ok(LinkRestriction::Any), restriction_of)
+}
+
+/// The set a value names, `Z_ERR_INVALID` for one that names no slot.
+pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction, ZResult> {
     let mask = links.slots;
     LinkRestriction::only((0..LINK_SLOTS).filter(|slot| mask & (1u64 << *slot) != 0))
         .map_err(refusal)
@@ -458,6 +460,17 @@ pub(crate) mod tests {
         /// publishers and the keys they declare, past the one subscriber a session of this
         /// ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
         pub(crate) unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
+            let mut config = config_for(key, locator, value);
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            session
+        }
+
+        /// The config [`open`] opens a session from.
+        pub(crate) unsafe fn config_for(key: u8, locator: &str, value: &CStr) -> z_owned_config_t {
             let locator = CString::new(locator).expect("a locator");
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -482,12 +495,7 @@ pub(crate) mod tests {
                 Z_OK,
                 "the test build's domain of entity-link-restriction holds {value:?}"
             );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
-            session
+            config
         }
 
         pub(crate) unsafe fn close(mut session: z_owned_session_t) {

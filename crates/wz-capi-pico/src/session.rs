@@ -1316,6 +1316,10 @@ pub(crate) enum OpenRefused {
     /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`).
     #[cfg(not(feature = "engine-tokio"))]
     Endpoint(ZResult),
+    /// A table of entity link sets (`zext_config_entity_links`) on a session whose
+    /// `entity-link-restriction` is off, which would limit no entity.
+    #[cfg(feature = "switch-doors")]
+    EntityLinks,
 }
 
 impl OpenRefused {
@@ -1337,6 +1341,8 @@ impl OpenRefused {
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(not(feature = "engine-tokio"))]
             Self::Endpoint(code) => code,
+            #[cfg(feature = "switch-doors")]
+            Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
     }
 }
@@ -1376,6 +1382,11 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // A table that gives entities their sets asks for the policy that lets an entity have one.
+    #[cfg(feature = "switch-doors")]
+    if !cfg.entity_links.is_empty() && !policy.entity_link_restriction() {
+        return Err(OpenRefused::EntityLinks);
+    }
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -1524,6 +1535,8 @@ unsafe fn open_request(
     let time_base = cfg.time_base.clone();
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
+    #[cfg(feature = "switch-doors")]
+    let entity_links = cfg.entity_links;
     // The tokio engine holds the texts it dials and listens on as its own.
     #[cfg(feature = "engine-tokio")]
     let listen = open.listen.map(String::from);
@@ -1574,6 +1587,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "switch-doors")]
+        entity_links,
     })
 }
 
@@ -2144,6 +2159,10 @@ struct OpenRequest {
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The rows that give an entity declared with no set of links its set, which the session keeps
+    /// with its handle.
+    #[cfg(feature = "switch-doors")]
+    entity_links: crate::link_table::LinkTable,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -2180,6 +2199,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "switch-doors")]
+        entity_links,
     } = request;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
@@ -2377,6 +2398,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 drive.close();
                 return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
             };
+            #[cfg(feature = "switch-doors")]
+            let ext = ext.with_entity_links(entity_links);
             // The session's own clock, which pico always gives, was refused: the bound
             // `UHLC_MAX_DELTA_MS` states is one it does not honour. The open fails as it does for
             // a stated value the build refuses, after the engine's session is closed.
@@ -3479,6 +3502,8 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         drive.close();
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
+    #[cfg(feature = "switch-doors")]
+    let ext = ext.with_entity_links(request.entity_links);
     // A refused session clock fails the open as the tokio engine's does, the engine's session
     // closed first.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]

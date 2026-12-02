@@ -94,6 +94,10 @@ pub(crate) struct PicoSessionExt {
         )
     ))]
     pub(crate) limits: SessionLimits,
+    /// The rows of the config the session was opened from that give an entity declared with no
+    /// set of links its set (`crate::link_table`).
+    #[cfg(feature = "switch-doors")]
+    pub(crate) entity_links: crate::link_table::LinkTable,
 }
 
 impl PicoSessionExt {
@@ -226,7 +230,17 @@ impl PicoSessionExt {
                 )
             ))]
             limits,
+            #[cfg(feature = "switch-doors")]
+            entity_links: crate::link_table::LinkTable::EMPTY,
         })
+    }
+
+    /// The same session, whose entities declared with no set of links take the set of the first
+    /// row of `table` that includes their key.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn with_entity_links(mut self, table: crate::link_table::LinkTable) -> Self {
+        self.entity_links = table;
+        self
     }
 
     /// Why the engine would not tell the connectivity plane its faces: `None` when it watches

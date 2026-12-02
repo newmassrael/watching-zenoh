@@ -109,6 +109,11 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::Endpoint(_) => {
             "the open refuses this config: pico's reading of an endpoint refuses it"
         }
+        #[cfg(feature = "switch-doors")]
+        OpenRefused::EntityLinks => {
+            "the open refuses this config: it gives entities sets of links and its session's \
+             entity-link-restriction is off"
+        }
     };
     (why.code(), reason)
 }

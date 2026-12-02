@@ -558,6 +558,9 @@ mod link_properties;
 pub mod link_reads;
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
+// The table of a config that gives an entity declared with no set of links its set.
+#[cfg(feature = "switch-doors")]
+pub mod link_table;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;

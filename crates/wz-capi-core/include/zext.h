@@ -1486,6 +1486,30 @@ z_result_t zext_liveliness_token_link_set(
 z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
                                    zext_entity_links_t *out);
 
+/* A table of a config that gives an entity its set when the call that
+ * declares it states none (its upstream call, or a *_on_links door handed a
+ * NULL set): the set of the FIRST row whose key expression includes the
+ * entity's key; no such row leaves it with none. A publisher, a subscriber, a
+ * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
+ * a get and a key expression declaration state their own sets.
+ *
+ * The rows are borrowed, not copied: they stay readable and unchanged in the
+ * program's memory while the config or a session opened from it stands (a
+ * static const array). A count of 0 takes the table back; a second call
+ * replaces the first. Z_OK; Z_ERR_NULL for a NULL config, a NULL rows with a
+ * count, or a NULL key; Z_ERR_INVALID for a key that is not a canonical key
+ * expression and a set that names no slot. A refused call leaves the config
+ * as it was. z_open refuses with Z_ERR_CONFIG_INVALID_VALUE a config with rows
+ * whose session resolves entity-link-restriction off. */
+typedef struct zext_entity_links_row_t {
+  const char *keyexpr;
+  zext_link_set_t links;
+} zext_entity_links_row_t;
+
+z_result_t zext_config_entity_links(z_loaned_config_t *config,
+                                      const zext_entity_links_row_t *rows,
+                                      size_t count);
+
 /* Where a liveliness token stands with the peers of the links it may use (its
  * set, every link for a token declared with none). PENDING: no such link is
  * up. OPENING: one that is up still owes its peer the token. ACTIVE: every

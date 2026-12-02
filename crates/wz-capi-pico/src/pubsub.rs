@@ -3756,6 +3756,9 @@ unsafe fn declare_publisher_with(
     let (handle, ke) = unsafe {
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
     }?;
+    // A door that stated no set takes the one its session's config gives the key, if any.
+    #[cfg(feature = "switch-doors")]
+    let links = handle.ext.entity_links.entity_set(ke, links);
     let session = PicoSession::of(handle);
     // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
     let existing = unsafe { declared_of(keyexpr) };
