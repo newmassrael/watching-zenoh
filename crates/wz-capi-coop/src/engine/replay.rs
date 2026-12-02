@@ -50,6 +50,8 @@
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
 //! a client that only dials, owes no face the Final, whatever its config says.
 
+use core::ops::Range;
+
 use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
@@ -105,6 +107,25 @@ fn lap_of(table: DeclaredTable) -> DeclaredTable {
     }
 }
 
+/// What a transfer of a range of places did ([`Core::transfer_rows`]).
+#[derive(Clone, Copy)]
+struct Transferred {
+    /// Whether the link took any declaration of it, a place with nothing to send counting as
+    /// taken.
+    told: bool,
+    /// Where it stopped short of the range's end, when it did.
+    stopped: Option<Stopped>,
+}
+
+/// The place a transfer stopped at, and why.
+#[derive(Clone, Copy)]
+struct Stopped {
+    /// The place of the declaration not told.
+    at: usize,
+    /// Whether the link refused it; a link whose place lent no wire stopped it with no refusal.
+    refused: bool,
+}
+
 /// What a turn of a replay leaves of the link it was told over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TurnEnd {
@@ -143,7 +164,7 @@ pub(super) struct Replay {
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
     last_progress_ms: u64,
     /// Whether the link that came up is still owed the one lap of a build that reaches no pace
-    /// (`Core::tell_in_one_lap`): a declaration or a retraction made meanwhile is not told to
+    /// (`Core::transfer`): a declaration or a retraction made meanwhile is not told to
     /// it, as the lap reads the tables as they stand when it runs. A build that reaches a pace
     /// keeps the same in its cursor and never sets it.
     lap_owed: bool,
@@ -300,33 +321,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         held_before(super::tables(&self.session.app), None)
     }
 
-    /// Tell the peer of the face at `at` of the declaration at `place` through the link's wire
-    /// `tx` ([`super::send_through`]), read off its row as it is sent ([`tell`]): whether the
-    /// link took it, a place with nothing to send counting as taken. `None` while the face holds
-    /// no link, or `tx` no wire.
-    fn emit(&self, at: usize, place: usize, tx: super::LinkTxOf<'_, C, L>) -> Option<bool> {
-        let wire = self.session.faces.face(at)?.link.wire()?;
+    /// Tell the peer of the face at `at` the declarations at `places` in the replay's order,
+    /// through the link's wire `tx` ([`super::send_through`]), each read off its row as it is
+    /// sent: the one scan of the tables in [`ORDER`] that every transfer makes, a lap's of the
+    /// whole sequence and a paced turn's of its burst alike. A place with nothing to send, and a
+    /// declaration whose links do not admit the face, count as taken: the latter's retraction is
+    /// not told to the face either (`fan_out`). The places stop at the first the link refuses or
+    /// that finds no wire to go through, at once while the face holds no link.
+    fn transfer_rows(
+        &self,
+        at: usize,
+        places: Range<usize>,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> Transferred {
+        let Some(wire) = self
+            .session
+            .faces
+            .face(at)
+            .and_then(|face| face.link.wire())
+        else {
+            let stopped = (!places.is_empty()).then_some(Stopped {
+                at: places.start,
+                refused: false,
+            });
+            return Transferred {
+                told: false,
+                stopped,
+            };
+        };
         let tables = super::tables(&self.session.app);
-        // A declaration whose links do not admit the face is not told to it, which counts as
-        // taken: its retraction is not told to it either (`fan_out`).
         let link = self
             .session
             .faces
             .get(at)
             .map_or(FaceLink::UNNAMED, |held| link_sets::face_link(&held.row));
-        let declared =
-            declared_at(tables, place).filter(|declared| tables.links_of(*declared).admits(link));
-        super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-            declared.is_none_or(|declared| tell(tables, actions, declared))
-        })
+        let mut told = false;
+        // The place of the first row of each table: the count of the tables before it.
+        let mut first = 0usize;
+        for &table in ORDER {
+            let slots = tables.slots_of(table);
+            let past = first.saturating_add(slots.len());
+            for place in places.start.max(first)..places.end.min(past) {
+                let delta = slots
+                    .nth_live(place.wrapping_sub(first))
+                    .map(|row| DeclaredRow { table, row })
+                    .filter(|declared| tables.links_of(*declared).admits(link))
+                    .and_then(|declared| declared_value(tables, declared));
+                let send = |actions: &LinkActions<C, SinkOf<L>>| {
+                    delta.is_none_or(|delta| delta.tell(actions))
+                };
+                let refused = match super::send_through(wire, tx, &send) {
+                    Some(true) => {
+                        told = true;
+                        continue;
+                    }
+                    Some(false) => true,
+                    None => false,
+                };
+                return Transferred {
+                    told,
+                    stopped: Some(Stopped { at: place, refused }),
+                };
+            }
+            first = past;
+        }
+        Transferred {
+            told,
+            stopped: None,
+        }
     }
 
     /// The link of the face at `at` has been established: begin to tell its peer what the session
     /// holds, and send the first turn of it through the link's wire `tx`; what that turn leaves of
     /// the link. In a build that reaches no pace the first turn is the whole of it
-    /// ([`Self::tell_in_one_lap`]).
-    /// Out of line: a link brought up and a redeclare each begin a replay.
-    #[inline(never)]
+    /// ([`Self::transfer`]).
     pub(super) fn begin_replay(
         &mut self,
         at: usize,
@@ -334,7 +402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         if !ReplayPacing::REACHABLE {
-            return self.tell_in_one_lap(at, tx);
+            return self.transfer(at, tx);
         }
         self.start_replay(at, now_ms);
         self.replay_turn(at, now_ms, tx)
@@ -358,32 +426,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Tell the peer of the face at `at` every declaration the session holds, in the replay's
-    /// order, in one lap through the link's wire `tx`, as upstream's reopen sends its whole cache
-    /// of declarations (see the module's note): what the lap leaves of the link,
-    /// [`TurnEnd::EndsLink`] at the first send the link refuses, as the reopen clears a transport
-    /// it could not send one over. The replay of a build that reaches no pace, which keeps no
-    /// cursor: the lap ends before the session does anything else, so nothing is owed past it. A
-    /// lap with no wire to tell it through stops at its first place.
+    /// order, in one lap through the link's wire `tx` ([`Self::transfer_rows`]), as upstream's
+    /// reopen sends its whole cache of declarations (see the module's note): the state transfer of
+    /// a destination that joins. What the lap leaves of the link, [`TurnEnd::EndsLink`] at the
+    /// first send the link refuses, as the reopen clears a transport it could not send one over.
+    /// The replay of a build that reaches no pace, which keeps no cursor: the lap ends before the
+    /// session does anything else, so nothing is owed past it. A lap with no wire to tell it
+    /// through stops at its first place.
     /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
     /// ([`Self::end_initial_interest`]).
-    pub(super) fn tell_in_one_lap(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
+    // Out of line: a link brought up, a redeclare and the read that steps a face each transfer.
+    #[inline(never)]
+    pub(super) fn transfer(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             face.replay.lap_owed = false;
         }
-        let end = self.tell_lap(at, tx);
+        let refused = self
+            .transfer_rows(at, 0..self.sequence_len(), tx)
+            .stopped
+            .is_some_and(|stopped| stopped.refused);
+        let end = if refused {
+            TurnEnd::EndsLink
+        } else {
+            TurnEnd::Kept
+        };
         self.end_initial_interest(at, end, tx)
-    }
-
-    /// [`Self::tell_in_one_lap`] without the Final: the declarations of the lap.
-    fn tell_lap(&self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
-        for place in 0..self.sequence_len() {
-            match self.emit(at, place, tx) {
-                Some(true) => {}
-                Some(false) => return TurnEnd::EndsLink,
-                None => break,
-            }
-        }
-        TurnEnd::Kept
     }
 
     /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
@@ -481,24 +548,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let pacing = self.session.replay_pacing;
         let burst = pacing.map_or(usize::MAX, |pace| pace.burst());
         let mut cursor = replay.cursor;
-        let mut told = false;
-        let mut refused = false;
-        for place in cursor.turn(burst) {
-            match self.emit(at, place, tx) {
-                Some(true) => told = true,
-                Some(false) => {
-                    cursor.refused(place);
-                    refused = true;
-                    break;
-                }
-                // No wire to tell it through: the turn stops at the declaration, which is no
-                // refusal, and the next turn tells the rest.
-                None => {
-                    cursor.refused(place);
-                    break;
-                }
-            }
+        let places = cursor.turn(burst);
+        let Transferred { told, stopped } = self.transfer_rows(at, places, tx);
+        // A turn that stopped short resumes at the place it stopped at; one that found no wire to
+        // tell it through stopped with no refusal, and the next turn tells the rest.
+        if let Some(stopped) = stopped {
+            cursor.refused(stopped.at);
         }
+        let refused = stopped.is_some_and(|stopped| stopped.refused);
         self.transport
             .links
             .face_mut(&mut self.session.faces, at)
@@ -609,21 +666,6 @@ fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
     refused && whatami == WhatAmI::Client
 }
 
-/// The declaration at `place` in the replay's order of `tables`; `None` for a place with nothing
-/// to send.
-fn declared_at(tables: &super::CoopTables, place: usize) -> Option<DeclaredRow> {
-    let mut left = place;
-    for &table in ORDER {
-        let slots = tables.slots_of(table);
-        let Some(rest) = left.checked_sub(slots.len()) else {
-            return slots.nth_live(left).map(|row| DeclaredRow { table, row });
-        };
-        left = rest;
-    }
-    // A place past the sequence is a defect of the cursor and has nothing to send.
-    None
-}
-
 /// How many declarations the session holds in the tables before `end` in the replay's order, or
 /// in every table when `end` is `None`: the place of `end`'s first declaration, or the length
 /// of the sequence. The counts are of declarations the session holds in memory, so no sum of them
@@ -635,17 +677,6 @@ fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize 
         .take_while(|&&table| Some(table) != end)
         .map(|&table| tables.slots_of(table).len())
         .fold(0, usize::saturating_add)
-}
-
-/// Tell the peer over `actions` of the declaration `declared` names, read from its row in
-/// `tables` ([`declared_value`]): whether the link took it. A row that names none has nothing to
-/// send, which counts as taken.
-fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    tables: &super::CoopTables,
-    actions: &LinkActions<C, D>,
-    declared: DeclaredRow,
-) -> bool {
-    declared_value(tables, declared).is_none_or(|delta| delta.tell(actions))
 }
 
 /// A change of the session's declarations as a link is told it, one value for every kind and for
@@ -1209,17 +1240,17 @@ mod tests {
                     _ => panic!("a liveliness subscriber's row is told as its Interest"),
                 }
             }
+            // The transfer reads the row at each place off its table's slots in [`ORDER`]
+            // (`Core::transfer_rows`).
+            let slots = tables.slots_of(lap_of(DeclaredTable::LivelinessSubscribers));
             assert_eq!(
-                declared_at(tables, 0),
-                Some(DeclaredRow::of(subscriber.handle)),
+                slots.nth_live(0),
+                Some(DeclaredRow::of(subscriber.handle).row),
                 "CONTROL: the subscriber holds the first place"
             );
             assert_eq!(
-                declared_at(tables, 1),
-                Some(DeclaredRow {
-                    table: DeclaredTable::Subscribers,
-                    row: bits,
-                }),
+                slots.nth_live(1),
+                Some(bits),
                 "the liveliness subscriber is the next row of the same lap"
             );
             assert_eq!(

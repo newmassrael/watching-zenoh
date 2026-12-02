@@ -6318,7 +6318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let end = if ReplayPacing::REACHABLE {
             core.replay_turn(at, now_us / 1000, tx)
         } else {
-            core.tell_in_one_lap(at, tx)
+            core.transfer(at, tx)
         };
         if end == TurnEnd::EndsLink {
             core.transport.links.abort_link(&core.session.faces, at);
