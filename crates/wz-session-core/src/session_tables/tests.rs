@@ -8429,3 +8429,6 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
         "a filter that went keeps nothing"
     );
 }
+
+// The declaration of an entity whole, and the one table of entities by kind.
+mod insert;

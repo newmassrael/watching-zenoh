@@ -442,8 +442,9 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
     /// before anything is sent, or a declaration the session refuses; at the entity
     /// ([`DeclareRefusal::Entity`]) as [`Self::declare_entity_on_wire`] refuses it, the key's
-    /// declaration given back. Every engine carries it out with its own declaration of entities and
-    /// its own count of a declaration's holders, so none overrides it.
+    /// declaration given back. The provided body takes the key's declaration and the entity as two
+    /// calls of the engine; an engine whose tables make both in one insert under one lock carries
+    /// the request out with that insert instead, refusing as this does.
     ///
     /// Out of line: every declaring door of an ABI calls it with its own kind, and each copy
     /// inlined there would carry the key step again.

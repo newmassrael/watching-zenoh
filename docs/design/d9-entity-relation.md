@@ -96,8 +96,8 @@ and a row is named by a word that carries its table as data (`DeclaredRow`). Wha
 - Column storage: each attribute a column, a row the same place in each (Stonebraker et al.,
   "C-Store: A Column-oriented DBMS", VLDB 2005); a column sorted by its value stored as runs, read
   without being expanded (Abadi, Madden and Ferreira, "Integrating Compression and Execution in
-  Column-Oriented Database Systems", SIGMOD 2006). Here the kind column is sorted: the rows are
-  clustered by kind, and the column is stored as its runs (2.2).
+  Column-Oriented Database Systems", SIGMOD 2006). Here the kind is one column of the relation,
+  stored once per row, and a kind's count is kept beside the rows rather than read by a walk (2.2).
 - Generational indices: a row named by its slot and the generation the slot was at, so a stale name
   names nothing (the slot map today, `slot_map::Handle`).
 - Branded indices: a place proved in range once per scope and read with no test after
@@ -112,74 +112,77 @@ One relation per session, `Entities<F, P>`, in the session's region, replacing `
 `subscribers`, `subscriber_bounds`, `write_filters`, `plane_bounds`, `matching`, `pending_gets` and
 `get_bounds` of `SessionTables`.
 
-**The kind column, stored as its runs (bands).** The rows of one kind lie in one contiguous run of
-slots, its band. The bands follow the replay's order today (`engine::replay::ORDER`: the key
-expressions, then the one table of entities, then the write filters' Interests), so the replay is one
-walk of bands 0 to 7 from slot 0:
+**The kind column, a byte of each row's `meta`.** A row's kind is stored once, in its slot's
+`slot_map::Meta`, in a byte the struct already had as padding (it stays 8 bytes, held by a const
+assertion). Every kind's rows share one run of slots and one free list: a slot freed of one kind is
+taken again for any other. The kinds, with today's bounds:
 
-| band | kind | bound | payload column |
+| kind | what | bound | payload |
 |---|---|---|---|
 | 0 | key expression | `MAX_DECLARED_KEYEXPRS` | holders |
 | 1 | subscriber | `MAX_SUBSCRIPTIONS` | `F::Subscriber`, origin |
 | 2 | queryable | `MAX_QUERYABLES` | `F::Queryable`, origin, complete |
 | 3 | token | `MAX_LOCAL_TOKENS` | none (`Uncalled` takes no room) |
 | 4 | liveliness subscriber | `MAX_LIVELINESS_SUBSCRIPTIONS` | `F::LivelinessSubscriber`, history |
-| 5 | publisher's filter | `MAX_PUBLISHERS` | filter (one column for bands 5 to 7) |
+| 5 | publisher's filter | `MAX_PUBLISHERS` | filter (one payload type for kinds 5 to 7) |
 | 6 | querier's filter | `MAX_QUERIERS` | filter |
 | 7 | a key listener's filter | `MAX_MATCHING_LISTENERS` | filter |
-| 8 | query get | `MAX_PENDING_QUERIES` | get (one column for bands 8 and 9) |
+| 8 | query get | `MAX_PENDING_QUERIES` | get (one payload type for kinds 8 and 9) |
 | 9 | liveliness get (`GetKind::Snapshot`) | `TableRows::pending_snapshots` | get |
 | 10 | matching listener | `MAX_MATCHING_LISTENERS` | `F::Matching`, the filter's handle, last verdict |
 
-Each bound is the one the kind has today (`caps`, lowered by the open's `TableRows`).
+Each bound is the one the kind has today (`caps`, lowered by the open's `TableRows`). A kind the
+build does not keep has the bound 0, a constant: its admission is refused before any slot is read,
+and a walk whose mask names no kept kind folds away.
 
-A kind the build does not keep has the bound 0, a constant: its band has no slot, and every walk and
-admission of it folds away (the work `Presence` does today, with no type per table).
+**The kind directory** is a count of the rows each kind holds (`held_of`, one `u16` a kind),
+beside the free list's head and the high-water mark the table has today. The untyped core keeps it
+in the same body that takes or frees a slot (`slot_map::Core::take_free`, `free`), so every storage
+policy (fixed, lent, region, on use, growable) has one body for it; a retired row is counted until its
+last unpin frees it. A kind's bound is the directory's other column: today's, from `caps` and the
+open's `TableRows`, enforced where the storage policy enforces a bound (a growable table's is
+`UNBOUND`). Admission (`SlotMap::vacant_of(kind)`) reads the count against the bound, O(1), and a kind
+past the table's own is refused with nothing taken. Zero bytes are the empty relation: no row held, no
+free slot, every count zero (D5's `ZeroEmpty`).
 
-**The band directory** is the kind column's run table, one entry per kind: the band's first slot and
-bound (constants in the region form, the open's lowered counts with `config-limits`), its free list's
-head, its high-water mark (the slots past it never held a row) and the rows it holds. A row's kind is
-the band its slot falls in; no row stores a kind byte. Zero bytes are the empty relation: no free slot,
-nothing held, every band's high-water at its first slot (D5's `ZeroEmpty`).
+**Walks by kind mask.** A walk names the kinds it reads as a `KindMask`, a bit a kind; the core's
+walk (`next_in_slots`) tests a slot's kind against the mask in the pass that tests its state, so no
+typed code matches a row's variant to skip it. A walk of one kind reads the slots of every kind, as
+the walk of today's one table does; what it no longer has is a count by walking.
 
-**The columns.** A column has one stride and covers one contiguous run of bands, as long as their
-bounds' sum; a row is at its slot less the run's first slot in each column it has. The band order is
-chosen so that every column's bands are contiguous:
+**The columns.** A column has one stride and is as long as the slots of the kinds it covers:
 
-| column | bands | what |
+| column | kinds | what |
 |---|---|---|
-| `meta` | 0 to 10 | today's `slot_map::Meta`: the generation, the free link or the pins, the state |
-| `id` | 0 to 9 | the key expression id, the entity id or the request id, by band |
+| `meta` | every kind | today's `slot_map::Meta`: the generation, the free link or the pins, the state, the kind |
+| `id` | 0 to 9 | the key expression id, the entity id or the request id, by kind |
 | `key` | 0 to 9 | the key in the key arena with the declarations it holds (`EntityKey`); a get's gate key |
 | `links` | 1 to 7 | `RowLinks` |
 | `loan` | 1 to 7 | the ABI's key loan words (`KeyLoan`) |
-| payload | its kind's bands | the rest of the kind's row; two kinds of one payload type share one column |
+| payload | its kind's | the rest of the kind's row |
 
 What a row of a kind holds is what today's row holds; the columns move fields between structs, not
-facts. The match memo (`MatchMemo`) is over the subscriber band's places as it is over the one
-table's today.
-
-**The free list** is today's: a link in `meta` per free slot, now with one head per band, so a kind's
-admission takes a slot of its own band in O(1) and a kind at its bound is refused by its band's count,
-not by a walk. A freed slot goes back to its band's list; the generation moves as today.
+facts. How a kind's payload is laid out is read at D9.2 with `size_of` (6.2, M1): one column of the
+largest payload, as today's one table is, or a dense ordinal per kind that indexes a payload column as
+long as the kind's bound. D9.1 keeps today's rows and adds the kind byte beside them.
 
 ### 2.3 Operations
 
-Each is one body of no row type, the band a value; the typed shell around it does what only the type
+Each is one body of no row type, the kind a value; the typed shell around it does what only the type
 can (the cast of a payload place to `K::Payload`, a value's move in or out), as section 2 of
 `docs/design/u1-table-core.md` states the rule.
 
 | operation | what it does | replaces |
 |---|---|---|
 | `insert(..)` | the declaration, whole (below) | `declare_entity_on`'s per-kind arms, `put_filter`, `begin_get`'s admission, and their inlined copies in the engine |
-| `admit(band, common) -> Result<RawHandle, Full>` | inside `insert`: refuses at the band's bound, else takes a slot of the band (its free list, then its high-water), writes `meta` and the common columns | `SlotMap::insert` per table; the three counting walks; `SubscriberBounds`, `PlaneBounds`, `GetBounds` |
-| `find(handle) -> Option<Place>` | the band holds the slot, the generation is the handle's, the row is live | `get` per table; `DeclaredRow::handle`'s table test; `entity_row`'s variant test |
-| `find_id(band, id) -> Option<Place>` | the band's row whose `id` is `id` (a key expression by its id, a get by its request id) | `keyexpr_row_by_id`, `pending_get` |
-| `retire(handle) -> Retired` | live and unpinned: freed to its band now; pinned: retired, freed by the last unpin (P11) | `remove`, `retire_at` per table; `undeclare_slot`'s per-kind reach |
-| `pin` / `unpin` | today's pins, any band | the per-kind `begin_*` and `release_*` pairs |
-| `next(bands, cursor) -> Option<Place>` | the next live row at or after `cursor` in a set of bands, in band order | `slots_of` and `iter` per table, the replay's walk of `ORDER`, the skip of other kinds in `pin_queryables`, `each_token`, `OwnTokens`, `OwnQueryables`, `LivelinessSubscribers` |
-| `pin_fan(bands, reaches, calls)` | one pinned walk of the bands a record reaches, each row the predicate admits begun into `calls` | `pin_subscribers`, `pin_queryables` |
-| `release_drained(bands, cursor)` | the next retired row whose last call ended, taken out | `release_drained_subscriber`, `release_drained_row`'s match |
+| `admit(kind, common) -> Result<RawHandle, Full>` | inside `insert`: refuses at the kind's bound by its count, else takes a slot (the one free list, then the high-water), writes `meta` with the kind and the common columns | `SlotMap::insert` per table; the three counting walks; `SubscriberBounds`, `PlaneBounds`, `GetBounds` |
+| `find(handle) -> Option<Place>` | the slot's kind is the one asked, the generation is the handle's, the row is live | `get` per table; `DeclaredRow::handle`'s table test; `entity_row`'s variant test |
+| `find_id(kind, id) -> Option<Place>` | the kind's row whose `id` is `id` (a key expression by its id, a get by its request id) | `keyexpr_row_by_id`, `pending_get` |
+| `retire(handle) -> Retired` | live and unpinned: freed to the free list now; pinned: retired, freed by the last unpin (P11) | `remove`, `retire_at` per table; `undeclare_slot`'s per-kind reach |
+| `pin` / `unpin` | today's pins, any kind | the per-kind `begin_*` and `release_*` pairs |
+| `next(kinds, cursor) -> Option<Place>` | the next live row at or after `cursor` of a kind in the mask, in slot order | `slots_of` and `iter` per table, the replay's walk of `ORDER`, the skip of other kinds in `pin_queryables`, `each_token`, `OwnTokens`, `OwnQueryables`, `LivelinessSubscribers` |
+| `pin_fan(kinds, reaches, calls)` | one pinned walk of the kinds a record reaches, each row the predicate admits begun into `calls` | `pin_subscribers`, `pin_queryables` |
+| `release_drained(kinds, cursor)` | the next retired row whose last call ended, taken out | `release_drained_subscriber`, `release_drained_row`'s match |
 
 **The insert, whole.** A declaration of any kind is one operation of the relation, `insert`: one
 out-of-line body of no row type, which the cooperative engine calls once and whole under the session's
@@ -188,25 +191,26 @@ lock, with a second out-of-line body, `undo`, for a link's refusal. Its shape is
 
 ```rust
 #[inline(never)]
-fn insert(&mut self, ask: InsertAsk<'_>, payload: ErasedPayload) -> Result<Inserted, Refused>;
+fn insert(&mut self, ask: InsertAsk<'_>, entity: EntityAsk<'_, F>, usable: &dyn Fn(ExprId) -> bool)
+    -> Result<Inserted, InsertRefused<TakenRow<F>>>;
 #[inline(never)]
-fn undo(&mut self, inserted: Inserted) -> Undone;
+fn undo(&mut self, inserted: Inserted) -> Undone<F>;
 
 struct InsertAsk<'a> {
-    band: Band,
-    key: &'a str,              // the key's text
-    own_prefix: usize,         // the length of the own-prefix part
-    held: Option<KeyexprHandle>, // the caller's held declaration, if it has one
-    announced_on: Option<ExprId>, // a key the caller announces on: replaces the declared part
-    retracts_naming_key: bool, // the retraction names the entity's own key
+    key: &'a str,                        // the key's text
+    own: OwnKey,                         // None, Declare { len }, Held { declaration, len, handed }
+    announced_on: Option<KeyexprRef>,    // a declaration the caller announces on
+    retraction: RetractionAsk,           // ById, OwnKey, Named(key): read by the kind's rule
     links: RowLinks,
 }
 ```
 
-In the one body, in this order: the band's room; the own-prefix declaration declared or held (today's
-`declare_keyexpr_where`, the shared-key-ids test among it), the row owning that hold from the start;
-the key form (declared, own, handed) made by the insert, with `announced_on` and
-`retracts_naming_key` as its only overrides; the entity id; for a filter, the filter row after the id
+The kind is the entity's (`EntityAsk`), and its rule reads the retraction asked: a token named by a
+key retracts as it was announced, a liveliness subscriber by its id alone. In the one body, in this
+order: the own-prefix declaration declared or held (today's `declare_keyexpr_where`, the
+shared-key-ids test the caller's `usable`), the row owning that hold from the start; the key form
+(declared, own, handed) made by the insert, with `announced_on` and the retraction as its only
+overrides; the kind's room; the entity id; for a filter, the filter row after the id
 (zenoh-pico's order: key, id, filter), the router-peer rule read in the same lock and the filter's
 write key the declaration's id with the length of the rest; then the slot, the columns and the payload.
 A refusal at any point gives back every hold the operation took, inside it. `Inserted` names the row
@@ -226,30 +230,30 @@ one body that is not inlined, and `KeyStep` and `take_keyexpr` leave the coopera
 I2 of 6.2 hold it.
 
 A row's undeclaration stays one body (`undeclare_row`); a write filter's takes its matching
-listeners with it by a walk of band 10 for the filter's handle, as `undeclare_write_filter` hands back
+listeners with it by a walk of kind 10 for the filter's handle, as `undeclare_write_filter` hands back
 each of its listeners today.
 
 ### 2.4 How a door reaches its row
 
 **The C doors.** A door's object keeps one word for its row, as it keeps `DeclaredRow::to_bits` today:
 the slot and the generation (`Handle::to_bits`). The table half of today's word is no longer needed,
-since one relation numbers its rows once; the word's kind is the band its slot is in. A door that takes
+since one relation numbers its rows once; the word's kind is the kind byte of its slot. A door that takes
 a word of the wrong kind (a subscriber's object handed to a queryable's door) is refused by `find`'s
-band test, as `DeclaredRow::handle` refuses it by the table code today. A door that finds its row
+kind test, as `DeclaredRow::handle` refuses it by the table code today. A door that finds its row
 from the key loan's address (`entity_of_key_loan`, `filter_of_key_loan`) reads the slot off the loan
 column's base and stride (`handle_over`), now one column for both.
 
 **The Rust API and the engine.** A row is named by `Handle<K>`, as today: the slot and generation
 with a zero-sized kind marker, so a subscriber's handle does not type-check where a queryable's is
-asked for (P10). `K: Kind` (sealed) states the band (`const BAND`) and the payload type
+asked for (P10). `K: Kind` (sealed) states the kind (`const KIND`) and the payload type
 (`type Payload`), so a payload read through `Handle<K>` has its one type by construction, and
-`DeclaredRow` becomes `RawHandle` (the handle with its marker erased, its kind its band).
+`DeclaredRow` becomes `RawHandle` (the handle with its marker erased, its kind its slot's byte).
 
 **One test per operation (D8).** With lane D8's `bounded::slot`, an operation opens one `Places<'id>`
-scope over the relation; `admit(handle)` makes `find`'s test once (band, generation, state) and hands
-back `Branded<'id, K>`. Every read of a common column, and of `K`'s payload column at the place less
-the band's first slot, is then made with no test: the brand proves the slot is in the band, and the
-scope tested once that each column is as long as the bands it covers. A handle kept across calls (a
+scope over the relation; `admit(handle)` makes `find`'s test once (kind, generation, state) and hands
+back `Branded<'id, K>`. Every read of a common column, and of `K`'s payload column at the row's place in
+it (2.2), is then made with no test: the brand proves the slot holds a live row of `K`, and the
+scope tested once that each column is as long as the slots it covers. A handle kept across calls (a
 door's object, a pinned call, a retired row) is D8's `Place`: it proves nothing until the next
 operation admits it.
 
@@ -258,9 +262,12 @@ operation admits it.
 - **One column of an enum of every kind's row.** Every slot is as large as the largest row (a filter's
   or a get's), and every walk still matches the variant. Today's `Subscribers` table is this form for
   four kinds, and pays the counting walk and the skip of section 1.4.
-- **A kind byte per row, any kind in any slot.** It needs a count per kind beside the rows (or the
-  walk of today) and a test of the byte in every walk of one kind. Clustering by kind keeps the same
-  column as runs: the count is the band's, and a kind's walk reads its band alone.
+- **The kind column as its runs: a fixed range of slots a kind (bands).** A kind's walk would read its
+  band alone and its kind would need no byte. But a fixed range is a second layout beside the free list
+  every storage policy shares: a growable table and a bound of `UNBOUND` have no fixed range, so the
+  core would keep two code paths, one per layout, and a slot a kind freed could not serve another. The
+  kind byte (2.2) is one body for every storage policy; the count a kind keeps beside the rows replaces
+  the walk that counted, and the byte's test lies in the pass that already tests the slot's state.
 - **A table per kind behind one trait object.** The tables and their typed code stay, and a call
   through a vtable is added.
 - **Erase only the typed halves of the tables** (`docs/design/u1-table-core.md`, T3). It deletes
@@ -273,26 +280,25 @@ operation admits it.
 
 ## 4. Contracts it changes
 
-- **A kind's bound** is its band's, the same bound it has today (`TableRows` and `caps`); only how it
-  is checked changes. Rows of one kind can no longer lie in a slot another kind could have used, which
-  no contract allowed: each kind's bound is its own today.
+- **A kind's bound** is the same bound it has today (`TableRows` and `caps`); only how it is checked
+  changes, from a walk that counts to the kind's count. The rows of every kind share the slots as they
+  do today, so the table's own bound still holds them all.
 - **The replay's order** keeps what it is for: the key expressions first (an entity or an
   Interest may name one), the entities, then the write filters' Interests. Among the entities it is
-  band order where today it is slot order across the four kinds; no declaration of one entity kind
-  names another's.
+  slot order across the kinds, as today; no declaration of one entity kind names another's.
 - **A door object's word** loses its table half. The word lives in the C library's own objects and
   never crosses the ABI or the wire.
-- **Memory.** Each payload column is as long as its kind's bound, and a token keeps no callback room,
-  where today every row of the one table is as large as the largest of four callbacks. The acceptance
-  holds that the region's tables do not grow (6, M1).
+- **Memory.** The kind byte takes padding `Meta` had, and the counts are a `u16` a kind. How each
+  kind's payload is laid out (one column of the largest, or a column a kind indexed by a dense ordinal)
+  is chosen at D9.2 by `size_of`; the acceptance holds that the region's tables do not grow (6, M1).
 
 ## 5. Lanes it meets, and the order
 
 | lane | where D9 meets it | order |
 |---|---|---|
 | D8 (`bounded::slot`, brands) | the door's one test per operation (2.4) is D8's `Places<'id>` and `Branded<'id>` over the relation's columns; D8.3's rule that columns one place reads are of one table is what 2.2 lays out | D8.1 first. D9.1 may land on checked reads and take the brand when D8.1 lands; D8.2's scans of the entity tables are dropped where D9 removes the table (`ExtListenerRows` is not D9's) |
-| D1 (one reader, one dispatch) | D1.2's arms call each kind's pin (`self.subscribers.pin`, `self.queryables.pin`); after D9.5 each arm calls `pin_fan` with its bands. D1's `Pins` holds (row handle, call kind), which is the relation's `RawHandle`, its kind its band. The slot observer's dispatch and drains (`SlotObserverOf`, 9,513 B api) are D1's to delete, not D9's | D1.2 before D9.5, so the dispatch is rewritten once; D9.1 to D9.4 do not touch the dispatch |
-| D5 (the session laid out by the build) | D5.1 makes every stored count the difference from its `caps` bound: the band directory's counts follow it. D5.2 puts a table's rows inline in the region: with D9 that is one relation's columns, not five tables' | D5.1 before or with D9.1; D9.1 to D9.4 before D5.2, so D5.2 lays one relation out once. On use (`tables-on-use`), each column is taken at the first row of a band it covers (`on_use::take_rows` per column) |
+| D1 (one reader, one dispatch) | D1.2's arms call each kind's pin (`self.subscribers.pin`, `self.queryables.pin`); after D9.5 each arm calls `pin_fan` with its kinds. D1's `Pins` holds (row handle, call kind), which is the relation's `RawHandle`, its kind its slot's byte. The slot observer's dispatch and drains (`SlotObserverOf`, 9,513 B api) are D1's to delete, not D9's | D1.2 before D9.5, so the dispatch is rewritten once; D9.1 to D9.4 do not touch the dispatch |
+| D5 (the session laid out by the build) | D5.1 makes every stored count the difference from its `caps` bound: the kind directory's counts follow it. D5.2 puts a table's rows inline in the region: with D9 that is one relation's columns, not five tables' | D5.1 before or with D9.1; D9.1 to D9.4 before D5.2, so D5.2 lays one relation out once. On use (`tables-on-use`), each column is taken at the first row of a kind it covers (`on_use::take_rows` per column) |
 | D3 (one call path) | D3-2's key step and entity row under one lock is `insert` and `undo` (2.3); D3-2 as a separate step did not dominate | `insert` lands with D9.1 for the four kinds of the one table, takes the filters at D9.2 and the gets at D9.3; D3-2's tests move onto it, and D3's removals (`OwnDeclaration::take`, `settle`, `has_router_peer`) are counted to the step that lands them |
 | U1 table core (T3) | T3's untyped insert and removal bodies are what the relation's operations call | if T3 has not landed, its bodies come with D9.1 |
 | U2 (doors as data) | U2's declare and get families call `declare_row`, `undeclare_row` and `get_on`, whose signatures D9 keeps | none |
@@ -309,11 +315,11 @@ explain under the 12-02 ruler (sessions area, and the modules of 1.1), `nm -S` f
 | step | change | deletes | tests | api est. / floor | client est. / floor |
 |---|---|---|---|---:|---:|
 | **D9.0** | measurement only: the bytes of `session_tables.rs` and `slot_map.rs` by function and by row type (`objdump -d -l` of both images, the 12-02 ruler); `size_of` of every row type and of the planned columns, held by a test | nothing | the row sizes' test | 0 | 0 |
-| **D9.1** | `insert` (2.3) for every kind of today's one table; the banded core: `slot_map::Core` over a band directory (one free head, high-water and count a band, the band a value in every body); `Entities` with `meta`, `id`, `key`, `links`, `loan`; the four kinds of today's one table of entities as bands 1 to 4 with their payload columns | `SubscriberBounds`, `subscriber_kind_has_room`'s walk; the skip of other kinds in `pin_queryables`, `each_token`; the views `OwnTokens`, `OwnQueryables`, `LivelinessSubscribers`; `DeclaredTable::listener`, `of_listener` | `a_kind_at_its_bound_is_refused_while_another_kind_admits`; `a_zeroed_relation_is_empty_and_admits_into_each_band`; `a_freed_slot_returns_to_its_own_band`; `a_pinned_row_retired_is_freed_by_its_last_unpin` (per band) | -1,500 to -2,500 / -1,000 | -400 to -800 / -250 |
-| **D9.2** | write filters (bands 5 to 7, one filter column) and matching listeners (band 10, the filter's handle in its payload) | `WriteFilters`, `MatchingListeners` and their typed halves; `PlaneBounds`, `plane_has_room`'s walk; `WriteFiltersKept`, `MatchingListenersKept`; `filter_of_key_loan`'s own lookup | `a_publishers_filter_at_its_bound_leaves_room_for_a_queriers`; `undeclaring_a_filter_undeclares_its_listeners` restated on band 10 | -2,500 to -4,000 / -1,700 | -1,800 to -3,000 / -1,200 |
-| **D9.3** | gets (bands 8 and 9, one get column); `get_due`, `ended_gets` and the held replies stay the relation's | `PendingGets` and its typed halves; `GetBounds`, `kind_has_room`'s walk; `PendingGetsKept` | `a_liveliness_get_at_its_bound_leaves_room_for_a_query`; `a_get_is_found_by_its_request_id` | -1,500 to -2,500 / -1,000 | 0 (no gets) |
-| **D9.4** | key expressions as band 0 | `Keyexprs` and its typed halves; `keyexpr_row_at`, `keyexpr_row_by_id` as a find of their own | `a_key_expression_is_found_by_its_id`; `the_replay_walks_key_expressions_first_then_each_band_in_order` | -1,200 to -2,000 / -800 | -900 to -1,500 / -600 |
-| **D9.5** | one word and one walk: `DeclaredRow` is `RawHandle`; one `begin` and one `release` for every kind; `pin_fan` for every fan; the replay one walk (after D1.2) | the table half of the door word and `DeclaredTable::of_code`; the `begin_*` and `release_*` pairs; the matches in `undeclare_row` and `release_drained_row`; `pin_subscribers`, `pin_queryables`; `slots_of` per table | `a_handle_of_one_kind_names_no_row_of_another` (a word from each band handed to every other band's door); `compile_fail`: a `Handle<Subscriber>` where a `Handle<Queryable>` is asked | -2,000 to -3,500 / -1,300 | -800 to -1,500 / -500 |
+| **D9.1** | `insert` and `undo` (2.3) for every kind of today's one table, called whole by the cooperative engine (`SessionEngine::declare_entity`, `declare_row`); the kind byte in `slot_map::Meta`, the kind directory's counts kept by `slot_map::Core` (`take_free`, `free`, the last unpin) for every storage policy, admission by `SlotMap::vacant_of(kind)`, walks by `KindMask`; the bounds stay `SubscriberBounds`, the kind directory's bound column | `subscriber_kind_has_room`'s counting walk; the matches of a row's variant in `pin_queryables`, `pin_subscribers`, `fan_reaches`, `each_token`, `entity_row` and the views `OwnTokens`, `OwnQueryables`, `LivelinessSubscribers` (each now a walk by its mask); the engine's per-kind retraction mapping and its two calls for a key and an entity | `keeps_the_kinds_contract` on each storage policy (`a_fixed_table_keeps_the_kinds_contract` and its lent, region, on-use and growable twins); `a_table_of_one_kind_counts_none_and_refuses_another_kind`; `a_kind_at_its_bound_is_refused_while_another_kind_admits`; `a_pinned_row_retired_is_freed_by_its_last_unpin`; `an_insert_reads_the_retraction_by_its_kinds_rule`; the undo's of I2 | -1,500 to -2,500 / -1,000 | -400 to -800 / -250 |
+| **D9.2** | write filters (kinds 5 to 7, one filter payload) and matching listeners (kind 10, the filter's handle in its payload); the payload layout read by `size_of` (2.2); the filters' declaration through `insert` | `WriteFilters`, `MatchingListeners` and their typed halves; `PlaneBounds`, `plane_has_room`'s walk; `WriteFiltersKept`, `MatchingListenersKept`; `filter_of_key_loan`'s own lookup | `a_publishers_filter_at_its_bound_leaves_room_for_a_queriers`; `undeclaring_a_filter_undeclares_its_listeners` restated on kind 10 | -2,500 to -4,000 / -1,700 | -1,800 to -3,000 / -1,200 |
+| **D9.3** | gets (kinds 8 and 9, one get payload); `get_due`, `ended_gets` and the held replies stay the relation's | `PendingGets` and its typed halves; `GetBounds`, `kind_has_room`'s walk; `PendingGetsKept` | `a_liveliness_get_at_its_bound_leaves_room_for_a_query`; `a_get_is_found_by_its_request_id` | -1,500 to -2,500 / -1,000 | 0 (no gets) |
+| **D9.4** | key expressions as kind 0 | `Keyexprs` and its typed halves; `keyexpr_row_at`, `keyexpr_row_by_id` as a find of their own | `a_key_expression_is_found_by_its_id`; `the_replay_walks_key_expressions_first_then_the_entities` | -1,200 to -2,000 / -800 | -900 to -1,500 / -600 |
+| **D9.5** | one word and one walk: `DeclaredRow` is `RawHandle`; one `begin` and one `release` for every kind; `pin_fan` for every fan; the replay one walk (after D1.2) | the table half of the door word and `DeclaredTable::of_code`; the `begin_*` and `release_*` pairs; the matches in `undeclare_row` and `release_drained_row`; `pin_subscribers`, `pin_queryables`; `slots_of` per table | `a_handle_of_one_kind_names_no_row_of_another` (a word of each kind handed to every other kind's door); `compile_fail`: a `Handle<Subscriber>` where a `Handle<Queryable>` is asked | -2,000 to -3,500 / -1,300 | -800 to -1,500 / -500 |
 | sum | | | | -8,700 to -14,500 / -5,800 | -3,900 to -6,800 / -2,550 |
 
 The estimates are from the readings of section 1: a table's typed halves at the average of 1.2, less
@@ -326,11 +332,11 @@ the reading of the bytes the step's deletes hold, and the floors move with it, b
 | row | ruler | holds |
 |---|---|---|
 | M1 memory | `size_of` of the relation against the tables it replaces, in a test; the region's bytes in the ledger | not larger |
-| M2 receive | Ir of the subscriber cells lane D8 read (eight subscribers over TCP; 4,000 B samples), one host | not higher: a fan walks its band alone |
+| M2 receive | Ir of the subscriber cells lane D8 read (eight subscribers over TCP; 4,000 B samples), one host | not higher: a fan walks by its mask, with no match of a row's variant |
 | M3 the modules of 1.1 | explain | each only falls |
 | I the insert | `nm -S` and `objdump -d -l` of both images, the gate's form | `insert` and `undo` are one body each; no line of the key step, `take_holds` or the slot's take lies inside `declare_row`, `declare_filtered` or `get_on`; `KeyStep` and `take_keyexpr` are not in the cooperative engine; `.text` and the declaration's path (`declare_row` with every body it calls) only fall against the base, in both images. An insert that reads as D3-2 did (a rise from spills across an inlined call) is not kept |
-| I2 the undo | the session core's tests | `an_undo_takes_back_the_row_and_the_declaration_it_made`; `a_refused_insert_gives_back_every_hold_it_took`; `a_refused_declaration_spends_no_id_and_keeps_no_key`; `a_filter_takes_its_entity_id_after_its_key_and_before_its_row` |
-| M4 features | `cargo check` and `clippy -D warnings` of `wz-session-core` with each of `query-queryable`, `liveliness-token`, `liveliness-subscriber`, `liveliness-get`, `session-matching` off, and of `wz-capi-coop` with each of `queryable`, `liveliness`, `query` off | a kind not built has a band of bound 0 and no code |
+| I2 the undo | the session core's tests | `an_undo_takes_back_the_row_and_the_declaration_it_made`; `a_refused_insert_gives_back_every_hold_it_took`; `a_refused_declaration_spends_no_id_and_keeps_no_key`; `a_filter_takes_its_entity_id_after_its_key_and_before_its_row` (at D9.2, when a filter's declaration goes through `insert`) |
+| M4 features | `cargo check` and `clippy -D warnings` of `wz-session-core` with each of `query-queryable`, `liveliness-token`, `liveliness-subscriber`, `liveliness-get`, `session-matching` off, and of `wz-capi-coop` with each of `queryable`, `liveliness`, `query` off | a kind not built has the bound 0 and no code |
 
 ## 7. D9.0: the sessions area by mechanism, and the targets after D9
 
