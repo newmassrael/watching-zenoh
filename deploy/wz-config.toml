@@ -376,6 +376,19 @@ support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
 
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# the same host code and so the same facilities as the x86_64 row above.
+[[platform]]
+id = "windows-x86-msvc"
+triple = "i686-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
 # The packages of an executable whose code asks the operating system for something, each with what

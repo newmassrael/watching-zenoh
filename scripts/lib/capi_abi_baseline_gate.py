@@ -16,6 +16,8 @@ text: it is a compiler's reading of the text for one data model.
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
+    --freeze             mark every baseline frozen (an owner's act, once --check passes with
+                         every pair judged); a frozen baseline is never unfrozen
     --selftest           every class of change on fixture headers
 
 ## The population
@@ -93,6 +95,25 @@ TARGETS = {
                            "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
                            "sys/timeb.h", "time.h")) + "#define __asm__ wz_abi_msvc_identifier_asm\n"},
 }
+# The 32-bit Windows package (`pico_windows_package.ARCHES` x86) is shipped too, so its layout is
+# frozen with the 64-bit one: ILP32, the i686 MSVC layout, read the same way.
+TARGETS["x86-windows"] = dict(TARGETS["x86_64-windows"],
+                              flags=["-target", "x86-windows-gnu", "-Xclang", "-triple",
+                                     "-Xclang", "i686-w64-windows-gnu-elf"],
+                              catalogue="windows-x86-msvc")
+
+# The enums that may gain a value without breaking a program: every enum the shipped headers
+# declare. Each is a domain of the zenoh protocol or of zenoh-pico's API, which upstream has
+# extended across releases (congestion control gained BLOCK_FIRST), and the drop-in follows
+# upstream. A program therefore treats a value it does not know as unknown, as every extensible C
+# API asks of its callers. Adding a value keeps the enum's size (int on every target); the gate
+# refuses one that changes it. The set only grows: --check refuses a baseline that closes one.
+OPEN_ENUMS = frozenset({
+    "_z_reply_tag_t", "z_congestion_control_t", "z_consolidation_mode_t",
+    "z_keyexpr_intersection_level_t", "z_locality_t", "z_priority_t", "z_query_target_t",
+    "z_reliability_t", "z_reply_keyexpr_t", "z_sample_kind_t", "z_what_t", "z_whatami_t",
+    "zp_keyexpr_canon_status_t",
+})
 DEBUG_FLAGS = ["-g", "-Xclang", "-dwarf-version=4", "-fno-eliminate-unused-debug-types"]
 
 FN_PREFIXES = ("z_", "zp_", "zext_")
@@ -547,7 +568,7 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None) -> 
     """The baseline --write makes from 'facts', and the refusals that keep it from writing."""
     if old is None:
         return {"format": FORMAT, "version": FORMAT_VERSION, "revision": rev, "frozen": False,
-                "open_enums": [], "changes": [], **facts}, []
+                "open_enums": sorted(OPEN_ENUMS), "changes": [], **facts}, []
     adds, breaks = classify(old, facts, set(old.get("open_enums", [])))
     refusals = []
     if adds and rev <= old["revision"]:
@@ -557,7 +578,8 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None) -> 
         refusals.append(f"{len(breaks)} break(s) of a frozen ABI; first: {breaks[0]}")
     elif breaks and not reason:
         refusals.append(f"{len(breaks)} break(s) need --reason; first: {breaks[0]}")
-    doc = dict(old, revision=rev, **facts)
+    doc = dict(old, revision=rev, open_enums=sorted(set(old.get("open_enums", [])) | OPEN_ENUMS),
+               **facts)
     if breaks and reason:
         doc["changes"] = [*old.get("changes", []), {"revision": rev, "reason": reason, "breaks": breaks}]
     return doc, refusals
@@ -629,6 +651,20 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
         return {key: future.result() for key, future in futures.items()}
 
 
+def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
+    """Each enum's openness is declared by the gate, never left to a default: a baseline that records
+    another open set, or an enum of the headers outside the declared set, is a finding."""
+    found = []
+    if set(base.get("open_enums", [])) != declared:
+        found.append(f"records open enums {sorted(base.get('open_enums', []))}, the gate declares "
+                     f"{sorted(declared)}: rewrite it with --write")
+    enums = {k.removeprefix("enum ").strip("<>") for k, v in base.get("types", {}).items()
+             if v.startswith("enum ")}
+    found += [f"enum {e} is declared by the headers and is not declared open or closed: add it to "
+              "OPEN_ENUMS" for e in sorted(enums - declared)]
+    return found
+
+
 def cmd_check(against: str | None) -> int:
     rev = revision()
     findings, deferred, expected, frozen = [], [], set(), False
@@ -656,6 +692,7 @@ def cmd_check(against: str | None) -> int:
             findings.append(f"{path.relative_to(ROOT)}: no baseline for arm {arm} on {target}")
             continue
         frozen = frozen or bool(base.get("frozen"))
+        findings += [f"{path.name}: {line}" for line in undeclared_enums(base, OPEN_ENUMS)]
         if base.get("revision") != rev:
             findings.append(f"{path.name}: records revision {base.get('revision')}, the source "
                             f"states {rev}: rewrite it with --write")
@@ -686,6 +723,25 @@ def cmd_check(against: str | None) -> int:
         return 1
     print(f"capi_abi_baseline_gate: PASS revision {rev}, {len(expected)} baseline(s), "
           f"{len(deferred)} deferred")
+    return 0
+
+
+def cmd_freeze() -> int:
+    """Marks every baseline frozen: from then on --write and --check refuse every change that is
+    not an addition, and a baseline cannot be unfrozen. Only from a tree that --check passes with
+    every pair judged (no deferral), since a freeze holds every platform the library ships on."""
+    if compiler() or interpreter():
+        print(f"capi_abi_baseline_gate: NOT FROZEN: {compiler() or interpreter()}")
+        return 1
+    if cmd_check(None) != 0:
+        print("capi_abi_baseline_gate: NOT FROZEN: --check does not pass")
+        return 1
+    paths = sorted(BASELINES.glob("*.json"))
+    for path in paths:
+        doc = load(path)
+        doc["frozen"] = True
+        path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    print(f"capi_abi_baseline_gate: froze {len(paths)} baseline(s) at revision {revision()}")
     return 0
 
 
@@ -800,6 +856,12 @@ def cmd_selftest() -> int:
     expect("a committed break with its reason is accepted", judge_history(base, reasoned) == [])
     expect("unfreezing is refused", judge_history(dict(base, frozen=True), dict(base, frozen=False)) != [])
     expect("closing an open enum is refused", judge_history(base, dict(base, open_enums=[])) != [])
+    enum_keys = [k for k, v in base["types"].items() if v.startswith("enum ")]
+    expect("the fixture declares two enums", len(enum_keys) == 2)
+    expect("an enum the gate does not declare is a finding",
+           len(undeclared_enums(base, frozenset({"z_open_e"}))) == 1)
+    expect("a baseline recording another open set is a finding",
+           undeclared_enums(dict(base, open_enums=[]), frozenset({"z_open_e"})) != [])
     for label in failures:
         print(f"capi_abi_baseline_gate selftest: FAIL {label}")
     if failures:
@@ -814,6 +876,8 @@ def main(argv: list[str]) -> int:
         if not args or args[0] in ("--check", "--against"):
             against = args[args.index("--against") + 1] if "--against" in args else None
             return cmd_check(against)
+        if args == ["--freeze"]:
+            return cmd_freeze()
         if args[0] == "--write":
             return cmd_write(args[args.index("--reason") + 1] if "--reason" in args else None)
         if args[0] == "--selftest":

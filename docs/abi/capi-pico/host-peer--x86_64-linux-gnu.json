@@ -3,7 +3,21 @@
  "version": 1,
  "revision": 7,
  "frozen": false,
- "open_enums": [],
+ "open_enums": [
+  "_z_reply_tag_t",
+  "z_congestion_control_t",
+  "z_consolidation_mode_t",
+  "z_keyexpr_intersection_level_t",
+  "z_locality_t",
+  "z_priority_t",
+  "z_query_target_t",
+  "z_reliability_t",
+  "z_reply_keyexpr_t",
+  "z_sample_kind_t",
+  "z_what_t",
+  "z_whatami_t",
+  "zp_keyexpr_canon_status_t"
+ ],
  "changes": [
   {
    "revision": 7,
