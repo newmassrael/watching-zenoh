@@ -162,6 +162,18 @@ struct PendingReply {
     meta: ReplyMetaOwned,
 }
 
+/// Name the session whose zid is `zid` as the responder of each reply `out` stages from now on,
+/// in the Response's responder extension, as zenoh-pico names itself on every reply it sends, a
+/// sample, a delete and an error alike: its own zid with entity id 0
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_n_msg_make_reply_ok_put(&z_msg, &zn->_local_zid,`). A querier reads it back as the
+/// reply's replier (`z_reply_replier_id`). Upstream zenoh's own queryable names its entity id
+/// there instead (`zenoh/src/api/queryable.rs` @ `eid: self.eid,`); the pico ABI answers as
+/// the library it stands in for.
+fn name_the_responder(out: &mut dyn ReplyOut, zid: &wz_session_core::session_zid::SessionZid) {
+    out.with_responder(zid.as_slice(), 0);
+}
+
 /// Route ONE reply into a [`ReplyOut`], a sample under `keyexpr`; an Err names no key, the
 /// responder sends it under the query's own. The one body of every reply, whichever responder it
 /// is handed ([`QueryMarshal::reply`]), so no two answer differently.
@@ -278,10 +290,20 @@ impl Deferred {
     }
 
     /// Answer the query, whose key is `query_key`, now, on its own route
-    /// ([`wz_capi_port::SessionEngine::reply_held`]); a session gone answers nothing.
+    /// ([`wz_capi_port::SessionEngine::reply_held`]), each reply naming the session as its
+    /// responder ([`name_the_responder`]); a session gone answers nothing.
     fn reply(&self, query_key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
-            wz_capi_port::SessionEngine::reply_held(&*engine, self.id, query_key, answer);
+            let zid = wz_capi_port::SessionEngine::session_zid(&*engine);
+            wz_capi_port::SessionEngine::reply_held(
+                &*engine,
+                self.id,
+                query_key,
+                &mut |out: &mut dyn ReplyOut| {
+                    name_the_responder(out, &zid);
+                    answer(out);
+                },
+            );
         }
     }
 
@@ -896,6 +918,10 @@ fn hand_query(
     // Bind AFTER the move out of `new` — the marshal is at its final
     // address only here. See `QueryMarshal::bind`.
     marshal.bind();
+    // A session closing under the dispatch has no zid to lend: its replies name no responder.
+    if let Some(engine) = session.upgrade() {
+        name_the_responder(out, &wz_capi_port::SessionEngine::session_zid(&*engine));
+    }
     // Each reply the callback asks for goes to `out` as it is asked for.
     marshal.answer_with(out, |marshal| {
         let query_ptr = marshal as *const QueryMarshal as *const z_loaned_query_t;
@@ -2400,6 +2426,39 @@ mod tests {
                 Some("demo/q")
             );
         }
+    }
+
+    /// A [`ReplyOut`] that keeps the responder it was last named, as the session's responder does.
+    #[derive(Default)]
+    struct ResponderTap {
+        named: Option<(Vec<u8>, u32)>,
+    }
+
+    impl ReplyOut for ResponderTap {
+        fn reply(&mut self, _payload: &[u8]) {}
+        fn reply_del(&mut self) {}
+        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn with_responder(&mut self, zid: &[u8], eid: u32) {
+            self.named = Some((zid.to_vec(), eid));
+        }
+        fn clear_responder(&mut self) {
+            self.named = None;
+        }
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            self.named.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
+        }
+    }
+
+    /// A reply names its session as zenoh-pico's does: the zid as long as the session's handshake
+    /// carries it, not padded to 16 bytes, and entity id 0 whatever queryable answered. Turned red
+    /// by `name_the_responder` naming another entity id or the padded zid.
+    #[test]
+    fn a_reply_names_its_session_with_entity_id_zero() {
+        let zid = wz_session_core::session_zid::SessionZid::new(&[0x5a, 0x01, 0x7f])
+            .expect("a zid of three bytes");
+        let mut out = ResponderTap::default();
+        name_the_responder(&mut out, &zid);
+        assert_eq!(out.responder(), Some((&[0x5a, 0x01, 0x7f][..], 0)));
     }
 
     /// A [`ReplyOut`] that records the QoS each staged reply was given.
