@@ -286,6 +286,10 @@ UPSTREAM_UNCARRIED = frozenset(
         # `deploy/wz-config.toml` that judge them (the config text's preset and the limit on a
         # session's faces) and in the message of the test that holds the arena to that bound.
         "Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
+        # pico's default multicast locator came back into this set: the config text's preset row
+        # that named it outside prose went with the no-count presets (4cb894c469), and wz holds
+        # the value under scouting_host's own constant, as it does the two scouting defaults below.
+        "Z_CONFIG_MULTICAST_LOCATOR_DEFAULT",
         "Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT",
         "Z_CONFIG_SCOUTING_WHAT_DEFAULT",
         "Z_CONGESTION_CONTROL_DEFAULT",
@@ -321,7 +325,8 @@ UPSTREAM_UNCARRIED = frozenset(
         "Z_PROTO_VERSION",
         "Z_QUERY_TARGET_DEFAULT",
         "Z_SAMPLE_KIND_DEFAULT",
-        "Z_SELECTOR_QUERY_MATCH",
+        # pico's selector match flag left this set: the door's reply gate and the sentence that
+        # cited it went when the session took over judging reply keys (b0692ad8e2).
         "Z_SELECTOR_TIME",
         "Z_ZID_LENGTH",
     }
