@@ -28,7 +28,7 @@ fn stream_unit(wire: &[u8]) -> Vec<u8> {
 /// are the first four packets, then keep-alives each way with a datagram
 /// keep-alive between them. A capture cut after the fourth packet puts the
 /// session's start in one container and all its traffic in the next.
-fn session_packets() -> Vec<Vec<u8>> {
+pub(super) fn session_packets() -> Vec<Vec<u8>> {
     let init_syn = stream_unit(&[0x01, 0x09, 0x32, 0xA1, 0xA1, 0xA1, 0xA1]);
     let init_ack = stream_unit(&[0x21, 0x09, 0x32, 0xB2, 0xB2, 0xB2, 0xB2, 0x00]);
     let open_syn = stream_unit(&[0x02, 10, 0, 0]);
@@ -68,7 +68,7 @@ fn session_packets() -> Vec<Vec<u8>> {
 
 /// A classic pcap of `packets[from..to]`, each at the instant it has in the
 /// whole capture, so two containers cut from one capture carry its clock.
-fn container(packets: &[Vec<u8>], from: usize, to: usize) -> Vec<u8> {
+pub(super) fn container(packets: &[Vec<u8>], from: usize, to: usize) -> Vec<u8> {
     let rows: Vec<(u32, u32, &[u8])> = packets[from..to]
         .iter()
         .zip(from as u32..)
@@ -79,7 +79,7 @@ fn container(packets: &[Vec<u8>], from: usize, to: usize) -> Vec<u8> {
 
 /// `wz_dissect_live_follow_next` the way C calls it: the code and the number
 /// the next container's first packet took.
-fn follow_next(handle: *mut live::LiveDissection, bytes: &[u8]) -> (c_int, u64) {
+pub(super) fn follow_next(handle: *mut live::LiveDissection, bytes: &[u8]) -> (c_int, u64) {
     let mut first_packet = u64::MAX;
     let rc = unsafe {
         wz_dissect_live_follow_next(handle, bytes.as_ptr(), bytes.len(), &mut first_packet)
@@ -88,13 +88,13 @@ fn follow_next(handle: *mut live::LiveDissection, bytes: &[u8]) -> (c_int, u64) 
 }
 
 /// `wz_dissect_live_follow_lent` the way C calls it.
-fn follow_lent(handle: *mut live::LiveDissection, bytes: &[u8]) -> c_int {
+pub(super) fn follow_lent(handle: *mut live::LiveDissection, bytes: &[u8]) -> c_int {
     unsafe { wz_dissect_live_follow_lent(handle, bytes.as_ptr(), bytes.len()) }
 }
 
 /// `wz_dissect_live_follow_next_lent` the way C calls it: the code and the
 /// number the next container's first packet took.
-fn follow_next_lent(handle: *mut live::LiveDissection, bytes: &[u8]) -> (c_int, u64) {
+pub(super) fn follow_next_lent(handle: *mut live::LiveDissection, bytes: &[u8]) -> (c_int, u64) {
     let mut first_packet = u64::MAX;
     let rc = unsafe {
         wz_dissect_live_follow_next_lent(handle, bytes.as_ptr(), bytes.len(), &mut first_packet)
@@ -155,7 +155,10 @@ fn following_three(pieces: &[Vec<u8>; 3]) -> *mut live::LiveDissection {
 
 /// Each record's bytes as the handle answers them, written out so two handles'
 /// answers compare whatever holds the bytes.
-fn bytes_of(handle: *const live::LiveDissection, records: &[WzDissectRecord]) -> Vec<String> {
+pub(super) fn bytes_of(
+    handle: *const live::LiveDissection,
+    records: &[WzDissectRecord],
+) -> Vec<String> {
     records
         .iter()
         .map(|r| format!("{:?}", unsafe { (*handle).message_bytes(r) }))
@@ -180,7 +183,7 @@ fn datagram_flows_of(doc: &str) -> &str {
 }
 
 /// `wz_dissect_live_session_table` the way C calls it.
-fn session_table_of(handle: *const live::LiveDissection) -> String {
+pub(super) fn session_table_of(handle: *const live::LiveDissection) -> String {
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe { wz_dissect_live_session_table(handle, &mut out) };
     assert_eq!(rc, WZ_DISSECT_OK, "live session table rc");
