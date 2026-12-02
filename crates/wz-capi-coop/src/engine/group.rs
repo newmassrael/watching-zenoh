@@ -3282,16 +3282,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.place().holds()
     }
 
-    /// Whether a step at the reading `now_us` of the session's clock is at the session's due, as
-    /// its last step held it (its beacon, its members' leases, its chains), or owes its first
-    /// reading of it: the step whose own sends the read holds the group's row's send place for
-    /// (`CoopEngine::step_group`). Read off the session the slot alone reaches.
+    /// Whether a step at the reading `now_us` of the session's clock sends the session's beacon,
+    /// its first one or one an interval after the last: the step whose own sends the read holds
+    /// the group's row's send place for (`CoopEngine::step_group`). A due a member's JOIN re-armed
+    /// owes no send, so the read waits behind no holder of the place for each beacon of a member.
+    /// Read off the session the slot alone reaches.
     pub(super) fn owes_sends(&self, now_us: u64) -> bool {
         let now_ms = self.clock.ms_at(now_us);
         self.place()
             .run
             .as_ref()
-            .is_some_and(|run| run.step.held_due_ms().is_none_or(|due_ms| now_ms >= due_ms))
+            .is_some_and(|run| run.step.owes_beacon(now_ms, run.params.join_interval_ms))
     }
 
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds

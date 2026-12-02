@@ -2123,8 +2123,8 @@ pub(crate) struct Takes {
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
-    /// The steps of a group's session at its due, each of which waited for the group's row's send
-    /// place for its own sends before it took the session (`direct`).
+    /// The steps of a group's session that owe its beacon, each of which waited for the group's
+    /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
