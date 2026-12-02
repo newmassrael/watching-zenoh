@@ -427,6 +427,10 @@ pub(crate) struct ConfigState {
     /// (`zext_config_entity_links`), borrowed from the program.
     #[cfg(feature = "switch-doors")]
     pub(crate) entity_links: crate::link_table::LinkTable,
+    /// The closed key set the program states (`zext_config_key_set`), its arrays borrowed from
+    /// the program and judged whole when they were handed.
+    #[cfg(feature = "key-set-closed")]
+    pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
 }
 
 impl ConfigState {
@@ -480,6 +484,8 @@ impl ConfigState {
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "switch-doors")]
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
+            #[cfg(feature = "key-set-closed")]
+            addr_of_mut!((*at).key_set).write(None);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -497,6 +503,8 @@ impl ConfigState {
             drive,
             #[cfg(feature = "switch-doors")]
             entity_links,
+            #[cfg(feature = "key-set-closed")]
+            key_set,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -510,6 +518,8 @@ impl ConfigState {
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "switch-doors")]
         addr_of_mut!((*at).entity_links).write(*entity_links);
+        #[cfg(feature = "key-set-closed")]
+        addr_of_mut!((*at).key_set).write(*key_set);
     }
 }
 

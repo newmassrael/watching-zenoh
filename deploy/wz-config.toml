@@ -1864,6 +1864,22 @@ implies = ["liveliness", "unstable-api"]
 help = "Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_state, wz-own door)."
 
 [[capability]]
+id = "key-set-closed"
+kconfig = "WZ_CAP_KEY_SET_CLOSED"
+# Off by default: zenoh-pico takes a message on any key. The door hands a config the closed key set
+# a program lays out at run time (the library is built once for every program, so the set cannot
+# be generated into it), and compiles in the closed mode of wz-session-core that the key-set
+# policy's closed value needs: a session whose key-set resolves closed takes a peer's message, a
+# key a peer declares, a reply and a local declaration only as the set admits them. Without it
+# z_open refuses a session whose key-set resolves closed, which nothing would ask.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A closed key set a program states for the sessions a config opens: the keys, the entities declared on them, and the local declarations refused outside them (zext_config_key_set, wz-own door)."
+
+[[capability]]
 id = "config-policy"
 kconfig = "WZ_CAP_CONFIG_POLICY"
 # On in a build that names nothing, which has had these doors in every build, and off in the

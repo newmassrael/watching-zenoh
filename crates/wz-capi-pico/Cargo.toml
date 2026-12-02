@@ -482,6 +482,18 @@ switch-doors = [
     "wz-capi-core?/switch-doors",
     "wz-capi-coop?/link-sets",
 ]
+# `key-set-closed`: `zext_config_key_set`, the closed key set a program states for the sessions a
+# config opens, and the session's `key-set` policy honoured as its open resolved it. wz's own,
+# which zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
+# implies `unstable-api`. It compiles the closed mode of `wz-session-core` in, and the
+# cooperative engine installs the gate at the open; the tokio engine keeps the build's gate and
+# refuses a stated set.
+key-set-closed = [
+    "unstable-api",
+    "wz-session-core/key-set-closed",
+    "wz-capi-core?/key-set-closed",
+    "wz-capi-coop?/key-set-closed",
+]
 # `token-state`: `zext_liveliness_token_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer

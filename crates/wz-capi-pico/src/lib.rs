@@ -545,6 +545,10 @@ pub mod instance_key;
 // The key ids every node of a deployment shares: a wz door (`zext.h`) of the unstable surface
 // with the capability, and in every build the open's judgement of the key-wire form.
 pub mod key_ids;
+// The closed key set a program states for its sessions: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "key-set-closed")]
+pub mod key_set;
 pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
@@ -682,6 +686,7 @@ mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "app-transport",
+    feature = "key-set-closed",
     feature = "link-event-cause",
     feature = "time-base",
     feature = "segment-sender",

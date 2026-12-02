@@ -1184,8 +1184,8 @@ bool zext_internal_instance_keyer_check(
                                        not do what the call asks; nothing was
                                        declared or sent */
 /* A declaration refused by a closed key set (key-set = closed): the key is
- * not one of the image's set, or the image declares no entity of this kind on
- * it. Nothing was declared or told. */
+ * not one of the image's set (zext_config_key_set), or the image declares no
+ * entity of this kind on it. Nothing was declared or told. */
 #define ZEXT_ERR_KEY_OUTSIDE_SET (-30)
 #define ZEXT_ERR_KEY_ROLE_UNDECLARED (-31)
 #define ZEXT_ERR_SCOUT_REENTERED (-25) /* z_scout, or a z_open that scouts,
@@ -1514,6 +1514,61 @@ typedef struct zext_entity_links_row_t {
 z_result_t zext_config_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows,
                                       size_t count);
+
+/* ---- A closed key set (key-set-closed) ---------------------------------- */
+
+#if defined(WZ_FEATURE_KEY_SET_CLOSED) && WZ_FEATURE_KEY_SET_CLOSED == 1
+/* The keys a program's sessions handle, the entities it declares on them and
+ * which of them a message on each key reaches, as the program lays them out:
+ * every key's bytes joined in sorted byte order (UTF-8, not NUL-terminated)
+ * and where each ends; key_count * 5 + 1 selection offsets, a key's five
+ * cells in the kind order of the ZEXT_KEY_SET_* values, into the members, each
+ * an entity's row; and the entity rows, ascending by kind and then key, each
+ * declared once. A session whose key-set policy resolves closed takes a
+ * peer's message, a key a peer declares, a reply and a local declaration only
+ * as the set admits them: a declaration on a key outside the set answers
+ * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
+ * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
+ * Sized: the whole struct is its base. Part of the unstable surface, and
+ * present only in a build with the key-set-closed capability. */
+#define ZEXT_KEY_SET_PUBLISHER 0
+#define ZEXT_KEY_SET_SUBSCRIBER 1
+#define ZEXT_KEY_SET_QUERYABLE 2
+#define ZEXT_KEY_SET_QUERIER 3
+#define ZEXT_KEY_SET_LIVELINESS_TOKEN 4
+
+typedef struct zext_key_set_entity_t {
+  uint8_t kind;
+  uint16_t key;
+} zext_key_set_entity_t;
+
+typedef struct zext_key_set_t {
+  size_t struct_size;
+  const char *text;
+  size_t text_len;
+  const uint16_t *ends;
+  size_t key_count;
+  const uint16_t *offsets;
+  size_t offset_count;
+  const uint16_t *members;
+  size_t member_count;
+  const zext_key_set_entity_t *entities;
+  size_t entity_count;
+} zext_key_set_t;
+
+/* Hand config the closed key set set lays out, judged whole at the call. The
+ * arrays are borrowed, not copied: they stay readable and unchanged while the
+ * config or a session opened from it stands (static const arrays). A NULL set
+ * takes the set back; a second call replaces the first. Z_OK; Z_ERR_NULL for
+ * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
+ * short of the struct; Z_ERR_INVALID for text that is not UTF-8, a kind no
+ * ZEXT_KEY_SET_* names, or arrays that are no table. A refused call leaves the
+ * config as it was. z_open refuses with Z_ERR_CONFIG_INVALID_VALUE a config
+ * with a set whose session resolves key-set open, and with
+ * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
+z_result_t zext_config_key_set(z_loaned_config_t *config,
+                                 const zext_key_set_t *set);
+#endif /* WZ_FEATURE_KEY_SET_CLOSED */
 
 /* ---- A token's state (token-state) ------------------------------------- */
 

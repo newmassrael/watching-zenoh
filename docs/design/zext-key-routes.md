@@ -25,7 +25,7 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 | 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token,keyexpr}_link_set` | `switch-doors` |
 | 2b. A set given by a table of the config | `zext_config_entity_links` | `switch-doors` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `switch-doors` |
-| 4. Local declarations against a closed key set | none: every engine's declaration asks the session's key gate | policy `key-set` |
+| 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_key_set` | policy `key-set`, `key-set-closed` |
 | 5. A token's state | `zext_liveliness_token_state` | `token-state` |
 
 Items 1 to 3 are the same capability as the doors they extend: they are the questions and the
@@ -268,17 +268,25 @@ The refusal is the port's `Refusal::KeyNotDeclared(reason)`, answered by the C A
 (-31, the key is one, and the image declares no entity of this kind on it), and counted by the
 gate by reason, as a refused message is.
 
-**Not built here, an owner ruling.** A C program cannot have a closed key set: the C ABIs forward
-no `key-set-closed`, the policy is `fixed` (only the build chooses it), and a closed build that
-is given no table refuses every key (`KeyGate::of_build` over `NO_KEYS`); no session of any ABI
-installs a table today. A C program's table would have to come from the program at run time, since
-the library is built once for every program: a door `zext_config_key_set(config, const
-zext_key_set_t *set)` taking the arrays `KeyCatalogue::try_new` checks (the key text, the key
-ends, the selection offsets and members, the entity rows), in the program's memory as 2b's rows
-are, and a C emission of `scripts/lib/wz_key_set.py` that writes them. Whether the C ABIs offer a
-closed key set at all, and whether the policy becomes one the config may state, are the owner's to
-decide; until then the check above is reached by every engine and every ABI, and is tested where
-the closed mode is built (`wz-session-core` with `key-set-closed`).
+**A closed key set from C** (capability `key-set-closed`, owner ruling 2026-12-02). The library is
+built once for every program, so a C program's table comes from the program at run time:
+`zext_config_key_set(config, const zext_key_set_t *set)`, a sized struct (`struct_size` first)
+pointing to the arrays `KeyCatalogue::try_new` checks (the key text, the key ends, the selection
+offsets and members, the entity rows), in the program's memory as 2b's rows are. The door judges
+the whole table at the call: the kind byte of each entity row against `EntityKind::of_index`, then
+the table, and keeps the catalogue it built over the borrowed arrays in the config. The rows are
+read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind` and a `u16` key, laid
+out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u16`s.
+
+The `key-set` policy is honoured as the open resolved it, not as the build's default: the
+cooperative engine holds the catalogue (`CoopEngine::hold_key_set`, before its open) and the open
+installs the gate the session's policy states on its tables, its own queryables' replies and each
+face's replies as the face comes up: open, or closed over the catalogue, or over no key where the
+program handed none. `z_open` refuses a set on a session whose `key-set` resolves open
+(`Z_ERR_CONFIG_INVALID_VALUE`: no gate would ask it), `closed` in a build without the capability
+(`ZEXT_ERR_UNSUPPORTED`: nothing would install it), and on the tokio engine, whose tables keep the
+build's gate, a stated set or a `key-set` other than the build's (`ZEXT_ERR_UNSUPPORTED`). A C
+emission of `scripts/lib/wz_key_set.py` that writes the arrays is not part of this item.
 
 ## 5. A token's state
 
