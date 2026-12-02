@@ -66,6 +66,7 @@ fn base_config() -> CoopConfig {
     CoopConfig {
         endpoints: Vec::new(),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
+        persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: Some(SessionZid::from([0xb1; 4])),
         owned_address: None,

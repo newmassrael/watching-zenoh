@@ -314,6 +314,7 @@ mod tests {
             redial_ms: None,
             dial_look_ms: 10,
             accept_timeout_ms: 1_000,
+            open_retry: wz_session_core::link_life::OpenRetry::Once,
         };
         // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
         // place, and the block goes back with the layout it was given with.

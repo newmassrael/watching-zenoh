@@ -1309,6 +1309,7 @@ fn client_config() -> CoopConfig {
     CoopConfig {
         endpoints: Vec::new(),
         dial_set: crate::DialSet::FirstAnswering,
+        persistence: crate::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: config_zid(0xb1),
         owned_address: None,

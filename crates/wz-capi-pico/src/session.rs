@@ -1291,7 +1291,7 @@ pub(crate) struct OpenReading<'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: OpenConfig<'cfg>,
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
     zid: Option<SessionZid>,
@@ -1463,7 +1463,7 @@ pub(crate) fn read_open<'cfg>(
     judged_endpoints(&open, &persistence, group).map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
-        #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+        #[cfg(not(feature = "engine-tokio"))]
         persistence,
         zid,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
@@ -1512,9 +1512,8 @@ unsafe fn open_request(
     let mut stated = crate::config_limits::Stated::OPENING;
     let OpenReading {
         open,
-        // Read for the door that describes the open.
-        #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
-            persistence: _,
+        #[cfg(not(feature = "engine-tokio"))]
+        persistence,
         zid,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
         tls,
@@ -1608,6 +1607,8 @@ unsafe fn open_request(
         config: placed,
         #[cfg(not(feature = "engine-tokio"))]
         scouted,
+        #[cfg(not(feature = "engine-tokio"))]
+        persistence: persistence.engine(),
         dial_whatami,
         zid,
         owned_address,
@@ -1791,6 +1792,31 @@ impl OpenPersistence {
             !listens || self.connect_exit_on_failure,
             !dials || self.listen_exit_on_failure,
         )
+    }
+}
+
+#[cfg(not(feature = "engine-tokio"))]
+impl OpenPersistence {
+    /// The cooperative engine's reading of these: each timeout a retry, `0` once and `-1`
+    /// without end, each flag whether the open fails.
+    pub(crate) fn engine(&self) -> wz_capi_coop::OpenPersistence {
+        wz_capi_coop::OpenPersistence {
+            connect: open_retry(self.connect_timeout_ms),
+            connect_required: self.connect_exit_on_failure,
+            listen: open_retry(self.listen_timeout_ms),
+            listen_required: self.listen_exit_on_failure,
+        }
+    }
+}
+
+/// The retry a timeout of pico's open stands for: `0` once, a positive one for that many
+/// milliseconds, `-1` (the only negative one the reading admits) without end.
+#[cfg(not(feature = "engine-tokio"))]
+fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
+    match u64::try_from(timeout_ms) {
+        Ok(0) => wz_capi_coop::OpenRetry::Once,
+        Ok(ms) => wz_capi_coop::OpenRetry::For { ms },
+        Err(_) => wz_capi_coop::OpenRetry::Endless,
     }
 }
 
@@ -2035,6 +2061,41 @@ mod open_persistence_tests {
         connect_exit_on_failure: true,
         ..PASSING
     };
+
+    /// The engine reads each timeout as a retry, `0` once, a positive one for that long and `-1`
+    /// without end, and each flag as whether the open fails. Turned red by a timeout read as
+    /// another retry (`open_retry`) or a flag moved to the other kind of endpoint.
+    #[test]
+    fn the_engine_reads_each_timeout_as_a_retry_and_each_flag_as_a_requirement() {
+        use wz_capi_coop::OpenRetry;
+        let read = OpenPersistence {
+            listen_timeout_ms: -1,
+            listen_exit_on_failure: false,
+            connect_timeout_ms: 2_500,
+            connect_exit_on_failure: true,
+        }
+        .engine();
+        assert_eq!(
+            read,
+            wz_capi_coop::OpenPersistence {
+                connect: OpenRetry::For { ms: 2_500 },
+                connect_required: true,
+                listen: OpenRetry::Endless,
+                listen_required: false,
+            }
+        );
+        let once = PASSING.engine();
+        assert_eq!(
+            (once.connect, once.listen),
+            (OpenRetry::Once, OpenRetry::Once)
+        );
+        assert!(!once.connect_required && !once.listen_required);
+        assert_eq!(
+            open_persistence(&ConfigState::default(), WhatAmI::Peer).map(|read| read.engine()),
+            Ok(wz_capi_coop::OpenPersistence::default()),
+            "pico's defaults for a peer are the engine's"
+        );
+    }
 
     fn config(entries: &[(u8, &str)]) -> ConfigState {
         let mut cfg = ConfigState::default();
@@ -2677,6 +2738,9 @@ struct OpenRequest {
     /// The locators of the node a scout found, for a config that names none.
     #[cfg(not(feature = "engine-tokio"))]
     scouted: ScoutedLocators,
+    /// How the cooperative engine's open goes on past an endpoint it does not open at once.
+    #[cfg(not(feature = "engine-tokio"))]
+    persistence: wz_capi_coop::OpenPersistence,
     dial_whatami: WhatAmI,
     /// The id the config names for the session, as an INIT carries it, `None` for one the
     /// engine mints.
@@ -4349,6 +4413,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 endpoints: dial_list,
                 // A peer's stated endpoints are each a peer of its own; a client's alternatives.
                 dial_set,
+                persistence: request.persistence,
                 whatami: dial_whatami,
                 zid,
                 // The node's own address the config states, which heads a zid the engine derives.
@@ -4524,6 +4589,8 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // A peer told to fail on a connect locator it did not reach, which opened something else.
+        OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -4558,6 +4625,17 @@ mod coop_open_refusal_tests {
                 }
             ))),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+    }
+
+    /// An open that reached something but not every connect locator it was told to reach answers
+    /// pico's partial connectivity, not a failed transport. Turned red by the refusal left to the
+    /// arm of every other one.
+    #[test]
+    fn partial_connectivity_is_answered_as_pico_answers_it() {
+        assert_eq!(
+            coop_open_refusal(&OpenError::PartialConnectivity),
+            crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY
         );
     }
 

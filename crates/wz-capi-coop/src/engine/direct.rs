@@ -2967,19 +2967,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     }
 
     /// Have the face's life looked at in this turn when its record holds a dial the row keeps no
-    /// time for: one an attach began (`CoopEngine::attach_face`), holding the session's lock and
-    /// not the face's read slot, so only a look here notes when the dial is next looked at and
-    /// given up. A dial a look began has that time from the look that began it.
+    /// time for, or its life waits to dial again with no time kept: one an attach or the endpoints
+    /// dialled besides the dial role's began (`CoopEngine::attach_face`, `Core::dial_added`),
+    /// holding the session's lock and not the face's read slot, so only a look here notes when
+    /// the dial or the wait is next looked at. A dial a look began has that time from the look
+    /// that began it.
     #[cfg(feature = "listen")]
     fn wake_for_record_dial(&self, core: &Core<L, C>) {
         let due = &self.read.due;
-        if due.life_us() == u64::MAX
-            && core
-                .session
+        let dialing = core
+            .session
+            .faces
+            .face(self.at())
+            .is_some_and(|record| matches!(record.link, Link::Dialing(_)));
+        let waits = || {
+            core.session
                 .faces
-                .face(self.at())
-                .is_some_and(|record| matches!(record.link, Link::Dialing(_)))
-        {
+                .get(self.at())
+                .is_some_and(|place| matches!(place.row.life.phase(), LinkPhase::Backoff { .. }))
+        };
+        if due.life_us() == u64::MAX && (dialing || waits()) {
             due.set_life_us(0);
         }
     }
@@ -3630,6 +3637,11 @@ struct LinkTurn {
     /// once the faces were turned (`CoopEngine::dial_besides`).
     #[cfg(feature = "listen")]
     besides: bool,
+    /// Whether the look found the face's life past its open's first walk with no link, where the
+    /// session goes on without it (`UnicastLink::open_settled`): what an open that listens
+    /// returns at.
+    #[cfg(feature = "listen")]
+    rested: bool,
 }
 
 impl LinkTurn {
@@ -3648,7 +3660,19 @@ impl LinkTurn {
         accepts: false,
         #[cfg(feature = "listen")]
         besides: false,
+        #[cfg(feature = "listen")]
+        rested: false,
     };
+
+    /// Whether an open waits for the dial role's face no more: the look brought its link up, or
+    /// its life rests (`Self::rested`).
+    fn opens(&self) -> bool {
+        #[cfg(feature = "listen")]
+        if self.rested {
+            return true;
+        }
+        self.brought_up
+    }
 }
 
 /// The I/O of the read's look at a face's life ([`FaceIo`], carried by `FaceLook`): the engine,
@@ -3809,10 +3833,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
-        {
+        let listening = {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
-            core.transport.listen_on_config()?;
+            let listening = core.open_ports()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).
             core.join_groups(|core, at| {
@@ -3827,7 +3851,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             for group in core.transport.groups() {
                 self.direct.hold_group(group.at());
             }
-        }
+            listening
+        };
         // Each group's first step sends its first JOIN, with the session let go of as a read
         // steps it; a group whose link did not open fails the open.
         #[cfg(feature = "group")]
@@ -3835,7 +3860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let face = self.direct.dial();
         // What the open's look owes the face's place, paid once the session is let go of.
         let mut debt = SiteDebt::NONE;
-        {
+        let partial = {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
             if !crate::arena::dials_of(
@@ -3853,9 +3878,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 core.settle_ledger();
                 return Ok(());
             }
+            // An open that no endpoint answers ends once its retry is over, unless its face rests
+            // (`Core::rest_or_require`).
+            let partial = core.rest_or_require(listening);
             let now_us = core.now_us();
-            self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)?;
-        }
+            self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)
+                .map_err(|why| dial_refusal(why, partial))?;
+            partial
+        };
         debt.pay(&face.site);
         if until == OpenUntil::DialBegun {
             return Ok(());
@@ -3871,7 +3901,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             NO_STEP_BOUND_MS,
         );
         if let Some(why) = turn.end.take() {
-            return Err(why);
+            return Err(dial_refusal(why, partial));
         }
         pumped.map_err(|SessionClosed| OpenError::NoEndpoint)?;
         #[cfg(feature = "listen")]
@@ -3889,6 +3919,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         while self.live().is_some_and(|live| live.0.besides_pending()) {
             self.read_direct(NO_STEP_BOUND_MS)
                 .map_err(|SessionClosed| OpenError::NoEndpoint)?;
+        }
+        if self.live().is_some_and(|live| live.0.besides_short()) {
+            return Err(OpenError::PartialConnectivity);
         }
         Ok(())
     }
@@ -4071,7 +4104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             match &turning {
                 Turning::Read { .. } if !again => break read,
-                Turning::Open(turn) if read.is_err() || turn.brought_up => break read,
+                Turning::Open(turn) if read.is_err() || turn.opens() => break read,
                 _ => {}
             }
             // A pass after the first waits, for the faces' dues as the passes before it left them.
@@ -5813,6 +5846,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             accepts: core.transport.links.ports_to_ask(),
             #[cfg(feature = "listen")]
             besides: core.besides_due().is_some(),
+            #[cfg(feature = "listen")]
+            rested: core.session.faces.get(face.at()).is_some_and(|place| {
+                let life = &place.row.life;
+                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
+            }),
         };
         Some(debt)
     }
