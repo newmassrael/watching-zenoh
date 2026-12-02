@@ -991,6 +991,8 @@ impl FaceLinkRow {
 
     /// `peer`, a member of a group as the group's face holds it among its peers, as its row: the
     /// row [`Self::of_group_member`] makes of the same member.
+    // Out of line: each reader of a group member's row inlined the row's making.
+    #[inline(never)]
     pub fn of_group_peer(
         peer: &crate::face_table::PeerFacts,
         group: EndpointId,
