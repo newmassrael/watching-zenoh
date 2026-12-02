@@ -678,8 +678,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `MAX_ADMIN_LOCATORS`, each at most `MAX_LOCATOR_LEN` bytes, written into rows as the
     /// endpoints are.
     pub listen: E,
-    /// How many inbound links may be in their handshake at once; one that arrives past it is
-    /// closed unread. At most the session's `MAX_ACCEPT_PENDING` (zenoh's
+    /// How many inbound links may be in their handshake at once; one that arrives past it waits on
+    /// its port, untaken, until a handshake ends, as zenoh-pico's accept task takes one link at a
+    /// time and leaves the next queued. At most the session's `MAX_ACCEPT_PENDING` (zenoh's
     /// `transport/unicast/accept_pending`), which [`crate::arena::admitted_handshakes`] gives;
     /// the open of a session that listens refuses more (`listen`). How long a handshake may take
     /// is `timeouts.accepting_inactivity_ms`.
@@ -10285,11 +10286,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own. A port that had no socket or buffer for one just now is looked at again on the next
-    /// step, and one that is broken for good is let go of.
+    /// step, and one that is broken for good is let go of. None is taken while the handshakes
+    /// under way are as many as the session takes at once, and those wait on their port
+    /// (`Self::hold_ports_while_handshaking`).
     #[cfg(all(feature = "listen", wz_round))]
     fn accept_links(&mut self) {
         let mut at = 0;
-        while let Some((opened, endpoint, port)) = self.transport.next_accepted(&mut at) {
+        while !self.hold_ports_while_handshaking() {
+            let Some((opened, endpoint, port)) = self.transport.next_accepted(&mut at) else {
+                return;
+            };
             self.accept_face(opened, endpoint, port);
         }
     }
@@ -10614,6 +10620,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
     /// (`direct`): the session keeps no copy of it.
     fn idle_wait(&mut self, #[cfg(not(wz_round))] faces_due_us: u64, most_ms: u32) -> IdleWait {
+        // The ports are waited on only while the session takes a connection off them: a handshake
+        // that ended since the last take lets them go for this wait.
+        #[cfg(feature = "listen")]
+        self.hold_ports_while_handshaking();
         let Dues {
             due_ms,
             #[cfg(feature = "group")]

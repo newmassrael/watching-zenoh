@@ -459,31 +459,60 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
     });
 }
 
-/// A connection that arrives while as many handshakes are under way as the session allows is
-/// closed unread; one inside the bound is kept, and the handshake under way is not disturbed.
-/// Run under each seed of `SEEDS`, the absences read once the world rests.
+/// A connection that arrives while as many handshakes are under way as the session takes at once
+/// waits on its port, neither taken nor closed, as zenoh-pico's accept task leaves the next
+/// connection queued while it runs the handshake of the one it took; the handshake under way is not
+/// disturbed. Once that handshake is let go at its bound, the waiting connection is taken, and let
+/// go at its own bound in turn; a client that dials then is taken after them. CONTROL: the first
+/// connection is inside the bound and is kept. Turned red by a listener that takes a connection
+/// past its handshakes and closes it unread (`Core::hold_ports_while_handshaking`), or that does
+/// not take it once the handshake under way ends. Run under each seed of `SEEDS`: the world does
+/// not rest while a connection waits on a port, so the waiting one is read after a run of turns,
+/// and the bounds pass on a clock moved 10 ms a turn.
 #[test]
-fn a_connection_past_accept_pending_is_closed_unread() {
+fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 1);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
         let pending = raw_dial(&endpoint, 3);
         sim.turns_to_rest();
         assert!(
             !closed_by_peer(&pending),
             "CONTROL: the first connection is inside the bound and is kept"
         );
-        let over = raw_dial(&endpoint, 4);
-        sim.turns_until(
-            "the listener to close the second handshake's connection",
-            || closed_by_peer(&over),
+        let waiting = raw_dial(&endpoint, 4);
+        let mut turns = 0;
+        sim.turns_until("a run of turns with the connection on the port", || {
+            turns += 1;
+            turns > 50
+        });
+        assert!(
+            !closed_by_peer(&waiting),
+            "a connection past the handshakes waits on its port"
         );
-        sim.turns_to_rest();
         assert!(
             !closed_by_peer(&pending),
             "and the handshake under way is not disturbed"
         );
-        assert_eq!(listener.faces_up(), 0);
+        sim.turns_with_time(10, "the first handshake to be let go at its bound", || {
+            closed_by_peer(&pending)
+        });
+        assert!(
+            !closed_by_peer(&waiting),
+            "the waiting connection is taken, not closed, as the handshake ends"
+        );
+        sim.turns_with_time(
+            10,
+            "the waiting connection, taken, to be let go at its own bound",
+            || closed_by_peer(&waiting),
+        );
+        let _client = world_client(&sim, &endpoint, 5, 0xc1);
+        sim.turns_until("a client to be taken after them", || {
+            listener.faces_up() == 1
+        });
     });
 }
 

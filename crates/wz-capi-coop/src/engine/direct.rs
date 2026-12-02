@@ -6431,7 +6431,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`Core::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread.
+    /// held. A connection the session takes no face for is closed unread; none is taken while the
+    /// handshakes under way are as many as the session takes at once, and those wait on their
+    /// port (`Core::hold_ports_while_handshaking`).
     #[cfg(feature = "listen")]
     fn accept_links(&self) {
         let mut port = 0;
@@ -6441,6 +6443,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 };
                 let core = &mut held.0;
+                if core.hold_ports_while_handshaking() {
+                    return;
+                }
                 let Some((opened, endpoint, row)) = core.transport.next_accepted(&mut port) else {
                     return;
                 };
