@@ -249,23 +249,28 @@ impl<const SLOTS: usize, const CAP: usize> PooledStaging<SLOTS, CAP> {
             .and_then(|pool| pool.slot_state(idx))
     }
 
-    /// Which LENT slot an address lies inside, if any: the witness that bytes
-    /// handed up are the slot and not a copy of it.
+    /// Which slot of this arena's table an address lies inside, if any: the
+    /// witness that bytes read are a slot and not a copy of it.
     ///
-    /// The pool resolves only a slot's exact base (an interior pointer is
-    /// refused rather than rounded down), and a decoded payload is interior. So
-    /// the base is taken from the slot's view, the address is tested against
-    /// `[base, base + SLOT_SIZE)`, and the base itself is then confirmed by the
-    /// pool's own `slot_index_of_ptr`, so the answer is the pool's and not this
-    /// arena's arithmetic.
+    /// Read off the table rather than off the lent views, because a chain the
+    /// Router delivers borrowed is read in its slot and lends no view.
+    ///
+    /// The table's slots are its first field (`#[repr(C)]`), so they start at
+    /// the table's own address. The pool resolves only a slot's exact base (an
+    /// interior pointer is refused rather than rounded down), and a decoded
+    /// payload is interior, so the candidate slot's base is confirmed by the
+    /// pool's own `slot_index_of_ptr`, and the answer is the pool's and not
+    /// this arena's arithmetic.
     pub fn slot_of(&self, addr: *const u8) -> Option<usize> {
-        let addr = addr as usize;
-        let (idx, base) = self.lent.iter().enumerate().find_map(|(idx, lent)| {
-            let base = lent.view.as_ref()?.data;
-            let start = base as usize;
-            (start <= addr && addr < start + SLOT_SIZE).then_some((idx, base))
-        })?;
         let pool = self.home.slots.lock().ok()?;
+        let start = &**pool as *const ReassemblyPoolAp as usize;
+        let idx = (addr as usize).checked_sub(start)?.checked_div(SLOT_SIZE)?;
+        if idx >= SLOT_COUNT {
+            return None;
+        }
+        let base = idx
+            .checked_mul(SLOT_SIZE)
+            .and_then(|at| start.checked_add(at))? as *const u8;
         (pool.slot_index_of_ptr(base) == Some(idx)).then_some(idx)
     }
 
@@ -1034,6 +1039,49 @@ mod tests {
         assert_eq!(router.staging().slot_state(idx), Some(SlotState::Free));
         assert_eq!(router.staging().free_count(), SLOT_COUNT);
         assert_eq!(router.staging().lent_out(), 0);
+    }
+
+    /// A chain delivered borrowed is read in its slot as well, and the witness
+    /// answers for it with no lent view: its first and its last byte lie in
+    /// the same slot of this arena's table, while the same bytes copied to the
+    /// heap, or an address of another arena's table, lie in none.
+    #[test]
+    fn a_borrowed_chain_is_read_in_a_slot_of_its_own_table() {
+        let mut router: Pooled = ReassemblyDispatcher::new(ReassemblyConfig::new(4, 5_000));
+        let other: Pooled = ReassemblyDispatcher::new(ReassemblyConfig::new(4, 5_000));
+        let mut read: Option<(usize, usize)> = None;
+        for (sn, more, part) in [
+            (0u64, 1u8, b"hello ".as_slice()),
+            (1, 1, b"pooled ".as_slice()),
+            (2, 0, b"world".as_slice()),
+        ] {
+            router.ingest(frag(b"peer-a", sn, more, part), MASK, 0, |bytes| {
+                assert_eq!(bytes, b"hello pooled world");
+                read = Some((bytes.as_ptr() as usize, bytes.len()));
+            });
+        }
+        let (first, len) = read.expect("the chain completed");
+        assert_eq!(
+            router.staging().lent_out(),
+            0,
+            "a borrowed chain lends no view"
+        );
+        let idx = router
+            .staging()
+            .slot_of(first as *const u8)
+            .expect("the borrowed bytes lie in a pool slot, not in a copy");
+        assert_eq!(
+            router.staging().slot_of((first + len - 1) as *const u8),
+            Some(idx),
+            "an interior byte resolves to the slot it lies in"
+        );
+        let copy = b"hello pooled world".to_vec();
+        assert_eq!(router.staging().slot_of(copy.as_ptr()), None, "a copy");
+        assert_eq!(
+            other.staging().slot_of(first as *const u8),
+            None,
+            "another arena's table"
+        );
     }
 
     /// Lending again reuses the slot's view: a steady stream of chains through

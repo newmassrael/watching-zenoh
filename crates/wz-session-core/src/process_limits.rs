@@ -16,6 +16,11 @@ use crate::limit_binding::{Quota, UnlentRows};
 use crate::limits::RuntimeLimits;
 use crate::policy_document::{Origin, ResolvedLimits};
 
+// The one snapshot of them a process holds, stated before its first machine is made and taken by
+// that machine, under the platform's lock: every C ABI's doors read the same one from any thread.
+#[cfg(feature = "process-runtime")]
+pub mod snapshot;
+
 /// How many rows each machine of the process holds, lent from a runtime's limits under the build's
 /// values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

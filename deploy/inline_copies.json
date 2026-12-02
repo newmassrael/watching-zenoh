@@ -620,7 +620,7 @@
         "copies": 6,
         "bytes": 2079
       },
-      "wz_capi_port::sync::with": {
+      "wz_platform::sync::with": {
         "copies": 66,
         "bytes": 2068
       },

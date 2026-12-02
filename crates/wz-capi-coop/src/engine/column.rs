@@ -27,7 +27,7 @@ use core::sync::atomic::Ordering;
 #[cfg(all(not(wz_round), feature = "threads"))]
 use portable_atomic::AtomicUsize;
 #[cfg(all(not(wz_round), feature = "threads"))]
-use wz_capi_port::os;
+use wz_platform::os;
 
 #[cfg(wz_round)]
 use wz_capi_port::column::ColumnOut;

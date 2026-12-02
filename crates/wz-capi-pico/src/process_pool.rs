@@ -79,7 +79,7 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-use wz_capi_port::sync::Lock;
+use wz_platform::sync::Lock;
 use wz_session_core::caps;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;

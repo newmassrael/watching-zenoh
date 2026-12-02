@@ -31,7 +31,7 @@
 //!   A snapshot that states no bound leaves the row without a count.
 //!
 //! Then the machines the process holds apart from any session, each counted once, from the rows
-//! the process's runtime limits lend them (`wz_capi_port::runtime_limits`), in a build with each:
+//! the process's runtime limits lend them (`wz_session_core::process_limits`), in a build with each:
 //!
 //! - the process's supervisor of checkpoints, whose storage is the build's
 //!   `SUPERVISION_CHECKPOINTS` checkpoints however many of them the runtime has it watch;
@@ -297,7 +297,7 @@ impl MemoryBasis {
     /// The session's report: the session core's rows for its limits, this ABI's, and those of the
     /// machines of the process under the rows its runtime limits lend them.
     pub(crate) fn report(&self) -> SessionMemory {
-        self.report_with(&wz_capi_port::runtime_limits::held())
+        self.report_with(&wz_session_core::process_limits::snapshot::held())
     }
 
     /// [`Self::report`], the process's machines lent `process`.

@@ -83,6 +83,13 @@ pub trait FaceSession {
     /// The reason of the Close the link's peer sent, once it sent one.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
+    /// provided form tells nothing: a handle that reads its link's facts apart from its session
+    /// leaves the cause to the read that steps the session.
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        wz_session_core::link::LinkCause::UNSTATED
+    }
+
     /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
     /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
     /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
@@ -506,6 +513,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.session.close_reason()
+    }
+
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.session.end_cause()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -1611,7 +1622,7 @@ impl<W, D> Link<W, D> {
 }
 
 /// That a face's dial under way lies in the row of the dials its place of the faces' table holds
-/// ([`Link::Dialing`], [`FacePlaces::face_and_row_mut`]). Only the supervisor makes one, as it
+/// ([`Link::Dialing`], `TablePlace::face_and_row_mut`). Only the supervisor makes one, as it
 /// writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one in
 /// its row; the dial's type is the row's.
 // A dial (its endpoint's text and the addresses its host resolved to) is far larger than a handle
@@ -1619,7 +1630,7 @@ impl<W, D> Link<W, D> {
 // took there, in the memory the table reserved, and the link is as large as a handle.
 pub struct DialRow<D>(core::marker::PhantomData<fn() -> D>);
 
-/// The row of the dials at one place of the faces' table ([`FacePlaces::face_and_row`]): the
+/// The row of the dials at one place of the faces' table (`TablePlace::face_and_row`): the
 /// dial under way of the face at that place, or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 
@@ -2538,7 +2549,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     stood_by: Option<SessionZid>,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
-    /// node is none, which orders below every zid, and the order the build's default.
+    /// node is none, which orders below every zid in either order, so no order is read.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
     /// How often a face's link was put in, brought up or ended, or a face placed or taken out:
@@ -3167,12 +3178,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if input == LinkInput::Established {
             if let Some(rival) = self.rival_link(faces, at, id) {
                 let tie = self.tie;
+                // A node the session has not been told orders below every zid in either order,
+                // so the order named for it decides nothing.
                 let (local, order) = match &tie {
                     Some((zid, order)) => (zid.as_slice(), *order),
-                    None => (
-                        &[][..],
-                        wz_session_core::policy::SessionPolicy::defaults().link_tie_order(),
-                    ),
+                    None => (&[][..], LinkTieOrder::ZidNumber),
                 };
                 let node = rival.node;
                 match judge_second_link_by(
@@ -6684,6 +6694,28 @@ mod tests {
     #[cfg(feature = "listen")]
     fn below_the_node() -> SessionZid {
         SessionZid::new(&[3]).expect("a zid")
+    }
+
+    /// A session not yet told its own node judges a second link alike in either
+    /// `link-tie-order`, which is why it names no order of the build's: its node, none, orders
+    /// below every zid, so the link it dialled is the one kept. Turned red by a judgement whose
+    /// untold node reads differently by the order, or orders above a node.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn an_untold_node_judges_a_second_link_alike_in_either_order() {
+        let at = SessionZid::new(&[7, 1]).expect("a zid");
+        for node in [above_the_node(), below_the_node(), at] {
+            let node = node.as_slice();
+            for (held, new) in [(false, true), (true, false), (true, true), (false, false)] {
+                let by = |order| judge_second_link_by(order, held, new, &[], node);
+                assert_eq!(by(LinkTieOrder::ZidNumber), by(LinkTieOrder::ZidBytes));
+            }
+            assert_eq!(
+                judge_second_link_by(LinkTieOrder::ZidBytes, false, true, &[], node),
+                SecondLink::Replace,
+                "the link the untold node dialled is kept"
+            );
+        }
     }
 
     /// Two nodes that dial each other at once keep, at each end, the link the lower zid dialled,

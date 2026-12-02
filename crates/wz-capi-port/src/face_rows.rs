@@ -15,7 +15,7 @@ use wz_session_core::face::{
 };
 
 use crate::lodge::{Lent, Strong};
-use crate::os::Mutex;
+use wz_platform::os::Mutex;
 
 /// A watcher of rows that lies where its maker put it, counted there ([`Strong`]): what
 /// [`row_sink_of`] hands an engine as a [`FaceRowSink`], so a watcher in a place its session lent
@@ -66,7 +66,7 @@ pub fn snapshots_of_rows(sink: FaceEventSink, place: Lent<Gathering>) -> FaceRow
         // inside the place.
         unsafe {
             addr_of_mut!((*at).sink).write(sink);
-            crate::os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).face)), |face| {
+            wz_platform::os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).face)), |face| {
                 face.write(None)
             });
         }
@@ -76,8 +76,8 @@ pub fn snapshots_of_rows(sink: FaceEventSink, place: Lent<Gathering>) -> FaceRow
 }
 
 /// What a watcher of snapshots told through rows holds between rows: the face whose rows are
-/// being gathered, under a lock made in place ([`crate::os::mutex_in`]), and the watcher it is
-/// handed on to.
+/// being gathered, under a lock made in place ([`wz_platform::os::mutex_in`]), and the watcher
+/// it is handed on to.
 pub struct Gathering {
     face: Mutex<Option<FaceSnapshot>>,
     sink: FaceEventSink,

@@ -156,7 +156,7 @@ UNITS: tuple[Unit, ...] = (
     # native run.
     Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
-    Unit("host-os", "wz-capi-port", "args", (), lanes=MIRI, filters=("os::",)),
+    Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with

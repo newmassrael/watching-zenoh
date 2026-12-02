@@ -183,6 +183,22 @@ pub enum PcapngError {
         /// Index of the packet in the file.
         index: usize,
     },
+    /// A classic pcap file header where a block would begin: a classic pcap
+    /// joined after a pcapng, which this reader refuses.
+    ///
+    /// Taken for one when the block's first eight bytes are a classic magic
+    /// and, in that magic's byte order, version 2.4. As a block they are a
+    /// block type equal to that magic as the section reads it and a length
+    /// equal to the version: `0x00040002`, which is no block length, or
+    /// `0x04000200`, `0x02000400` or `0x00020004`. No block type the format
+    /// defines is a classic magic, so only a local-use or undefined block of
+    /// exactly that type and that length is refused by it. See
+    /// [`crate::pcap`] for why a capture that changes format midway is
+    /// refused, and for the mirror case.
+    PcapAfterPcapng {
+        /// Where the file header begins.
+        offset: usize,
+    },
 }
 
 /// One interface an IDB described.
@@ -226,6 +242,10 @@ impl Interface {
 pub struct Packet {
     /// Zero-based index in the file.
     pub index: usize,
+    /// The section the packet is in, counted from 0: one more for each Section
+    /// Header Block after the first. An interface is named by this and
+    /// [`Self::interface_id`] together, since ids restart in each section.
+    pub section: usize,
     /// The interface this arrived on, as an index into
     /// [`PcapngFile::interfaces`].
     pub interface_id: u32,
@@ -350,6 +370,8 @@ fn ticks_to_millis(ts_ticks: Option<u64>, iface: &Interface) -> Option<u64> {
 pub struct PacketRef<'a> {
     /// Zero-based index in the file.
     pub index: usize,
+    /// The section the packet is in, as [`Packet::section`].
+    pub section: usize,
     /// The interface this arrived on, as an index into the section's interface
     /// list.
     pub interface_id: u32,
@@ -391,8 +413,8 @@ impl<'a> PacketRef<'a> {
     /// `options` here, for the same reason.
     fn resolved(
         index: usize,
-        interface_id: u32,
-        iface: &Interface,
+        section: usize,
+        (interface_id, iface): (u32, &Interface),
         ts_ticks: Option<u64>,
         options: OptionList<'a>,
         data: &'a [u8],
@@ -400,6 +422,7 @@ impl<'a> PacketRef<'a> {
     ) -> Self {
         Self {
             index,
+            section,
             interface_id,
             link_type: iface.link_type,
             ts_ticks,
@@ -419,6 +442,7 @@ impl<'a> PacketRef<'a> {
     pub fn into_packet(self) -> Packet {
         Packet {
             index: self.index,
+            section: self.section,
             interface_id: self.interface_id,
             link_type: self.link_type,
             ts_ticks: self.ts_ticks,
@@ -1720,6 +1744,10 @@ impl PcapngCursor {
             // unchanged by byte swapping — so comparing either reading works.
             let raw_type = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
             let is_shb = u32::from_be_bytes(raw_type) == BT_SHB;
+            if !is_shb && crate::pcap::opens_a_file_header(&bytes[off..]).is_some() {
+                self.consumed = off;
+                return Err(PcapngError::PcapAfterPcapng { offset: off });
+            }
             if is_shb {
                 // Read the byte-order magic BEFORE trusting any length in this
                 // block: `block_total_length` itself is in the section's order.
@@ -1838,8 +1866,8 @@ impl PcapngCursor {
                     };
                     stop |= on(PcapngYieldRef::Packet(PacketRef::resolved(
                         self.index,
-                        interface_id,
-                        &iface,
+                        self.sections.saturating_sub(1),
+                        (interface_id, &iface),
                         // The two halves are a single 64-bit count, high word
                         // first. Reading them as a seconds/fraction pair — which
                         // the classic layout invites — is wrong by construction.
@@ -1871,8 +1899,8 @@ impl PcapngCursor {
                     let stored = core::cmp::min(orig_len as usize, body.len() - 4);
                     stop |= on(PcapngYieldRef::Packet(PacketRef::resolved(
                         self.index,
-                        0,
-                        &iface,
+                        self.sections.saturating_sub(1),
+                        (0, &iface),
                         // An SPB carries no timestamp at all, and the ABSENCE is
                         // what travels rather than a plausible zero (R311y625).
                         None,
@@ -1941,8 +1969,8 @@ impl PcapngCursor {
                     }
                     stop |= on(PcapngYieldRef::Packet(PacketRef::resolved(
                         self.index,
-                        interface_id,
-                        &iface,
+                        self.sections.saturating_sub(1),
+                        (interface_id, &iface),
                         Some((ts_high << 32) | ts_low),
                         packet_options(body, 20, captured as usize, swapped),
                         &body[20..20 + captured as usize],
@@ -2875,6 +2903,36 @@ mod tests {
             parsed.packets[1].link_type, 113,
             "the second section's packet must take ITS interface's link type"
         );
+        let sections: Vec<usize> = parsed.packets.iter().map(|p| p.section).collect();
+        assert_eq!(
+            sections,
+            alloc::vec![0, 1],
+            "each packet names the section it is in"
+        );
+    }
+
+    /// A classic pcap joined after a pcapng is refused by name where it
+    /// begins, whichever of the four magics it carries.
+    #[test]
+    fn a_classic_pcap_after_a_pcapng_is_refused_by_name() {
+        use crate::pcap::TimestampUnit;
+        let ng = write(&[(1, 6)], &[(0, 5, &[9])]);
+        for (big_endian, unit) in [
+            (false, TimestampUnit::Microseconds),
+            (true, TimestampUnit::Microseconds),
+            (false, TimestampUnit::Nanoseconds),
+            (true, TimestampUnit::Nanoseconds),
+        ] {
+            let classic = crate::pcap::write_as(big_endian, unit, 1, &[(1, 1, &[1])]);
+            let file = [&ng[..], &classic[..]].concat();
+            assert_eq!(
+                parse(&file).err(),
+                Some(PcapngError::PcapAfterPcapng { offset: ng.len() }),
+                "{big_endian} {unit:?}"
+            );
+        }
+        // Two pcapng sections are one capture, as they always were.
+        assert!(parse(&[&ng[..], &ng[..]].concat()).is_ok());
     }
 
     /// A big-endian section is read as such. The BOM is inside the SHB body

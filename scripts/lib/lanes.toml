@@ -366,7 +366,8 @@ packages = ["crates:*"]
 [[lane]]
 id = "C1bnl"
 fn = "layer_c1bnl_all_nondefault_test_legs"
-class = "D"
+class = "E"
+reason = "its legs link the shared RocksDB engine, built with cmake, a C++ compiler and curl and linked to the codec libraries the machine provides, which the key does not hold"
 legs = "scripts/lib/nondefault-tests-gate.sh"
 
 [[lane]]
@@ -597,7 +598,7 @@ fn = "layer_c1p32_pico_i686"
 class = "E"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-abi-stamp", "crates:wz-app-frame", "crates:wz-app-schema", "crates:wz-capi-coop", "crates:wz-capi-core", "crates:wz-capi-pico", "crates:wz-capi-port", "crates:wz-codecs", "crates:wz-ext-pubsub", "crates:wz-host-net", "crates:wz-node-time", "crates:wz-routing-graph", "crates:wz-runtime-coop", "crates:wz-runtime-core", "crates:wz-runtime-posix", "crates:wz-runtime-tokio", "crates:wz-session-core", "crates:wz-session-mcu", "crates:wz-storage", "crates:wz-workload"]
+packages = ["crates:wz-abi-stamp", "crates:wz-app-frame", "crates:wz-app-schema", "crates:wz-capi-coop", "crates:wz-capi-core", "crates:wz-capi-pico", "crates:wz-capi-port", "crates:wz-codecs", "crates:wz-ext-pubsub", "crates:wz-host-net", "crates:wz-node-time", "crates:wz-platform", "crates:wz-routing-graph", "crates:wz-runtime-coop", "crates:wz-runtime-core", "crates:wz-runtime-posix", "crates:wz-runtime-tokio", "crates:wz-session-core", "crates:wz-session-mcu", "crates:wz-storage", "crates:wz-workload"]
 
 [[lane]]
 id = "C1nh"

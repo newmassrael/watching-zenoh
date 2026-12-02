@@ -378,7 +378,8 @@ impl ExitCarry {
             self.sessions.reserved_headers += flow.session.reserved_headers(dir);
             self.sessions.undefined_mandatory_exts += flow.session.undefined_mandatory_exts(dir);
             self.sessions.unaccounted_batch_bytes += flow.session.unaccounted_batch_bytes(dir);
-            add_sn(&mut self.sessions, flow.session.sn_accounting(dir));
+            // A retired flow's open holes are never filled.
+            add_sn(&mut self.sessions, flow.session.sn_accounting(dir).ended());
         }
         // R311y713 — and the BYTE RESIDUE, which R311y709 added to both flow
         // tables and to no carry. Measured, not assumed: without this line a
@@ -405,7 +406,7 @@ impl ExitCarry {
             self.sessions.reserved_headers += flow.session.reserved_headers(dir);
             self.sessions.undefined_mandatory_exts += flow.session.undefined_mandatory_exts(dir);
             self.sessions.unaccounted_batch_bytes += flow.session.unaccounted_batch_bytes(dir);
-            let sn = flow.session.sn_accounting(dir);
+            let sn = flow.session.sn_accounting(dir).ended();
             add_sn(&mut self.sessions, sn);
             add_sequence(&mut self.datagram_sequence, sn);
         }

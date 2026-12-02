@@ -59,9 +59,9 @@
 //! ## Where it builds
 //!
 //! Wherever the port does. The token BLOCKS: its cancel waits until every
-//! registration is dropped, on the port's condition variable ([`crate::os`]):
+//! registration is dropped, on the port's condition variable ([`wz_platform::os`]):
 //! `std`'s on a host, the host's own calls' in a host library without `std`,
-//! an MCU kernel's in an image. The fan only takes a lock ([`crate::sync::Lock`]).
+//! an MCU kernel's in an image. The fan only takes a lock ([`wz_platform::sync::Lock`]).
 
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of_mut, NonNull};
@@ -72,8 +72,8 @@ use core::ptr::{addr_of_mut, NonNull};
 ))]
 use crate::lodge::StaticPlaces;
 use crate::lodge::{Lent, NoPlace, Strong};
-use crate::os::{Condvar, Mutex, MutexGuard};
-use crate::sync::Lock;
+use wz_platform::os::{Condvar, Mutex, MutexGuard};
+use wz_platform::sync::Lock;
 #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
 use wz_session_core::bounded::Profile;
 #[cfg(any(
@@ -111,7 +111,7 @@ pub struct CancellationToken {
 
 impl CancellationToken {
     /// A fresh, uncancelled token, made in `place`, where it stays: its lock and its condition
-    /// variable are made there ([`crate::os::mutex_in`]).
+    /// variable are made there ([`wz_platform::os::mutex_in`]).
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
@@ -121,7 +121,7 @@ impl CancellationToken {
         // SAFETY: each field is a place inside `place`, so not null, and the caller's contract is
         // `mutex_in`'s and `condvar_in`'s for it; each is made once.
         unsafe {
-            crate::os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).inner)), |inner| {
+            wz_platform::os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).inner)), |inner| {
                 inner.write(Inner {
                     head: None,
                     started: false,
@@ -129,7 +129,7 @@ impl CancellationToken {
                     cancelled: false,
                 })
             });
-            crate::os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).idle)));
+            wz_platform::os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).idle)));
         }
     }
 

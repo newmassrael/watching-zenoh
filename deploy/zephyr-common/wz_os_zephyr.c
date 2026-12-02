@@ -3,7 +3,7 @@
  *
  * The operating system an engine runs on, answered by the Zephyr kernel (CONFIG_WZ_OS).
  *
- * `wz-capi-port`'s `os` module (crates/wz-capi-port/src/os.rs) names these functions when it is
+ * `wz-platform`'s `os` module (crates/wz-platform/src/os.rs) names these functions when it is
  * built without `std`: the mutex a session is stepped under and a condition variable waited on
  * with it, the calling thread's identity, a thread of the engine's own (zenoh-pico's read task)
  * and a sleep. The mutex is the kernel's

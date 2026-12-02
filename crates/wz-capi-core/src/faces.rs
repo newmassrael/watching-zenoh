@@ -2592,7 +2592,7 @@ impl TransportsCell {
 struct InnerGuard<'a> {
     guard: MutexGuard<'a, Inner>,
     // Read by a debug build only; let go of after the lock.
-    _held: wz_capi_port::sync::SessionHeld,
+    _held: wz_platform::sync::SessionHeld,
     // Let go of after the lock: its drop writes the sends this thread queued under it.
     _sends: send_deferral::RegistryHold,
 }
@@ -4070,7 +4070,7 @@ impl SharedSession {
     /// afterwards would be a worse failure than continuing.
     ///
     /// The thread marks the hold before it takes it, as the cooperative engine marks its own
-    /// (`wz_capi_port::sync::SessionHeld`): a take on the thread that holds the lock already (a
+    /// (`wz_platform::sync::SessionHeld`): a take on the thread that holds the lock already (a
     /// drop made under it that reaches the session again) fails a debug build there instead of
     /// waiting on itself.
     ///
@@ -4079,7 +4079,7 @@ impl SharedSession {
     /// has let go of the lock.
     fn lock(&self) -> InnerGuard<'_> {
         let sends = send_deferral::RegistryHold::enter();
-        let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(&self.inner).cast());
+        let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(&self.inner).cast());
         InnerGuard {
             guard: self
                 .inner
@@ -6801,7 +6801,7 @@ impl SharedSession {
     /// nothing when the filter holds it back ([`Self::write_filter_holds_back`]) or is one the
     /// registry holds no more, whose entity is gone; else published on the key the filter's row
     /// keeps, named on the wire as the row names it, to the faces and groups the session's
-    /// `write-filter-scope` sends it to ([`Self::filter_match`]).
+    /// `write-filter-scope` sends it to (`Self::filter_match`).
     pub fn publish_through_filter(
         &self,
         filter: FilterId,

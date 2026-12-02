@@ -767,7 +767,6 @@ mod tests {
     fn a_stated_quota_of_two_finals_refuses_the_third_in_a_group_joined_through_the_plane() {
         use wz_session_core::limit_binding::{LimitSpec, Quota};
         use wz_session_core::limits::MaxPendingFinals;
-        use wz_session_core::reply_stage::FinalStaging;
         use wz_session_core::sample::QosLevel;
         // A build whose finals table holds fewer than three cannot compile the control.
         const { assert!(wz_session_core::caps::MAX_PENDING_FINALS >= 3) };
@@ -783,14 +782,26 @@ mod tests {
             let mut peers = held.peers.borrow_mut();
             for rid in 0..2 {
                 assert!(peers.finals.has_room(), "under the stated quota");
-                peers.finals.owe(rid, QosLevel::DEFAULT);
+                assert!(peers
+                    .finals
+                    .arrive(wz_session_core::peer_tables::PEER_LINK, rid, 0));
+                peers.finals.owe(
+                    wz_session_core::peer_tables::PEER_LINK,
+                    rid,
+                    QosLevel::DEFAULT,
+                );
             }
             assert!(
                 !peers.finals.has_room(),
                 "the third request finds no room under the stated quota"
             );
-            peers.finals.refuse_request();
-            assert_eq!((peers.finals.len(), peers.finals.refusals()), (2, 1));
+            assert!(
+                !peers
+                    .finals
+                    .arrive(wz_session_core::peer_tables::PEER_LINK, u32::MAX, 0),
+                "a request past the room is refused"
+            );
+            assert_eq!((peers.finals.len(), peers.finals.refused()), (2, 1));
         }
 
         // CONTROL: the build's limits owe the third.
@@ -798,7 +809,14 @@ mod tests {
         let mut peers = built.peers.borrow_mut();
         for rid in 0..3 {
             assert!(peers.finals.has_room(), "under the build's limits");
-            peers.finals.owe(rid, QosLevel::DEFAULT);
+            assert!(peers
+                .finals
+                .arrive(wz_session_core::peer_tables::PEER_LINK, rid, 0));
+            peers.finals.owe(
+                wz_session_core::peer_tables::PEER_LINK,
+                rid,
+                QosLevel::DEFAULT,
+            );
         }
         assert_eq!(peers.finals.len(), 3);
     }

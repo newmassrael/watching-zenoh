@@ -105,9 +105,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
-    /// kept for a departure untold counted among them: it is not given up, so the face is refused,
-    /// and counted apart when those places alone fill the table (`told`). Each call that answers
-    /// `true` is one refusal.
+    /// kept for a departed face counted among them (`Self::keep_departed`): it is not given up, so
+    /// the face is refused, and counted apart when the departures untold alone fill the table
+    /// (`told`). Each call that answers `true` is one refusal.
     fn faces_full(&mut self) -> bool {
         // A refusal the departures untold make is counted apart: no place is kept for them
         // beside `max_faces`, so a slow watcher of the faces turns faces away, and this says so.
@@ -119,16 +119,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
-    /// place of the face table no face holds. `None` where every place is held, or where the
-    /// tokens the faces that may go hold would leave a lost face's no row to be owed in, which the
-    /// session refuses as a face past `max_faces`.
-    fn place_for(&mut self, id: FaceId) -> Option<HeldFace> {
-        #[cfg(feature = "liveliness")]
-        if !self.session.departed.admits_face(&self.session.faces) {
-            return None;
-        }
+    /// place of the face table no face holds. `None` where every place is held, a departed face's
+    /// kept for what it still owes among them.
+    fn place_for(&self, id: FaceId) -> Option<HeldFace> {
         let at = self.free_place()?;
         Some(HeldFace::new(at, id))
+    }
+
+    /// Keep the taken face at `at`, whose link went, as a departed place while it is still owed
+    /// (`registry::place_is_owed`): its departure untold to the watchers of the faces, or its
+    /// lost link's tokens unretracted to the liveliness subscribers. Its place keeps its set, which
+    /// no walk or lookup of the faces reads but the tokens' retraction, and is taken by no face
+    /// meanwhile; both go together once it is owed nothing (`Self::let_go_if_spent`). `false`
+    /// for a face owed nothing, and for the dial role's, which stays.
+    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
+    pub(super) fn keep_departed(&mut self, at: usize) -> bool {
+        if self.session.faces.face(at).is_none() {
+            return false;
+        }
+        let Some((id, owed)) = self
+            .session
+            .faces
+            .get(at)
+            .map(|place| (place.row.id, registry::place_is_owed(place)))
+        else {
+            return false;
+        };
+        if id == DIAL_FACE || !owed {
+            return false;
+        }
+        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
+        // through the faces, which keep what the link counted.
+        self.transport
+            .links
+            .put_link(&mut self.session.faces, at, Link::Idle);
+        self.session.departed.remove_face(
+            #[cfg(feature = "query")]
+            &mut self.session.gets,
+            &self.session.matching,
+            id,
+        );
+        if let Some(place) = self.session.faces.get_mut(at) {
+            place.told.departed = true;
+        }
+        true
+    }
+
+    /// Let go of the place at `at`, with its set, when it is a departed face's owed nothing
+    /// (`registry::place_is_spent`).
+    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
+    pub(super) fn let_go_if_spent(&mut self, at: usize) {
+        let spent = self.session.faces.face(at).is_some()
+            && self
+                .session
+                .faces
+                .get(at)
+                .is_some_and(registry::place_is_spent);
+        if spent {
+            self.transport.links.drop_face(&mut self.session.faces, at);
+            self.session.faces.let_go(at);
+        }
+    }
+
+    /// Let go of each departed face's place its lost link's tokens were all retracted from, where
+    /// it is owed nothing else: what a retraction that handed the last of a face's tokens leaves.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn let_go_retracted(&mut self) {
+        for at in 1..self.session.faces.places() {
+            self.let_go_if_spent(at);
+        }
     }
 
     /// Add a face whose link is `link` at the free place `held` names: a dial under way or a

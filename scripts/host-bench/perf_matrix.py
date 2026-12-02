@@ -54,9 +54,15 @@ committed rows.
         the functions of LIBRARY (the run's lib-W or lib-P copy) the callgrind profiles TRACE (a run with
         --trace-text) say ran, by the bytes of text they are and the fault-around windows they span laid
         out together, and for SCRIPT (crates/wz-capi-pico/link/run-text.ld; `-` writes nothing) the linker
-        script's statement that lays them out together ahead of the rest of the text, its head kept
+        script's statement that lays them out together ahead of the rest of the text, what every transport and
+        role ran first and then each transport and role's own code, the fewest bytes first, its head kept
         (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
         text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
+    perf_matrix.py run-text-check LIBRARY [SCRIPT]
+        whether the run-text list SCRIPT (by default crates/wz-capi-pico/link/run-text.ld) still lays out the
+        build of LIBRARY: the lines that name one of its functions, the bytes they place and its .text.run; exit 1
+        when fewer than RUN_TEXT_HELD_SHARE of the lines do (STALE: `scripts/pico-compare.sh run-text` makes the
+        list again), 2 when an input was refused, 3 when the list is empty or LIBRARY was linked without it
     perf_matrix.py run-text-order SCRIPT LISTING OUT
         lld-link's order file (`/ORDER:@OUT`) of the functions the run-text list SCRIPT places, made of the
         names a listing of a Windows link holds (LISTING: the last word of each line, as a list of names, `nm`
@@ -204,6 +210,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import inspect
 import io
@@ -761,11 +768,42 @@ FAULT_AROUND_BYTES = 65536
 RUST_NAME_HASH = re.compile(r"17h[0-9a-f]{16}E(?=\.|$)")
 #: What the hash is matched by in a section pattern: any sixteen characters.
 RUST_HASH_PATTERN = "17h" + "?" * 16 + "E"
-#: The characters a GNU ld input section pattern takes unquoted that a legacy-mangled Rust name or a C name holds;
-#: a function of a name with any other is left in the linker's own order.
+#: A v0-mangled Rust name (RFC 2603, the compiler's default mangling): `_R`, an optional encoding version, the path,
+#: an optional instantiating crate and an optional suffix of the compiler's (`.llvm.<n>`). Unlike a legacy name, it
+#: spells out what the build chose beside the function's path (`V0Stem`): each crate's disambiguator (`Cs<base-62>_`,
+#: a hash of cargo's metadata of that crate, which moves with a dependency, a feature or the compiler), an impl's
+#: disambiguator (its place among the module's impls), every generic argument (the whole instantiation: the engine's
+#: type stack, which every function of the engine carries and a change to any of its types renames), the crate that
+#: instantiated a generic (whichever crate the compiler shared the copy from) and each back-reference (an offset into
+#: the name). Matched by any characters, they leave the path a legacy name keeps before its hash, so a line holds
+#: while the function's path does, every instantiation of it matched by one line.
+V0_PREFIX = "_R"
+#: A base-62 number of the v0 grammar, its terminator included; an empty one (`_`) is zero.
+V0_BASE62 = re.compile(r"[0-9A-Za-z]*_")
+#: A decimal number of the v0 grammar: an identifier's length, the encoding version.
+V0_DECIMAL = re.compile(r"0|[1-9][0-9]*")
+#: The data of a constant of a basic type: an optional sign, its hexadecimal digits, the terminator.
+V0_CONST_DATA = re.compile(r"n?[0-9a-f]*_")
+#: What a part of the build is written as in a section pattern: any characters up to the part's terminator.
+V0_ANY = "*_"
+#: What a list of generic arguments is written as: any characters up to the list's terminator.
+V0_ANY_ARGS = "*E"
+#: What an instantiating crate is written as: any characters to the end of the name.
+V0_ANY_CRATE = "*"
+#: The characters a GNU ld input section pattern takes unquoted that a Rust name of either mangling or a C name
+#: holds; a function of a name with any other is left in the linker's own order.
 SECTION_NAME = re.compile(r"[A-Za-z0-9_.$]+")
 #: The output section the script lays the run's code in, ahead of `.text` in the same executable segment.
 RUN_TEXT_SECTION = ".text.run"
+#: The output section the script lays the code every process runs at the library's load in, ahead of the run's
+#: code: the C runtime's constructor and what it calls (`frame_dummy`, `register_tm_clones`, in crtbegin's
+#: `.text`), which the linker's own order puts in `.text` past the run, so every process held a window past the
+#: run for a few hundred bytes. Its own section, written whatever the list, so RUN_TEXT_SECTION is the list's alone
+#: and a list that placed nothing still leaves none.
+LOAD_TEXT_SECTION = ".text.load"
+#: What the load section takes: crtbegin's code, by its file as the linkers' own scripts name it for its
+#: constructors (GCC's `crtbeginS.o`, compiler-rt's `clang_rt.crtbegin.o`).
+LOAD_TEXT_INPUT = "*crtbegin*.o(.text)"
 #: The script the library's link reads (crates/.cargo/capi-run-text.toml): its head comment is written by hand and
 #: kept, its SECTIONS statement written by `run-text`.
 RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
@@ -773,6 +811,9 @@ RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
 RUN_TEXT_START = re.compile(r"^SECTIONS\n", re.MULTILINE)
 #: How the statement lists one function: the patterns of its sections inside `*( )`.
 RUN_TEXT_LINE = re.compile(r"    \*\((.+)\)")
+#: A traced probe's profile as `traced_command` names it: its cell's tag (`Matrix.cell`: repetition, arm,
+#: transport, batching, workload, size, and a paced throughput run's rate), its role and its pid.
+TRACE_NAME = re.compile(r"r\d+-[^-.]+-(?P<transport>[^-.]+)-[bn]-[^-.]+-\d+(?:-paced\d+)?\.(?P<role>[a-z]+)\.\d+")
 
 
 def traced_command(program: list[str], out: pathlib.Path) -> list[str]:
@@ -818,24 +859,213 @@ def traced_functions(text: str, library: str) -> set[str]:
     return out
 
 
+class V0Stem:
+    """A v0-mangled name read once by the grammar of RFC 2603 and written back with the build's parts of it (V0_PREFIX)
+    matched by any characters: a crate's and an impl's disambiguator and each back-reference as V0_ANY, each list of
+    generic arguments as V0_ANY_ARGS and the instantiating crate as V0_ANY_CRATE; every other part as it is. The
+    grammar is read, not searched for: an identifier may hold the letters a disambiguator or a back-reference starts
+    with (`16BoxedLinkDriver`). A name the grammar does not take (a constant of a structured type, a pattern type)
+    raises ValueError."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.at = 0
+        self.out: list[str] = []
+
+    def peek(self) -> str:
+        return self.name[self.at:self.at + 1]
+
+    def eat(self, chars: str) -> bool:
+        """Copies the next character when it is one of `chars`, and says whether it was."""
+        found = self.peek()
+        if not found or found not in chars:
+            return False
+        self.out.append(found)
+        self.at += 1
+        return True
+
+    def need(self, chars: str) -> None:
+        if not self.eat(chars):
+            raise ValueError(f"expected one of {chars!r} at {self.at} of {self.name}")
+
+    def matched(self, pattern: re.Pattern, kept: bool) -> str:
+        """Reads `pattern` at the cursor, copied when `kept` and written as V0_ANY when not."""
+        found = pattern.match(self.name, self.at)
+        if found is None:
+            raise ValueError(f"no {pattern.pattern} at {self.at} of {self.name}")
+        self.out.append(found.group() if kept else V0_ANY)
+        self.at = found.end()
+        return found.group()
+
+    def until_end(self, read: Callable[[], None]) -> None:
+        """Reads with `read` up to and including the list's terminator `E`."""
+        while not self.eat("E"):
+            if not self.peek():
+                raise ValueError(f"{self.name} ends inside a list")
+            read()
+
+    def undisambiguated(self) -> None:
+        self.eat("u")
+        length = int(self.matched(V0_DECIMAL, True))
+        self.eat("_")
+        if self.at + length > len(self.name):
+            raise ValueError(f"an identifier of {self.name} runs past its end")
+        self.out.append(self.name[self.at:self.at + length])
+        self.at += length
+
+    def identifier(self, crate: bool = False) -> None:
+        """An identifier, its disambiguator kept unless it is a crate's (`crate`)."""
+        if self.eat("s"):
+            self.matched(V0_BASE62, not crate)
+        self.undisambiguated()
+
+    def backref(self) -> None:
+        self.need("B")
+        self.matched(V0_BASE62, False)
+
+    def lifetime(self) -> None:
+        self.need("L")
+        self.matched(V0_BASE62, True)
+
+    def path(self) -> None:
+        kind = self.peek()
+        if kind == "B":
+            self.backref()
+            return
+        self.need("CMXYNI")
+        if kind == "C":
+            self.identifier(crate=True)
+        elif kind in "MX":
+            if self.eat("s"):
+                self.matched(V0_BASE62, False)
+            self.path()
+            self.type()
+            if kind == "X":
+                self.path()
+        elif kind == "Y":
+            self.type()
+            self.path()
+        elif kind == "N":
+            if not self.peek().isalpha():
+                raise ValueError(f"no namespace at {self.at} of {self.name}")
+            self.eat(self.peek())
+            self.path()
+            self.identifier()
+        else:
+            self.path()
+            written = len(self.out)
+            self.until_end(self.generic_arg)
+            del self.out[written:]
+            self.out.append(V0_ANY_ARGS)
+
+    def generic_arg(self) -> None:
+        if self.peek() == "L":
+            self.lifetime()
+        elif self.eat("K"):
+            self.const()
+        else:
+            self.type()
+
+    def const(self) -> None:
+        kind = self.peek()
+        if kind == "B":
+            self.backref()
+        elif not self.eat("p"):
+            if not ("a" <= kind <= "z"):
+                raise ValueError(f"a constant of a structured type at {self.at} of {self.name}")
+            self.eat(kind)
+            self.matched(V0_CONST_DATA, True)
+
+    def type(self) -> None:
+        kind = self.peek()
+        if "a" <= kind <= "z":
+            self.eat(kind)
+        elif kind == "B":
+            self.backref()
+        elif kind in ("A", "S", "T", "R", "Q", "P", "O", "F", "D"):
+            self.eat(kind)
+            if kind == "A":
+                self.type()
+                self.const()
+            elif kind == "T":
+                self.until_end(self.type)
+            elif kind == "F":
+                self.fn_sig()
+            elif kind == "D":
+                if self.eat("G"):
+                    self.matched(V0_BASE62, True)
+                self.until_end(self.dyn_trait)
+                self.lifetime()
+            else:
+                if kind in "RQ" and self.peek() == "L":
+                    self.lifetime()
+                self.type()
+        else:
+            self.path()
+
+    def fn_sig(self) -> None:
+        if self.eat("G"):
+            self.matched(V0_BASE62, True)
+        self.eat("U")
+        if self.eat("K") and not self.eat("C"):
+            self.undisambiguated()
+        self.until_end(self.type)
+        self.type()
+
+    def dyn_trait(self) -> None:
+        self.path()
+        while self.eat("p"):
+            self.undisambiguated()
+            self.type()
+
+    def stem(self) -> str:
+        if not self.name.startswith(V0_PREFIX):
+            raise ValueError(f"{self.name} is not v0-mangled")
+        self.out.append(V0_PREFIX)
+        self.at = len(V0_PREFIX)
+        if self.peek().isdigit():
+            self.matched(V0_DECIMAL, True)
+        self.path()
+        if self.peek() and self.peek() not in ".$":
+            written = len(self.out)
+            self.path()
+            del self.out[written:]
+            self.out.append(V0_ANY_CRATE)
+        if self.peek() and self.peek() not in ".$":
+            raise ValueError(f"{self.name} goes on past its path at {self.at}")
+        self.out.append(self.name[self.at:])
+        return "".join(self.out)
+
+
+def v0_stem(name: str) -> str | None:
+    """`name`, a v0-mangled Rust name, with the parts of it that are the build's matched by any characters
+    (`V0Stem`); None for a name the grammar does not take, which is then placed by itself as it is."""
+    try:
+        return V0Stem(name).stem()
+    except (ValueError, RecursionError):
+        return None
+
+
 def section_patterns(name: str) -> str | None:
     """The GNU ld input section patterns that match the function `name` where the compiler put it: its own section
     (`.text.<name>`, one a function) and the one of a function the compiler judged cold (`.text.unlikely.<name>`),
-    a Rust name's hash matched by any (RUST_HASH_PATTERN), so the pattern holds across builds while the function's
-    path does; None for a name a pattern does not take unquoted."""
+    the parts of a Rust name that are the build's matched by any (a legacy name's hash, RUST_HASH_PATTERN; a v0
+    name's crate disambiguators and back-references, `v0_stem`), so the pattern holds across builds while the
+    function's path does; None for a name a pattern does not take unquoted."""
     if not SECTION_NAME.fullmatch(name):
         return None
-    stem = RUST_NAME_HASH.sub(RUST_HASH_PATTERN, name)
+    stem = (v0_stem(name) if name.startswith(V0_PREFIX) else None) or RUST_NAME_HASH.sub(RUST_HASH_PATTERN, name)
     return f".text.{stem} .text.unlikely.{stem}"
 
 
 def run_text_body(patterns: list[str]) -> str:
-    """The script's SECTIONS statement: one output section, RUN_TEXT_SECTION, of the functions `patterns` name (a
-    line each, in the order given), inserted before `.text`, so the run's code lies together ahead of the rest and
-    every function no line names keeps the linker's own order. With no line the section is empty, and the linker
-    writes none."""
+    """The script's SECTIONS statement: the code run at the library's load (LOAD_TEXT_SECTION), then one output
+    section, RUN_TEXT_SECTION, of the functions `patterns` name (a line each, in the order given), both inserted
+    before `.text`, so the run's code lies together right after the executable segment's head and every function no
+    line names keeps the linker's own order. With no line the run's section is empty, and the linker writes none."""
     lines = "".join(f"    *({pattern})\n" for pattern in patterns)
-    return f"SECTIONS\n{{\n  {RUN_TEXT_SECTION} :\n  {{\n{lines}  }}\n}}\nINSERT BEFORE .text;\n"
+    return (f"SECTIONS\n{{\n  {LOAD_TEXT_SECTION} :\n  {{\n    {LOAD_TEXT_INPUT}\n  }}\n"
+            f"  {RUN_TEXT_SECTION} :\n  {{\n{lines}  }}\n}}\nINSERT BEFORE .text;\n")
 
 
 def run_text_parts(script: str) -> tuple[str, list[str]]:
@@ -851,14 +1081,77 @@ def run_text_parts(script: str) -> tuple[str, list[str]]:
     return head, patterns
 
 
-def run_text_plan(traced: set[str], sizes: dict[str, int]) -> tuple[list[str], list[str], list[str]]:
-    """Of the `traced` names, the functions the library defines a text symbol of (`sizes`, by name), the ones of
-    them a pattern places, and the script's lines for those, each list sorted, so a list made again differs by what
-    changed."""
-    ran = sorted(name for name in traced if name in sizes)
+def trace_group(path: pathlib.Path) -> str:
+    """The group a traced profile is counted in for the list's order: its transport and its role (`<transport>
+    <role>`), the processes that run the same code whatever the cell's arm, batching, workload size, repetition or
+    pacing; a profile of another name is a group of its own, by its name without its pid."""
+    found = TRACE_NAME.fullmatch(path.name)
+    if found is not None:
+        return f"{found['transport']} {found['role']}"
+    return re.sub(r"\.\d+$", "", path.name)
+
+
+def run_text_order(groups: dict[str, set[str]], line_bytes: dict[str, int]) -> list[str]:
+    """The lines of `groups` (each group's lines, of `line_bytes` each) in the order the script lays them out: the
+    lines every group ran first, then group after group, the one whose lines not yet laid out are the fewest bytes
+    first (ties by the group's name), each group's own lines by name. A process holds the fault-around windows of
+    the run's head and of every function it ran, so a group holds about the windows from the head to its last
+    line: the shared code at the head, and the groups by the fewest bytes each adds, keep the sum of those spans
+    least (the shortest-processing-time rule); a list sorted by name alone spreads every group over the whole
+    run. A group with no line is no group."""
+    held = [lines for lines in groups.values() if lines]
+    if not held:
+        return []
+    shared = set.intersection(*held)
+    order = sorted(shared)
+    laid = set(shared)
+    left = {group: lines for group, lines in groups.items() if lines}
+    while left:
+        group = min(left, key=lambda g: (sum(line_bytes[line] for line in left[g] - laid), g))
+        own = sorted(left.pop(group) - laid)
+        order += own
+        laid.update(own)
+    return order
+
+
+def run_text_plan(traced: dict[str, set[str]], sizes: dict[str, int]) -> tuple[list[str], list[str], list[str]]:
+    """Of the names each group of profiles ran (`traced`, by `trace_group`), the functions the library defines a
+    text symbol of (`sizes`, by name) and the ones of them a pattern places, each sorted, and the script's lines for
+    those in the order `run_text_order` lays them out, a line's bytes those of every function it places."""
+    ran = sorted({name for names in traced.values() for name in names if name in sizes})
     placed = [name for name in ran if section_patterns(name) is not None]
-    lines = sorted({pattern for name in placed if (pattern := section_patterns(name)) is not None})
-    return ran, placed, lines
+    listed = {section_patterns(name) for name in placed}
+    line_bytes = {line: size for line, size in line_sizes(sizes).items() if line in listed}
+    groups = {group: {line for name in names if (line := section_patterns(name)) in line_bytes}
+              for group, names in traced.items()}
+    return ran, placed, run_text_order(groups, line_bytes)
+
+
+def line_sizes(sizes: dict[str, int]) -> dict[str, int]:
+    """The bytes a line would place of the library whose text symbols are `sizes` (by name): those of every
+    function its patterns match, each instantiation of a generic one among them."""
+    out: dict[str, int] = {}
+    for name, size in sizes.items():
+        if (pattern := section_patterns(name)) is not None:
+            out[pattern] = out.get(pattern, 0) + size
+    return out
+
+
+def group_spans(traced: dict[str, set[str]], sizes: dict[str, int], lines: list[str]) -> dict[str, int]:
+    """For each group of `traced` a line of `lines` places code of, the bytes of the laid-out run from its head to
+    the end of the group's last line, padding between functions not counted: about what of the run the group's
+    processes hold."""
+    line_bytes = line_sizes(sizes)
+    end, ends = 0, {}
+    for line in lines:
+        end += line_bytes.get(line, 0)
+        ends[line] = end
+    spans = {}
+    for group, names in traced.items():
+        own = [ends[line] for name in names if (line := section_patterns(name)) in ends]
+        if own:
+            spans[group] = max(own)
+    return spans
 
 
 def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]) -> int:
@@ -871,14 +1164,16 @@ def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathl
         listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
                                  check=True).stdout
         head, before = run_text_parts(script.read_text(encoding="utf-8")) if writes else ("", [])
-        traced: set[str] = set()
+        traced: dict[str, set[str]] = {}
         for trace in traces:
-            traced |= traced_functions(trace.read_text(encoding="utf-8", errors="replace"), library.resolve().name)
+            traced.setdefault(trace_group(trace), set()).update(
+                traced_functions(trace.read_text(encoding="utf-8", errors="replace"), library.resolve().name))
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError, Refused) as why:
         print(f"perf-matrix: run-text refused: {why}", file=sys.stderr, flush=True)
         return 2
     sizes = {name: size for _, size, name in text_symbols(listing)}
     ran, placed, lines = run_text_plan(traced, sizes)
+    every = set().union(*traced.values())
     if not ran:
         print(f"perf-matrix: run-text NOT-MEASURED, none of {len(traces)} profile(s) names a text symbol of "
               f"{library.name} (a run with --trace-text writes them)", flush=True)
@@ -889,8 +1184,11 @@ def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathl
     print(f"perf-matrix: run-text {library.name}: {len(ran)} function(s) ran, {ran_bytes} of the {text_bytes} "
           f"byte(s) of its executable segment; {len(placed)} placed by {len(lines)} line(s), {placed_bytes} "
           f"byte(s), which laid out together span at most {windows} window(s) of {FAULT_AROUND_BYTES} bytes; "
-          f"{len(ran) - len(placed)} left in the linker's order by their name; {len(traced) - len(ran)} traced "
+          f"{len(ran) - len(placed)} left in the linker's order by their name; {len(every) - len(ran)} traced "
           f"name(s) of no text symbol it defines", flush=True)
+    for group, span in sorted(group_spans(traced, sizes, lines).items(), key=lambda item: (item[1], item[0])):
+        print(f"perf-matrix: run-text {group}: its code within the first {span} byte(s) of the run, "
+              f"{-(-span // FAULT_AROUND_BYTES)} window(s)", flush=True)
     if writes:
         script.write_text(head + run_text_body(lines), encoding="utf-8")
         added, dropped = list_change(before, lines)
@@ -920,6 +1218,58 @@ def link_names(text: str) -> list[str]:
     lld-link's map (`/lldmap` with `/demangle:no`) each write one; a word that is no function's name places
     nothing (`order_names`)."""
     return [words[-1] for line in text.splitlines() if (words := line.split())]
+
+
+#: The share of a run-text list's lines that must still name a function of the build it lays out (`run_text_held`):
+#: a line that names none is a function the compiler inlined, renamed or dropped since the trace, and code that took
+#: its place lies outside the run, every window it lands in held by the processes that run it; below this share the
+#: list is made again from a trace of the build.
+RUN_TEXT_HELD_SHARE = 0.9
+
+
+def run_text_held(lines: list[str], sizes: dict[str, int]) -> tuple[list[str], int]:
+    """Of a run-text list's `lines`, those that name a function of the library whose text symbols are `sizes` (by
+    name), and the bytes they place. A line names a function when its patterns are the function's own
+    (`section_patterns`), as `order_names` reads a Windows build: a lower bound of what the linker's wildcards
+    match."""
+    placed = line_sizes(sizes)
+    held = [line for line in lines if line in placed]
+    return held, sum(placed[line] for line in held)
+
+
+def cmd_run_text_check(library: pathlib.Path, script: pathlib.Path) -> int:
+    """Whether the run-text list of `script` still lays out the build of `library` (`run_text_held`), with the
+    size of the library's RUN_TEXT_SECTION: exit 0 when at least RUN_TEXT_HELD_SHARE of its lines name a function
+    of it, 1 when fewer do (STALE: `scripts/pico-compare.sh run-text` makes it again), 2 when an input was
+    refused, 3 when the list has no line, or lines name functions of the library and it holds no
+    RUN_TEXT_SECTION (a form linked without the list: nothing to judge)."""
+    try:
+        _, lines = run_text_parts(script.read_text(encoding="utf-8"))
+    except (OSError, Refused) as why:
+        print(f"perf-matrix: run-text-check refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    if not lines:
+        print(f"perf-matrix: run-text-check NOT-MEASURED, {script} lists no function", flush=True)
+        return 3
+    try:
+        span = run_section(library.read_bytes())
+        listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
+                                 check=True).stdout
+    except (OSError, Refused, subprocess.CalledProcessError) as why:
+        print(f"perf-matrix: run-text-check refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    held, held_bytes = run_text_held(lines, {name: size for _, size, name in text_symbols(listing)})
+    laid = f"its {RUN_TEXT_SECTION} is {span[1]} byte(s)" if span is not None else f"it holds no {RUN_TEXT_SECTION}"
+    print(f"perf-matrix: run-text-check {library.name}: {len(held)} of the {len(lines)} line(s) of {script.name} "
+          f"name a function of it, placing {held_bytes} byte(s); {laid}", flush=True)
+    if span is None and held:
+        print(f"perf-matrix: run-text-check NOT-MEASURED, {library.name} was linked without the list", flush=True)
+        return 3
+    if len(held) < RUN_TEXT_HELD_SHARE * len(lines):
+        print(f"perf-matrix: run-text-check STALE, fewer than {RUN_TEXT_HELD_SHARE:.0%} of the list's lines name a "
+              f"function of {library.name}: the list is made again (scripts/pico-compare.sh run-text)", flush=True)
+        return 1
+    return 0
 
 
 def cmd_run_text_order(script: pathlib.Path, listing: pathlib.Path, out: pathlib.Path) -> int:
@@ -1477,6 +1827,22 @@ def await_line(proc: Process, role: str, keys: tuple[str, ...], seconds: float) 
         time.sleep(0.05)
 
 
+def run_stands(foreign: float, traced: bool) -> bool:
+    """Whether a run's result stands, given the share of the pinned CPUs something else used. A timed run
+    stands only on quiet CPUs: its figures are what a cell judges. A run under --trace-text stands at once:
+    nothing judges its figures (a traced run is refused as a result), and what it is for, the functions each
+    process executed, a busy host does not change; running it again would only repeat the trace, each time
+    under callgrind, and the run-text pass would outlast its job's time on any shared host."""
+    return traced or foreign <= FOREIGN_LIMIT
+
+
+def searches_no_drop(arm: str, traced: bool) -> bool:
+    """Whether a reference's saturating run that lost puts is searched down to its no-drop rate. The search
+    is a figure (RFC 2544 throughput); a traced run has no figure to give, and its saturating run already
+    executed the code the trace is for, so it ends there as a lost cell with its profile written."""
+    return arm in REFERENCE_ARMS and not traced
+
+
 class Matrix:
     def __init__(self, args: argparse.Namespace, run: pathlib.Path, absent: dict[tuple[str, str], str]):
         self.args = args
@@ -1512,7 +1878,8 @@ class Matrix:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
         runs): the figures and the share of those CPUs something else used. A Lost from the body ends the
         cell at once, but for one of `quiet_losses` (each carrying its run's processes as `procs`), which
-        stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise."""
+        stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise.
+        Under --trace-text the first run stands whatever the share (run_stands says why)."""
         shares = []
         for _ in range(MAX_RUNS):
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
@@ -1524,7 +1891,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if foreign <= FOREIGN_LIMIT:
+            if run_stands(foreign, bool(self.args.trace_text)):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1642,7 +2009,7 @@ class Matrix:
             figures, foreign = self.thr(binary, transport, batching, size, tag)
             return figures, foreign, {}
         except Undelivered as lost:
-            if arm not in REFERENCE_ARMS:
+            if not searches_no_drop(arm, bool(self.args.trace_text)):
                 raise
 
             def paced(rate: float) -> tuple[dict, float]:
@@ -3191,16 +3558,47 @@ def cmd_selftest() -> int:
            == ".text._ZN3foo3bar17h0123E .text.unlikely._ZN3foo3bar17h0123E")
     expect("a name a pattern does not take unquoted is not placed",
            section_patterns("z_open@plt") is None and section_patterns("a b") is None and section_patterns("") is None)
+    v0_before = ("_RINvMs9_NtCs6ANzbiuEkhA_9wz_codecs8wireexprNtB6_12WireexprWire12write_sourceINtB6_10WireexprIn"
+                 "INtNtCsc5lbmJjdADJ_17sce_forge_runtime7storage4LentNtNtB8_4node4NodeEENtNtCsfERMjwFQOQu_15wz_session_"
+                 "core6tx_buf6TxSinkEB2G_")
+    v0_after = ("_RINvMse_NtCsjqEQUXnqiT_9wz_codecs8wireexprNtB6_12WireexprWire12write_sourceINtB6_10WireexprIn"
+                "INtNtCsiU9NJU4BHbP_17sce_forge_runtime7storage4LentNtNtB8_4node4NodeEENtNtCsljq9MuREzXs_15wz_session_"
+                "core6tx_buf6TxSinkEB2F_")
+    v0_stem_of = "_RINvMs*_NtCs*_9wz_codecs8wireexprNtB*_12WireexprWire12write_source*E*"
+    expect("a v0 name's crate and impl disambiguators, back-references, generic arguments and instantiating crate "
+           "are matched by any, so one function of two builds is one pattern that matches both",
+           v0_stem(v0_before) == v0_stem_of and v0_stem(v0_after) == v0_stem_of
+           and section_patterns(v0_before) == f".text.{v0_stem_of} .text.unlikely.{v0_stem_of}"
+           and fnmatch.fnmatchcase(f".text.{v0_after}", f".text.{v0_stem_of}")
+           and not fnmatch.fnmatchcase(f".text.{v0_after}".replace("12write_source", "12write_sink__"),
+                                       f".text.{v0_stem_of}"))
+    expect("a v0 name is read by its grammar: an identifier holding a back-reference's letter, a trait impl, a "
+           "suffix of the compiler's and an instantiating crate written either way",
+           v0_stem("_RNvNtCs1a_3foo3bar15BoxedLinkDriver") == "_RNvNtCs*_3foo3bar15BoxedLinkDriver"
+           and v0_stem("_RNvXs0_Cs1a_3fooNtCs1a_3foo3BarNtNtCs2b_4core3fmt7Display3fmt")
+           == "_RNvXs*_Cs*_3fooNtCs*_3foo3BarNtNtCs*_4core3fmt7Display3fmt"
+           and v0_stem("_RNvCs1a_3foo3bar.llvm.123") == "_RNvCs*_3foo3bar.llvm.123"
+           and v0_stem("_RINvCs1a_3foo3bazRShECs2b_3bar") == v0_stem("_RINvCs1a_3foo3bazRShEB2_")
+           == "_RINvCs*_3foo3baz*E*")
+    expect("a v0 name the grammar does not take is placed by itself, as it is",
+           v0_stem("_RINvCs1a_3foo3bazKAj1_EE") is None and v0_stem("_RNvCs1a_3foo3ba") is None
+           and v0_stem("_RNvCs1a_3foo3barX") is None and v0_stem("z_open") is None
+           and section_patterns("_RNvCs1a_3foo3ba") == ".text._RNvCs1a_3foo3ba .text.unlikely._RNvCs1a_3foo3ba")
     body = run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])
-    expect("the script's statement is one section inserted before .text with a line a function, and reads back",
-           body == ("SECTIONS\n{\n  .text.run :\n  {\n    *(.text.a .text.unlikely.a)\n"
+    expect("the script's statement is the load code's section and the run's, with a line a function, inserted "
+           "before .text, and reads back",
+           body == ("SECTIONS\n{\n  .text.load :\n  {\n    *crtbegin*.o(.text)\n  }\n"
+                    "  .text.run :\n  {\n    *(.text.a .text.unlikely.a)\n"
                     "    *(.text.b .text.unlikely.b)\n  }\n}\nINSERT BEFORE .text;\n")
+           and run_text_body([]) == ("SECTIONS\n{\n  .text.load :\n  {\n    *crtbegin*.o(.text)\n  }\n"
+                                     "  .text.run :\n  {\n  }\n}\nINSERT BEFORE .text;\n")
            and run_text_parts("/* head */\n" + body) == ("/* head */\n", [".text.a .text.unlikely.a",
                                                                          ".text.b .text.unlikely.b"])
            and run_text_parts(run_text_body([])) == ("", []))
     expect("a script with no statement, or with a statement run-text does not write, is refused",
            refused_call(lambda: run_text_parts("/* SECTIONS\n */\n"))
            and refused_call(lambda: run_text_parts(body.replace("BEFORE", "AFTER")))
+           and refused_call(lambda: run_text_parts(body.replace("    *crtbegin*.o(.text)\n", "")))
            and refused_call(lambda: run_text_parts(body + "/* more */\n")))
     committed = RUN_TEXT_SCRIPT.read_text(encoding="utf-8")
     try:
@@ -3210,15 +3608,39 @@ def cmd_selftest() -> int:
     expect("the committed run-text script is one run-text writes, under a head that carries the license",
            committed_lines is not None and "SPDX-License-Identifier:" in committed_head
            and committed_head + run_text_body(committed_lines) == committed)
-    ran, placed, lines = run_text_plan({"z_put", hashed, "z_open@plt", "not_in_it"},
+    ran, placed, lines = run_text_plan({"tcp ping": {"z_put", hashed, "z_open@plt", "not_in_it"}},
                                        {"z_put": 16, hashed: 64, "z_open@plt": 8, "other": 4})
     expect("the plan keeps the traced names the library defines, places those a pattern takes, a line each",
            ran == sorted([hashed, "z_open@plt", "z_put"]) and placed == sorted([hashed, "z_put"])
            and lines == sorted([f".text.{stem} .text.unlikely.{stem}", ".text.z_put .text.unlikely.z_put"]))
     expect("two builds of one function are one line",
-           run_text_plan({hashed, hashed.replace("0123456789abcdef", "fedcba9876543210")},
+           run_text_plan({"tcp ping": {hashed, hashed.replace("0123456789abcdef", "fedcba9876543210")}},
                          {hashed: 1, hashed.replace("0123456789abcdef", "fedcba9876543210"): 1})[2]
            == [f".text.{stem} .text.unlikely.{stem}"])
+    expect("a profile is counted by its transport and its role, whatever its arm, batching, size, run or pacing",
+           trace_group(pathlib.Path("/t/r1-W-tcp-n-rtt-8.ping.123")) == "tcp ping"
+           and trace_group(pathlib.Path("r3-P-multicast-b-thr-1024-paced5004917.pub.77")) == "multicast pub"
+           and trace_group(pathlib.Path("r2-W-udp-b-thr-64.sub.9")) == "udp sub"
+           and trace_group(pathlib.Path("other.sub.5")) == "other.sub"
+           and trace_group(pathlib.Path("r1-W-tcp-x-rtt-8.ping.1")) == "r1-W-tcp-x-rtt-8.ping")
+    order_bytes = {"core": 4, "tcp": 10, "mcast": 30, "both": 2}
+    expect("the lines every group ran lead, then each group's own lines, the group that adds the fewest bytes first",
+           run_text_order({"mcast ping": {"core", "mcast", "both"}, "tcp ping": {"core", "tcp", "both"},
+                           "tcp pong": {"core", "tcp", "both"}}, order_bytes) == ["both", "core", "tcp", "mcast"]
+           and run_text_order({"b": {"core", "tcp"}, "a": {"core", "mcast"}, "c": {"core"}}, order_bytes)
+           == ["core", "tcp", "mcast"]
+           and run_text_order({"b": {"tcp"}, "a": {"both"}}, {"tcp": 2, "both": 2}) == ["both", "tcp"]
+           and run_text_order({"a": set(), "b": {"tcp"}}, order_bytes) == ["tcp"] and run_text_order({}, {}) == [])
+    grouped = run_text_plan({"mcast pong": {"z_a", "z_m", "z_c", "z_x@plt"}, "tcp ping": {"z_a", "z_t", "z_c"},
+                             "tcp pong": {"z_t", "z_a", "z_c", "not_in_it"}, "P only": {"zp_other"}},
+                            {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64, "z_x@plt": 4})
+    expect("the plan lays out the groups' lines in that order, a group with no function of the library none",
+           grouped[0] == ["z_a", "z_c", "z_m", "z_t", "z_x@plt"] and grouped[1] == ["z_a", "z_c", "z_m", "z_t"]
+           and grouped[2] == [section_patterns(n) for n in ("z_a", "z_c", "z_t", "z_m")])
+    expect("a group's span is the run from its head to its last line's end",
+           group_spans({"tcp ping": {"z_a", "z_t"}, "mcast pong": {"z_m", "z_a"}, "none": {"zp_other"}},
+                       {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64}, grouped[2])
+           == {"tcp ping": 32, "mcast pong": 96})
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         no_library = cmd_run_text(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [])
     expect("run-text refuses a library it cannot read, and writes no script",
@@ -3235,7 +3657,7 @@ def cmd_selftest() -> int:
     expect("a list made again counts the lines it adds and the lines it drops",
            list_change(["a", "b"], ["b", "c", "d"]) == (2, 1) and list_change([], []) == (0, 0))
     linux = ["z_put", hashed, "_ZN9wz_codecs5frame4read17hfedcba9876543210E"]
-    listed = run_text_plan(set(linux), dict.fromkeys(linux, 8))[2]
+    listed = run_text_plan({"tcp ping": set(linux)}, dict.fromkeys(linux, 8))[2]
     windows = ["_ZN9wz_codecs5frame4read17h1111111111111111E", "z_put", "z_other",
                "_ZN14wz_session_core4open17h2222222222222222E", "z_put", "a b"]
     ordered = ["_ZN14wz_session_core4open17h2222222222222222E", "_ZN9wz_codecs5frame4read17h1111111111111111E",
@@ -3260,6 +3682,28 @@ def cmd_selftest() -> int:
                wrote == 0 and (where / "order.txt").read_text(encoding="utf-8") == "".join(f"{n}\n" for n in ordered)
                and unplaced == 3 and not (where / "none.txt").exists()
                and unread == 2 and not (where / "missing.txt").exists())
+    held_lines = [section_patterns("z_put"), section_patterns(hashed), ".text.z_gone .text.unlikely.z_gone"]
+    expect("a list's lines that name a function of a build, and the bytes they place, every build of it counted",
+           run_text_held(held_lines, {"z_put": 16, hashed: 64, "z_other": 4,
+                                      hashed.replace("0123456789abcdef", "fedcba9876543210"): 8})
+           == (held_lines[:2], 88)
+           and run_text_held([], {"z_put": 1}) == ([], 0) and run_text_held(held_lines, {}) == ([], 0))
+    with tempfile.TemporaryDirectory() as scratch:
+        where = pathlib.Path(scratch)
+        (where / "empty.ld").write_text("/* head */\n" + run_text_body([]), encoding="utf-8")
+        (where / "list.ld").write_text("/* head */\n" + run_text_body(held_lines), encoding="utf-8")
+        (where / "bad.ld").write_text("/* no statement */\n", encoding="utf-8")
+        (where / "laid.so").write_bytes(elf_facts.build_elf([
+            (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None),
+            (RUN_TEXT_SECTION, elf_facts.SHT_PROGBITS, b"\x90" * 48, None)]))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            checked = (cmd_run_text_check(where / "laid.so", where / "empty.ld"),
+                       cmd_run_text_check(where / "missing.so", where / "list.ld"),
+                       cmd_run_text_check(where / "laid.so", where / "bad.ld"),
+                       cmd_run_text_check(where / "laid.so", where / "list.ld"))
+        expect("run-text-check says an empty list judges nothing, refuses what it cannot read, and calls a list none "
+               "of whose lines name a function of the build stale",
+               checked == (3, 2, 2, 1))
     code = (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None)
     expect("a library's laid-out run is its .text.run section, a library without one has none, and a file that is "
            "no ELF is refused",
@@ -3429,6 +3873,13 @@ def cmd_selftest() -> int:
         return False
 
     expect("a disturbed run ends the search, never a failed rate", search_disturbed())
+    expect("a timed run stands only on quiet CPUs, a traced run on any",
+           run_stands(FOREIGN_LIMIT, False) and not run_stands(FOREIGN_LIMIT * 2 + 0.01, False)
+           and run_stands(0.9, True) and run_stands(0.0, True))
+    expect("only an untraced reference is searched to its no-drop rate",
+           all(searches_no_drop(a, False) for a in REFERENCE_ARMS)
+           and not any(searches_no_drop(a, True) for a in REFERENCE_ARMS)
+           and not searches_no_drop("W", False))
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -4246,6 +4697,8 @@ def main(argv: list[str]) -> int:
         return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
+    if len(argv) in (3, 4) and argv[1] == "run-text-check":
+        return cmd_run_text_check(pathlib.Path(argv[2]), pathlib.Path(argv[3]) if len(argv) == 4 else RUN_TEXT_SCRIPT)
     if len(argv) == 5 and argv[1] == "run-text-order":
         return cmd_run_text_order(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 5 and argv[1] == "run-text":

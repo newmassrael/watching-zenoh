@@ -119,20 +119,21 @@ impl PlaneCalls for CoopCalls {
     #[cfg(not(feature = "local-queryable"))]
     type LocalAnswers = wz_session_core::session_tables::Absent;
     type Queues = crate::engine::CoopLocks;
+    type Keeps = wz_session_core::query_plane::Kept<crate::StatePolicy>;
 }
 
 /// The port's lock, as the lock the round keeps what answers its queries under.
 pub(crate) enum CoopSyncLocks {}
 
 impl LockFamily for CoopSyncLocks {
-    type Lock<T> = wz_capi_port::sync::Lock<T>;
+    type Lock<T> = wz_platform::sync::Lock<T>;
 
     unsafe fn init_at<T>(
         place: core::ptr::NonNull<Self::Lock<T>>,
         make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
     ) {
         // SAFETY: the caller's contract is the lock's.
-        unsafe { wz_capi_port::sync::Lock::init_at(place, make) }
+        unsafe { wz_platform::sync::Lock::init_at(place, make) }
     }
 
     fn with<T, R>(lock: &Self::Lock<T>, f: impl FnOnce(&mut T) -> R) -> R {

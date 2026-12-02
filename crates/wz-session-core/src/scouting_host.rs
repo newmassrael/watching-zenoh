@@ -552,10 +552,15 @@ impl HelloRow {
     /// fixes `MAX_LOCATOR_LEN` leaves its bound to that room).
     fn keep(&mut self, locator: &str, locator_len: MaxLocatorLenHeld) {
         let start = self.start_of(self.kept);
-        let end = start.saturating_add(locator.len());
-        // No end left for one more locator, or no room in the text for this one: skipped.
-        let room = (self.text.get_mut(start..end), self.ends.get_mut(self.kept));
-        let (Some(into), Some(slot)) = room else {
+        // No end left for one more locator, or no room in the text for this one: skipped. The end
+        // is the start and the locator's length with no clamp, so the place between them is as
+        // long as the locator and the copy tests no length.
+        let end = start.checked_add(locator.len());
+        let room = (
+            end.and_then(|end| self.text.get_mut(start..end)),
+            self.ends.get_mut(self.kept),
+        );
+        let (Some(end), (Some(into), Some(slot))) = (end, room) else {
             self.skipped = self.skipped.saturating_add(1);
             return;
         };

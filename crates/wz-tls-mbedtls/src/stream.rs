@@ -337,6 +337,14 @@ impl<S: StreamSocket + 'static> TlsStream<S> {
 impl<S: StreamSocket + 'static> StreamSocket for TlsStream<S> {
     type Error = TlsStreamError<S::Error>;
 
+    /// The stream under the channel tells its own number; the channel's failure has none.
+    fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
+        match error {
+            TlsStreamError::Transport(below) => S::lost_cause_of(below),
+            TlsStreamError::Tls(_) => wz_session_core::link::LostCause::OsError(0),
+        }
+    }
+
     type Link<
         B: wz_runtime_coop::link_storage::RxStore + 'static,
         X: wz_runtime_coop::link_storage::TxStore + 'static,

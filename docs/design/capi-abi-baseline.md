@@ -1,0 +1,159 @@
+# The C ABI baseline: what is frozen, how it is read, and what may change
+
+Pays the last condition of `debt-capi-surface-not-frozen`: "the ABI baseline is committed and a gate
+fails any change to it that is not an addition the size field covers". This note fixes the shape
+of that baseline and of its gate before either is written. The surface was frozen at revision 7,
+once the debts that changed an existing door were paid (section 5).
+
+## 1. What a program depends on
+
+A C program compiled against the shipped headers and linked to the shipped library depends on:
+
+- the **names** it links: the functions and data the library exports;
+- the **prototypes** of those functions: the return type and each parameter's type, as the
+  calling convention lays them out;
+- the **layouts** of the types it allocates, reads or passes by value: each struct's and union's
+  size and alignment, and each member's offset, size and type;
+- the **values** it compiles in: the enumerators and the integer macros of the headers.
+
+A change to any of these, other than one the program cannot observe, breaks a program built
+before it. That is the whole population. The library's behaviour is not part of it; the parity,
+stability and formal gates hold behaviour.
+
+## 2. Where each fact is read
+
+Nothing is parsed out of header text. A gate that read the text would pin what the author just
+edited, and a C header's layout is not written in its text: it is the compiler's reading of the
+text for one target. So each fact is read from what a compiler or a linker produced:
+
+| Fact | Read from |
+|---|---|
+| exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
+| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
+| prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
+| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
+
+This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
+not installed here and is not pinned. The probe is the only reading that sees a header as a
+consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data
+model.
+
+## 3. Which builds are frozen
+
+The probe is compiled once for each pair of arm and target.
+
+- **Arms.** Each arm is a pico-ABI build the package script can make (`pico_windows_package.py`
+  `resolve_build`):
+  - the preset of every original whose base ABI is `pico`;
+  - every registered profile whose base is `zenoh-pico`.
+
+  The arm decides `config.h` (`wz_config.pico_config_header`) and the exported set. The arm
+  list is derived. An arm with no baseline is a failure, so a new shipped arm is frozen on
+  purpose.
+- **Targets.** Each target has its own data model:
+  - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
+  - `aarch64-linux-gnu` (LP64, AAPCS64), on platform `linux-aarch64-glibc`;
+  - `x86_64-windows` (LLP64, MSVC's layout), on platform `windows-x86_64-msvc`;
+  - `x86-windows` (ILP32, MSVC's i686 layout), on platform `windows-x86-msvc`: the 32-bit
+    package the release ships beside the 64-bit one.
+
+  The thumbv7em MCU target joins once a pico platform header for it compiles without a board's
+  SDK. Today every MCU platform header of zenoh-pico includes its RTOS.
+
+- **Which pairs are held.** An arm is held on a target when the target's platform in the
+  catalogue (`deploy/wz-config.toml`, `[[platform]]`) provides every facility the arm's
+  capabilities may ask for (`os_needs`, read with `wz_config.platform_gaps`). A raw Ethernet arm
+  is therefore held on Linux and not on Windows, by the same declaration the entry contract reads.
+  When the catalogue cannot say, the pair is **not judged**. That is printed, it is not a pass,
+  and no baseline may be frozen while such a pair remains. Every target's platform has a row,
+  so every pair is judged today. The Windows row (`windows-x86_64-msvc`, libc `msvc`) states
+  the facilities wz's own Windows code provides: threads, TCP and UDP sockets, multicast, the
+  file system, entropy, the wall clock, the interface list and name resolution. It does not
+  state Unix sockets or raw Ethernet, so the raw Ethernet arm is not held there.
+
+- **One compiler.** gcc and clang spell a type's name differently in DWARF (`long int`,
+  `long`), and two versions of one compiler may too. A baseline that a machine's own compiler
+  wrote would differ from machine to machine. Every target is therefore read by one pinned
+  compiler: `zig cc` (zig 0.16.0). It carries clang and the C headers of each target (glibc,
+  MinGW-w64), and a zig of another version is a refusal.
+  - `scripts/provision-zig.sh` installs it from ziglang.org's release archive, pinned by the
+    SHA-256 ziglang.org publishes, in the checkout's products (`target/zig-0.16.0`), where the gate
+    looks first; a zig on PATH serves when it is the same version.
+  - The gate runs in Layer C0 (which provisions the compiler first) and in the pre-push hook.
+    Where zig, `readelf` or kconfiglib is absent it defers out loud, which is not a pass; under
+    `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE` it fails instead, because that job provisions them.
+  - DWARF is read with `readelf`, which reads an ELF object of any architecture.
+  - The Windows target is compiled for the `x86_64-w64-windows-gnu` ABI. Its struct and
+    bit-field layout is MSVC's (checked on a struct with a bit-field: `long` 4 bytes, the
+    bit-field in its own `int` unit). It is emitted as an ELF object, because zig writes CodeView
+    for COFF. The object format is only the container.
+  - zenoh-pico's `platform/windows.h` defines a function named `__asm__`, which MSVC reads as an
+    identifier and clang as a keyword. The probe therefore includes the system headers first and
+    renames that identifier for the shipped headers only, reading them as MSVC does.
+
+## 4. What may change
+
+The baseline is one JSON file per arm and target under `docs/abi/capi-pico/`. It is declared, not
+derived: a baseline that followed the population could not fail. A change compared with the
+baseline falls into exactly one class.
+
+**Additions** are compatible:
+- a new exported name, with its prototype;
+- a new type;
+- a new enumerator in an enum the baseline declares open. The gate declares the open enums
+  (`OPEN_ENUMS` in the gate) and `--write` records them in each baseline; an enum the headers
+  declare outside that set is a finding, so no enum is closed by being forgotten. Every enum of
+  the shipped headers is open: each is a domain of the zenoh protocol or of zenoh-pico's API,
+  which upstream has extended across releases (congestion control gained `BLOCK_FIRST`), and a
+  program treats a value it does not know as unknown, as every extensible C API asks of its
+  callers. A new value keeps the enum's size. Moving an enum from open to closed is a break. (`capi_unknown_value_policy.py` holds
+  `wz_dissect.h`'s value families, not these enums.)
+- a new macro;
+- a member added at the end of a sized struct, that is a struct whose first member is
+  `size_t struct_size` (`docs/design/zext-abi-extensibility.md` section 1). The struct's size
+  grows, and the offset, size and type of every member it had stay as they were.
+
+**Breaks** are every other change:
+- a name removed;
+- a prototype changed in any parameter or in the return type;
+- a type's size or alignment changed, except a sized struct that grew;
+- a member moved, resized, retyped or removed;
+- a member added anywhere but the end, or added to a struct that is not sized;
+- an enumerator's value changed or removed, or one added to a closed enum;
+- a macro's value changed or removed.
+
+**How a change is accepted.** The gate never rewrites the baseline. `--write` does, as an
+author's own act in the commit that makes the change. The commit then has to move one of two
+numbers, and the gate checks that it did:
+- **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
+  `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
+  `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
+- **Breaks** before the freeze are allowed only with a reason line in the baseline's `changes`
+  list. After the freeze they are refused unless the family's major number moves, which is a new
+  library name.
+
+## 5. Before and after the freeze
+
+The baseline carries `frozen: false` until `debt-capi-surface-not-frozen`'s other debts are paid.
+The gate runs from now on:
+- additions are recorded and the revision moves;
+- a break must say why, so no break goes in unseen.
+
+The commit that pays the debt sets `frozen: true` in every baseline file, with
+`capi_abi_baseline_gate.py --freeze`, which refuses unless `--check` passes with every pair judged.
+From then on, the gate refuses every break of section 4, and `--check` refuses a baseline that was
+unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
+against it. The freeze was made at revision 7.
+
+## 6. Tests of the gate
+
+`--selftest` drives each class of section 4 over a fixture header and a fixture symbol list, on
+the host's compiler:
+- each break is refused by name;
+- each addition passes once the revision moves, and fails without that;
+- a sized struct that gained a middle member is refused;
+- a closed enum that gained a value is refused;
+- an arm with no baseline is refused;
+- a target with no compiler is reported as deferred.
+
+The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.

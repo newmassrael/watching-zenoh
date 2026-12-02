@@ -2304,6 +2304,7 @@ fn every_reader_error_maps_to_one_of_the_three_words() {
         CaptureError::Pcap(PcapError::TruncatedFileHeader),
         CaptureError::Pcap(PcapError::BadMagic(0)),
         CaptureError::Pcap(PcapError::LooksLikePcapNg),
+        CaptureError::Pcap(PcapError::PcapngAfterPcap { offset: 0 }),
         CaptureError::Pcap(PcapError::TruncatedRecordHeader { index: 0 }),
         CaptureError::Pcap(PcapError::TruncatedRecord {
             index: 0,
@@ -2332,6 +2333,7 @@ fn every_reader_error_maps_to_one_of_the_three_words() {
             available: 0,
         }),
         CaptureError::Pcapng(PcapngError::SimplePacketWithoutInterface { index: 0 }),
+        CaptureError::Pcapng(PcapngError::PcapAfterPcapng { offset: 0 }),
     ];
     let mut seen: Vec<&str> = errors.iter().map(|e| Refusal::of(*e).name()).collect();
     seen.sort_unstable();

@@ -843,9 +843,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -898,6 +898,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
@@ -920,6 +928,14 @@ name = "wz-oa-tc6"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
 ]
 
 [[package]]
@@ -954,6 +970,7 @@ dependencies = [
  "wz-admin",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",
@@ -985,6 +1002,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-command-seal",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

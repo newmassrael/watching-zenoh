@@ -5379,9 +5379,11 @@ mod unicast_transport {
 
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
-    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
-    /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
-    /// line is busy with data, and so sends no KeepAlive, is expired.
+    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session stands where
+    /// its machine's `Established` entry leaves it, the door the receive reads the lean path by.
+    /// Turned red by a lean receive that stamps nothing: the expiry stays a lease after the
+    /// establishment, and a peer whose line is busy with data, and so sends no KeepAlive, is
+    /// expired.
     #[cfg(all(feature = "transport-lowlatency", feature = "rx-in-place"))]
     #[test]
     fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
@@ -5390,13 +5392,21 @@ mod unicast_transport {
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
         assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
-        actions.link.fact_established_at(|slot| *slot = Some(100));
+        actions.enter_established();
         actions.link.set_lease_armed(true);
         assert!(actions.is_lowlatency() && actions.is_established());
+        let established = actions
+            .link
+            .fact_established_at(|slot| *slot)
+            .expect("the establishment is stamped");
         let lease = actions.adopted_lease_ms();
+        assert!(
+            established < 9_000,
+            "the receipt comes after the establishment"
+        );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(100 + 1 + lease),
+            Some(established + 1 + lease),
             "CONTROL: before any receipt the lease counts from the establishment"
         );
         let oam = wz_codecs::lent::Oam {
@@ -5650,6 +5660,43 @@ mod unicast_transport {
         let turn = transport.begin_input(&*actions, 0, &mut seen);
         turn.lose(&mut engine, LostCause::PeerClosed, &mut seen);
         assert_eq!(lost, [true], "one loss, with the peer's close as its cause");
+    }
+
+    /// The first cause the session is told its link ended for is the one kept, a loss's host
+    /// number with it, and a reopen clears it: what a face's departure tells a program. Turned red
+    /// by a cause a later end writes over, or one a reopen leaves for the next link.
+    #[test]
+    fn the_first_end_cause_is_kept_until_a_reopen() {
+        use crate::link::{LinkCause, LinkCauseKind, LostCause};
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "CONTROL: none told"
+        );
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let mut ignore = |_: IterationEvent<'_, '_>| {};
+        let turn = transport.begin_input(&*actions, 0, &mut ignore);
+        turn.lose(&mut engine, LostCause::OsError(104), &mut ignore);
+        let lost = LostCause::OsError(104).link_cause();
+        assert_eq!(actions.end_cause(), lost);
+        assert_eq!(actions.end_cause().native, 104);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        assert_eq!(actions.end_cause(), lost, "the first cause is kept");
+        actions.reset_for_reopen();
+        #[cfg(feature = "session-reconnect")]
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "a reopen clears it"
+        );
     }
 }
 

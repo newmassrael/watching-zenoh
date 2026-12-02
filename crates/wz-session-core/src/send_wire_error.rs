@@ -12,7 +12,7 @@
 //! that elides the codec (`FeatureDisabled`) or caller data that
 //! overflows the declared bounded-codec capacity (`Codec`) — so they
 //! share one error type rather than three identical ones. The DECLARE
-//! family keeps its own richer [`crate::send_declare_error::SendDeclareError`]
+//! family keeps its own richer `crate::send_declare_error::SendDeclareError`
 //! because it additionally pre-checks the outbound mapping table and
 //! keyexpr pico-safety (failure modes these actions do not have).
 //!
@@ -159,7 +159,7 @@ pub enum SendWireError {
     LinkRefused(crate::link::LinkDropCause),
     /// The message may be dropped, another sender held its conduit, and the session's queue
     /// profile drops such a message at once
-    /// ([`HeldDrop::DropAtOnce`](crate::session_init_params::HeldDrop::DropAtOnce)). No bytes
+    /// (`HeldDrop::DropAtOnce`). No bytes
     /// were emitted, and the drop is counted as a congestion drop. zenoh-pico's dropping send
     /// fails so (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_Z_INFO("Dropping zenoh message because of congestion control");`), and its put reports

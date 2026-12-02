@@ -195,6 +195,132 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
     });
 }
 
+/// Each reply to a kept query is made under the keep its caller holds and takes none of its own:
+/// two replies leave, no Final follows them however long the session is stepped, and the release
+/// of the one keep sends the Final once. The CONTROL is the second reply, which a first reply that
+/// let go of the keep would have left with nothing to answer. Turned red by a reply that releases
+/// a keep as its turn ends, or one that takes a keep it never gives back.
+#[test]
+fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/t/**", move |holder, query, _out| {
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(12, "demo/t/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        for payload in [&b"one"[..], &b"two"[..]] {
+            engine.reply_held(held, "demo/t/a", &mut |out| {
+                out.reply_keyed("demo/t/a", payload)
+                    .expect("a reply on the query's own key");
+            });
+        }
+        sim.steps_until(&engine, 0, "both replies", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply"],
+            "CONTROL: both replies left, and no Final while the keep is held"
+        );
+        engine.release_held(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"],
+            "the release sent the one Final"
+        );
+    });
+}
+
+/// A query that reaches two queryables holds its row for each call and for its dispatch, so its
+/// Final leaves once, after both replies, in either form of the session: where the round hands the
+/// calls out after the dispatch let go of the query, and where the read hands them out itself.
+/// Turned red by a Final sent as the dispatch lets go while a call still holds the query, or a
+/// second Final as the second call ends.
+#[test]
+fn a_query_two_queryables_answer_hears_both_replies_before_its_one_final() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        for keyexpr in ["demo/two/**", "demo/two/*"] {
+            declare(&engine, keyexpr, move |_, query, out| {
+                out.reply_keyed(query.keyexpr(), b"one")
+                    .expect("a reply on the query's own key");
+            });
+        }
+        sim.steps_until(&engine, 0, "the router to see the queryables", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(21, "demo/two/a"));
+        sim.steps_until(&engine, 0, "the replies and the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"]
+        );
+    });
+}
+
+/// A query that reaches two queryables, one of which keeps it, sends its Final once, after the
+/// kept query is let go of: the other call's end, and the dispatch's, leave the kept one holding
+/// it. The CONTROL is the wait: with the query kept, only the other queryable's reply reaches the
+/// router. Turned red by a Final sent as the first call or the dispatch lets go.
+#[test]
+fn a_query_one_of_two_queryables_keeps_sends_its_final_after_the_keep() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/keep2/**", move |holder, query, _out| {
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        declare(&engine, "demo/keep2/*", move |_, query, out| {
+            out.reply_keyed(query.keyexpr(), b"now")
+                .expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryables", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(22, "demo/keep2/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some() && router.seen(|s| s.answers.len()) >= 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply"],
+            "CONTROL: the kept query's Final waits for it"
+        );
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.release_held(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
 /// Held to two Finals, a session that keeps two queries refuses the third: its callback never
 /// runs, it is counted, and no Final answers it, as zenoh-pico refuses a query it cannot build
 /// (it returns before any callback and sends no Final). A kept query let go frees its row, and the
@@ -375,12 +501,14 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
 }
 
 /// Keeping a query, answering it later and letting it go take no memory of the heap: the hold is a
-/// row the session lent at its open, which keeps what the replies are built from beside the key,
-/// the caller hands the key to the reply, and the program holds plain values. The allocations
-/// counted are the calling thread's, which keeps the query from inside its callback and answers
-/// and lets it go after. The CONTROL is the reply and the Final reaching the router: the counted
-/// calls did their work. Turned red by a keep that copies the query's key or parameters onto the
-/// heap, or boxes what it holds.
+/// row of the session's, which keeps what the replies are built from in its table of kept answers,
+/// the caller hands the key to the reply, and the program holds plain values. Where the tables take
+/// their memory on use, that table takes all its rows at the session's first keep, once and never
+/// again, so a first query is kept and let go before the one counted. The allocations counted are
+/// the calling thread's, which keeps the query from inside its callback and answers and lets it go
+/// after. The CONTROL is each reply and Final reaching the router: the counted calls did their
+/// work. Turned red by a keep that copies the query's key or parameters onto the heap, boxes what
+/// it holds, or takes a table's rows again after its first keep.
 #[test]
 fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
     each_seed(|seed| {
@@ -401,28 +529,34 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
         });
-        router.send(Command::Query(11, "demo/z/a"));
-        sim.steps_until(&engine, 0, "the callback to keep the query", || {
-            kept.lock().unwrap().is_some()
-        });
-        let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
-        let answering = counted(|| {
-            engine.reply_held(held, "demo/z/a", &mut |out| {
-                out.reply_keyed("demo/z/a", b"late")
-                    .expect("a reply on the query's own key");
+        let rids: &[u32] = if cfg!(wz_on_use) { &[10, 11] } else { &[11] };
+        let mut counts = (0, 0, 0);
+        for (n, &rid) in rids.iter().enumerate() {
+            router.send(Command::Query(rid, "demo/z/a"));
+            sim.steps_until(&engine, 0, "the callback to keep the query", || {
+                kept.lock().unwrap().is_some()
             });
-        });
-        let letting_go = counted(|| engine.release_held(held));
-        sim.steps_until(&engine, 0, "the reply and the final", || {
-            router.seen(|s| s.answers.len()) >= 2
-        });
+            let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
+            let answering = counted(|| {
+                engine.reply_held(held, "demo/z/a", &mut |out| {
+                    out.reply_keyed("demo/z/a", b"late")
+                        .expect("a reply on the query's own key");
+                });
+            });
+            let letting_go = counted(|| engine.release_held(held));
+            let answers = 2 * (n + 1);
+            sim.steps_until(&engine, 0, "the reply and the final", || {
+                router.seen(|s| s.answers.len()) >= answers
+            });
+            assert_eq!(
+                router.seen(|s| s.answers[answers - 2..].to_vec()),
+                vec!["reply", "final"],
+                "CONTROL: the kept query was answered and let go"
+            );
+            counts = (keeping, answering, letting_go);
+        }
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
-            vec!["reply", "final"],
-            "CONTROL: the kept query was answered and let go"
-        );
-        assert_eq!(
-            (keeping, answering, letting_go),
+            counts,
             (0, 0, 0),
             "a kept query takes no memory of the heap"
         );

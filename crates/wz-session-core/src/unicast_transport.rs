@@ -216,7 +216,7 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
     }
 
     /// [`Self::datagram`] of a datagram whose records carry the frame it lies in
-    /// ([`crate::drive::LentDatagram::frame`]), so a value or an attachment is handed on as a
+    /// (`crate::drive::LentDatagram::frame`), so a value or an attachment is handed on as a
     /// range of it.
     #[cfg(feature = "rx-in-place")]
     pub fn datagram_in<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(

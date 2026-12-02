@@ -31,7 +31,7 @@
 //! no runtime's limits, so a runtime's limit the document states is refused, as a limit the build
 //! does not have is.
 //!
-//! The runtime is the process's (`wz_capi_port::runtime_limits`): its limits are stated by
+//! The runtime is the process's (`wz_session_core::process_limits`): its limits are stated by
 //! `zext_runtime_limits_document`, from the `zext/limits` of a document of their own, before the
 //! first machine of the process that reads them is made.
 //!
@@ -987,14 +987,14 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
 #[cfg(feature = "config-document")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_runtime_limits_document(json5: *const c_char) -> ZResult {
-    use wz_capi_port::runtime_limits::{self, StateRefused};
+    use wz_session_core::process_limits::snapshot::{self, StateRefused};
 
     guarded(|| {
         let limits = match text_of(json5).and_then(runtime_limits_of) {
             Ok(limits) => limits,
             Err(code) => return code,
         };
-        match runtime_limits::state(&limits) {
+        match snapshot::state(&limits) {
             Ok(_) => Z_OK,
             Err(StateRefused::Limit(_)) => Z_ERR_CONFIG_INVALID_VALUE,
             Err(StateRefused::Taken) => Z_EINVAL,
@@ -1922,7 +1922,7 @@ mod tests {
             // SAFETY: a live string.
             unsafe { zext_runtime_limits_document(text.as_ptr()) }
         };
-        let held = wz_capi_port::runtime_limits::held();
+        let held = wz_session_core::process_limits::snapshot::held();
         for text in [
             "{ zext: { limits: { MAX_SUBSCRIPTIONS: 1 } } }",
             "{ zext: { profile: \"standard\" } }",
@@ -1941,7 +1941,7 @@ mod tests {
             unsafe { zext_runtime_limits_document(core::ptr::null()) },
             Z_ERR_NULL
         );
-        assert_eq!(wz_capi_port::runtime_limits::held(), held);
+        assert_eq!(wz_session_core::process_limits::snapshot::held(), held);
     }
 
     /// The runtime's door reads its document by the rules of the tree reader of a node's document:
@@ -2068,7 +2068,7 @@ mod tests {
         use wz_session_core::caps;
         use wz_session_core::process_limits::ProcessRows;
 
-        let held = wz_capi_port::runtime_limits::held();
+        let held = wz_session_core::process_limits::snapshot::held();
         for (limit, build) in [
             ("SUPERVISION_CHECKPOINTS", caps::SUPERVISION_CHECKPOINTS),
             ("MESSAGE_CATALOG_ENTRIES", caps::MESSAGE_CATALOG_ENTRIES),
@@ -2087,7 +2087,7 @@ mod tests {
             let code = unsafe { zext_runtime_limits_document(text.as_ptr()) };
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE, "{limit}");
         }
-        assert_eq!(wz_capi_port::runtime_limits::held(), held);
+        assert_eq!(wz_session_core::process_limits::snapshot::held(), held);
     }
 
     /// A runtime's document that lowers each limit gives each machine the lowered rows, and each

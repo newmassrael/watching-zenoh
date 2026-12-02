@@ -226,18 +226,6 @@ impl RawRows {
         self.first = at.wrapping_add(1);
     }
 
-    /// The rows the table holds, as a table of their own in the same pool, and this one left
-    /// holding none. Needs no space: a head is its first row and its count, which the table split
-    /// off takes as they are.
-    fn split_off(&mut self) -> Self {
-        let held = Self {
-            first: self.first,
-            len: self.len,
-        };
-        *self = Self::new();
-        held
-    }
-
     /// A row for one more item in `space`, held by the table from now on, or `None` when the
     /// table holds `bound`, it is lent no pool, or its pool has no row, which the pool counts. A
     /// table that counts what it refused ([`crate::id_map::PooledIdMap`]) counts the `None` itself.
@@ -835,16 +823,6 @@ impl<K: RowKind, const N: usize> PooledRows<K, N> {
     /// Whether the table holds no row.
     pub fn is_empty(&self) -> bool {
         self.raw.len == 0
-    }
-
-    /// The rows the table holds, in their order, as a table of their own that keeps them where
-    /// they lie in the pool, and this one left holding none and taking rows of the same pool. The
-    /// table split off is lent the same space as this one.
-    pub fn split_off(&mut self) -> Self {
-        Self {
-            raw: self.raw.split_off(),
-            _items: PhantomData,
-        }
     }
 
     /// The table with its rows, to write: `space` lent to it for as long as the borrow.
@@ -2339,25 +2317,6 @@ mod tests {
         );
         table.push((11, 110)).expect("room");
         assert_eq!((table.get_id(11), table.get_id(3)), (Some(&110), Some(&30)));
-    }
-
-    /// A table split off another holds its rows where they lie, needing no space to be split; the
-    /// one it came from holds none and takes rows of the same pool.
-    #[test]
-    fn a_split_off_table_keeps_its_rows_where_they_lie() {
-        let pool = pool_of::<Seq<u32>>(4);
-        let space = pool.space();
-        let mut head = PooledRows::<Seq<u32>, 4>::new();
-        for v in [1, 2] {
-            lent(&mut head, &space).push(v).expect("room");
-        }
-        let mut owed = head.split_off();
-        assert_eq!((values(&owed, &space), head.len()), (std::vec![1, 2], 0));
-        lent(&mut head, &space).push(3).expect("the same pool");
-        assert_eq!(pool.counts().used, 3);
-        lent(&mut owed, &space).clear();
-        lent(&mut head, &space).clear();
-        assert_eq!(pool.counts().used, 0, "each gives back its own rows");
     }
 
     /// An arena one byte short of a pool's span refuses it, taking nothing.

@@ -648,6 +648,9 @@ struct Link {
     drained_due: bool,
     /// The tasks due to be woken ([`Due::Wake`]).
     wake_due: Wakes,
+    /// Why the program said the link failed ([`AppLinkTable::state_cause`]), unstated until it
+    /// says: what the session tells of the link's end when the link ends.
+    cause: crate::link::LinkCause,
 }
 
 impl Link {
@@ -675,6 +678,7 @@ impl Link {
             close_due: false,
             drained_due: false,
             wake_due: Wakes::default(),
+            cause: crate::link::LinkCause::UNSTATED,
         }
     }
 
@@ -704,6 +708,7 @@ impl Link {
         self.refused_full = false;
         self.remainder.clear();
         self.queue = queue;
+        self.cause = crate::link::LinkCause::UNSTATED;
     }
 
     /// Whether the link takes what would leave `count` bytes queued in one direction. A quota of
@@ -1145,6 +1150,33 @@ impl AppLinkTable {
             AppLinkState::Open | AppLinkState::Blocked => OpenProgress::Open,
             AppLinkState::Closing | AppLinkState::Closed => OpenProgress::Closed,
         }
+    }
+
+    /// The program says why `handle` failed: `cause`, which the session tells of the link's end
+    /// when the link ends. A second statement replaces the first; one made before the link closes
+    /// is kept past its close. Refused for a handle the table does not hold
+    /// (`InboundRefusal::NoSuchLink`) and for a link already closed (`InboundRefusal::Closed`),
+    /// whose end the session may have read already.
+    pub fn state_cause(
+        &mut self,
+        handle: LinkHandle,
+        cause: crate::link::LinkCause,
+    ) -> Result<(), InboundRefusal> {
+        let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
+        if link.state() == AppLinkState::Closed {
+            return Err(InboundRefusal::Closed);
+        }
+        link.cause = cause;
+        Ok(())
+    }
+
+    /// Why the program said `handle` failed, `None` while it said nothing (or for a handle the
+    /// table does not hold): what a link over the transport ends with in place of the peer's close
+    /// or a failure with no number.
+    pub fn stated_cause(&self, handle: LinkHandle) -> Option<crate::link::LinkCause> {
+        self.link(handle)
+            .map(|link| link.cause)
+            .filter(|cause| cause.is_stated())
     }
 
     /// The program says `event` happened to `handle`.
@@ -2013,6 +2045,47 @@ mod tests {
         );
         let _ = table.give_back_remainder(link, 0);
         assert_eq!(table.state(link), None, "freed once it comes back");
+    }
+
+    /// What the program says of why a link failed is kept until the link's row is made anew: a
+    /// second statement replaces the first, one made before the link closes is still told once
+    /// it has, and a handle the table does not hold is refused. Turned red by a cause a closed link
+    /// drops, or one a new link of the same row keeps.
+    #[test]
+    fn a_stated_cause_is_kept_for_the_links_end() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let mut table = AppLinkTable::new();
+        let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        assert_eq!(table.stated_cause(handle), None, "CONTROL: nothing said");
+        let _ = table.opened(handle, ProgramOpen::Up);
+        let refused = LinkCause::new(LinkCauseKind::Refused, 111);
+        let reset = LinkCause::new(LinkCauseKind::Reset, -104);
+        assert_eq!(table.state_cause(handle, refused), Ok(()));
+        assert_eq!(table.state_cause(handle, reset), Ok(()));
+        let _ = table.event(handle, ProgramEvent::Closed);
+        assert_eq!(
+            table.stated_cause(handle),
+            Some(reset),
+            "the last said, kept past the close"
+        );
+        assert_eq!(
+            table.state_cause(handle, refused),
+            Err(InboundRefusal::Closed),
+            "said of a closed link: refused"
+        );
+        assert_eq!(table.stated_cause(handle), Some(reset));
+        assert_eq!(
+            table.state_cause(0, refused),
+            Err(InboundRefusal::NoSuchLink)
+        );
+        let _ = table.release(handle);
+        let _ = table.close_done(handle);
+        let next = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        assert_eq!(
+            table.stated_cause(next),
+            None,
+            "a new link says nothing yet"
+        );
     }
 
     #[test]
