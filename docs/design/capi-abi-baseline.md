@@ -29,12 +29,14 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled by the target's C compiler with `-g`, one translation unit that names every declared type and takes the address of every declared function |
-| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated by the probe |
+| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
+| prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
+| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
 
-This is how libabigail reads an ABI (DWARF of the artifact). It is not used itself because it is not
-installed here and is not pinned. The probe is the only reading that sees a header the way a
-consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data model.
+This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
+not installed here and is not pinned. The probe is the only reading that sees a header as a
+consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data
+model.
 
 ## 3. Which builds are frozen
 
@@ -49,16 +51,34 @@ The probe is compiled once for each pair of arm and target.
   list is derived. An arm with no baseline is a failure, so a new shipped arm is frozen on
   purpose.
 - **Targets.** Each target has its own data model:
-  - `x86_64-linux-gnu` (LP64);
-  - `aarch64-linux-gnu` (LP64, AAPCS64);
-  - `thumbv7em-none-eabi` (ILP32, the MCU; `arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb`);
-  - `x86_64-windows` (LLP64; `x86_64-w64-mingw32-gcc`).
+  - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
+  - `aarch64-linux-gnu` (LP64, AAPCS64), on platform `linux-aarch64-glibc`;
+  - `x86_64-windows` (LLP64, MSVC's layout), on platform `windows-x86_64-msvc`.
 
-  The MinGW compiler lays out a C struct as MSVC does, including `#pragma pack`. Bit-fields
-  follow MSVC only under `-mms-bitfields`, which the probe passes explicitly rather than relying
-  on the default. zenoh-pico's own headers use bit-fields (`link/link.h`), so refusing them is not
-  an option. A target whose compiler is missing on the machine is reported as not judged
-  there. That is a deferral, printed, and not a pass. The hosted lane has every compiler.
+  The thumbv7em MCU target joins once a pico platform header for it compiles without a board's
+  SDK. Today every MCU platform header of zenoh-pico includes its RTOS.
+
+- **Which pairs are held.** An arm is held on a target when the target's platform in the
+  catalogue (`deploy/wz-config.toml`, `[[platform]]`) provides every facility the arm's
+  capabilities may ask for (`os_needs`, read with `wz_config.platform_gaps`). A raw Ethernet arm
+  is therefore held on Linux and not on Windows, by the same declaration the entry contract reads.
+  When the catalogue cannot say, the pair is **not judged**. That is printed, it is not a pass,
+  and no baseline may be frozen while such a pair remains. The catalogue declares no Windows
+  platform today, so the Windows pairs are not judged until a row for it lands.
+
+- **One compiler.** gcc and clang spell a type's name differently in DWARF (`long int`,
+  `long`), and two versions of one compiler may too. A baseline that a machine's own compiler
+  wrote would differ from machine to machine. Every target is therefore read by one pinned
+  compiler: `zig cc` (zig 0.16.0). It carries clang and the C headers of each target (glibc,
+  MinGW-w64), and a zig of another version is a refusal.
+  - DWARF is read with `readelf`, which reads an ELF object of any architecture.
+  - The Windows target is compiled for the `x86_64-w64-windows-gnu` ABI. Its struct and
+    bit-field layout is MSVC's (checked on a struct with a bit-field: `long` 4 bytes, the
+    bit-field in its own `int` unit). It is emitted as an ELF object, because zig writes CodeView
+    for COFF. The object format is only the container.
+  - zenoh-pico's `platform/windows.h` defines a function named `__asm__`, which MSVC reads as an
+    identifier and clang as a keyword. The probe therefore includes the system headers first and
+    renames that identifier for the shipped headers only, reading them as MSVC does.
 
 ## 4. What may change
 

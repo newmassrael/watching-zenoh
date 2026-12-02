@@ -41,6 +41,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,16 +58,35 @@ REVISION_RE = re.compile(r"WZ_CAPI_PICO_ABI_REVISION\s*:\s*u32\s*=\s*(\d+)")
 FORMAT = "wz-capi-abi-baseline"
 FORMAT_VERSION = 1
 
-# Each target: its compiler and flags, the binutils that reads its object, and the platform macro
-# zenoh-pico's headers select their system types by. The MinGW compiler lays out structs as MSVC
-# does once -mms-bitfields is given; it is given rather than assumed (design section 3).
+# One compiler for every target, pinned, so a baseline is the same bytes on every machine: gcc and
+# clang spell a type's name differently in DWARF ('long int', 'long'), and two versions of one may
+# too. zig ships clang with the C headers of each target (glibc, MinGW-w64), so no target needs a
+# toolchain of its own.
+ZIG = "zig"
+ZIG_VERSION = "0.16.0"
+# The Windows target is laid out by the x86_64-w64-windows-gnu ABI (LLP64, MSVC's struct and
+# bit-field layout, which clang's MinGW target follows), written as an ELF object: zig emits
+# CodeView for a COFF object and the probe reads DWARF. The object format is the container only.
 TARGETS = {
-    "x86_64-linux-gnu": {"cc": ["gcc"], "objdump": "objdump", "platform": "ZENOH_LINUX"},
-    "aarch64-linux-gnu": {"cc": ["aarch64-linux-gnu-gcc"], "objdump": "aarch64-linux-gnu-objdump",
-                          "platform": "ZENOH_LINUX"},
-    "x86_64-windows": {"cc": ["x86_64-w64-mingw32-gcc", "-mms-bitfields"],
-                       "objdump": "x86_64-w64-mingw32-objdump", "platform": "ZENOH_WINDOWS"},
+    "x86_64-linux-gnu": {"flags": ["-target", "x86_64-linux-gnu"], "platform": "ZENOH_LINUX",
+                         "catalogue": "linux-x86_64-glibc"},
+    "aarch64-linux-gnu": {"flags": ["-target", "aarch64-linux-gnu"], "platform": "ZENOH_LINUX",
+                          "catalogue": "linux-aarch64-glibc"},
+    "x86_64-windows": {"flags": ["-target", "x86_64-windows-gnu", "-Xclang", "-triple",
+                                 "-Xclang", "x86_64-w64-windows-gnu-elf"],
+                       "platform": "ZENOH_WINDOWS", "catalogue": "windows-x86_64-msvc",
+                       # MSVC, the compiler the Windows package is for, reads __asm__ as an
+                       # identifier, and zenoh-pico's platform/windows.h defines a function of that
+                       # name; clang reads it as a keyword, as the MinGW headers use it. So the
+                       # system headers the shipped ones include are read first, as they are, and
+                       # the shipped ones after, with the name renamed: as MSVC reads them.
+                       "head": "".join(f"#include <{h}>\n" for h in (
+                           "winsock2.h", "windows.h", "ws2tcpip.h", "assert.h", "limits.h",
+                           "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
+                           "sys/timeb.h", "time.h")) + "#define __asm__ wz_abi_msvc_identifier_asm\n"},
 }
+DEBUG_FLAGS = ["-g", "-Xclang", "-dwarf-version=4", "-fno-eliminate-unused-debug-types"]
+
 FN_PREFIXES = ("z_", "zp_", "zext_")
 MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
 STRUCT_SIZE = "struct_size"
@@ -80,8 +100,9 @@ class Refusal(Exception):
 # ---------------------------------------------------------------------------------------------
 # Arms
 
-def arms() -> dict[str, str]:
-    """Each pico-ABI arm the package script can build, with its rendered config.h."""
+def arms() -> dict[str, dict]:
+    """Each pico-ABI arm the package script can build: its rendered config.h and the capabilities
+    it turns on."""
     import pico_windows_package as pk
     import wz_config
 
@@ -95,10 +116,30 @@ def arms() -> dict[str, str]:
     for option, name in names:
         try:
             build = pk.resolve_build(decl, option, name)
-            out[name] = pk.arm_header(decl, build["features"], build["env"])
+            out[name] = {"header": pk.arm_header(decl, build["features"], build["env"]),
+                         "on": set(build["features"]) & set(decl["caps"])}
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
     return out
+
+
+def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
+    """Whether an arm with the capabilities 'on' is held on 'target': the platform the catalogue
+    (deploy/wz-config.toml) declares for the target provides every facility the arm may ask for.
+    None, with the reason, when the catalogue cannot say: such a pair is not judged, which is not
+    a pass, and no baseline is frozen while one remains."""
+    import wz_config
+
+    platform = TARGETS[target]["catalogue"]
+    try:
+        gaps = wz_config.platform_gaps(wz_config.load_decl(), platform, on)
+    except KeyError:
+        return None, f"the platform catalogue declares no platform {platform}"
+    if gaps is None:
+        return None, f"platform {platform} states no os_provides"
+    if gaps:
+        return False, f"{platform} does not provide {', '.join(sorted(gaps))}"
+    return True, ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -107,7 +148,8 @@ def arms() -> dict[str, str]:
 def run(cmd: list[str], cwd: pathlib.Path) -> str:
     done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if done.returncode != 0:
-        raise Refusal(f"{' '.join(cmd[:2])} failed: {done.stderr.strip()[:400]}")
+        errors = [l for l in done.stderr.splitlines() if "error:" in l] or [done.stderr.strip()]
+        raise Refusal(f"{' '.join(cmd[:2])} failed: {' | '.join(errors[:5])[:800]}")
     return done.stdout
 
 
@@ -116,21 +158,60 @@ def in_shipped(path: str, dirs: list[str]) -> bool:
     return any(p == d or p.startswith(d + os.sep) for d in dirs)
 
 
-AUX_RE = re.compile(r"^/\* (.+?):\d+:[A-Za-z]+ \*/ .*?\b([A-Za-z_]\w*) \(")
+def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) -> list[str]:
+    """The compiler's own frontend command for probe_head.c (zig cc -###), its action changed from
+    an object to a dump of the declarations whose names hold a 'z': the same include paths, macros
+    and target the probe is compiled with."""
+    done = subprocess.run([ZIG, "cc", "-###", *target_flags, *flags, "-c", "probe_head.c", "-o",
+                           "unused.o"], cwd=work, capture_output=True, text=True)
+    lines = [l for l in done.stderr.splitlines() if '"-cc1"' in l]
+    if done.returncode != 0 or len(lines) != 1:
+        raise Refusal(f"zig cc -### did not name one frontend command: {done.stderr.strip()[:400]}")
+    out, skip = [], False
+    for arg in shlex.split(lines[0]):
+        if skip:
+            skip = False
+        elif arg in ("-o", "-dependency-file", "-MT"):
+            skip = True
+        elif arg not in ("-sys-header-deps", "-MD"):
+            out.append("-ast-dump" if arg == "-emit-obj" else arg)
+    return [*out, "-ast-dump-filter", "z"]
 
 
-def declarations(cc: list[str], flags: list[str], work: pathlib.Path, dirs: list[str]):
-    """Public functions and object-like macros the shipped headers declare. The functions are
-    the compiler's own list ('-aux-info': every function the translation unit declares, with the
-    file that declares it), so a typedef of a function type or a macro of a call is never taken
-    for one; the macros come from 'cc -E -dD', each attributed to the file its line marker names."""
-    run([*cc, "-fsyntax-only", "-w", f"-aux-info", "probe.aux", *flags, "probe_head.c"], work)
-    functions, macros = set(), {}
-    for line in (work / "probe.aux").read_text(encoding="utf-8").splitlines():
-        m = AUX_RE.match(line)
-        if m and m.group(2).startswith(FN_PREFIXES) and in_shipped(os.path.join(work, m.group(1)), dirs):
-            functions.add(m.group(2))
-    text = run([*cc, "-E", "-dD", *flags, "probe_head.c"], work)
+# A source location as clang's AST dump prints it: 'FILE:LINE:COL', or 'line:L:C' and 'col:C' for one
+# in the file printed last.
+LOC_RE = re.compile(r"(?:Spelling=)?([^\s<>,]+):(\d+):(\d+)")
+
+
+def dumped_functions(dump: str, work: pathlib.Path, dirs: list[str]) -> set[str]:
+    """The public functions an AST dump declares in the shipped headers. The dump prints a file
+    only where it changes, so the file in force is carried along every location in order."""
+    current, pending, found = "", None, set()
+    for line in dump.splitlines():
+        if line.startswith("Dumping "):
+            pending = line[len("Dumping "):].rstrip(":")
+            continue
+        locs = [m.group(1) for m in LOC_RE.finditer(line) if m.group(1) != "line"]
+        if line.startswith("FunctionDecl ") and pending and pending.startswith(FN_PREFIXES):
+            first = LOC_RE.search(line)
+            where = first.group(1) if first and first.group(1) != "line" else current
+            if in_shipped(os.path.join(work, where), dirs):
+                found.add(pending)
+        if locs:
+            current = locs[-1]
+        pending = None if line.startswith(("FunctionDecl ", "TypedefDecl ", "RecordDecl ",
+                                           "EnumDecl ", "VarDecl ")) else pending
+    return found
+
+
+def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str]):
+    """Public functions and object-like macros the shipped headers declare. The functions are the
+    compiler's own reading (its AST: every function the translation unit declares, with the file
+    that declares it), so a typedef of a function type or a macro of a call is never taken for one;
+    the macros come from 'cc -E -dD', each attributed to the file its line marker names."""
+    functions = dumped_functions(run(cc1_ast_dump(target_flags, flags, work), work), work, dirs)
+    macros = {}
+    text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
     current = ""
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
@@ -142,19 +223,20 @@ def declarations(cc: list[str], flags: list[str], work: pathlib.Path, dirs: list
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
             if m and not m.group(2) and m.group(1).startswith(MACRO_PREFIXES):
                 macros[m.group(1)] = " ".join(m.group(3).split())
-            continue
     return functions, macros
 
 
 def probe_source(functions: set[str], ints: dict[str, str]) -> str:
-    lines = ['#include "probe_head.c"', "void *const wz_abi_probe_fns[] = {"]
-    lines += [f"    (void *)&{f}," for f in sorted(functions)]
-    lines.append("    0};")
+    """The probe: a variable of each function's pointer type, so its prototype is in DWARF whether
+    or not the compiler describes an unused declaration (clang does not), and an enumerator of each
+    integer macro, so its value is the compiler's."""
+    lines = ['#include "probe_head.c"']
+    lines += [f"__typeof__(&{f}) wz_abi_f_{f} = &{f};" for f in sorted(functions)]
     lines += [f"enum {{ wz_abi_m_{name} = ({name}) }};" for name in sorted(ints)]
     return "\n".join(lines) + "\n"
 
 
-def compile_probe(cc, flags, work, functions, macros):
+def compile_probe(target_flags, flags, work, functions, macros):
     """Compile the probe. A name that is no function (a macro of a call, a type) and a macro that
     is no integer constant are dropped where the compiler refuses them, and the probe is compiled
     again; a dropped macro is kept by its text."""
@@ -163,16 +245,16 @@ def compile_probe(cc, flags, work, functions, macros):
     texts = {k: v for k, v in macros.items() if not v}
     for _ in range(12):
         (work / "probe.c").write_text(probe_source(functions, ints), encoding="utf-8")
-        done = subprocess.run([*cc, "-c", "-g", "-O0", "-w", "-fno-eliminate-unused-debug-types",
-                               *flags, "probe.c", "-o", "probe.o"], cwd=work, capture_output=True,
-                              text=True)
+        done = subprocess.run([ZIG, "cc", *target_flags, *DEBUG_FLAGS, "-c", "-O0", "-w",
+                               "-ferror-limit=0", *flags, "probe.c", "-o", "probe.o"], cwd=work,
+                              capture_output=True, text=True)
         if done.returncode == 0:
             return work / "probe.o", functions, ints, texts
         src = (work / "probe.c").read_text(encoding="utf-8").splitlines()
         dropped = 0
         for n in sorted(set(int(x) for x in re.findall(r"probe\.c:(\d+):", done.stderr))):
             line = src[n - 1] if 0 < n <= len(src) else ""
-            fn = re.search(r"\(void \*\)&(\w+)", line)
+            fn = re.search(r"wz_abi_f_(\w+)", line)
             mac = re.search(r"wz_abi_m_(\w+)", line)
             if fn and fn.group(1) in functions:
                 functions.discard(fn.group(1))
@@ -196,14 +278,21 @@ QUALIFIERS = {"DW_TAG_const_type": "const ", "DW_TAG_volatile_type": "volatile "
               "DW_TAG_atomic_type": "_Atomic "}
 
 
+FORM_RE = re.compile(r"^\(\w+\)\s*")
+
+
 def attr_value(raw: str) -> str:
+    """An attribute's value as readelf prints it, without its form ('(ref4) <0x33>, int' is
+    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name')."""
+    raw = FORM_RE.sub("", raw.strip())
     if raw.startswith("(") and "): " in raw:
-        return raw.rsplit("): ", 1)[1].strip()
+        return raw.split("): ", 1)[1].strip()
     return raw.strip()
 
 
-def read_dies(objdump: str, obj: pathlib.Path) -> dict[int, dict]:
-    text = run([objdump, "--dwarf=info", str(obj)], obj.parent)
+def read_dies(obj: pathlib.Path) -> dict[int, dict]:
+    # readelf reads the DWARF of an ELF object of any architecture.
+    text = run(["readelf", "--debug-dump=info", "--wide", str(obj)], obj.parent)
     dies, stack, current = {}, [], None
     for line in text.splitlines():
         m = DIE_RE.match(line)
@@ -347,8 +436,13 @@ def facts_of(dies: dict[int, dict], functions: set[str], ints: dict[str, str],
     for d in dies.values():
         a = d["attrs"]
         name = a.get("DW_AT_name", "")
-        if d["tag"] == "DW_TAG_subprogram" and name in functions:
-            fns[name] = f"{model.spell(model.of(d))} {name}({model.params(d)})"
+        if d["tag"] == "DW_TAG_variable" and name.startswith("wz_abi_f_"):
+            pointer = model.of(d)
+            sub = model.of(dies[pointer]) if pointer is not None else None
+            if sub is None or dies[sub]["tag"] != "DW_TAG_subroutine_type":
+                raise Refusal(f"the probe's {name} is not a pointer to a function")
+            fname = name[len("wz_abi_f_"):]
+            fns[fname] = f"{model.spell(model.of(dies[sub]))} {fname}({model.params(dies[sub])})"
         elif d["tag"] == "DW_TAG_typedef" and name.startswith(FN_PREFIXES):
             model.define(d["off"])
     values = {}
@@ -366,10 +460,10 @@ def facts_of(dies: dict[int, dict], functions: set[str], ints: dict[str, str],
             "macros": dict(sorted(macros.items()))}
 
 
-def probe_in(work: pathlib.Path, cc: list[str], objdump: str, flags: list[str], dirs: list[str]) -> dict:
-    functions, macros = declarations(cc, flags, work, dirs)
-    obj, functions, ints, texts = compile_probe(cc, flags, work, functions, macros)
-    return facts_of(read_dies(objdump, obj), functions, ints, texts)
+def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str]) -> dict:
+    functions, macros = declarations(target_flags, flags, work, dirs)
+    obj, functions, ints, texts = compile_probe(target_flags, flags, work, functions, macros)
+    return facts_of(read_dies(obj), functions, ints, texts)
 
 
 def probe(arm_header: str, target: str) -> dict:
@@ -381,10 +475,10 @@ def probe(arm_header: str, target: str) -> dict:
         (overlay / "zenoh-pico" / "config.h").write_text(arm_header, encoding="utf-8")
         flags = [f"-D{spec['platform']}", "-std=gnu11", f"-I{overlay}", f"-I{PICO_INCLUDE}",
                  f"-I{EXT_INCLUDE}"]
-        (work / "probe_head.c").write_text('#include "zenoh-pico.h"\n#include "zext.h"\n',
-                                           encoding="utf-8")
+        (work / "probe_head.c").write_text(spec.get("head", "") + '#include "zenoh-pico.h"\n'
+                                           '#include "zext.h"\n', encoding="utf-8")
         dirs = [str(d.resolve()) for d in (overlay, PICO_INCLUDE, EXT_INCLUDE)]
-        return probe_in(work, spec["cc"], spec["objdump"], flags, dirs)
+        return probe_in(work, spec["flags"], flags, dirs)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -487,44 +581,65 @@ def merge_base() -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def available(target: str) -> bool:
-    spec = TARGETS[target]
-    return bool(shutil.which(spec["cc"][0]) and shutil.which(spec["objdump"]))
+def compiler() -> str | None:
+    """Why the pinned compiler cannot judge here, or None when it can. A zig of another version is a
+    refusal, not a deferral: its reading of the headers is not the baseline's."""
+    if not shutil.which(ZIG) or not shutil.which("readelf"):
+        return f"zig {ZIG_VERSION} and readelf are not both on this machine"
+    done = subprocess.run([ZIG, "version"], capture_output=True, text=True)
+    if done.stdout.strip() != ZIG_VERSION:
+        raise Refusal(f"zig {done.stdout.strip()} is not the pinned {ZIG_VERSION}")
+    return None
+
+
+def pairs() -> list[tuple[str, dict, str, bool | None, str]]:
+    """Every arm and target, with whether the arm is held there and why not."""
+    return [(arm, spec, target, *held_on(spec["on"], target))
+            for arm, spec in arms().items() for target in TARGETS]
 
 
 def cmd_check(against: str | None) -> int:
     rev = revision()
-    findings, deferred, expected = [], [], set()
+    findings, deferred, expected, frozen = [], [], set(), False
+    why_not = compiler()
     since = against or merge_base()
-    for arm, header in arms().items():
-        for target in TARGETS:
-            path = baseline_path(arm, target)
-            expected.add(path.name)
-            base = load(path)
-            if base is None:
-                findings.append(f"{path.relative_to(ROOT)}: no baseline for arm {arm} on {target}")
-                continue
-            if base.get("revision") != rev:
-                findings.append(f"{path.name}: records revision {base.get('revision')}, the source "
-                                f"states {rev}: rewrite it with --write")
-            if since:
-                findings += [f"{path.name} since {since[:10]}: {r}"
-                             for r in judge_history(committed(path, since), base)]
-            if not available(target):
-                deferred.append(f"{arm} on {target}: {TARGETS[target]['cc'][0]} is not on this machine")
-                continue
-            adds, breaks = classify(base, probe(header, target), set(base.get("open_enums", [])))
-            findings += [f"{path.name}: {line}" for line in breaks[:20]]
-            if len(breaks) > 20:
-                findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
-            if adds:
-                findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
-                                f"(first: {adds[0]}); move the revision and --write")
+    for arm, spec, target, held, reason in pairs():
+        path = baseline_path(arm, target)
+        if held is False:
+            continue
+        if held is None:
+            deferred.append(f"{arm} on {target}: not judged, {reason}")
+            continue
+        expected.add(path.name)
+        base = load(path)
+        if base is None:
+            findings.append(f"{path.relative_to(ROOT)}: no baseline for arm {arm} on {target}")
+            continue
+        frozen = frozen or bool(base.get("frozen"))
+        if base.get("revision") != rev:
+            findings.append(f"{path.name}: records revision {base.get('revision')}, the source "
+                            f"states {rev}: rewrite it with --write")
+        if since:
+            findings += [f"{path.name} since {since[:10]}: {r}"
+                         for r in judge_history(committed(path, since), base)]
+        if why_not:
+            deferred.append(f"{arm} on {target}: {why_not}")
+            continue
+        adds, breaks = classify(base, probe(spec["header"], target), set(base.get("open_enums", [])))
+        findings += [f"{path.name}: {line}" for line in breaks[:20]]
+        if len(breaks) > 20:
+            findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
+        if adds:
+            findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
+                            f"(first: {adds[0]}); move the revision and --write")
+    if frozen and any("not judged" in line for line in deferred):
+        findings.append("a baseline is frozen while a target is not judged: a frozen ABI holds every "
+                        "platform it ships on")
     if BASELINES.is_dir():
-        findings += [f"{p.name}: a baseline of no arm the package script builds"
+        findings += [f"{p.name}: a baseline of no arm and target this gate holds"
                      for p in sorted(BASELINES.glob("*.json")) if p.name not in expected]
     for line in deferred:
-        print(f"capi_abi_baseline_gate: DEFERRED {line} (not a pass; the hosted lane judges it)")
+        print(f"capi_abi_baseline_gate: DEFERRED {line} (not a pass)")
     for line in findings:
         print(f"capi_abi_baseline_gate: FAIL {line}")
     if findings:
@@ -538,18 +653,22 @@ def cmd_write(reason: str | None) -> int:
     rev = revision()
     BASELINES.mkdir(parents=True, exist_ok=True)
     refusals, written = [], 0
-    for arm, header in arms().items():
-        for target in TARGETS:
-            if not available(target):
-                refusals.append(f"{arm} on {target}: {TARGETS[target]['cc'][0]} is not on this machine")
-                continue
-            path = baseline_path(arm, target)
-            doc, why = judge_write(load(path), probe(header, target), rev, reason)
-            if why:
-                refusals += [f"{path.name}: {w}" for w in why]
-                continue
-            path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
-            written += 1
+    why_not = compiler()
+    for arm, spec, target, held, why_held in pairs():
+        if not held:
+            if held is None:
+                print(f"capi_abi_baseline_gate: not written for {arm} on {target}: {why_held}")
+            continue
+        if why_not:
+            refusals.append(f"{arm} on {target}: {why_not}")
+            continue
+        path = baseline_path(arm, target)
+        doc, why = judge_write(load(path), probe(spec["header"], target), rev, reason)
+        if why:
+            refusals += [f"{path.name}: {w}" for w in why]
+            continue
+        path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+        written += 1
     for line in refusals:
         print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
     print(f"capi_abi_baseline_gate: wrote {written} baseline(s)")
@@ -576,7 +695,7 @@ def selftest_facts(header: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "probe_head.c").write_text(header, encoding="utf-8")
-        return probe_in(work, ["gcc"], "objdump", [], [str(work.resolve())])
+        return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
 
 
 def cmd_selftest() -> int:
