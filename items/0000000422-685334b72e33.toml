@@ -6,3 +6,9 @@ commit = "f1de5aa5d7895cbfdc8a8c45ec9c05d34f517cec"
 base = "8a8f6cd664995a7628617f180e77815b83b37d0d"
 machine = "mf977c53d872e"
 at = 1796209026
+
+[return]
+reason = "derive-failed"
+detail = "an action of file-round failed (status 1); the account says which"
+report = "mb2af4e1c456c:0000000422-685334b72e33/attempt-1.log"
+at = 1796209200
