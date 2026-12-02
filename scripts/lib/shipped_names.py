@@ -32,6 +32,7 @@ Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import pathlib
 import re
@@ -103,13 +104,26 @@ def _inside(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
     return any(lo <= span[0] and span[1] <= hi for lo, hi in spans)
 
 
+@functools.lru_cache(maxsize=None)
+def _name_pattern(name: str) -> re.Pattern[str]:
+    """`name` standing as a name: no letter or digit on either side, so a crate's name inside a
+    longer word (`ring` in `string`) is not that name, while one joined by `_`, `-` or `.`
+    (`__IMPORT_DESCRIPTOR_wz_capi_pico`, `ring_core_0_17`) still is."""
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])")
+
+
 def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     """(rule, what matched) of one run, the mapped paths of the build apart (`findings`)."""
     out: list[tuple[str, str]] = []
+    toolchain = bool(TOOLCHAIN_LIBRARY.search(run))
     for what, pattern in PATH_RULES:
+        # The toolchain's library sources are its public names: a `crates` directory inside them
+        # (core's stdarch) is the toolchain's, not one of the repository.
+        if toolchain and what == "a directory of the repository":
+            continue
         if pattern.search(run):
             out.append((what, run))
-    if not TOOLCHAIN_LIBRARY.search(run):
+    if not toolchain:
         match = SOURCE_FILE.search(run)
         if match:
             out.append(("a source file name", match.group()))
@@ -117,12 +131,10 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     for name in rule.internal:
         if name in rule.own:
             continue
-        start = run.find(name)
-        while start >= 0:
-            if not _inside((start, start + len(name)), own):
+        for match in _name_pattern(name).finditer(run):
+            if not _inside(match.span(), own):
                 out.append(("an internal name", name))
                 break
-            start = run.find(name, start + 1)
     for pattern in rule.patterns:
         for match in re.finditer(pattern, run):
             if not _inside(match.span(), own):
@@ -170,12 +182,21 @@ def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = No
     return findings(path.read_bytes(), rule, name)
 
 
+def patched_copy(pkg: Mapping) -> bool:
+    """Whether a path package is a published crate carried with a patch (`WZ-PATCH.md` beside its
+    manifest), whose name is the published crate's."""
+    manifest = pkg.get("manifest_path")
+    return bool(manifest) and (pathlib.Path(manifest).parent / "WZ-PATCH.md").is_file()
+
+
 def internal_names(metadata: Mapping, root: str) -> tuple[str, ...]:
     """The path packages of the library `root`'s graph, by name in both spellings: wz's crates
-    and the trees vendored beside them. A registry package's name is public and not listed."""
+    and the trees vendored beside them. A registry package's name is public and not listed, and
+    so is a patched copy of one carried under `third-party/` (THIRD_PARTY.md): it is the published
+    crate with one arm changed, told by the `WZ-PATCH.md` beside its manifest."""
     names: set[str] = set()
     for pkg in build_normalization.graph_packages(metadata, root):
-        if pkg.get("source") is None:
+        if pkg.get("source") is None and not patched_copy(pkg):
             names.update((pkg["name"], pkg["name"].replace("-", "_")))
     return tuple(sorted(names))
 
@@ -230,6 +251,10 @@ def selftest() -> int:
     expect("the toolchain's library sources are public, under its root or the neutral name",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
                     b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+    expect("a crates directory inside the toolchain's library sources is the toolchain's",
+           findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
+                    b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []
+           and one(b"\x00see crates/a/src\x00", "a directory of the repository"))
     expect("a source file under the neutral name outside the toolchain's library is found",
            one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
     expect("an internal name is found, in either encoding",
@@ -238,6 +263,10 @@ def selftest() -> int:
     expect("a machine's name standing alone is internal, inside a keyword it is not",
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
            and findings(b"\x00x-wz-refusals\x00", rule, "f") == [])
+    crate = Rule(internal=("ring",))
+    expect("a crate's name inside a longer word is not that name, joined by a separator it is",
+           findings(b"\x00the string during spring\x00", crate, "f") == []
+           and findings(b"\x00ring_core_0_17_8_x\x00", crate, "f") == ["f: an internal name: 'ring'"])
     other = Rule(internal=("wz_capi_pico",), own=("pinned_pico",))
     expect("the default library's name in another library is an internal name",
            findings(b"\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00", other, "f")
@@ -253,6 +282,15 @@ def selftest() -> int:
     expect("an ELF with a symbol table and a debug section is two findings, one without them none",
            len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
            and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "own").mkdir()
+        (root / "copy").mkdir()
+        (root / "copy" / "WZ-PATCH.md").write_text("one arm changed\n", encoding="utf-8")
+        expect("a path package is internal, a patched copy of a published crate is not",
+               patched_copy({"manifest_path": str(root / "copy" / "Cargo.toml")})
+               and not patched_copy({"manifest_path": str(root / "own" / "Cargo.toml")})
+               and not patched_copy({}))
     with tempfile.TemporaryDirectory() as tmp:
         top = pathlib.Path(tmp)
         (top / "include").mkdir()
