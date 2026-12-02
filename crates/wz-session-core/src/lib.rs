@@ -502,6 +502,10 @@ pub mod decl_sink;
 // and what left the same bug live in the REST bridge one crate away.
 pub mod selector_params;
 
+// Text cut at its ASCII separators by their bytes, for the readers of the wire's text grammars:
+// no character searcher of `str` and no panic for a cut off a character's boundary.
+pub mod ascii_split;
+
 // The grammar of the `_time` selector parameter, its resolution against "now" and its
 // membership test: the one reading wz-zenoh-util's upstream-shaped `TimeRange` and
 // wz-ext-pubsub's cache filter both go through. No clock here; the caller names its instant type.
