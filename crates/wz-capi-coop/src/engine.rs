@@ -17446,6 +17446,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         true
     }
 
+    // Out of line: one body for every entry that reads an entity's id, the lock and the lookup
+    // in it once rather than in each entry.
+    #[inline(never)]
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
         // Read off the row where it stands: a closed session's rows are gone, as zenoh-pico
         // answers its entities' ids with the null id.
@@ -17493,6 +17496,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         key.map_or(KeyView::ABSENT, |key| lent_key(tables, key))
     }
 
+    // Out of line: one body for every entry that reads an entity's key loan, the lock and the
+    // lookup in it once rather than in each entry.
+    #[inline(never)]
     fn entity_key_loan(
         &self,
         row: EntityRow,
