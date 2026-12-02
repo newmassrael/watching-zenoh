@@ -17141,6 +17141,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     fn has_transport(&self) -> bool {
+        // A session that joined a group holds it, in its row, from the open to the close, so it
+        // holds a transport for as long as it is open, read with no take of its lock: the batch
+        // doors ask before each step, on the thread of a put that waits for its send.
+        #[cfg(all(not(wz_round), feature = "group"))]
+        if self.joins_groups {
+            return !self.closed.load(Ordering::Acquire);
+        }
         self.live()
             .is_some_and(|core| core.0.transport.holds_transport(&core.0.session.faces))
     }
@@ -17671,36 +17678,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
     /// another face.
     fn batch_all(&self, step: BatchStep) -> usize {
-        // The session is taken once, to read which faces are up and to step the groups, whose
-        // stages are written under its lock; each face's step is made with it let go of.
+        // Where each face keeps its own place, the session is taken once, to read which faces are
+        // up, and only where one is: each face's step is made with it let go of, and the groups'
+        // rows are stepped under their own places, so a session whose one transport is a group
+        // takes its lock for no step, as zenoh-pico's batch on a multicast transport takes none
+        // of its session's.
         #[cfg(wz_face_places)]
         {
-            #[cfg(feature = "group")]
-            let reaches_rows = self.direct.any_awake() || self.joins_groups;
-            #[cfg(not(feature = "group"))]
-            let reaches_rows = self.direct.any_awake();
-            if !reaches_rows {
-                return 0;
-            }
-            let Some(core) = self.live() else {
-                return 0;
-            };
-            let take = self.mark_faces_up(&core.0, Reach::every());
-            drop(core);
             let mut links = 0usize;
-            let _ = self.on_face_legs(
-                false,
-                take,
-                &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                    if tx
-                        .alone_wire()
-                        .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
-                    {
-                        links = links.saturating_add(1);
-                    }
-                    Ok(0)
-                },
-            );
+            if self.direct.any_awake() {
+                let Some(core) = self.live() else {
+                    return 0;
+                };
+                let take = self.mark_faces_up(&core.0, Reach::every());
+                drop(core);
+                let _ = self.on_face_legs(
+                    false,
+                    take,
+                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                        if tx
+                            .alone_wire()
+                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
+                        {
+                            links = links.saturating_add(1);
+                        }
+                        Ok(0)
+                    },
+                );
+            }
             #[cfg(all(feature = "group", not(wz_round)))]
             let groups = self.batch_group_rows(step);
             #[cfg(not(all(feature = "group", not(wz_round))))]
