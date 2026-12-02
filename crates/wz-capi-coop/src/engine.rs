@@ -3013,6 +3013,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             .guard_by_owner_lock(at.as_ptr().cast_const().cast(), session_held_here);
     }
 
+    // One body: every door and step takes the session through here, and each inlined the mark,
+    // the turn's test, the take and the guard's making.
+    #[inline(never)]
     fn lock(&self) -> CoreGuard<'_, L, C> {
         // Marked before the take, so a take on the thread that holds the lock already fails a
         // debug build instead of waiting on itself.
