@@ -12958,6 +12958,8 @@ layer_c1own_own_space_witnesses() {
 # arms, dead code being a warning.
 #   23. codec-open-body + session-unicast-accept  (the measured combination)
 #   24. codec-init-body + session-unicast-open    (its mirror)
+#   25. 24 on the slot profile, lend-only: the one writer of every control
+#       message, whose Init arm then holds nothing and stages no chain
 #
 # R2275 (item 615): a LIST, for the same two reasons Layer C3 was rewritten into
 # one. Every subset here is `--quiet`, so the lane exited 0 having printed
@@ -12994,6 +12996,7 @@ layer_c1h_arbitrary_subset_matrix() {
         "clippy -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --lib"
         "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-accept,codec-open-body --lib"
         "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
+        "clippy -p wz-session-core --no-default-features --features session-slot,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
     )
     local subset ran=0 rc
     for subset in "${subsets[@]}"; do
