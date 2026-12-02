@@ -1821,6 +1821,8 @@ impl WireKey {
     /// declaration's id and what follows it (`None` when it covers the whole key), or `0` and the
     /// whole of `keyexpr`. A tail that `keyexpr` cannot give (longer than it, or cutting a
     /// character) was made for another key, so the key is named whole, which every peer reads.
+    // Out of line: each write of a key on the wire inlined the cut of its tail.
+    #[inline(never)]
     pub fn names_in<'a>(
         &'a self,
         keyexpr: &'a str,
