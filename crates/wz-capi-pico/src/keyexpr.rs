@@ -750,6 +750,8 @@ pub(crate) struct KeyText {
 impl KeyText {
     /// `text` as a copy of its own; refused as zenoh-pico refuses what its heap cannot hold
     /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`) when the heap refuses the copy.
+    // Out of line: each door that makes a key from text inlined the copy and its refusal.
+    #[inline(never)]
     pub(crate) fn owned(text: &str) -> Result<Self, ZResult> {
         let key = HeldKey::own(text).ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         Ok(Self {
