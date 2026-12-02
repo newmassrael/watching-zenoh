@@ -5520,7 +5520,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             };
             let found = QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,
@@ -6389,7 +6393,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     continue;
                 };
                 let found = QueryableRef {
-                    #[cfg(feature = "alloc")]
+                    #[cfg(all(
+                        feature = "alloc",
+                        feature = "declare-queryable",
+                        any(feature = "liveliness-token", feature = "declare-subscriber")
+                    ))]
                     id: u64::from(row.id),
                     pattern: text(&row.key.key),
                     facts: row.facts,
@@ -6403,7 +6411,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
             // The row's fields are borrowed apart: its key to read, its callback to change.
             for (_, handle, row) in self.0.live_handles_mut() {
                 let found = QueryableRef {
-                    #[cfg(feature = "alloc")]
+                    #[cfg(all(
+                        feature = "alloc",
+                        feature = "declare-queryable",
+                        any(feature = "liveliness-token", feature = "declare-subscriber")
+                    ))]
                     id: u64::from(row.id),
                     pattern: text(&row.key.key),
                     facts: row.facts,
@@ -6422,7 +6434,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
     fn any_row<G: FnMut(QueryableRef<'_>) -> bool>(&self, mut f: G) -> bool {
         self.iter().any(|(_, row)| {
             f(QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,

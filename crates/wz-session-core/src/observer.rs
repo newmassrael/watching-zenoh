@@ -876,7 +876,7 @@ impl ApplicationLayerObserver {
         ))]
         let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
-        let out = self.app.with(|app| {
+        self.app.with(|app| {
             // The subscriptions another face registered in a shared half since this face last
             // looked owe its peer the FUTURE half of its interests: a registration stages them
             // for the registering face's peer alone. A half of one face is reconciled as it is
@@ -891,8 +891,7 @@ impl ApplicationLayerObserver {
             }
             app.dispatch_event(&mut (), &mut *peers, requesters, event);
             then(peers)
-        });
-        out
+        })
     }
 
     /// R311y521 — the LINK-LOSS hook: flush every remote liveliness token,

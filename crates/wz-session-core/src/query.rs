@@ -634,8 +634,13 @@ struct Queryable<C, P: Storage = Profile> {
 /// [`KeyFacts`]: crate::keyexpr_match::KeyFacts
 #[derive(Clone, Copy)]
 pub(crate) struct QueryableRef<'a> {
-    /// Read only by the answer to an Interest, which only a heap build stages.
-    #[cfg(feature = "alloc")]
+    /// Read only by the answer to an Interest, which only a heap build that can send a
+    /// queryable's declaration and its `Final` sends.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
     pub(crate) id: u64,
     pub(crate) pattern: &'a str,
     pub(crate) facts: crate::keyexpr_match::KeyFacts,
@@ -727,7 +732,11 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
     ) {
         for queryable in self.iter_mut() {
             let row = QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: queryable.id.as_u64(),
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
@@ -747,7 +756,11 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
     fn any_row<F: FnMut(QueryableRef<'_>) -> bool>(&self, mut f: F) -> bool {
         self.iter().any(|queryable| {
             f(QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: queryable.id.as_u64(),
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
