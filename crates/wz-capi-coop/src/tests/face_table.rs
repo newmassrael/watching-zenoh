@@ -271,6 +271,7 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: QueryableSink::shared(

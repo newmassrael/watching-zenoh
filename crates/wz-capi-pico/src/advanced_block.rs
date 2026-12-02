@@ -361,7 +361,7 @@ unsafe fn declare_cache_queryable(
         )
     };
     // INCOMPLETE, the only honest answer a bounded ring can give.
-    PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare_cache(session, keyexpr, sink).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// Declare the cache's queryable on the `@adv` key, answering out of the heap's samples: one
@@ -386,7 +386,7 @@ unsafe fn declare_cache_queryable(
             answer(query, out)
         },
     );
-    PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare_cache(session, keyexpr, sink).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// One query of an advanced publisher's cache, answered out of the cache's rows in the session's

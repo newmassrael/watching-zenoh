@@ -24,6 +24,7 @@ mod ext_handles_across_threads;
 mod fragmentation_roundtrip;
 mod get_roundtrip;
 mod get_to_peer_door;
+mod history_queryables_door;
 mod instance_key_doors;
 mod key_ids;
 mod listen_and_connect;

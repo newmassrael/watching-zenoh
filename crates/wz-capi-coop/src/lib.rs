@@ -289,6 +289,9 @@ mod tests;
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// Why the share of the rows kept for history caches a session states was refused.
+#[cfg(feature = "queryable")]
+pub use engine::HistoryShareRefused;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;

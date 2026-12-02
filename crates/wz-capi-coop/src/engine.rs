@@ -4377,12 +4377,14 @@ enum RowOrder<'w> {
         origin: Locality,
         sink: SubscriberSink,
     },
-    /// A queryable answering what `origin` admits, `complete` or not.
+    /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
+    /// `history`.
     #[cfg(feature = "queryable")]
     Queryable {
         wire: WireKey,
         origin: Locality,
         complete: bool,
+        history: bool,
         sink: QueryableSink,
     },
     /// A liveliness token.
@@ -4714,6 +4716,20 @@ impl ReadTask {
             Self::Own { .. } => None,
         }
     }
+}
+
+/// Why the share of the rows kept for history caches a session states was refused
+/// ([`CoopEngine::share_history_queryables`]).
+#[cfg(feature = "queryable")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryShareRefused {
+    /// Past the rows the session's open kept for the caches, the most a share may be.
+    PastKept {
+        /// The rows the open kept.
+        reserved: usize,
+    },
+    /// The session is closed.
+    Closed,
 }
 
 /// Why a door of the read task run on the program's thread refused
@@ -14909,10 +14925,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     wire,
                     origin,
                     complete,
+                    history,
                     sink,
                 } => EntityAsk::Queryable {
                     origin,
                     complete,
+                    history,
                     callback: QueryableRow::new(wire.into_anchor(), sink),
                 },
                 // The token's row holds the declaration its key is named by, so the key the ABI
@@ -16764,6 +16782,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Ok(())
     }
 
+    /// The queryables of the session's history caches: the rows its open kept for them, the
+    /// share of them the caches take now and the caches' queryables declared. `None` once the
+    /// session is closed.
+    #[cfg(feature = "queryable")]
+    pub fn history_queryables(&self) -> Option<wz_session_core::session_tables::HistoryQueryables> {
+        let core = self.live()?;
+        Some(tables(&core.0.session.app).history_queryables())
+    }
+
+    /// State the share of the rows the open kept for history caches the caches take from now on
+    /// (`SessionTables::share_history_queryables`): at most the rows kept, refused past them with
+    /// nothing changed.
+    #[cfg(feature = "queryable")]
+    pub fn share_history_queryables(&self, share: usize) -> Result<(), HistoryShareRefused> {
+        let mut core = self.live().ok_or(HistoryShareRefused::Closed)?;
+        tables_mut(&mut core.0.session.app)
+            .share_history_queryables(share)
+            .map_err(|refused| HistoryShareRefused::PastKept {
+                reserved: refused.reserved,
+            })
+    }
+
     /// Arm the read task for a thread the program makes ([`Self::run_program_reader`]): from
     /// here a stop and a close wait for the run to return, or for the task to be withdrawn
     /// ([`Self::cancel_program_reader`]). [`ProgramTaskRefused::TaskRuns`] while a read task
@@ -16868,6 +16908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "queryable")]
             Order::Queryable {
                 complete,
+                history,
                 allowed_origin,
                 sink,
             } => self.declare_row(
@@ -16878,6 +16919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     wire,
                     origin: allowed_origin,
                     complete,
+                    history,
                     sink,
                 }),
             ),
@@ -18586,6 +18628,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopDrive<L, C> {
     /// [`SessionDrive::stop_read_task`].
     pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
         SessionDrive::stop_read_task(self.engine_ref())
+    }
+
+    /// [`CoopEngine::history_queryables`].
+    #[cfg(feature = "queryable")]
+    pub fn history_queryables(&self) -> Option<wz_session_core::session_tables::HistoryQueryables> {
+        self.engine_ref().history_queryables()
+    }
+
+    /// [`CoopEngine::share_history_queryables`].
+    #[cfg(feature = "queryable")]
+    pub fn share_history_queryables(&self, share: usize) -> Result<(), HistoryShareRefused> {
+        self.engine_ref().share_history_queryables(share)
     }
 
     /// [`CoopEngine::arm_program_reader`].

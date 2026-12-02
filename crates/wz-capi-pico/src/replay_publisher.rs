@@ -60,9 +60,8 @@ use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_move,
-    z_undeclare_queryable,
+    z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
+    z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
@@ -883,7 +882,8 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         let mut declared: z_owned_queryable_t = core::mem::zeroed();
         // The closure is consumed on every path: a refusal runs its drop, which lets go of the
         // share handed to it above.
-        let code = z_declare_queryable(
+        // A history cache's queryable: a row the session's open kept for caches where it kept any.
+        let code = crate::query::declare_history_queryable(
             &handle.session,
             &mut declared,
             z_view_keyexpr_loan(&view),

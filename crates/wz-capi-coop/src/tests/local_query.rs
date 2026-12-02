@@ -51,6 +51,7 @@ fn declare(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: origin,
                 sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),

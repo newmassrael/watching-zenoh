@@ -1968,6 +1968,23 @@ z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
                                     size_t index);
 #endif
 
+/* The rows of a session's queryables kept for history caches (an advanced
+ * publisher's cache, a replay publisher's). A build that states
+ * MAX_HISTORY_QUERYABLES keeps that many rows at each open, beside
+ * MAX_QUERYABLES: a cache's queryable takes one while the session's share of
+ * them has one free, and otherwise a row of MAX_QUERYABLES, as every cache's
+ * does where none is kept; an application's queryable never takes one. The
+ * share is every kept row at the open. This states the share from now on: a
+ * lower share keeps the caches declared, and the kept rows it no longer covers
+ * stay out of an application's reach. Z_OK; _Z_ERR_NULL for a NULL session;
+ * Z_EINVAL for a share past the rows kept, nothing changed;
+ * Z_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on the
+ * tokio engine, which keeps no row for caches. */
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
+                                           size_t share);
+#endif
+
 /* ================================================ callbacks
  *
  * This section states how the cooperative engine calls a program's

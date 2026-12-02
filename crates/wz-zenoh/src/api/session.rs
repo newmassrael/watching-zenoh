@@ -1103,6 +1103,7 @@ impl Engine {
                     tokio_engine::wire_key_of(0, None),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: ADMIN_QUERYABLE_COMPLETE,
                         allowed_origin: tokio_engine::engine_locality(Locality::Any),
                         sink,
@@ -1449,6 +1450,7 @@ impl Engine {
                         links,
                         None,
                         wz_capi_port::EntityOrder::Queryable {
+                            history: false,
                             complete,
                             allowed_origin: tokio_engine::engine_locality(origin),
                             sink: tokio_engine::queryable_sink(

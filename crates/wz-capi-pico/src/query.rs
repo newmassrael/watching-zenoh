@@ -1462,6 +1462,7 @@ unsafe fn queryable_order(
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
     wz_capi_port::EntityOrder::Queryable {
         complete,
+        history: false,
         allowed_origin,
         sink: queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
     }
@@ -1514,11 +1515,36 @@ pub(crate) struct PlainQueryable {
 #[cfg(any(feature = "advanced", feature = "admin-space"))]
 impl PlainQueryable {
     /// Declare a queryable on `keyexpr` answered by `sink`.
+    #[cfg(feature = "admin-space")]
     pub(crate) fn declare(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
+        sink: QueryableSink,
+    ) -> Result<Self, ZResult> {
+        Self::declare_as(session, keyexpr, existing, complete, false, sink)
+    }
+
+    /// Declare the queryable of a history cache on `keyexpr`, answered by `sink` and incomplete:
+    /// it takes a row the session's open kept for caches while the session's share of them has
+    /// one (`MAX_HISTORY_QUERYABLES`).
+    #[cfg(feature = "advanced")]
+    pub(crate) fn declare_cache(
+        session: crate::write_filter::PicoSession<'_>,
+        keyexpr: &str,
+        sink: QueryableSink,
+    ) -> Result<Self, ZResult> {
+        Self::declare_as(session, keyexpr, None, false, true, sink)
+    }
+
+    /// Declare a queryable on `keyexpr` answered by `sink`, a history cache's with `history`.
+    fn declare_as(
+        session: crate::write_filter::PicoSession<'_>,
+        keyexpr: &str,
+        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        complete: bool,
+        history: bool,
         sink: QueryableSink,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
@@ -1532,6 +1558,7 @@ impl PlainQueryable {
             None,
             wz_capi_port::EntityOrder::Queryable {
                 complete,
+                history,
                 allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
             },
@@ -1606,6 +1633,70 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
     background: false,
 };
+
+/// A history cache's queryable declared through the queryable door (a replay publisher's): the
+/// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
+/// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+    own: wz_capi_port::OwnPrefix::NonWild,
+    on_callers_key: false,
+    retraction: crate::door::Retraction::ByRole,
+    lends_key: true,
+    door: crate::refusal::Door::Entity,
+    order: history_queryable_order,
+};
+
+/// [`queryable_order`] of a history cache's queryable.
+///
+/// # Safety
+/// [`queryable_order`]'s.
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+unsafe fn history_queryable_order(
+    callback: *mut c_void,
+    options: *const c_void,
+    engine: &crate::session::EngineHold,
+    then: Option<wz_capi_port::LetGo>,
+) -> wz_capi_port::EntityOrder {
+    // SAFETY: the caller's, which are `queryable_order`'s.
+    let mut order = unsafe { queryable_order(callback, options, engine, then) };
+    if let wz_capi_port::EntityOrder::Queryable { history, .. } = &mut order {
+        *history = true;
+    }
+    order
+}
+
+/// The row of the door a history cache's queryable is declared by.
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
+    declare: crate::door::Declare::Entity(&HISTORY_QUERYABLE_FACTS),
+    background: false,
+};
+
+/// Declare a history cache's queryable (a replay publisher's) as `z_declare_queryable` declares
+/// one, its row one the session's open kept for caches while the session's share of them has one.
+///
+/// # Safety
+/// `z_declare_queryable`'s.
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+pub(crate) unsafe fn declare_history_queryable(
+    zs: *const z_loaned_session_t,
+    queryable: *mut z_owned_queryable_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_query_t,
+    options: *const z_queryable_options_t,
+) -> ZResult {
+    crate::door::declare(
+        &HISTORY_QUERYABLE,
+        zs,
+        queryable.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
+    )
+}
 
 /// The background queryable door's row.
 static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {

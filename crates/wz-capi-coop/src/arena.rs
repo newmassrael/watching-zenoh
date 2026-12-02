@@ -1321,6 +1321,7 @@ pub enum ArenaLimit {
     PicoUnicastBatchBytes,
     MaxSubscriptions,
     MaxQueryables,
+    MaxHistoryQueryables,
     MaxLocalTokens,
     MaxLivelinessSubscriptions,
     MaxDeclaredKeyexprs,
@@ -1377,6 +1378,7 @@ impl ArenaLimit {
             Self::PicoUnicastBatchBytes => "PICO_UNICAST_BATCH_BYTES",
             Self::MaxSubscriptions => "MAX_SUBSCRIPTIONS",
             Self::MaxQueryables => "MAX_QUERYABLES",
+            Self::MaxHistoryQueryables => "MAX_HISTORY_QUERYABLES",
             Self::MaxLocalTokens => "MAX_LOCAL_TOKENS",
             Self::MaxLivelinessSubscriptions => "MAX_LIVELINESS_SUBSCRIPTIONS",
             Self::MaxDeclaredKeyexprs => "MAX_DECLARED_KEYEXPRS",
@@ -1452,6 +1454,10 @@ pub struct EntityRows {
     kinds: [usize; ENTITY_KINDS],
     /// The key expressions declared (`MAX_DECLARED_KEYEXPRS`).
     pub keyexprs: usize,
+    /// The queryables' rows kept for history caches beside the queryables'
+    /// (`MAX_HISTORY_QUERYABLES`): rows of the engine's table alone, as a cache's queryable takes
+    /// no ABI place of its own.
+    pub history_queryables: usize,
 }
 
 /// The legs of the session's pending gets a session's arena lends, as shares of one relation: how
@@ -1534,6 +1540,7 @@ impl EntityRows {
     const NONE: Self = Self {
         kinds: [0; ENTITY_KINDS],
         keyexprs: 0,
+        history_queryables: 0,
     };
 
     /// The rows the engine keeps of `kind`, each of which an ABI's place of the kind is for.
@@ -2934,6 +2941,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             keyexprs: rows.keyexprs,
             subscribers: rows.of_kind(EntityKind::Subscriber),
             queryables: rows.of_kind(EntityKind::Queryable),
+            history_queryables: rows.history_queryables,
             tokens: rows.of_kind(EntityKind::Token),
             liveliness_subscribers: rows.of_kind(EntityKind::LivelinessSubscriber),
             publishers: rows.of_kind(EntityKind::Publisher),
@@ -3527,6 +3535,14 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
+    let history_queryables = if build_keeps(EntityKind::Queryable) {
+        tried!(lent::<{ caps::MAX_HISTORY_QUERYABLES }>(
+            ArenaLimit::MaxHistoryQueryables,
+            limits.max_history_queryables()
+        ))
+    } else {
+        0
+    };
     let tokens = if build_keeps(EntityKind::Token) {
         tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
             ArenaLimit::MaxLocalTokens,
@@ -3635,6 +3651,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
             link_events_listeners,
         ],
         keyexprs,
+        history_queryables,
     })
 }
 
@@ -5376,6 +5393,7 @@ mod tests {
             PicoUnicastBatchBytes,
             MaxSubscriptions,
             MaxQueryables,
+            MaxHistoryQueryables,
             MaxLocalTokens,
             MaxLivelinessSubscriptions,
             MaxDeclaredKeyexprs,

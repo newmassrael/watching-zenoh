@@ -219,6 +219,7 @@ fuzz_target!(|data: &[u8]| {
         WireKey::literal(),
         None,
         EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(

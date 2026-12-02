@@ -307,7 +307,7 @@ pub const SUBSCRIBER_ROWS: usize = caps::MAX_SUBSCRIPTIONS
         0
     })
     .saturating_add(if QUERYABLE_ROWS_BUILT {
-        caps::MAX_QUERYABLES
+        caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES)
     } else {
         0
     });
@@ -1128,7 +1128,8 @@ pub struct SubscriberRow<Key, Cb> {
     origin: Locality,
     /// A queryable's: whether it answers for its whole key.
     complete: bool,
-    /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared.
+    /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared. A
+    /// queryable's: whether it answers for a history cache, which the rows kept for caches count.
     history: bool,
     /// Set by the responder's `Declare(DeclFinal)` that ends a liveliness subscriber's history. A
     /// cell, so the mark is set through a shared row, which a row whose calls read it in place is
@@ -1954,6 +1955,25 @@ pub type PendingGet<F, P> = PendingGetRow<<P as Storage>::Key, <F as RowCallback
 /// The pending gets' table.
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
+/// The queryables of a session's history caches ([`SessionTables::history_queryables`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryQueryables {
+    /// The rows the session's open kept for them (`MAX_HISTORY_QUERYABLES`).
+    pub reserved: usize,
+    /// How many of those rows the caches take now, at most `reserved`.
+    pub share: usize,
+    /// The caches' queryables declared, those past the share among them.
+    pub declared: usize,
+}
+
+/// A share of the rows kept for history caches past those the session's open kept
+/// ([`SessionTables::share_history_queryables`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareRefused {
+    /// The rows the open kept, the most a share may be.
+    pub reserved: usize,
+}
+
 /// How many rows each table holds: the values of the limits the session's open resolved, each
 /// under the build's bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1964,6 +1984,9 @@ pub struct TableRows {
     pub subscribers: usize,
     /// `MAX_QUERYABLES`.
     pub queryables: usize,
+    /// `MAX_HISTORY_QUERYABLES`: the queryables' rows kept for history caches beside
+    /// [`Self::queryables`].
+    pub history_queryables: usize,
     /// `MAX_LOCAL_TOKENS`.
     pub tokens: usize,
     /// `MAX_LIVELINESS_SUBSCRIPTIONS`.
@@ -2005,7 +2028,7 @@ impl TableRows {
         };
         let tokens = if TOKEN_ROWS_BUILT { self.tokens } else { 0 };
         let queryables = if QUERYABLE_ROWS_BUILT {
-            self.queryables
+            self.queryable_rows()
         } else {
             0
         };
@@ -2013,6 +2036,12 @@ impl TableRows {
             .saturating_add(live)
             .saturating_add(tokens)
             .saturating_add(queryables)
+    }
+
+    /// The queryables' rows of the one table of entities: an application's each and those kept
+    /// for history caches.
+    pub const fn queryable_rows(&self) -> usize {
+        self.queryables.saturating_add(self.history_queryables)
     }
 
     /// The gets' one table: a query's row each and a snapshot's, under [`PENDING_GET_ROWS`].
@@ -2103,7 +2132,8 @@ impl GetBounds {
 
 /// The most rows of each kind the one table of entities holds: a subscriber's are held to
 /// `MAX_SUBSCRIPTIONS`, a liveliness subscriber's to `MAX_LIVELINESS_SUBSCRIPTIONS`, a token's to
-/// `MAX_LOCAL_TOKENS` and a queryable's to `MAX_QUERYABLES`.
+/// `MAX_LOCAL_TOKENS` and an application's queryable to `MAX_QUERYABLES`, with the rows kept for
+/// history caches (`MAX_HISTORY_QUERYABLES`) and the share of them the caches take now.
 // Kept inverted, as the gets' bounds are, so tables of all zero bytes are bound by nothing but the
 // table's own rows and, on a policy that enforces it, each kind's build bound, until the session's
 // open holds them to its limits.
@@ -2113,6 +2143,8 @@ struct SubscriberBounds {
     inverted_tokens: usize,
     inverted_own: usize,
     inverted_queries: usize,
+    inverted_history: usize,
+    inverted_share: usize,
 }
 
 impl SubscriberBounds {
@@ -2122,6 +2154,8 @@ impl SubscriberBounds {
         inverted_tokens: 0,
         inverted_own: 0,
         inverted_queries: 0,
+        inverted_history: 0,
+        inverted_share: 0,
     };
 
     /// The bounds `rows` gives.
@@ -2131,7 +2165,15 @@ impl SubscriberBounds {
             inverted_tokens: !rows.liveliness_subscribers,
             inverted_own: !rows.tokens,
             inverted_queries: !rows.queryables,
+            inverted_history: !rows.history_queryables,
+            // The caches take every row the open kept for them until the session states less.
+            inverted_share: !rows.history_queryables,
         }
+    }
+
+    /// The rows the open kept for history caches, and the share of them the caches take now.
+    const fn history(self) -> (usize, usize) {
+        (!self.inverted_history, !self.inverted_share)
     }
 
     /// The bound of the rows of `kind`, and that kind's build bound.
@@ -2410,12 +2452,16 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
         /// Its callback.
         callback: F::Subscriber,
     },
-    /// A queryable answering what `origin` admits, `complete` or not.
+    /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
+    /// `history`.
     Queryable {
         /// The origin of the queries it answers.
         origin: Locality,
         /// Whether it answers the whole of its key.
         complete: bool,
+        /// Whether it answers for a history cache, which takes a row the open kept for caches
+        /// while the session's share of them has one ([`SessionTables::share_history_queryables`]).
+        history: bool,
         /// Its callback.
         callback: F::Queryable,
     },
@@ -3438,7 +3484,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let tokens = if Self::TOKEN_ROWS { rows.tokens } else { 0 };
         let queryables = if Self::QUERYABLE_ROWS {
-            rows.queryables
+            rows.queryable_rows()
         } else {
             0
         };
@@ -3472,7 +3518,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its kind it holds are fewer than the bound the session's open gave, and, on a policy that
     /// enforces one, than the kind's build bound. Tables that keep no row of a kind besides the
     /// subscribers' hold subscribers alone, under the table's own rows.
-    fn subscriber_kind_has_room(&self, kind: ListenerKind) -> bool {
+    fn subscriber_kind_has_room(&self, kind: ListenerKind, cache: bool) -> bool {
         if !Self::keeps(kind) {
             return false;
         }
@@ -3485,12 +3531,71 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             bound
         };
+        if kind == ListenerKind::Queries {
+            return self.queryables_have_room(bound, cache);
+        }
         let held = self
             .subscribers
             .iter()
             .filter(|(_, row)| row.callback.kind() == kind)
             .count();
         held < bound
+    }
+
+    /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
+    /// share of rows kept for caches while one is free there; past it, and for an application's,
+    /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
+    /// every cache's past the share. The rows the open kept for caches are never an application's,
+    /// so a lowered share leaves those it no longer covers idle rather than lend them to it.
+    fn queryables_have_room(&self, bound: usize, cache: bool) -> bool {
+        let (_, share) = self.subscriber_bounds.history();
+        let (caches, applications) = self.queryables_held();
+        if cache && caches < share {
+            return true;
+        }
+        applications.saturating_add(caches.saturating_sub(share)) < bound
+    }
+
+    /// The queryables the one table of entities holds: the history caches', and the
+    /// applications'.
+    fn queryables_held(&self) -> (usize, usize) {
+        self.subscribers
+            .iter()
+            .filter(|(_, row)| row.callback.kind() == ListenerKind::Queries)
+            .fold(
+                (0, 0),
+                |(caches, applications): (usize, usize), (_, row)| {
+                    if row.history {
+                        (caches.saturating_add(1), applications)
+                    } else {
+                        (caches, applications.saturating_add(1))
+                    }
+                },
+            )
+    }
+
+    /// The rows the session's open kept for the queryables of history caches, the share of them
+    /// the caches take now and the caches' queryables declared.
+    pub fn history_queryables(&self) -> HistoryQueryables {
+        let (reserved, share) = self.subscriber_bounds.history();
+        HistoryQueryables {
+            reserved,
+            share,
+            declared: self.queryables_held().0,
+        }
+    }
+
+    /// State the share of the rows kept for history caches the caches take from now on: at most
+    /// the rows the open kept, refused past them with nothing changed. A lower share keeps the
+    /// caches already declared; the next cache past it takes a row of `MAX_QUERYABLES`, as an
+    /// application's does, or is refused where none is free.
+    pub fn share_history_queryables(&mut self, share: usize) -> Result<(), ShareRefused> {
+        let (reserved, _) = self.subscriber_bounds.history();
+        if share > reserved {
+            return Err(ShareRefused { reserved });
+        }
+        self.subscriber_bounds.inverted_share = !share;
+        Ok(())
     }
 
     /// The subscriber `handle` names, a subscriber's row alone.
@@ -3848,7 +3953,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         facts: RowFacts,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(facts.kind);
+        let room = self.subscriber_kind_has_room(facts.kind, facts.history);
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
@@ -3914,13 +4019,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             EntityAsk::Queryable {
                 origin,
                 complete,
+                history,
                 callback,
             } => (
                 RowFacts {
                     kind: ListenerKind::Queries,
                     origin,
                     complete,
-                    history: false,
+                    history,
                     links: RowLinks::ANY,
                 },
                 Listener::Queries(callback),

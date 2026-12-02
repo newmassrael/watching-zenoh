@@ -9306,6 +9306,7 @@ mod matching_aggregate_tests {
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
@@ -9497,6 +9498,7 @@ mod matching_aggregate_tests {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
@@ -13077,6 +13079,7 @@ mod sink_release_tests {
                 WireKey::literal(),
                 None,
                 EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
@@ -13210,6 +13213,7 @@ mod sink_release_tests {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
@@ -14251,6 +14255,7 @@ mod plane_half_tests {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),

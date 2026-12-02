@@ -562,6 +562,7 @@ mod world {
                     WireKey::literal(),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(

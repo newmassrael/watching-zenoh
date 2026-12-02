@@ -104,6 +104,10 @@ pub enum EntityOrder {
     Queryable {
         /// Whether its declaration says it answers completely.
         complete: bool,
+        /// Whether it answers for a history cache (an advanced publisher's cache, a replay
+        /// publisher's), which an engine that keeps rows for caches (`MAX_HISTORY_QUERYABLES`)
+        /// counts there and one that keeps none counts as any queryable.
+        history: bool,
         /// Whose queries it answers.
         allowed_origin: Locality,
         /// Its callback, let go of with its row, or with the refusal.

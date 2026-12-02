@@ -109,6 +109,7 @@ fn rows() -> TableRows {
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         subscribers: caps::MAX_SUBSCRIPTIONS,
         queryables: caps::MAX_QUERYABLES,
+        history_queryables: caps::MAX_HISTORY_QUERYABLES,
         tokens: caps::MAX_LOCAL_TOKENS,
         liveliness_subscribers: caps::MAX_LIVELINESS_SUBSCRIPTIONS,
         publishers: caps::MAX_PUBLISHERS,
@@ -2549,6 +2550,7 @@ fn small_rows() -> TableRows {
         keyexprs: 2,
         subscribers: 2,
         queryables: 1,
+        history_queryables: 0,
         tokens: 1,
         liveliness_subscribers: 1,
         publishers: 1,
@@ -2810,6 +2812,139 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
             "a new row starts zero"
         );
     }
+}
+
+/// Declare a queryable on `key` through the one declaration, a history cache's with `cache`.
+fn declare_queryable_as(
+    tables: &mut SessionTables<Calls, Lent>,
+    key: &str,
+    cache: bool,
+    callback: u32,
+) -> Result<DeclaredRow, RegisterError> {
+    tables
+        .declare_entity(
+            key,
+            KeyForm::default(),
+            EntityAsk::Queryable {
+                origin: Locality::Any,
+                complete: false,
+                history: cache,
+                callback,
+            },
+        )
+        .map(|declared| declared.row)
+        .map_err(|refused| refused.why)
+}
+
+/// Tables lent `rows` from an arena of their own size.
+fn lent_tables(rows: &TableRows) -> SessionTables<Calls, Lent> {
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(rows).unwrap());
+    SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), rows).unwrap()
+}
+
+/// The rows kept for history caches are lent beside the application's queryables, taken by a
+/// cache's queryable and never by an application's, and a cache past them takes a row of
+/// `MAX_QUERYABLES`. Turned red by `TableRows::queryable_rows` leaving the kept rows out of the
+/// one table, by `queryables_have_room` letting an application take a kept row or counting a
+/// cache within the share against the application's bound, or by `queryables_held` counting the
+/// rows by another mark than the row's.
+#[test]
+fn history_caches_take_the_rows_kept_for_them_and_then_a_common_one() {
+    let rows = TableRows {
+        queryables: 1,
+        history_queryables: 2,
+        ..small_rows()
+    };
+    assert_eq!(rows.queryable_rows(), 3);
+    let mut tables = lent_tables(&rows);
+    assert_eq!(
+        tables.history_queryables(),
+        HistoryQueryables {
+            reserved: 2,
+            share: 2,
+            declared: 0
+        },
+        "the caches take every kept row until the session states less"
+    );
+    let app = declare_queryable_as(&mut tables, "h/app", false, 1).expect("the common row");
+    assert_eq!(
+        declare_queryable_as(&mut tables, "h/app2", false, 2),
+        Err(RegisterError::TableFull),
+        "an application's queryable takes no kept row"
+    );
+    declare_queryable_as(&mut tables, "h/c1", true, 3).expect("a kept row");
+    declare_queryable_as(&mut tables, "h/c2", true, 4).expect("the other kept row");
+    assert_eq!(
+        declare_queryable_as(&mut tables, "h/c3", true, 5),
+        Err(RegisterError::TableFull),
+        "past the kept rows a cache takes a common row, which the application's holds"
+    );
+    assert!(tables.undeclare_row(app).is_some());
+    declare_queryable_as(&mut tables, "h/c3", true, 5).expect("the common row, now free");
+    assert_eq!(tables.history_queryables().declared, 3);
+    assert_eq!(
+        declare_queryable_as(&mut tables, "h/app", false, 6),
+        Err(RegisterError::TableFull),
+        "the cache past the share holds the common row"
+    );
+}
+
+/// With no rows kept a cache's queryable is counted as an application's: the bound
+/// `MAX_QUERYABLES` holds both, as it did before rows could be kept. Turned red by a cache
+/// refused for want of a kept row.
+#[test]
+fn with_no_rows_kept_a_cache_takes_a_common_row() {
+    let mut tables = lent_tables(&small_rows());
+    assert_eq!(tables.history_queryables().reserved, 0);
+    declare_queryable_as(&mut tables, "h/c", true, 1).expect("the common row");
+    assert_eq!(
+        declare_queryable_as(&mut tables, "h/app", false, 2),
+        Err(RegisterError::TableFull),
+        "the cache holds the one common row"
+    );
+}
+
+/// The share is stated within the kept rows and refused past them with nothing changed; a lower
+/// share keeps the caches declared and sends the next one to the common rows, and the rows it no
+/// longer covers stay out of an application's reach. Turned red by `share_history_queryables`
+/// taking a share past the kept rows, or by a lowered share lending a kept row to an
+/// application.
+#[test]
+fn a_share_is_stated_within_the_kept_rows() {
+    let rows = TableRows {
+        queryables: 1,
+        history_queryables: 2,
+        ..small_rows()
+    };
+    let mut tables = lent_tables(&rows);
+    assert_eq!(
+        tables.share_history_queryables(3),
+        Err(ShareRefused { reserved: 2 })
+    );
+    assert_eq!(
+        tables.history_queryables().share,
+        2,
+        "a refusal changes nothing"
+    );
+    declare_queryable_as(&mut tables, "h/c1", true, 1).expect("a kept row");
+    assert_eq!(tables.share_history_queryables(0), Ok(()));
+    assert_eq!(
+        tables.history_queryables(),
+        HistoryQueryables {
+            reserved: 2,
+            share: 0,
+            declared: 1
+        },
+        "the cache declared stays"
+    );
+    assert_eq!(
+        declare_queryable_as(&mut tables, "h/app", false, 2),
+        Err(RegisterError::TableFull),
+        "the cache past the lowered share holds the common row, and no kept row is lent"
+    );
+    assert_eq!(tables.share_history_queryables(2), Ok(()));
+    declare_queryable_as(&mut tables, "h/app", false, 2).expect("the common row again");
+    declare_queryable_as(&mut tables, "h/c2", true, 3).expect("the second kept row");
 }
 
 /// The session's own queryables are rows of the one table of entities, of a kind of their own:
@@ -5923,6 +6058,7 @@ fn the_tables_bytes_are_the_same_in_a_const_as_at_run_time() {
         keyexprs: 2,
         subscribers: 3,
         queryables: 1,
+        history_queryables: 0,
         tokens: 1,
         liveliness_subscribers: 1,
         publishers: 2,
@@ -7524,6 +7660,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         EntityAsk::Queryable {
             origin: Locality::Any,
             complete: true,
+            history: false,
             callback: 2,
         },
         EntityAsk::Token,
@@ -7568,6 +7705,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
             EntityAsk::Queryable {
                 origin: Locality::Any,
                 complete: false,
+                history: false,
                 callback: 5,
             },
         )
@@ -8033,6 +8171,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
             EntityAsk::Queryable {
                 origin: Locality::Remote,
                 complete: true,
+                history: false,
                 callback: 3,
             },
         )
