@@ -899,10 +899,13 @@ where
     }
 
     /// Place a join of the group: its `transport` first, in the place of the join before's, then
-    /// the transmit state `make` makes over it and the join's `cells`, each in the place of the
-    /// join before's, which goes then; and hand back the handles the join holds them by. `None`
-    /// when `make` made no transmit state: the transport is closed, which lets go of what it holds
-    /// of the stack's, and the transmit state and the cells of the join before stay.
+    /// the transmit state over it and the join's `cells`, each in the place of the join before's,
+    /// which goes then; and hand back the handles the join holds them by. The state is made in two
+    /// halves: `hold` holds its driver over the transport, the one step that can refuse the join,
+    /// and `make` makes the state of what `hold` held, written where the row keeps it once the
+    /// state before is let go of, so it is built in its place and not copied there. `None` when
+    /// `hold` held no driver: the transport is closed, which lets go of what it holds of the
+    /// stack's, and the transmit state and the cells of the join before stay.
     ///
     /// The transport of the join before goes first, while its transmit state stays: that join's
     /// session ended and its transport was closed (`GroupFace::take_outcome`), and a transmit state
@@ -913,11 +916,12 @@ where
     ///
     /// The row does not move for as long as any handle it hands back, or handed back to a join
     /// before, is used, and no reference made through such a handle is live across this call.
-    unsafe fn place(
+    unsafe fn place<H>(
         &self,
         transport: G,
         cells: JoinCells<X>,
-        make: impl FnOnce(FaceLink<G>) -> Option<GroupCore<K, C, G>>,
+        hold: impl FnOnce(FaceLink<G>) -> Option<H>,
+        make: impl FnOnce(H) -> GroupCore<K, C, G>,
     ) -> Option<JoinHandles<K, C, G, X>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
@@ -931,7 +935,7 @@ where
             }
             link_at.write(GroupLinkCell::new(transport));
             let mut link = GroupLink::at(core::ptr::NonNull::new_unchecked(link_at));
-            let Some(core) = make(link) else {
+            let Some(held) = hold(link) else {
                 link.close();
                 return None;
             };
@@ -939,7 +943,7 @@ where
                 core::ptr::drop_in_place(core_at);
                 core::ptr::drop_in_place(cells_at);
             }
-            core_at.write(core);
+            core_at.write(make(held));
             cells_at.write(cells);
             Some((
                 link,
@@ -1636,19 +1640,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // joined over `place_group`'s pair, whose typed hold keeps the place's gate, and it lets
         // the place go before the hold (`GroupTxCore::placed`).
         let (link, tx, shared) = unsafe {
-            slot.row().place(transport, cells, |link| {
-                GroupCore::<K, C, G>::joined(
-                    link,
-                    &params,
-                    &limits,
-                    |sender| DriverPace {
-                        pace,
-                        room,
-                        link: sender,
-                    },
-                    |driver| place_group::<K, C, G>(hold(driver)?, &gates),
-                )
-            })
+            slot.row().place(
+                transport,
+                cells,
+                |link| {
+                    GroupCore::<K, C, G>::hold_driver(
+                        link,
+                        &params,
+                        |sender| DriverPace {
+                            pace,
+                            room,
+                            link: sender,
+                        },
+                        |driver| place_group::<K, C, G>(hold(driver)?, &gates),
+                    )
+                },
+                |held| held.placed(&params, &limits),
+            )
         }?;
         #[cfg(wz_round)]
         let receive = RoundReceive {
@@ -5390,8 +5398,19 @@ mod place_tests {
     /// A transmit state of a test's group row.
     type RowCore = GroupCore<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>;
 
+    /// A row's driver held, the first half of its join (`GroupTxCore::hold_driver`).
+    type RowHeld = wz_session_mcu::group_drive::HeldDriver<
+        super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>,
+        GroupDriverHold<dyn wz_session_core::link::BoxedLinkDriver, Noted>,
+    >;
+
+    /// The transmit state of a held driver, the second half of its join (`HeldDriver::placed`).
+    fn made(held: RowHeld) -> RowCore {
+        held.placed(&params(), &SessionLimits::BUILD)
+    }
+
     /// What makes a transmit state over a row's transport, its driver waiting with `pace`.
-    fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowCore> {
+    fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowHeld> {
         move |link| {
             let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
             let hold: HoldGroup<dyn wz_session_core::link::BoxedLinkDriver, Noted> =
@@ -5403,10 +5422,9 @@ mod place_tests {
             // keeps the place's gate and which lets the place go before the hold
             // (`GroupTxCore::placed`).
             unsafe {
-                RowCore::joined(
+                RowCore::hold_driver(
                     link,
                     &params(),
-                    &SessionLimits::BUILD,
                     move |sender| DriverPace {
                         pace: PlacedRef::of_static(alloc::boxed::Box::leak(
                             alloc::boxed::Box::new(pace),
@@ -5542,6 +5560,7 @@ mod place_tests {
                 noted("first transport", "first closed"),
                 cells(1, "first cells"),
                 joined_over(noted("first pace", "")),
+                made,
             )
         }
         .expect("the heap takes the driver");
@@ -5554,6 +5573,7 @@ mod place_tests {
                 noted("second transport", "second closed"),
                 cells(2, "second cells"),
                 |_link| None,
+                made,
             )
         };
         assert!(refused.is_none());
@@ -5569,6 +5589,7 @@ mod place_tests {
                 noted("third transport", ""),
                 cells(3, "third cells"),
                 joined_over(noted("third pace", "")),
+                made,
             )
         }
         .expect("the heap takes the driver");
@@ -5590,6 +5611,58 @@ mod place_tests {
         log.borrow_mut().clear();
         drop(row);
         assert_eq!(*log.borrow(), ["third transport", "third cells"]);
+    }
+
+    /// A join refused at its driver's hold makes no transmit state and leaves the state and the
+    /// cells of the join before in place, read through that join's handles: the refusal comes
+    /// before anything of the join before is let go of. The CONTROL is the join before's state and
+    /// cells, read before the refusal. Turned red by a row that lets the state or the cells before
+    /// go ahead of the hold, or makes a state for a join whose hold refused it (`GroupRow::place`).
+    #[test]
+    fn a_refused_join_leaves_the_join_befores_state_in_place() {
+        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
+        let noted = |gone, closed| Noted {
+            log: Rc::clone(&log),
+            gone,
+            closed,
+        };
+        let row =
+            GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted, u32>::vacant();
+        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
+        // reference made through one is live across a placement.
+        let (_, state, cells) = unsafe {
+            row.place(
+                noted("first transport", ""),
+                JoinCells::new(1),
+                joined_over(noted("first pace", "")),
+                made,
+            )
+        }
+        .expect("the heap takes the driver");
+        assert!(!state.announced(), "CONTROL: the state before is read");
+        assert_eq!(*cells.host(), 1, "CONTROL: the cells before are read");
+        let mut made_any = false;
+        // SAFETY: as above.
+        let refused = unsafe {
+            row.place(
+                noted("second transport", "second closed"),
+                JoinCells::new(2),
+                |_link| None,
+                |held: RowHeld| {
+                    made_any = true;
+                    made(held)
+                },
+            )
+        };
+        assert!(refused.is_none(), "the hold refused the join");
+        assert!(!made_any, "a refused join makes no transmit state");
+        assert!(!state.announced(), "the state before is read where it lies");
+        assert_eq!(*cells.host(), 1, "the cells before stay");
+        assert_eq!(
+            *log.borrow(),
+            ["first transport", "second closed"],
+            "only the transport went: the refused join's own closed"
+        );
     }
 
     /// A group's driver waits for its socket's room with the stack's waits, which the session's
