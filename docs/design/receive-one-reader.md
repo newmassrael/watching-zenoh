@@ -600,11 +600,12 @@ section 4, 12.7 KB in all), and the steps that take it down:
 
 What this reads:
 
-- The steps reach the job's bound only in the upper half of their estimates, and only if the
-  `Session` entry's handler is not the job's. Its 5,037 B are the listen role's accepts and the
-  periodic jobs, which are not receive work and sit in `pump` only by inlining; section 7.1 counts a
-  body that takes the job's work over as the job's, so whether this one is the job's is the
-  coordinator's to rule before c3b lands.
+- The steps reach the job's bound only in the upper half of their estimates, and only with the
+  `Session` entry's handler out of the job. Its 5,037 B are the listen role's accepts and the
+  periodic jobs, which are not receive work and sit in `pump` only by inlining. Ruled out of the job
+  (coordinator, 2026-12-03) on two conditions: the bytes are counted, unchanged, in the jobs they
+  belong to (tasks and session), moved and not gone; and D1's last word on size is the image's
+  total, the api at least 45 KB under M0, not the job's bound alone.
 - The total's bound (45 KB under M0) takes the job's own reductions, 32 to 49 KB without the
   handler's move, which changes no total, and what the steps take outside the job: the open's bodies
   (D1.7, 3 to 6 KB), the reply stage's rows and writes (D1.9, 1 to 3 KB), the latch wait table (D1.6,
