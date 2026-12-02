@@ -879,6 +879,8 @@ impl Retract<'_> {
 /// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
 /// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
 #[cfg(feature = "group")]
+// Out of line: each declaration a group is told inlined the read of its row.
+#[inline(never)]
 fn tell_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,
