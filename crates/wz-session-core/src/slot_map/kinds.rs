@@ -253,6 +253,9 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
 
     /// The place in its kind's column of the row `handle` names, when its slot holds a row of a
     /// kind in `kinds`, live or with `retired_too` retired.
+    // Out of line: of no row type, the one lookup by handle of every column, which each read and
+    // change of a row by its handle calls.
+    #[inline(never)]
     pub fn place_of(&self, handle: Handle<K>, kinds: KindMask, retired_too: bool) -> Option<u16> {
         let at = Core::find(&self.meta, handle.place(), handle.generation, retired_too)?;
         let slot = self.meta.get(at)?;
