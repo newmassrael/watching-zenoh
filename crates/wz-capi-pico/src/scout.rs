@@ -72,6 +72,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::z_loaned_string_t;
+use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::pubsub::z_closure_drop_callback_t;
@@ -459,15 +460,25 @@ pub(crate) struct HelloState {
 }
 
 impl HelloState {
-    /// A hello that owns copies of `locators`.
-    fn new(zid: z_id_t, whatami: z_whatami_t, locators: Vec<String>) -> Box<Self> {
-        Self::owning(zid, whatami, StringArrayState::new(locators))
+    /// A hello that owns copies of `locators`, at most `count` of them, or [`NoRoom`] with
+    /// nothing kept when the heap refuses a copy or the hello.
+    fn new<'a>(
+        zid: z_id_t,
+        whatami: z_whatami_t,
+        count: usize,
+        locators: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Box<Self>, NoRoom> {
+        Self::owning(zid, whatami, StringArrayState::of_copies(count, locators)?)
     }
 
-    /// A hello that owns `locators`.
-    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: Box<StringArrayState>) -> Box<Self> {
+    /// A hello that owns `locators`, or [`NoRoom`] when the heap refuses its box.
+    fn owning(
+        zid: z_id_t,
+        whatami: z_whatami_t,
+        locators: Box<StringArrayState>,
+    ) -> Result<Box<Self>, NoRoom> {
         let locators_loan = loan_of(&locators);
-        Box::new(Self {
+        try_box(Self {
             zid,
             whatami,
             _owned: Some(locators),
@@ -504,17 +515,22 @@ fn loan_of(locators: &StringArrayState) -> z_loaned_string_array_t {
 /// Hand `on_hello` the scouted `hello` as pico's callback reads it, its locators lent from the
 /// Hello's own strings (the window's row, or the host's Hello), so a delivery copies none of them.
 /// A Hello with more locators than a table of views holds (`MAX_ADMIN_LOCATORS`) is handed through
-/// an array of its own copies.
+/// an array of its own copies; one whose copies the heap has no room for is not handed at all, and
+/// the scout goes on, as pico drops the hello it could not copy
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(ret, *hellos = _z_hello_slist_pop(*hellos));`) and reads on past it
+/// (`_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`).
 fn lend_hello(hello: &impl HelloFacts, on_hello: &mut impl FnMut(&mut HelloState)) {
     let whatami = hello.whatami().map_or(0, |w| u32::from(w.to_api()));
     let zid = z_id_t::from_wire(hello.zid());
     let count = hello.locator_count();
     if count > caps::MAX_ADMIN_LOCATORS {
-        let copies = (0..count)
+        let locators = (0..count)
             .filter_map(|k| hello.locator(k))
-            .map(String::from)
-            .collect();
-        on_hello(&mut HelloState::new(zid, whatami, copies));
+            .map(str::as_bytes);
+        if let Ok(mut state) = HelloState::new(zid, whatami, count, locators) {
+            on_hello(&mut state);
+        }
         return;
     }
     const EMPTY: z_loaned_string_t = z_loaned_string_t {
@@ -846,7 +862,8 @@ unsafe fn drop_kept(handle: *mut c_void) {
 /// process pools keeps every locator, as its engine's sessions keep theirs.
 #[cfg(not(wz_process_pools))]
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
-    let kept = HelloState::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?);
+    let kept =
+        HelloState::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?).ok()?;
     Some(Box::into_raw(kept).cast::<c_void>())
 }
 
@@ -1494,8 +1511,10 @@ mod tests {
         let state = HelloState::new(
             z_id_t::from_wire(&[0xAB, 0xCD]),
             2,
-            vec!["tcp/127.0.0.1:7447".to_string()],
-        );
+            1,
+            [b"tcp/127.0.0.1:7447".as_slice()].into_iter(),
+        )
+        .expect("the test's heap");
         let loaned = z_loaned_hello_t {
             handle: (&*state) as *const HelloState as *mut c_void,
             _pad: [core::ptr::null_mut(); 6],
@@ -1507,6 +1526,44 @@ mod tests {
             assert_eq!(z_string_array_len(locs), 1);
         }
     }
+    /// The bytes of each of `locators`, as a hello's copies are made from: read by the tests of a
+    /// kept hello, which lies in the process pools.
+    #[cfg(wz_process_pools)]
+    fn bytes_of(locators: &[String]) -> impl Iterator<Item = &[u8]> {
+        locators.iter().map(String::as_bytes)
+    }
+
+    /// A Hello too long for a table of views, met by a full heap while a scout hands it on, is not
+    /// handed to the callback, and nothing ends the program; a Hello the table of views holds
+    /// takes no copy and is handed all the same.
+    ///
+    /// # Control
+    ///
+    /// Copies whose refusal ends the program (`Box::new`, `handle_alloc_error`) abort the test
+    /// binary; a delivery of a hello whose copies were refused counts one long hello and reds.
+    #[test]
+    fn a_full_heap_drops_a_long_hello_and_the_scout_goes_on() {
+        let long = scouted(caps::MAX_ADMIN_LOCATORS + 1);
+        let short = scouted(caps::MAX_ADMIN_LOCATORS.min(2));
+        let mut seen = 0;
+        crate::test_heap::refused(|| {
+            for hello in [&long, &short] {
+                lend_hello(hello, &mut |state: &mut HelloState| {
+                    let loaned = lent_to_callback(state);
+                    // SAFETY: a live hello, lent for this call.
+                    let count = unsafe { z_string_array_len(zp_hello_locators(&loaned)) };
+                    assert_eq!(
+                        count,
+                        short.locators.len(),
+                        "only the short hello is handed"
+                    );
+                    seen += 1;
+                });
+            }
+        });
+        assert_eq!(seen, 1);
+    }
+
     /// The loaned form of the hello `state`, as a scout hands it to the callback.
     fn lent_to_callback(state: &mut HelloState) -> z_loaned_hello_t {
         z_loaned_hello_t {
@@ -1744,7 +1801,13 @@ mod tests {
     fn a_kept_hello_lies_in_the_pools_and_owns_its_locators() {
         let count = caps::SCOUT_HELLO_LOCATORS.min(2);
         let locators: Vec<String> = (0..count).map(|k| format!("udp/10.0.0.{k}:7447")).collect();
-        let source = HelloState::new(z_id_t::from_wire(&[0x5A; 16]), 2, locators.clone());
+        let source = HelloState::new(
+            z_id_t::from_wire(&[0x5A; 16]),
+            2,
+            count,
+            bytes_of(&locators),
+        )
+        .expect("the test's heap");
         let mut kept = z_owned_hello_t::null_value();
         // SAFETY: a live hello and a writable destination; the clone is dropped once.
         unsafe {
@@ -1796,7 +1859,13 @@ mod tests {
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
         let locators: Vec<String> = (0..count).map(|k| format!("tcp/h{k}:1")).collect();
-        let source = HelloState::new(z_id_t::from_wire(&[0x3C; 16]), 4, locators.clone());
+        let source = HelloState::new(
+            z_id_t::from_wire(&[0x3C; 16]),
+            4,
+            count,
+            bytes_of(&locators),
+        )
+        .expect("the test's heap");
         let mut place = core::mem::MaybeUninit::<KeptHello>::uninit();
         // SAFETY: the place is a `KeptHello`'s room, filled with a pattern and then written whole
         // by `write_at`, which the locators fit; it does not move while the kept hello is read.
@@ -1845,7 +1914,13 @@ mod tests {
             .collect();
         let long = vec![String::from_utf8(vec![b'x'; KEPT_HELLO_TEXT + 1]).expect("ASCII")];
         for locators in [many, long] {
-            let source = HelloState::new(z_id_t::from_wire(&[1; 16]), 1, locators);
+            let source = HelloState::new(
+                z_id_t::from_wire(&[1; 16]),
+                1,
+                locators.len(),
+                bytes_of(&locators),
+            )
+            .expect("the test's heap");
             let mut kept = z_owned_hello_t::null_value();
             // SAFETY: a live hello and a writable destination.
             let code = unsafe { z_hello_clone(&mut kept, &loaned_of(&source)) };
