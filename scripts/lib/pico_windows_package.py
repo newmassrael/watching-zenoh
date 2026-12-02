@@ -1505,8 +1505,17 @@ def measure_selection(options: list[str]) -> list[str]:
     return [options[1]]
 
 
+def git_command(*args: str) -> list[str]:
+    """The command line of a git reading of this repository, as every one here runs it. A pinned
+    submodule's tree holds paths longer than Windows reads without long paths turned on, and git
+    on Windows reads them only with `core.longpaths`: without it a status finds a clean
+    submodule changed and the package calls its tree dirty. Given with `-c`, the setting reaches
+    the git processes a reading starts in its submodules too; elsewhere it changes nothing."""
+    return ["git", "-c", "core.longpaths=true", "-C", str(ROOT), *args]
+
+
 def git(*args: str) -> str:
-    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, stdout=subprocess.PIPE,
+    return subprocess.run(git_command(*args), check=True, stdout=subprocess.PIPE,
                           encoding="utf-8").stdout.strip()
 
 
@@ -1877,14 +1886,13 @@ def derivation_drift(commit: str) -> list[str]:
     refused."""
     if not commit:
         raise Refusal("the package's manifest names no commit it was built from")
-    known = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{commit}^{{commit}}"],
-                           capture_output=True)
+    known = subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True)
     if known.returncode != 0:
         raise Refusal(f"this repository does not have the package's commit {commit[:12]}; fetch it first")
     drift = []
     for path in DERIVATION_INPUTS:
-        same = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", "--ignore-submodules=dirty",
-                               commit, "--", path], capture_output=True)
+        same = subprocess.run(git_command("diff", "--quiet", "--ignore-submodules=dirty", commit, "--",
+                                          path), capture_output=True)
         if same.returncode != 0:
             drift.append(path)
     return drift
@@ -2382,6 +2390,11 @@ def selftest() -> int:
     expect("an empty environment states nothing", stated_in_environment({}) == [])
     expect("env lines read as a mapping", parse_env_lines(["WZ_LIMIT_A=3", "WZ_POLICY_B=x=y"])
            == {"WZ_LIMIT_A": "3", "WZ_POLICY_B": "x=y"})
+    expect("a git reading turns long paths on, before the repository it reads",
+           git_command("status", "--porcelain")
+           == ["git", "-c", "core.longpaths=true", "-C", str(ROOT), "status", "--porcelain"])
+    spelled_apart = pathlib.Path(__file__).read_text(encoding="utf-8").count('"git", ' + '"-C"')
+    expect("no git command of the packager is spelled apart from git_command", spelled_apart == 0)
     try:
         parse_env_lines(["no-equals"])
         expect("a line with no `=` is refused", False)
