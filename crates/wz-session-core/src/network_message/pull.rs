@@ -39,6 +39,11 @@ fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
 /// The record at `cursor`, whose id is `mid`, read past and handed to `each`; what `each` said of
 /// taking another. A MID this build has no decoder for takes the rest of the payload as one skipped
 /// record, as the owned walk's `Unknown` does: its length is unknowable.
+///
+/// The view of each kind is made in its own arm and lent to the one walk every kind shares
+/// (`lend_slot`): the arms' views share one place in the frame, which holds the largest only while
+/// a record is handed over. Out of line, so the pull's loop holds none of it.
+#[inline(never)]
 fn lend_next<'f>(
     mid: u8,
     cursor: &mut SceCursor<'f>,
@@ -48,23 +53,42 @@ fn lend_next<'f>(
         // What the build reads off the wire (`rx-push`, `rx-response`, `rx-control`): a kind it
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
-        wire_const::N_MID_PUSH => lend_body::<PushRead>(cursor, each),
+        wire_const::N_MID_PUSH => {
+            let mut view = PushRead::default();
+            lend_slot(BodySlot::Push(&mut view), cursor, each)
+        }
         #[cfg(feature = "codec-request")]
-        wire_const::N_MID_REQUEST => lend_body::<super::RequestRead>(cursor, each),
+        wire_const::N_MID_REQUEST => {
+            let mut view = super::RequestRead::default();
+            lend_slot(BodySlot::Request(&mut view), cursor, each)
+        }
         #[cfg(all(feature = "codec-response", feature = "rx-response"))]
-        wire_const::N_MID_RESPONSE => lend_body::<super::ResponseRead>(cursor, each),
+        wire_const::N_MID_RESPONSE => {
+            let mut view = super::ResponseRead::default();
+            lend_slot(BodySlot::Response(&mut view), cursor, each)
+        }
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         wire_const::N_MID_RESPONSE_FINAL => {
-            lend_body::<wz_codecs::response_final::ResponseFinalView>(cursor, each)
+            let mut view = wz_codecs::response_final::ResponseFinalView::default();
+            lend_slot(BodySlot::ResponseFinal(&mut view), cursor, each)
         }
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-        wire_const::N_MID_DECLARE => lend_body::<wz_codecs::declare::DeclareView>(cursor, each),
+        wire_const::N_MID_DECLARE => {
+            let mut view = wz_codecs::declare::DeclareView::default();
+            lend_slot(BodySlot::Declare(&mut view), cursor, each)
+        }
         #[cfg(feature = "rx-control")]
-        wire_const::N_MID_INTEREST => lend_body::<wz_codecs::interest::InterestView>(cursor, each),
+        wire_const::N_MID_INTEREST => {
+            let mut view = wz_codecs::interest::InterestView::default();
+            lend_slot(BodySlot::Interest(&mut view), cursor, each)
+        }
         // Read and judged, and handed over as itself only where a heap host reads it
         // ([`BodySlot::Oam`]).
         #[cfg(feature = "rx-control")]
-        wire_const::N_MID_OAM => lend_body::<wz_codecs::oam::OamView>(cursor, each),
+        wire_const::N_MID_OAM => {
+            let mut view = wz_codecs::oam::OamView::default();
+            lend_slot(BodySlot::Oam(&mut view), cursor, each)
+        }
         _ => {
             cursor
                 .advance(cursor.remaining())
@@ -72,26 +96,6 @@ fn lend_next<'f>(
             each.take_record(WalkedRecord::Skipped)
         }
     }
-}
-
-/// The body of the record at `cursor`, of the kind its view `V` reads, read where the payload
-/// lies and handed to `each`. Out of line and one per kind, so the frame holds the one body only
-/// while its record is handed over; what follows the view's making is the one walk every kind
-/// shares (`lend_slot`), where each kind wrote out its own read, judgement and hand-over.
-#[cfg(any(
-    all(feature = "codec-push", feature = "rx-push"),
-    feature = "codec-request",
-    all(feature = "codec-response", feature = "rx-response"),
-    all(feature = "codec-response-final", feature = "rx-response"),
-    feature = "rx-control"
-))]
-#[inline(never)]
-fn lend_body<'f, V: LentBody<'f>>(
-    cursor: &mut SceCursor<'f>,
-    each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
-    let mut view = V::default();
-    lend_slot(view.slot(), cursor, each)
 }
 
 /// `body` read at `cursor`, judged by the owned rule, and handed to `each`; what `each` said
@@ -119,19 +123,6 @@ fn lend_slot<'f>(
         }
     }
     each.take_record(body.walked())
-}
-
-/// The view a kind of record is read into where the payload lies, as the walk holds it.
-#[cfg(any(
-    all(feature = "codec-push", feature = "rx-push"),
-    feature = "codec-request",
-    all(feature = "codec-response", feature = "rx-response"),
-    all(feature = "codec-response-final", feature = "rx-response"),
-    feature = "rx-control"
-))]
-trait LentBody<'f>: Default {
-    /// The view lent to the one walk every kind shares.
-    fn slot(&mut self) -> BodySlot<'_, 'f>;
 }
 
 /// The view of one record, of its kind, lent to the walk that reads it and hands it over.
@@ -242,54 +233,5 @@ impl<'f> BodySlot<'_, 'f> {
             #[cfg(feature = "rx-control")]
             Self::Oam(_) => true,
         }
-    }
-}
-
-#[cfg(all(feature = "codec-push", feature = "rx-push"))]
-impl<'f> LentBody<'f> for PushRead<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Push(self)
-    }
-}
-
-#[cfg(feature = "codec-request")]
-impl<'f> LentBody<'f> for super::RequestRead<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Request(self)
-    }
-}
-
-#[cfg(all(feature = "codec-response", feature = "rx-response"))]
-impl<'f> LentBody<'f> for super::ResponseRead<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Response(self)
-    }
-}
-
-#[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
-impl<'f> LentBody<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::ResponseFinal(self)
-    }
-}
-
-#[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-impl<'f> LentBody<'f> for wz_codecs::declare::DeclareView<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Declare(self)
-    }
-}
-
-#[cfg(feature = "rx-control")]
-impl<'f> LentBody<'f> for wz_codecs::interest::InterestView<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Interest(self)
-    }
-}
-
-#[cfg(feature = "rx-control")]
-impl<'f> LentBody<'f> for wz_codecs::oam::OamView<'f> {
-    fn slot(&mut self) -> BodySlot<'_, 'f> {
-        BodySlot::Oam(self)
     }
 }
