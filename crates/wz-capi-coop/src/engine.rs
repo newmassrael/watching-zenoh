@@ -8236,12 +8236,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     /// table, each borrowed for the dispatch.
     // A read that keeps the round and lends nothing of its own to the planes dispatches through
     // the round, whose lost links take the session apart from the engine's half.
-    #[cfg(any(
-        not(wz_round),
-        feature = "query",
-        feature = "queryable",
-        feature = "local-subscriber"
-    ))]
+    // A queryable answers its own session's get only where the build asks too (`local-queryable`,
+    // which takes `query`), so a queryable alone calls it nowhere.
+    #[cfg(any(not(wz_round), feature = "query", feature = "local-subscriber"))]
     fn hand(&mut self) -> Dispatch<'_, FaceRec<C, L>> {
         Dispatch::over(&mut self.session)
     }
