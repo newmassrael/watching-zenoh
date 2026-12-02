@@ -2872,9 +2872,12 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # machine and actions: the application layer's deadline is raised before the datagram is read,
     # and the receive counts the path it took. The bundle's tests build with a handshake codec
     # (`codec-init-body`), and the kept datagram's test reads two KeepAlives over two lends, which
-    # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
-    # the test module's path.
-    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # a build without their codec (`codec-keep-alive`) takes for a framing error. A lowlatency
+    # peer's lean unit of data keeps its lease only where the lean receive is built
+    # (`transport-lowlatency`), so that test needs the feature too; the filter is the test
+    # module's path.
+    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive,\
+transport-lowlatency|session_actions::bundle_tests::unicast_transport::"
     # The one record view of the receive: the record fan that hands a lent record to the planes its
     # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
     # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
