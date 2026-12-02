@@ -4923,6 +4923,9 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
+#[cfg(feature = "key-set-closed")]
+mod key_set;
 mod link_sets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.

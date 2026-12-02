@@ -549,6 +549,11 @@ query = [
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
 ]
+# The closed key set (`wz-session-core`'s `key-set-closed`): the session's `key-set` policy is
+# honoured as its open resolved it, `closed` installing a gate over the catalogue the ABI hands the
+# engine before its open (`CoopEngine::hold_key_set`), or over no key, on the session's tables, each
+# face's replies and its own queryables' replies. Without it every gate is the build's.
+key-set-closed = ["wz-session-core/key-set-closed"]
 # The key ids every node of a deployment shares (`CoopEngine::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a session opened with a

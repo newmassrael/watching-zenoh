@@ -3812,6 +3812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
+            #[cfg(feature = "key-set-closed")]
+            core.install_key_gates();
             core.transport.listen_on_config()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).

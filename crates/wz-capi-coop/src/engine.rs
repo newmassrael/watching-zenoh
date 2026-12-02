@@ -100,6 +100,10 @@ use wz_session_core::face_table::FaceKind;
 use wz_session_core::key_arena::KeyRef;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
+#[cfg(feature = "key-set-closed")]
+use wz_session_core::key_catalogue::KeyCatalogue;
+#[cfg(feature = "key-set-closed")]
+use wz_session_core::key_gate::KeyGate;
 use wz_session_core::placed::{Placed, PlacedRef};
 #[cfg(not(wz_round))]
 use wz_session_core::reassembly_dispatch::ChainPeers;
@@ -4839,6 +4843,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The policies the session runs under, as its open was handed them: every link's session
     /// is given them, and the replay and the admission of a second link follow them.
     policy: SessionPolicy,
+    /// The catalogue of the session's closed key set, which the ABI hands before the open
+    /// ([`CoopEngine::hold_key_set`]); written once, so a gate that borrows it never sees it move.
+    #[cfg(feature = "key-set-closed")]
+    key_set: Option<KeyCatalogue<'static>>,
     /// Whether the close let go of what the session holds: its row, its links, its tables' rows.
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
@@ -8148,6 +8156,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         made
     }
 
+    /// The gate the session's `key-set` policy states, as its open resolved it: open, or closed over
+    /// the catalogue the ABI held for it ([`CoopEngine::hold_key_set`]) and over no key where it
+    /// held none, which is the safe way for a closed session to be wrong.
+    #[cfg(feature = "key-set-closed")]
+    fn key_gate(&self) -> KeyGate<'static> {
+        match (self.policy.key_set(), &self.key_set) {
+            (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
+            // SAFETY: the catalogue lies in the session's state, which is not moved once the open
+            // placed it, and is written once, before any gate borrows it; every gate made here is
+            // held by that state (its tables, its faces' and its own replies), dropped with it.
+            (wz_session_core::policy::KeySet::Closed, Some(catalogue)) => {
+                KeyGate::closed(unsafe { &*core::ptr::from_ref(catalogue) })
+            }
+            (wz_session_core::policy::KeySet::Closed, None) => {
+                KeyGate::closed(&KeyCatalogue::EMPTY)
+            }
+        }
+    }
+
+    /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
+    /// key it declares and a local declaration are judged, and on the replies of its own
+    /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
+    /// first link is opened, so nothing reaches the session past a gate it has not.
+    #[cfg(feature = "key-set-closed")]
+    fn install_key_gates(&mut self) {
+        let gate = self.key_gate();
+        tables_mut(&mut self.session.app).set_key_gate(gate);
+        #[cfg(feature = "local-queryable")]
+        self.session.gets.own.replies.set_key_gate(gate);
+    }
+
     /// Tell the set of face `face`, in its record, what each link it is opened over states: the
     /// answer its session gives a query of its peer whose key its tables cannot resolve, the
     /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
@@ -8155,9 +8194,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
         let reply_keys = self.config.reply_keys;
+        #[cfg(all(feature = "key-set-closed", feature = "query"))]
+        let gate = self.key_gate();
         if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
+            #[cfg(all(feature = "key-set-closed", feature = "query"))]
+            set.replies.set_key_gate(gate);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -8919,6 +8962,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             {
                 let times = link_times(&self.config);
                 let reply_keys = self.config.reply_keys;
+                #[cfg(all(feature = "key-set-closed", feature = "query"))]
+                let gate = self.key_gate();
                 let Core {
                     transport,
                     session,
@@ -8964,6 +9009,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 let set = &mut *place.row;
                 set.answer_unresolved_with(policy.query_unanswerable_final());
                 set.read_reply_keys_in(reply_keys);
+                #[cfg(all(feature = "key-set-closed", feature = "query"))]
+                set.replies.set_key_gate(gate);
                 // Each member's keyexprs are its own, and the face holds them all.
                 #[cfg(feature = "multicast-declarations")]
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -10961,6 +11008,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).entropy).write(entropy);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
+            #[cfg(feature = "key-set-closed")]
+            addr_of_mut!((*at).key_set).write(None);
             addr_of_mut!((*at).released).write(false);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).retired_groups)
@@ -11082,6 +11131,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 entropy: _,
                 config: _,
                 policy: _,
+                #[cfg(feature = "key-set-closed")]
+                    key_set: _,
                 released: _,
                 #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                     retired_groups: _,
@@ -11541,6 +11592,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.core.lock_called();
         let core = &mut held.0;
+        #[cfg(feature = "key-set-closed")]
+        core.install_key_gates();
         core.transport.listen_on_config()?;
         // Each group's link is a task of its own, its place apart from any read's row.
         core.join_groups(|_, _| Ok(()))?;
@@ -18593,6 +18646,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         } else {
             Ok(())
         }
+    }
+
+    /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
+    /// session whose `key-set` policy resolved `closed` takes a peer's message, a key a peer
+    /// declares, a reply and a local declaration only as the catalogue admits them. Handed to an
+    /// assembled engine before [`Self::open_assembled_until`]; the catalogue's arrays stay readable
+    /// while the session stands. `false` for a session that holds one already, or is closed: the
+    /// one it holds is kept.
+    #[cfg(feature = "key-set-closed")]
+    pub fn hold_key_set(&self, catalogue: KeyCatalogue<'static>) -> bool {
+        let Some(mut core) = self.live() else {
+            return false;
+        };
+        if core.0.key_set.is_some() {
+            return false;
+        }
+        core.0.key_set = Some(catalogue);
+        true
     }
 
     /// The session `engine` holds as the C handle's drive: one of the engine's holders, so the
