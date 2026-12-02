@@ -2198,6 +2198,11 @@ pub(crate) struct Takes {
     /// and so written to no link: the face's next link is told by its replay.
     #[cfg(wz_plans)]
     pub(crate) legs_off_link: core::sync::atomic::AtomicUsize,
+    /// The place, counted from one, of the face whose link a test has refuse the operation's own
+    /// message at a plan's write, the face keeping its link (`CoopEngine::write_leg_on`); zero for
+    /// none.
+    #[cfg(wz_plans)]
+    pub(crate) refuse_own_at: core::sync::atomic::AtomicUsize,
     /// The deliveries entered (`CoopEngine::deliver`): a read enters one, after every face and
     /// group it stepped (`direct`).
     #[cfg(not(wz_round))]

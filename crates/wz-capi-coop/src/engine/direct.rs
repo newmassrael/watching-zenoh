@@ -6700,7 +6700,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     );
                 }
             }
-            if let Some(refused) = write_entries(slot.plan(), leg.entries, &wire.actions, noted) {
+            // A test may have the face's link refuse what the leg tells it, the link kept.
+            #[cfg(test)]
+            let refused_by_test =
+                self.takes.refuse_own_at.load(Ordering::Relaxed) == at.wrapping_add(1);
+            #[cfg(not(test))]
+            let refused_by_test = false;
+            let refused = if refused_by_test {
+                None
+            } else {
+                write_entries(slot.plan(), leg.entries, &wire.actions, noted)
+            };
+            if let Some(refused) = refused {
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
