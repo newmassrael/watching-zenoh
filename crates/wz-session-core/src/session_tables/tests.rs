@@ -144,6 +144,9 @@ fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
 #[derive(Default)]
 struct Peers {
     declares: Cell<bool>,
+    /// The one node whose face declared, by the one byte of its identity: what an ask of one
+    /// node's face answers by; `None` for no node's.
+    declared_by: Cell<Option<u8>>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
@@ -152,6 +155,13 @@ impl PeerDeclarations for Peers {
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
         self.asked.set(self.asked.get() + 1);
         self.declares.get()
+    }
+
+    fn declares_at(&self, _plane: Plane, _key: &str, node: &[u8]) -> bool {
+        self.asked.set(self.asked.get() + 1);
+        self.declared_by
+            .get()
+            .is_some_and(|by| crate::peer_target::names_node(node, &[by]))
     }
 
     fn written(&self) -> u64 {
@@ -8398,6 +8408,93 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
         assert_eq!(tokens(&tables, face_of(1)), std::vec![u64::from(token.id)]);
         assert!(tokens(&tables, face_of(0)).is_empty());
     }
+}
+
+/// A write filter addressed to one node answers, and tells its listeners, what that node's face
+/// declared alone: not what another node's face declared, nor the session's own subscriber its
+/// `count_local` would count, and an answer kept for every node is not kept for the one node. A
+/// filter the tables hold no more is addressed to nothing. Turned red by an answer or a listener
+/// that reads every face (`write_filter_row_open`, `row_matches`), by a verdict kept across the
+/// address, or by an address kept by a filter that went.
+#[cfg(feature = "publish-statements")]
+#[test]
+fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/one", true)
+        .unwrap()
+        .handle;
+    tables.declare_matching_listener(filter, 3).unwrap();
+    subscribe(&mut tables, "demo/one", Locality::Any, 1);
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(
+        tables.write_filter_open(filter, &peers),
+        Some(true),
+        "CONTROL: open for every node"
+    );
+    let node = SessionZid::new(&[0xc7]).expect("a zid");
+    assert_eq!(tables.write_filters().get(filter).unwrap().node(), None);
+    assert!(tables.address_write_filter(filter, node));
+    assert_eq!(
+        tables.write_filters().get(filter).unwrap().node(),
+        Some(node)
+    );
+    assert_eq!(
+        tables.write_filter_open(filter, &peers),
+        Some(false),
+        "no face of the node declared, whatever the others and the session did"
+    );
+    assert_eq!(tables.next_matching_change(&mut 0, &peers), None);
+    peers.declared_by.set(Some(0xd1));
+    peers.written.set(1);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(false));
+    assert_eq!(tables.next_matching_change(&mut 0, &peers), None);
+    peers.declared_by.set(Some(0xc7));
+    peers.written.set(2);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, true)),
+        "its listener is told the node's declaration"
+    );
+    tables.undeclare_write_filter(filter, |_, _| {}).unwrap();
+    assert!(
+        !tables.address_write_filter(filter, node),
+        "a filter that went keeps nothing"
+    );
+}
+
+/// A write filter addressed to one node keeps no plain way, one kept before it was addressed and
+/// one stated after, as the plain way writes to every face; a filter addressed to none keeps it.
+/// Turned red by an address that leaves the way kept, or by a way kept once the filter is
+/// addressed.
+#[cfg(all(feature = "publish-statements", feature = "alloc"))]
+#[test]
+fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
+    use crate::publish_options::PlainPutParams;
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/x").unwrap();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/x", false)
+        .unwrap()
+        .handle;
+    let params = PlainPutParams {
+        destination: Locality::Any,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    let at = KeyexprRef::by_id(declared.id);
+    let plain = |tables: &Tables| tables.write_filters().get(filter).unwrap().plain();
+    tables.keep_write_filter_plain(filter, Some((params, at)));
+    assert!(plain(&tables).is_some(), "CONTROL: kept for every node");
+    let node = SessionZid::new(&[0xc7]).expect("a zid");
+    assert!(tables.address_write_filter(filter, node));
+    assert!(plain(&tables).is_none(), "let go of by the address");
+    tables.keep_write_filter_plain(filter, Some((params, at)));
+    assert!(plain(&tables).is_none(), "not kept once addressed");
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is
