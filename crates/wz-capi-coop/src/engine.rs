@@ -173,9 +173,8 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-// The cell a link's actions are placed in with their two halves, laid out where the arena holds
-// the links' cells and the links run as tasks.
-#[cfg(all(wz_round, not(wz_on_use)))]
+// The cell a link's actions are placed in with their two halves, where the links run as tasks.
+#[cfg(wz_round)]
 use wz_runtime_coop::transport::ActionsCell;
 #[cfg(wz_round)]
 use wz_runtime_coop::transport::OpenedAs;
