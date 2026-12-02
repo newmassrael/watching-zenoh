@@ -1084,6 +1084,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// `usize::MAX` is stored as `u64::MAX`.
     #[cfg(feature = "transport-fragmentation")]
     pub max_reassembly_bytes: AtomicU64,
+    /// How a send of the caller's own asks its link for room ([`RoomAsk`], stored as its `u8`):
+    /// written by the session's owner ([`SessionLinkActions::set_room_ask`]), read by each such
+    /// send.
+    #[cfg(feature = "tx-probe")]
+    room_ask: AtomicU8,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -2856,6 +2861,42 @@ impl Probed {
     }
 }
 
+/// How a send of the caller's own on a session asks its link for room
+/// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
+/// senders of every kind of message among them.
+#[cfg(feature = "tx-probe")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RoomAsk {
+    /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
+    /// message that may not be dropped), and settle its congestion once the wait is spent.
+    Waits = 0,
+    /// Ask once, with no wait, as [`SessionLinkActions::try_send_network_message_qos`] asks: a
+    /// message that finds no room is refused as [`SendWireError::NoRoom`], with nothing sent,
+    /// minted, counted as a drop or closed, and is its caller's to send again. For an owner that
+    /// sends under a lock no wait for room may be made under, and waits for room with it let go.
+    ///
+    /// A chain of fragments the link cannot take whole is sent as under [`Self::Waits`]: a send
+    /// that may not wait cannot send one however much room the link has (`Unsent::Chain`).
+    Tries = 1,
+    /// Ask once, with no wait, for a send whose caller waited for room with nothing of the session
+    /// held and spent the message's wait: a message that finds none is its congestion past its
+    /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
+    Spent = 2,
+}
+
+#[cfg(feature = "tx-probe")]
+impl RoomAsk {
+    /// The way stored as `stored` (`RoomAsk as u8`).
+    const fn of(stored: u8) -> Self {
+        match stored {
+            1 => Self::Tries,
+            2 => Self::Spent,
+            _ => Self::Waits,
+        }
+    }
+}
+
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
 /// the metadata its publisher gave it, and the Put's head its publisher's plain way wrote at its
 /// declare ([`crate::lent_push::PutHead`]), if it has one. Which form the link writes the Push
@@ -4181,6 +4222,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // configures its reassembly bound keeps the prior behavior.
                 #[cfg(feature = "transport-fragmentation")]
                 max_reassembly_bytes: AtomicU64::new(u64::MAX),
+                #[cfg(feature = "tx-probe")]
+                room_ask: AtomicU8::new(RoomAsk::Waits as u8),
                 #[cfg(all(
                     any(feature = "codec-init-body", feature = "codec-open-body"),
                     any(feature = "session-unicast-open", feature = "session-unicast-accept")
@@ -6369,6 +6412,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-fragmentation")]
     pub fn max_reassembly_bytes(&self) -> usize {
         usize::try_from(self.max_reassembly_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
+    }
+
+    /// Name how each send of the caller's own on this session asks its link for room from now on,
+    /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
+    /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
+    /// [`Self::probe_push_qos`], [`Self::spent_push_qos`]) asks as it names.
+    ///
+    /// The way is the session's and not the calling thread's: an owner that names another than
+    /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
+    /// way under it.
+    #[cfg(feature = "tx-probe")]
+    pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
+        let before = self.room_ask();
+        self.room_ask.store(ask as u8, Ordering::Release);
+        before
+    }
+
+    /// How a send of the caller's own on this session asks its link for room
+    /// ([`Self::set_room_ask`]).
+    #[cfg(feature = "tx-probe")]
+    pub fn room_ask(&self) -> RoomAsk {
+        RoomAsk::of(self.room_ask.load(Ordering::Acquire))
     }
 
     /// R2238 (open-debt item 580) — declare how many more `T_MID_FRAGMENT`
@@ -10324,6 +10389,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             body: encode_body,
         } = message;
+        #[cfg(feature = "tx-probe")]
+        if stage == DispatchStage::Fresh {
+            let ask = self.room_ask();
+            if ask != RoomAsk::Waits {
+                return self.dispatch_asked(
+                    ask,
+                    conduit,
+                    qos,
+                    worst_case_payload,
+                    count,
+                    encode_body,
+                );
+            }
+        }
         if stage == DispatchStage::Fresh {
             self.dispatch_network_message_in::<false>(
                 stage,
@@ -10342,6 +10421,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 count,
                 encode_body,
             )
+        }
+    }
+
+    /// [`Self::dispatch_network_message_at`] for a send of the caller's own on a session whose
+    /// owner named another way to ask for room than [`RoomAsk::Waits`]. A typed sender answers
+    /// `Ok` for a message that left and maps every pass that did not fail to it, so the probe's
+    /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
+    /// message is still unsent.
+    #[cfg(feature = "tx-probe")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    #[inline(never)]
+    fn dispatch_asked(
+        &self,
+        ask: RoomAsk,
+        conduit: Conduit,
+        qos: crate::sample::QosLevel,
+        worst_case_payload: SizeHint,
+        count: crate::transport_tx::TxCount,
+        encode_body: &dyn crate::tx_buf::WireWrite,
+    ) -> Result<Dispatched, SendWireError> {
+        let stage = if ask == RoomAsk::Tries {
+            DispatchStage::Probe
+        } else {
+            DispatchStage::Spent
+        };
+        match self.dispatch_network_message_in::<true>(
+            stage,
+            conduit,
+            qos,
+            worst_case_payload,
+            count,
+            encode_body,
+        ) {
+            Ok(Dispatched::NoRoom) => Err(SendWireError::NoRoom),
+            #[cfg(feature = "transport-fragmentation")]
+            Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
+                DispatchStage::Fresh,
+                conduit,
+                qos,
+                worst_case_payload,
+                count,
+                encode_body,
+            ),
+            sent => sent,
         }
     }
 
@@ -13014,7 +13148,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ),
             other => other,
         };
-        probed.map(|sent| sent.map(Probed::of))
+        // A session whose owner asks its sends to try answers the second send's want of room as
+        // a refusal, which is this call's `Probed::NoRoom`.
+        probed.map(|sent| match sent {
+            Err(SendWireError::NoRoom) => Ok(Probed::NoRoom),
+            sent => sent.map(Probed::of),
+        })
     }
 
     /// [`Self::send_push_qos`] that waits for nothing: a link with no room for it now, whether its

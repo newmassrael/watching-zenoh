@@ -172,6 +172,19 @@ pub enum SendWireError {
     /// downstream crates surface a non-exhaustive-match warning rather
     /// than silently rebind a prior variant.
     HeldConduit,
+    /// The session's owner asks its sends to try for room
+    /// (`SessionLinkActions::set_room_ask`, `RoomAsk::Tries`) and the message's link had none
+    /// now: nothing was emitted, no sequence number was taken, nothing was counted as a drop and
+    /// nothing was closed. The message is its caller's to send again once the link has room. A
+    /// session whose owner names no such way never answers it.
+    ///
+    /// Present in every build: a crate that matches this type whole cannot name the feature the
+    /// way is behind (`tx-probe`).
+    ///
+    /// Variant ordering: appended at end so existing match arms in
+    /// downstream crates surface a non-exhaustive-match warning rather
+    /// than silently rebind a prior variant.
+    NoRoom,
 }
 
 impl fmt::Display for SendWireError {
@@ -223,6 +236,11 @@ impl fmt::Display for SendWireError {
                 "send_wire: another sender held this droppable message's \
                  conduit and the queue profile drops it at once — no bytes \
                  were emitted; the drop is counted as a congestion drop",
+            ),
+            Self::NoRoom => f.write_str(
+                "send_wire: the session tries for room and the link had none \
+                 now — no bytes were emitted and nothing was counted; send it \
+                 again once the link has room",
             ),
         }
     }
