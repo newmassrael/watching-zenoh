@@ -600,7 +600,7 @@ fn watch(run: &Run) {
             .collect();
         assert!(
             moved.elapsed() < STALL,
-            "no thread made a call for {STALL:?}; the call each was in, node after node, its              putters then its getter (0 between calls): {doing:?}"
+            "no thread made a call for {STALL:?}; the call each was in, node after node, its putters then its getter (0 between calls): {doing:?}"
         );
     }
 }
@@ -700,7 +700,7 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
             assert_eq!(
                 heard.of(from, at),
                 made,
-                "node {to} hears each put that blocks of node {from}'s putter {at} once, in the                  order it was made"
+                "node {to} hears each put that blocks of node {from}'s putter {at} once, in the order it was made"
             );
         }
     }
