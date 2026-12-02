@@ -357,7 +357,7 @@ mod tests {
         // bound: a region is sized as the build compiles, not as one session's limits read.
         assert_eq!(
             tables.subscribers().capacity(),
-            wz_session_core::session_tables::ENTITY_ROWS
+            wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
         // SAFETY: the row's set columns, written by `write_parts` and placed, read through the

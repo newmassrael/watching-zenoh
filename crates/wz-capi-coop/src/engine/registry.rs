@@ -4136,23 +4136,22 @@ mod tests {
     }
 
     /// The walk refuses a count past a line's room as a table past its bound: an open that counts
-    /// one subscription past the build's bound of the application's one relation of entities, whose
-    /// rows the subscriptions are (`ENTITY_ROWS`, the subscriptions' bound and, where the build
-    /// lays them out, the other kinds' beside them, the write filters' and the matching
-    /// listeners' among them), is refused. No row of another kind is counted, so the line is lent
-    /// the subscriptions alone whichever count it reads. The CONTROL is the same open counting the
-    /// relation's own rows. Turned red by an entities' line of another room, or by a walk that
-    /// lends a line past its room.
+    /// one subscription past the build's bound of the application's one table of entities, whose
+    /// rows the subscriptions are (`SUBSCRIBER_ROWS`, the subscriptions' bound and, where the
+    /// build lays them out, the other kinds' beside them), is refused. No row of another kind is
+    /// counted, so the line is lent the subscriptions alone whichever count it reads. The CONTROL
+    /// is the same open counting the table's own rows. Turned red by an entities' line of another
+    /// room, or by a walk that lends a line past its room.
     #[test]
     fn a_count_past_a_lines_room_refuses_the_open() {
-        use wz_session_core::session_tables::{TableRows, ENTITY_ROWS};
+        use wz_session_core::session_tables::{TableRows, SUBSCRIBER_ROWS};
 
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
             interests: 16,
         };
-        let past = ENTITY_ROWS + 1;
+        let past = SUBSCRIBER_ROWS + 1;
         let rows = TableRows {
             subscribers: past,
             ..TableRows::default()
@@ -4160,7 +4159,7 @@ mod tests {
         assert!(matches!(
             try_held_as(1, pools, true, rows),
             Err(LendRefused::OverCeiling { rows, ceiling })
-                if rows == past && ceiling == ENTITY_ROWS
+                if rows == past && ceiling == SUBSCRIBER_ROWS
         ));
         assert!(
             try_held_as(1, pools, true, observer_rows()).is_ok(),

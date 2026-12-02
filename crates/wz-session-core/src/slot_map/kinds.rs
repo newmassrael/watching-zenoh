@@ -255,19 +255,17 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         Core::find(&self.meta, handle.place(), handle.generation, true).is_some()
     }
 
-    /// The table's slots apart from its rows, of the kinds in `kinds` alone ([`Slots`]): their
-    /// count the sum of those kinds' counts, and their ranks counted among their rows.
-    pub fn slots(&self, kinds: KindMask) -> Slots<'_> {
-        let held = self
-            .held_of
-            .iter()
-            .zip(0u8..)
-            .filter(|(_, kind)| kinds.holds(*kind))
-            .fold(0u16, |sum, (held, _)| sum.saturating_add(*held));
+    /// The rank of the live row `handle` names among the live rows of every kind, in slot order.
+    pub fn rank_of(&self, handle: Handle<K>) -> Option<usize> {
+        let at = Core::find(&self.meta, handle.place(), handle.generation, false)?;
+        Some(Core::rank(&self.meta, at))
+    }
+
+    /// The table's slots apart from its rows ([`Slots`]).
+    pub fn slots(&self) -> Slots<'_> {
         Slots {
             meta: &self.meta,
-            held,
-            kinds,
+            held: self.core.held,
         }
     }
 
