@@ -355,3 +355,177 @@ today's:
 
 The rows of the cold operations (declare and retract, open and close) are read and printed with
 each step, and are not gated: a table costs a few instructions a field once per entity.
+
+## 12. wz's own readers and writers over the codecs
+
+Section 11 asks SCE for the generated codecs. This section covers what wz writes around them:
+`wz-session-core`'s readers and writers. On the twin those are 26,447 bytes, more than the
+generated codecs themselves (20,370). Readings are line-table attributions of the unstripped
+library, with each inlined line counted in the file it comes from (`attr_lib`, the codec set of
+section 11.1). The twin is read at `5831fd37c9` (`.text` 564,972) and the client at the same
+commit (`.text` 187,640).
+
+| part of the codec job | twin | client |
+|---|---:|---:|
+| generated codecs (`out/wz-codecs`) | 20,370 | 11,256 |
+| forge runtime | 7,976 | 4,852 |
+| wz's readers and writers (`wz-session-core`) | 26,447 | 13,761 |
+
+### 12.1 By function
+
+The writers come to 15,363 B on the twin, by file:
+
+| file | B |
+|---|---:|
+| `lent_control` | 3,516 |
+| `lent_request` | 3,162 |
+| `lent_layout` | 2,672 |
+| `lent_push` | 2,103 |
+| `lent_response` | 1,956 |
+| `handshake_encode` | 696 |
+| `tx_buf/encode` | 541 |
+| `frame_encode` | 510 |
+| `ext_chain` | 207 |
+
+The readers come to 11,084 B, by file:
+
+| file | B |
+|---|---:|
+| `ext_admit` | 4,615 |
+| `inbound` | 2,391 |
+| `ext_view` | 929 |
+| `network_message` and its `pull`, `*_read` | 2,563 |
+| `join_decode` | 304 |
+| `declare_ext_keyexpr` | 282 |
+
+The largest functions, twin (wz bytes / whole body):
+
+| function | mechanism | B |
+|---|---|---|
+| `RequestWriter::write_layout` | a Request from its parts over the layout | 3,443 / 4,183 |
+| `LentDeclaration::write_wire` | every declaration, composed as the codec's lent value and written over `TxSink` | 2,922 / 3,683 |
+| `inbound::read_control` | the transport messages, read inline | 1,959 / 2,676 |
+| `lent_push::lay_push` | a Push of a Put or a Del from its parts over the layout | 1,249 / 1,367 |
+| `ChainAdmission::show`, `show_query`, `finish`, `judge_entry` | the hook of the one chain walk | 2,549 / 2,759 |
+| `ResponseWriter::write_layout`, `with_envelope`, `new` | a Response from its parts over the layout | 2,062 / 2,385 |
+| `InPlaceExtChain::read_folded` | a chain read where it lies, after its message | 542 / 610 |
+| `read_request`, `read_declare`, `read_response`, `read_push`, `read_response_final`, `read_interest`, `read_oam` | one reader per network kind | 2,680 / 11,029 |
+| `walk_records` and `lend_body` x3 | the record walk | 789 / 823 |
+| `store_tx`, `IdentityBody::new`, `Layout::{vle, bytes, byte}` | the layout's stores | 982 / 1,064 |
+| `project_parts`, `encode_init_into`, `encode_open_head_into`, `send_control_lent` | Init and Open over `TxSink` | 738 / 2,261 |
+
+Of `LentDeclaration::write_wire`'s 3,683 B:
+- 1,457 B are `core::result`'s `?`: each kind's composer returns its `DeclarationOf<B>` by value
+  in a `Result`, and the `?` moves it again.
+- 2,043 B come from `core` in all.
+
+Of `RequestWriter::write_layout`'s 4,183 B, at least 1,072 B are `Option` and `Flatten`: a chain
+is laid out as an array of `Option` entries that are flattened.
+
+### 12.2 Where one message has more than one mechanism
+
+The reader side already has the textbook shape for the network messages:
+- `walk_records` hands each record to one reader per kind (`lend_body<B>` -> `read_X`).
+- Each reader is a view read whose one chain walk is hooked (`ChainAdmission`).
+- The JOIN is read once (`join_at`, `08bd6a3f9a`).
+
+The writers and the kept extensions are where one message has two mechanisms:
+
+- **W1. Declarations alone are written over a second sink, from a second source form.**
+  - Push, Request, Response, the response final and the interest are laid out once over
+    `Layout`, through `store_tx` (the window of a slot, the count and the windowless sink in turn
+    are one body). Push, Request and Response are laid out from the codec's `*Parts`.
+  - Every declaration is instead composed as the codec's lent value (`DeclKexprIn<Lent>` and the
+    rest, in a `DeclarationOf<B>`) and written through `DeclareWire::encode_source` over
+    `TxSink`, whose `Error` is `CodecError`. So each writer it reaches is a second instance,
+    with a branch at each store. The `TxSink` instances: `DeclareWire::write_envelope` 261,
+    `DeclKexprWire` 267, `DeclTokenWire` 275, `WireexprWire` 105, `ExtEntryWire` 140.
+  - Under `Layout` (`Error = Infallible`) the same writers carry no error branch, and the count
+    of a declaration is the layout counted, not `DeclareWire::measure`.
+  - Twin: 3,683 + 1,048 = 4,731 B. Client: 2,165 + its instances.
+- **W2. The handshake writes Init and Open over `TxSink`.** `encode_init_into` and
+  `send_control_lent` write the Init chain through `ExtEntryWire::write_parts_in<TxSink>` (213)
+  and `write_source_in<&ExtEntryParts, TxSink>` (146), beside the layout's instances of the same
+  writers (187, 146). Together, W1 and W2 keep `TxSink`'s `SceSink` implementation in the image:
+  468 B, plus 1,407 B of codec writer instances over it (twin; client 468 + 1,136).
+- **W3. The extension entry is written from three source forms**: `ExtEntryParts` by value
+  (`write_parts_in`), `&ExtEntryParts`, and `&ExtEntryIn<Lent>` (the interest and the response
+  final lay out lent entries). With two sinks that makes six bodies, 972 B on the twin. One source
+  form over one sink is one body.
+- **R1. The kept entries are moved out of the hook.** A reader makes its `ChainAdmission`, reads
+  through it, then moves the entries it kept into its record
+  (`out.exts = hook.take_request_exts()`). On the twin, `read_request` holds 369 B at that line
+  and 309 B of `Option::take`, and `read_push` and `read_response` hold the same moves. The
+  textbook hook keeps each entry in the record it fills, in place.
+- **R2. The consumers read an extension entry a second time.** `ExtEntryView::read_with::<()>`
+  (209) is a second read of entries the hooked walk (`read_with::<ChainAdmission>`, 209) has
+  already read. Its callers are `DirectSink`, `RemoteDeclTable`, `GroupStep::step`,
+  `read_declare`, `InPlaceExtChain::read_folded` and `MsgPutView::read_with`. A consumer that
+  takes the entry the hook kept needs no second read. The hook keeps what the dispatch reads (R1);
+  what a consumer reads beyond that, it walks again.
+
+### 12.3 The textbook target
+
+- **One writer per message kind**: its codec `*Parts` laid out over `Layout`, which is the
+  seam's one sink.
+  - `store_tx` stores a layout into a slot's window, counts it, or writes it in turn into
+    `&mut dyn SceSink` for a buffer that lends no window.
+  - No codec writer is instantiated over any sink but `Layout`.
+  - The count of a message is its layout counted, never a second measure.
+- **One reader per message kind**: a view whose one hooked chain walk keeps the entries in the
+  record the reader fills. A consumer reads the kept entry. An owned form is made from the view
+  (`to_owned`), never by a second decode.
+
+### 12.4 The steps that do not wait on SCE, in order
+
+| step | change | expected, twin |
+|---|---|---|
+| G1 | declarations laid out from `DeclareEnvelopeParts` and each kind's `*Parts` over `Layout` through `store_tx`; `encoded_len` is the layout counted | the `TxSink` instances of W1 gone, the `?` moves gone |
+| G2 | Init and Open laid out over `Layout` | `ExtEntryWire::*<TxSink>` gone |
+| G3 | the interest and the response final laid out from `*Parts`; one entry source form | three of the four remaining entry writer bodies gone |
+| R1 | the hook keeps entries in the reader's record in place | the take-and-move lines gone from each reader |
+| R2 | consumers read the entry the hook kept | `ExtEntryView::read_with::<()>` gone where its callers' entries are kept |
+
+Each step is one commit. It is measured by a build of both presets before and after, and kept only
+when `.text` falls on both, or falls on one and does not rise on the other.
+
+### 12.5 Acceptance rows
+
+Bytes, from the unstripped library of the twin build and the client build, `.text` and the
+wz part of the codec job (12.1). The figures are at `5831fd37c9`:
+
+| row | twin today | client today | accepted |
+|---|---:|---:|---|
+| `.text` | 564,972 | 187,640 | lower after each step |
+| wz's readers and writers | 26,447 | 13,761 | lower after each step |
+| codec writer instances over `TxSink` | 1,407 | 1,136 | 0 after G2 (W1, W2) |
+| `TxSink`'s `SceSink` implementation | 468 | 468 | linked only by the frame writer's own header |
+| `LentDeclaration::write_wire` | 3,683 | 2,165 | one layout call, the kinds' writers over `Layout` |
+| `ExtEntryWire` writer bodies | 6 / 972 | 5 / 817 | 1 after G3 |
+| `ExtEntryView::read_with::<()>` | 209 | 209 | 0 after R2 |
+
+### 12.6 What SCE's interpreter subsumes
+
+Section 11's interpreter replaces the generated per-kind bodies: the `*Wire` writers, the
+`*View::read_with` and `*In::read_into` reads, and the chain walks. It does not replace wz's
+seam. The split, in the shape of the SR rows of `docs/design/codec-parity.md`:
+
+- **SR8. The sink is the caller's.** The interpreter's `encode(table, value, &mut dyn SceSink)` is
+  called with wz's `Layout` (12.3). The window, count and in-turn stores stay wz's (`store_tx`).
+  G1 and G2 put every writer behind that one sink, so the interpreter has one sink type to serve
+  and the steps are not undone by it.
+- **SR9. A sender's parts are the table's value.** The `*Parts` that G1 and G3 make the one source
+  form are what section 11.3 item 3 asks to be `repr(C)` with a table. wz composes them, and the
+  table writes them.
+- **SR10. The hook keeps by row.** The admission (`ChainAdmission`'s verdicts) and the kept
+  entries (R1, R2) become rows of the chain's rule (SR4, SR5): an entry id, its verdict, and the
+  offset in the record it is kept at. The interpreter's one chain walk then fills the record, and
+  `ext_admit`'s per-kind `take_*_exts` and the consumers' second reads have nothing left to do.
+  Until then, R1 and R2 are wz's, and they lay the record out the way the row will name it.
+- **What wz still writes**:
+  - the composition of each message's parts from a session's state (`lay_push`'s key, QoS and
+    stamp choices, `RequestWriter`'s chain);
+  - the verdict rules that are wz's policy (`judge_entry`);
+  - the record walk (`walk_records`).
+
+  The interpreter does not subsume these, and section 11's acceptance rows do not count them.
