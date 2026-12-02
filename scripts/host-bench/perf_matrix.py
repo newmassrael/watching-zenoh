@@ -54,7 +54,8 @@ committed rows.
         the functions of LIBRARY (the run's lib-W or lib-P copy) the callgrind profiles TRACE (a run with
         --trace-text) say ran, by the bytes of text they are and the fault-around windows they span laid
         out together, and for SCRIPT (crates/wz-capi-pico/link/run-text.ld; `-` writes nothing) the linker
-        script's statement that lays them out together ahead of the rest of the text, its head kept
+        script's statement that lays them out together ahead of the rest of the text, what every transport and
+        role ran first and then each transport and role's own code, the fewest bytes first, its head kept
         (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
         text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
     perf_matrix.py run-text-order SCRIPT LISTING OUT
@@ -796,6 +797,9 @@ RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
 RUN_TEXT_START = re.compile(r"^SECTIONS\n", re.MULTILINE)
 #: How the statement lists one function: the patterns of its sections inside `*( )`.
 RUN_TEXT_LINE = re.compile(r"    \*\((.+)\)")
+#: A traced probe's profile as `traced_command` names it: its cell's tag (`Matrix.cell`: repetition, arm,
+#: transport, batching, workload, size, and a paced throughput run's rate), its role and its pid.
+TRACE_NAME = re.compile(r"r\d+-[^-.]+-(?P<transport>[^-.]+)-[bn]-[^-.]+-\d+(?:-paced\d+)?\.(?P<role>[a-z]+)\.\d+")
 
 
 def traced_command(program: list[str], out: pathlib.Path) -> list[str]:
@@ -1062,14 +1066,77 @@ def run_text_parts(script: str) -> tuple[str, list[str]]:
     return head, patterns
 
 
-def run_text_plan(traced: set[str], sizes: dict[str, int]) -> tuple[list[str], list[str], list[str]]:
-    """Of the `traced` names, the functions the library defines a text symbol of (`sizes`, by name), the ones of
-    them a pattern places, and the script's lines for those, each list sorted, so a list made again differs by what
-    changed."""
-    ran = sorted(name for name in traced if name in sizes)
+def trace_group(path: pathlib.Path) -> str:
+    """The group a traced profile is counted in for the list's order: its transport and its role (`<transport>
+    <role>`), the processes that run the same code whatever the cell's arm, batching, workload size, repetition or
+    pacing; a profile of another name is a group of its own, by its name without its pid."""
+    found = TRACE_NAME.fullmatch(path.name)
+    if found is not None:
+        return f"{found['transport']} {found['role']}"
+    return re.sub(r"\.\d+$", "", path.name)
+
+
+def run_text_order(groups: dict[str, set[str]], line_bytes: dict[str, int]) -> list[str]:
+    """The lines of `groups` (each group's lines, of `line_bytes` each) in the order the script lays them out: the
+    lines every group ran first, then group after group, the one whose lines not yet laid out are the fewest bytes
+    first (ties by the group's name), each group's own lines by name. A process holds the fault-around windows of
+    the run's head and of every function it ran, so a group holds about the windows from the head to its last
+    line: the shared code at the head, and the groups by the fewest bytes each adds, keep the sum of those spans
+    least (the shortest-processing-time rule); a list sorted by name alone spreads every group over the whole
+    run. A group with no line is no group."""
+    held = [lines for lines in groups.values() if lines]
+    if not held:
+        return []
+    shared = set.intersection(*held)
+    order = sorted(shared)
+    laid = set(shared)
+    left = {group: lines for group, lines in groups.items() if lines}
+    while left:
+        group = min(left, key=lambda g: (sum(line_bytes[line] for line in left[g] - laid), g))
+        own = sorted(left.pop(group) - laid)
+        order += own
+        laid.update(own)
+    return order
+
+
+def run_text_plan(traced: dict[str, set[str]], sizes: dict[str, int]) -> tuple[list[str], list[str], list[str]]:
+    """Of the names each group of profiles ran (`traced`, by `trace_group`), the functions the library defines a
+    text symbol of (`sizes`, by name) and the ones of them a pattern places, each sorted, and the script's lines for
+    those in the order `run_text_order` lays them out, a line's bytes those of every function it places."""
+    ran = sorted({name for names in traced.values() for name in names if name in sizes})
     placed = [name for name in ran if section_patterns(name) is not None]
-    lines = sorted({pattern for name in placed if (pattern := section_patterns(name)) is not None})
-    return ran, placed, lines
+    listed = {section_patterns(name) for name in placed}
+    line_bytes = {line: size for line, size in line_sizes(sizes).items() if line in listed}
+    groups = {group: {line for name in names if (line := section_patterns(name)) in line_bytes}
+              for group, names in traced.items()}
+    return ran, placed, run_text_order(groups, line_bytes)
+
+
+def line_sizes(sizes: dict[str, int]) -> dict[str, int]:
+    """The bytes a line would place of the library whose text symbols are `sizes` (by name): those of every
+    function its patterns match, each instantiation of a generic one among them."""
+    out: dict[str, int] = {}
+    for name, size in sizes.items():
+        if (pattern := section_patterns(name)) is not None:
+            out[pattern] = out.get(pattern, 0) + size
+    return out
+
+
+def group_spans(traced: dict[str, set[str]], sizes: dict[str, int], lines: list[str]) -> dict[str, int]:
+    """For each group of `traced` a line of `lines` places code of, the bytes of the laid-out run from its head to
+    the end of the group's last line, padding between functions not counted: about what of the run the group's
+    processes hold."""
+    line_bytes = line_sizes(sizes)
+    end, ends = 0, {}
+    for line in lines:
+        end += line_bytes.get(line, 0)
+        ends[line] = end
+    spans = {}
+    for group, names in traced.items():
+        own = [ends[line] for name in names if (line := section_patterns(name)) in ends]
+        if own:
+            spans[group] = max(own)
+    return spans
 
 
 def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]) -> int:
@@ -1082,14 +1149,16 @@ def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathl
         listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
                                  check=True).stdout
         head, before = run_text_parts(script.read_text(encoding="utf-8")) if writes else ("", [])
-        traced: set[str] = set()
+        traced: dict[str, set[str]] = {}
         for trace in traces:
-            traced |= traced_functions(trace.read_text(encoding="utf-8", errors="replace"), library.resolve().name)
+            traced.setdefault(trace_group(trace), set()).update(
+                traced_functions(trace.read_text(encoding="utf-8", errors="replace"), library.resolve().name))
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError, Refused) as why:
         print(f"perf-matrix: run-text refused: {why}", file=sys.stderr, flush=True)
         return 2
     sizes = {name: size for _, size, name in text_symbols(listing)}
     ran, placed, lines = run_text_plan(traced, sizes)
+    every = set().union(*traced.values())
     if not ran:
         print(f"perf-matrix: run-text NOT-MEASURED, none of {len(traces)} profile(s) names a text symbol of "
               f"{library.name} (a run with --trace-text writes them)", flush=True)
@@ -1100,8 +1169,11 @@ def cmd_run_text(library: pathlib.Path, script: pathlib.Path, traces: list[pathl
     print(f"perf-matrix: run-text {library.name}: {len(ran)} function(s) ran, {ran_bytes} of the {text_bytes} "
           f"byte(s) of its executable segment; {len(placed)} placed by {len(lines)} line(s), {placed_bytes} "
           f"byte(s), which laid out together span at most {windows} window(s) of {FAULT_AROUND_BYTES} bytes; "
-          f"{len(ran) - len(placed)} left in the linker's order by their name; {len(traced) - len(ran)} traced "
+          f"{len(ran) - len(placed)} left in the linker's order by their name; {len(every) - len(ran)} traced "
           f"name(s) of no text symbol it defines", flush=True)
+    for group, span in sorted(group_spans(traced, sizes, lines).items(), key=lambda item: (item[1], item[0])):
+        print(f"perf-matrix: run-text {group}: its code within the first {span} byte(s) of the run, "
+              f"{-(-span // FAULT_AROUND_BYTES)} window(s)", flush=True)
     if writes:
         script.write_text(head + run_text_body(lines), encoding="utf-8")
         added, dropped = list_change(before, lines)
@@ -3447,15 +3519,39 @@ def cmd_selftest() -> int:
     expect("the committed run-text script is one run-text writes, under a head that carries the license",
            committed_lines is not None and "SPDX-License-Identifier:" in committed_head
            and committed_head + run_text_body(committed_lines) == committed)
-    ran, placed, lines = run_text_plan({"z_put", hashed, "z_open@plt", "not_in_it"},
+    ran, placed, lines = run_text_plan({"tcp ping": {"z_put", hashed, "z_open@plt", "not_in_it"}},
                                        {"z_put": 16, hashed: 64, "z_open@plt": 8, "other": 4})
     expect("the plan keeps the traced names the library defines, places those a pattern takes, a line each",
            ran == sorted([hashed, "z_open@plt", "z_put"]) and placed == sorted([hashed, "z_put"])
            and lines == sorted([f".text.{stem} .text.unlikely.{stem}", ".text.z_put .text.unlikely.z_put"]))
     expect("two builds of one function are one line",
-           run_text_plan({hashed, hashed.replace("0123456789abcdef", "fedcba9876543210")},
+           run_text_plan({"tcp ping": {hashed, hashed.replace("0123456789abcdef", "fedcba9876543210")}},
                          {hashed: 1, hashed.replace("0123456789abcdef", "fedcba9876543210"): 1})[2]
            == [f".text.{stem} .text.unlikely.{stem}"])
+    expect("a profile is counted by its transport and its role, whatever its arm, batching, size, run or pacing",
+           trace_group(pathlib.Path("/t/r1-W-tcp-n-rtt-8.ping.123")) == "tcp ping"
+           and trace_group(pathlib.Path("r3-P-multicast-b-thr-1024-paced5004917.pub.77")) == "multicast pub"
+           and trace_group(pathlib.Path("r2-W-udp-b-thr-64.sub.9")) == "udp sub"
+           and trace_group(pathlib.Path("other.sub.5")) == "other.sub"
+           and trace_group(pathlib.Path("r1-W-tcp-x-rtt-8.ping.1")) == "r1-W-tcp-x-rtt-8.ping")
+    order_bytes = {"core": 4, "tcp": 10, "mcast": 30, "both": 2}
+    expect("the lines every group ran lead, then each group's own lines, the group that adds the fewest bytes first",
+           run_text_order({"mcast ping": {"core", "mcast", "both"}, "tcp ping": {"core", "tcp", "both"},
+                           "tcp pong": {"core", "tcp", "both"}}, order_bytes) == ["both", "core", "tcp", "mcast"]
+           and run_text_order({"b": {"core", "tcp"}, "a": {"core", "mcast"}, "c": {"core"}}, order_bytes)
+           == ["core", "tcp", "mcast"]
+           and run_text_order({"b": {"tcp"}, "a": {"both"}}, {"tcp": 2, "both": 2}) == ["both", "tcp"]
+           and run_text_order({"a": set(), "b": {"tcp"}}, order_bytes) == ["tcp"] and run_text_order({}, {}) == [])
+    grouped = run_text_plan({"mcast pong": {"z_a", "z_m", "z_c", "z_x@plt"}, "tcp ping": {"z_a", "z_t", "z_c"},
+                             "tcp pong": {"z_t", "z_a", "z_c", "not_in_it"}, "P only": {"zp_other"}},
+                            {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64, "z_x@plt": 4})
+    expect("the plan lays out the groups' lines in that order, a group with no function of the library none",
+           grouped[0] == ["z_a", "z_c", "z_m", "z_t", "z_x@plt"] and grouped[1] == ["z_a", "z_c", "z_m", "z_t"]
+           and grouped[2] == [section_patterns(n) for n in ("z_a", "z_c", "z_t", "z_m")])
+    expect("a group's span is the run from its head to its last line's end",
+           group_spans({"tcp ping": {"z_a", "z_t"}, "mcast pong": {"z_m", "z_a"}, "none": {"zp_other"}},
+                       {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64}, grouped[2])
+           == {"tcp ping": 32, "mcast pong": 96})
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         no_library = cmd_run_text(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [])
     expect("run-text refuses a library it cannot read, and writes no script",
@@ -3472,7 +3568,7 @@ def cmd_selftest() -> int:
     expect("a list made again counts the lines it adds and the lines it drops",
            list_change(["a", "b"], ["b", "c", "d"]) == (2, 1) and list_change([], []) == (0, 0))
     linux = ["z_put", hashed, "_ZN9wz_codecs5frame4read17hfedcba9876543210E"]
-    listed = run_text_plan(set(linux), dict.fromkeys(linux, 8))[2]
+    listed = run_text_plan({"tcp ping": set(linux)}, dict.fromkeys(linux, 8))[2]
     windows = ["_ZN9wz_codecs5frame4read17h1111111111111111E", "z_put", "z_other",
                "_ZN14wz_session_core4open17h2222222222222222E", "z_put", "a b"]
     ordered = ["_ZN14wz_session_core4open17h2222222222222222E", "_ZN9wz_codecs5frame4read17h1111111111111111E",
