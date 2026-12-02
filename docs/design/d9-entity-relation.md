@@ -212,15 +212,15 @@ can (the cast of a payload place to `K::Payload`, a value's move in or out), as 
 
 **The insert, whole.** A declaration of any kind is one operation of the relation, `insert`: one
 out-of-line body of no row type, which the cooperative engine calls once and whole under the session's
-lock, with a second out-of-line body, `undo`, for a link's refusal. Its shape is lane D3's (D3-2,
+lock; a link's refusal takes the entity back by its undeclaration (`undeclare_row`), the one walk
+that takes a row and its holds back, read at D9.2 to replace a second body (`undo`, +1,779 B api at
+D9.1). Its shape is lane D3's (D3-2,
 `docs/design/d3-one-call-path.md` section 6.1 on its branch):
 
 ```rust
 #[inline(never)]
 fn insert(&mut self, ask: InsertAsk<'_>, entity: EntityAsk<'_, F>, usable: &dyn Fn(ExprId) -> bool)
     -> Result<Inserted, InsertRefused<TakenRow<F>>>;
-#[inline(never)]
-fn undo(&mut self, inserted: Inserted) -> Undone<F>;
 
 struct InsertAsk<'a> {
     key: &'a str,                        // the key's text
@@ -241,7 +241,9 @@ overrides; the kind's room; the entity id; for a filter, the filter row after th
 write key the declaration's id with the length of the rest; then the slot, the columns and the payload.
 A refusal at any point gives back every hold the operation took, inside it. `Inserted` names the row
 and any declaration the insert newly made. The engine announces that declaration, then the row; on a
-link's refusal it calls `undo` once, which takes both back, and answers `ExceedsCapacity`.
+link's refusal it undeclares the row once, which lets go of the declaration made with it (the links
+that took that one took it back), retracts any other declaration the row held last, and answers
+`ExceedsCapacity`.
 
 Why whole: D3 measured D3-2 as a step of the engine's declaration, beside an inlined L3 call. What left
 the image: `OwnDeclaration::take` -339, `settle` -72, `has_router_peer` -196, `declare_filtered` -481
@@ -361,7 +363,7 @@ the reading of the bytes the step's deletes hold, and the floors move with it, b
 | M2 receive | Ir of the subscriber cells lane D8 read (eight subscribers over TCP; 4,000 B samples), one host | not higher: a fan walks by its mask, with no match of a row's variant |
 | M3 the modules of 1.1 | explain | each only falls |
 | I the insert | `nm -S` and `objdump -d -l` of both images, the gate's form | `insert` and `undo` are one body each; no line of the key step, `take_holds` or the slot's take lies inside `declare_row`, `declare_filtered` or `get_on`; `KeyStep` and `take_keyexpr` are not in the cooperative engine; `.text` and the declaration's path (`declare_row` with every body it calls) only fall against the base, in both images. An insert that reads as D3-2 did (a rise from spills across an inlined call) is not kept |
-| I2 the undo | the session core's tests | `an_undo_takes_back_the_row_and_the_declaration_it_made`; `a_refused_insert_gives_back_every_hold_it_took`; `a_refused_declaration_spends_no_id_and_keeps_no_key`; `a_filter_takes_its_entity_id_after_its_key_and_before_its_row` (at D9.2, when a filter's declaration goes through `insert`) |
+| I2 the undo | the session core's tests | `an_undo_takes_back_the_row_and_the_declaration_it_made` (the undo is `undeclare_row` from D9.2); `a_refused_insert_gives_back_every_hold_it_took`; `a_refused_declaration_spends_no_id_and_keeps_no_key`; `a_filter_takes_its_entity_id_after_its_key_and_before_its_row` (at D9.2, when a filter's declaration goes through `insert`) |
 | M4 features | `cargo check` and `clippy -D warnings` of `wz-session-core` with each of `query-queryable`, `liveliness-token`, `liveliness-subscriber`, `liveliness-get`, `session-matching` off, and of `wz-capi-coop` with each of `queryable`, `liveliness`, `query` off | a kind not built has the bound 0 and no code |
 
 ## 7. D9.0: the sessions area by mechanism, and the targets after D9

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The declaration of an entity whole (`SessionTables::insert`) and its taking back
-//! (`SessionTables::undo`), and the one table of entities counted and walked by kind.
+//! The declaration of an entity whole (`SessionTables::insert`) and its taking back by its
+//! undeclaration (`SessionTables::undeclare_row`), and the one table of entities counted and
+//! walked by kind.
 
 use super::*;
 
@@ -47,13 +48,14 @@ fn holds(tables: &Tables, handle: KeyexprHandle) -> Option<KeyexprHolds> {
     tables.keyexprs().get(handle).map(|row| row.holds())
 }
 
-/// An undo takes back the entity and the declaration its insert made, which no one else held,
-/// and gives back the hold of a declaration the caller holds, which stays. An insert whose own
-/// key the session declared already made nothing.
+/// The undeclaration of an inserted entity takes it back with the declaration its insert made,
+/// which the entity alone held, and names that declaration's id as gone; it gives back the hold
+/// of a declaration another holds, which stays and is named as nothing. An insert whose own key
+/// the session declared already made nothing.
 ///
-/// Turned red by `SessionTables::undo` leaving the made declaration (the `went` line), by one
-/// that lets go of a declaration another holds (`given back`), or by an insert that reads a
-/// declaration found as made (`declared already`).
+/// Turned red by `SessionTables::undeclare_row` leaving the made declaration (the `went` line)
+/// or not naming it, by one that lets go of a declaration another holds (`given back`), or by an
+/// insert that reads a declaration found as made (`declared already`).
 #[test]
 fn an_undo_takes_back_the_row_and_the_declaration_it_made() {
     let mut tables = Tables::new();
@@ -80,9 +82,15 @@ fn an_undo_takes_back_the_row_and_the_declaration_it_made() {
         1
     );
 
-    let undone = tables.undo(inserted);
+    let undone = tables
+        .undeclare_row(inserted.entity.row)
+        .expect("the row stands");
     assert!(matches!(undone.taken, Some(TakenRow::Subscriber(1))));
-    assert_eq!(undone.kept, (None, None));
+    assert_eq!(
+        (undone.keyexpr, undone.named),
+        (Some(made.id), None),
+        "the key is named by the made declaration alone"
+    );
     assert_eq!(holds(&tables, made.handle), None, "went");
     assert!(tables.entity_of(inserted.entity.row).is_none());
     assert_eq!(
@@ -99,14 +107,22 @@ fn an_undo_takes_back_the_row_and_the_declaration_it_made() {
         ..ask("demo/v/**", OwnKey::Declare { len: 6 })
     };
     let inserted = tables.insert(on, subscriber(2), &every_id).admitted("room");
+    let own = inserted.made.expect("its own key's declaration is new");
     assert_eq!(
         holds(&tables, held.handle),
         Some(2),
         "the key it is announced on"
     );
-    let undone = tables.undo(inserted);
-    assert_eq!(undone.kept, (None, None));
+    let undone = tables
+        .undeclare_row(inserted.entity.row)
+        .expect("the row stands");
+    assert_eq!(
+        (undone.keyexpr, undone.named),
+        (None, Some(own.id)),
+        "the announced declaration stays, its own goes"
+    );
     assert_eq!(holds(&tables, held.handle), Some(1), "given back");
+    assert_eq!(holds(&tables, own.handle), None, "its own went");
 
     let found = tables
         .insert(

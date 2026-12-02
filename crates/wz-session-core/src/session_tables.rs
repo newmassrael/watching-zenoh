@@ -2875,7 +2875,8 @@ pub struct InsertAsk<'a> {
 
 /// An entity [`SessionTables::insert`] declared, with the declaration of its own key the insert
 /// made new, which no link was told yet: the engine tells it before the entity, and on a link's
-/// refusal takes both back with [`SessionTables::undo`].
+/// refusal takes the entity back as its undeclaration does ([`SessionTables::undeclare_row`]),
+/// which lets go of the declaration made with it, held by the entity alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inserted {
     /// The entity.
@@ -2902,16 +2903,6 @@ pub struct InsertRefused<C> {
     pub at: InsertStep,
     /// The refusal.
     pub refused: Refused<C>,
-}
-
-/// An insert taken back ([`SessionTables::undo`]): what the caller drops, and each hold the row
-/// gave back that was the last of a declaration the links were told, for the caller to let go of
-/// through the session, which retracts it.
-pub struct Undone<F: RowCallbacks> {
-    /// The row's callback, of a kind that has one.
-    pub taken: Option<TakenRow<F>>,
-    /// The holds to let go of through the session.
-    pub kept: HeldKeyexprs,
 }
 
 /// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
@@ -4478,8 +4469,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// and the one its announcement names, its retraction read by its kind's rule, then its row,
     /// as [`Self::declare_entity_on`] admits it, numbered after its key and holding the
     /// declarations its key names. The engine tells the declaration the insert made new
-    /// ([`Inserted::made`]) before the entity, and on a link's refusal of it calls [`Self::undo`]
-    /// once.
+    /// ([`Inserted::made`]) before the entity, and on a link's refusal of it undeclares the entity
+    /// ([`Self::undeclare_row`]), the one walk that takes a row and its holds back.
     ///
     /// A refusal gives back every hold the insert took and spends no id: a declaration it made is
     /// gone with nothing told, and one it held once more is given back where it lies, unless that
@@ -4569,41 +4560,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let row = self.keyexprs.get(handle)?;
         (!row.head.count.release_shared(handle)).then_some(handle)
-    }
-
-    /// Take back the entity `inserted` names and the declaration its insert made new, after a
-    /// link refused that declaration: no link was told the entity, and the declaration went from
-    /// the links that took it. The row goes with its holds; each other declaration it held is held
-    /// once more while it goes, so its going lets go of no last hold of a declaration the links
-    /// were told, which [`Undone::kept`] names instead.
-    // Out of line, as the insert is: the engine calls it whole.
-    #[inline(never)]
-    pub fn undo(&mut self, inserted: Inserted) -> Undone<F> {
-        let made = inserted.made.map(|made| made.handle);
-        let (prefix, named) = self
-            .entity_of(inserted.entity.row)
-            .map_or((None, None), |(_, holds)| holds);
-        let mut others = [prefix, named]
-            .map(|held| held.filter(|held| Some(*held) != made && self.retain_keyexpr(*held)));
-        let taken = self
-            .undeclare_row(inserted.entity.row)
-            .and_then(|undeclared| undeclared.taken);
-        if let Some(made) = made {
-            let _ = self.retract_keyexpr(made);
-        }
-        for held in &mut others {
-            *held = held.filter(|held| {
-                !self
-                    .keyexprs
-                    .get(*held)
-                    .is_some_and(|row| row.head.count.release_shared(*held))
-            });
-        }
-        let [prefix, named] = others;
-        Undone {
-            taken,
-            kept: (prefix, named),
-        }
     }
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every

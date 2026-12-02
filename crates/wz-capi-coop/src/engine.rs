@@ -9308,6 +9308,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.retract_keyexpr(place, retracted, tx);
     }
 
+    /// Take back the entity `row` names, told to no link, after a link refused the declaration
+    /// `made` its insert made, which the links that took it took back: the row goes as its
+    /// undeclaration lets it go (`SessionTables::undeclare_row`), and each other declaration it
+    /// held last is retracted from the links at its place, read while it stands. What the caller
+    /// drops after the lock, the row's callback, is handed back.
+    fn take_back(
+        &mut self,
+        row: DeclaredRow,
+        made: KeyexprHandle,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> Option<wz_session_core::session_tables::TakenRow<CoopRows>> {
+        let (prefix, named) = tables(&self.session.app)
+            .entity_of(row)
+            .map_or((None, None), |(_, holds)| holds);
+        // The made declaration's place is read as none: the links were told its retraction.
+        let told = |held: Option<KeyexprHandle>| held.filter(|held| *held != made);
+        let keyexpr_place = self.prefix_retraction(told(prefix));
+        let named_place = self.prefix_retraction(told(named));
+        let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
+        // The row went before the links are told: a send never finds the tables borrowed.
+        self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
+        self.retract_keyexpr(named_place, undeclared.named, tx);
+        undeclared.taken
+    }
+
     /// Tell the links whose peers were told of it, and each group the session joined, that the
     /// declaration `mapping_id`, which lay at `place` in the replay's order, is retracted, once the
     /// tables let it go: what its last holder's going sends, after the rows went, so a send never
@@ -14987,11 +15012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     tx,
                 );
                 if !told {
-                    let undone = tables_mut(&mut core.session.app).undo(inserted);
-                    for kept in [undone.kept.0, undone.kept.1].into_iter().flatten() {
-                        core.let_go_of_keyexpr(kept, tx);
-                    }
-                    refused = undone.taken;
+                    refused = core.take_back(inserted.entity.row, made.handle, tx);
                     return Err(DeclareRefusal::Key(Declined::ExceedsCapacity));
                 }
             }
