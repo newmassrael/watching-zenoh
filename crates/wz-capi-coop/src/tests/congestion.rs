@@ -1094,14 +1094,15 @@ mod stalled_link {
     /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
     /// the plain way `congestion` names, as a pico program's declared publisher puts
     /// (`SessionEngine::publish_filtered` bare): its write filter is named by the key's own
-    /// declaration, the way is kept on the filter's row, and the session is stepped until
-    /// `peer`'s subscriber opened the filter. The hold of the key's declaration is the caller's.
-    fn declared_publisher(
-        sim: &Sim,
+    /// declaration, counts the session's own subscribers when `count_local`, and the way, to
+    /// `destination`, is kept on the filter's row. The hold of the key's declaration is the
+    /// caller's.
+    fn declare_bare(
         publisher: &EngineHold<IpEngine>,
-        peer: &StandIn,
         key: &'static str,
         congestion: CongestionControl,
+        count_local: bool,
+        destination: Locality,
     ) -> (KeyHold, FilterId) {
         let hold = publisher
             .acquire_keyexpr(key)
@@ -1117,15 +1118,29 @@ mod stalled_link {
                     suffix: Some(key),
                     aggregate: false,
                 }),
-                false,
+                count_local,
                 None,
             )
             .expect("a session with ids left declares")
             .id;
         let params = publish(congestion)
+            .with_locality(destination)
             .plain_put_params()
             .expect("a put with no options of its own is plain");
         publisher.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        (hold, filter)
+    }
+
+    /// [`declare_bare`], counting none of the session's own, and the session stepped until
+    /// `peer`'s subscriber on `demo/**` opened the filter.
+    fn declared_publisher(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        peer: &StandIn,
+        key: &'static str,
+        congestion: CongestionControl,
+    ) -> (KeyHold, FilterId) {
+        let (hold, filter) = declare_bare(publisher, key, congestion, false, Locality::Remote);
         peer.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.steps_until(
             publisher,
@@ -1160,17 +1175,48 @@ mod stalled_link {
         }
     }
 
-    /// Under the pico profile and `write-filter-scope` at `scope`, two publishers declared on one
-    /// session, one blocking and one that may be dropped, both putting bare: the dropping one's put
-    /// is made inside the wait the blocking one's makes for room on the full link. What the
-    /// dropping put came to, the session's clock the blocking one took, and how many keys the
-    /// session's tables named for a bare put.
-    fn declared_put_behind_a_blocking_one(
+    /// The publisher a test's puts are made through, beside the blocking one: declared on `key`
+    /// by [`declare_bare`], with `Drop` congestion.
+    struct Dropping {
+        key: &'static str,
+        count_local: bool,
+        /// Where its put with no options of its own goes.
+        destination: Locality,
+    }
+
+    /// What a put of [`put_behind_a_blocking_one`] came to.
+    struct HeldPut<A> {
+        /// The put made while the session was free.
+        free: A,
+        /// The put made inside the blocking put's wait.
+        dropped: Dropped<A>,
+        /// The session's clock the blocking put took.
+        waited_us: u64,
+        /// How many keys the session's tables named for a bare put.
+        namings: usize,
+        /// The transport's drops the closed session reports: the puts the engine dropped before
+        /// they reached a link.
+        #[cfg(feature = "transport-stats")]
+        unsent_drops: usize,
+    }
+
+    /// Under the pico profile and `write-filter-scope` at `scope`, a blocking publisher declared
+    /// on one session beside the `dropping` one: `prepare` is handed the session, the stand-in
+    /// and the dropping publisher's filter once both are declared, and `put` is made through that
+    /// filter once with the session at rest (`b"free"`) and once inside the wait the blocking
+    /// publisher's bare put makes for room on the full link (`b"dropped"`). The session is stepped
+    /// until it closes after the blocking put's wait.
+    fn put_behind_a_blocking_one<A: 'static>(
         seed: u64,
         scope: WriteFilterScope,
-    ) -> (Dropped<(FilteredPut, bool)>, u64, usize) {
+        dropping: Dropping,
+        prepare: impl FnOnce(&Sim, &EngineHold<IpEngine>, &StandIn, FilterId),
+        put: impl Fn(&EngineHold<IpEngine>, FilterId, &'static [u8]) -> A + 'static,
+    ) -> HeldPut<A> {
         let sim = Sim::new(seed);
-        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        // A stand-in with no catch-all of its own: a build whose stand-in answers an Interest with
+        // what it declared would open every filter with it, and each test opens what it means to.
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let publisher = stalling_publisher_scoped(&sim, 0xb9, picos(), scope);
         let (_blocking_key, blocking) = declared_publisher(
             &sim,
@@ -1179,17 +1225,21 @@ mod stalled_link {
             "demo/stall",
             CongestionControl::Block,
         );
-        let (_dropping_key, dropping) = declared_publisher(
-            &sim,
+        let (_dropping_key, filter) = declare_bare(
             &publisher,
-            &peer,
-            "demo/dropped",
+            dropping.key,
             CongestionControl::Drop,
+            dropping.count_local,
+            dropping.destination,
         );
+        sim.rest(&publisher);
+        prepare(&sim, &publisher, &peer, filter);
+        sim.rest(&publisher);
+        let free = put(&publisher, filter, b"free");
         sim.rest(&publisher);
         sim.withhold_room(STAND_IN_AT);
         let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
-            declared_put(publisher, dropping, b"dropped", CongestionControl::Drop)
+            put(publisher, filter, b"dropped")
         });
         let waited_us = hold_with_a_blocking_put(&sim, &publisher, &beside, |publisher| {
             let _ = declared_put(publisher, blocking, b"blocking", CongestionControl::Block);
@@ -1202,27 +1252,50 @@ mod stalled_link {
             .borrow_mut()
             .take()
             .expect("CONTROL: the droppable put ran while the blocking one waited for room");
-        let namings = publisher
-            .takes
-            .namings
-            .load(std::sync::atomic::Ordering::SeqCst);
-        (dropped, waited_us, namings)
+        HeldPut {
+            free,
+            dropped,
+            waited_us,
+            namings: publisher
+                .takes
+                .namings
+                .load(std::sync::atomic::Ordering::SeqCst),
+            #[cfg(feature = "transport-stats")]
+            unsent_drops: publisher.transport_stats().tx.n_dropped,
+        }
+    }
+
+    /// A declared publisher's bare put that may be dropped, through a filter the peer's
+    /// subscriber on `demo/**` opens, made as [`put_behind_a_blocking_one`] makes it.
+    fn declared_put_behind_a_blocking_one(
+        seed: u64,
+        scope: WriteFilterScope,
+    ) -> HeldPut<(FilteredPut, bool)> {
+        put_behind_a_blocking_one(
+            seed,
+            scope,
+            Dropping {
+                key: "demo/dropped",
+                count_local: false,
+                destination: Locality::Remote,
+            },
+            |_, _, _, _| {},
+            |publisher, filter, payload| {
+                declared_put(publisher, filter, payload, CongestionControl::Drop)
+            },
+        )
     }
 
     /// What every build answers a declared publisher's droppable bare put dropped on the held
-    /// face: its caller is told, at once. A build that hands a dropped put to a later holder of the
-    /// session (`wz_round` with faces of its own) has no options to hand a bare put by, so it
-    /// answers it not plain and the caller's put by options is the one dropped and told.
-    fn assert_dropped_at_once(dropped: &Dropped<(FilteredPut, bool)>, waited_us: u64) {
+    /// face: its caller is told, at once, and the put is answered once, the engine handing a
+    /// later holder of the session (`wz_round` with faces of its own) the plain way its filter
+    /// keeps rather than asking its caller for options. It is the one drop the session counts.
+    fn assert_dropped_at_once(held: &HeldPut<(FilteredPut, bool)>) {
+        let dropped = &held.dropped;
         assert_eq!(
-            dropped.answer.0,
-            FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-            "the droppable put was dropped on the held face and its caller told"
-        );
-        assert_eq!(
-            dropped.answer.1,
-            cfg!(all(wz_round, any(feature = "listen", feature = "group"))),
-            "a bare put is sent again by options only where a dropped put is handed off"
+            dropped.answer,
+            (FilteredPut::Sent(Err(FanoutError::HeldConduit)), false),
+            "the droppable put was dropped on the held face and its caller told, once"
         );
         assert_eq!(
             dropped.took_us, 0,
@@ -1230,9 +1303,12 @@ mod stalled_link {
         );
         assert!(!dropped.closed, "a dropped put does not close the session");
         assert!(
-            waited_us >= CLOSE_WAIT_US,
-            "CONTROL: a blocking put returned after {waited_us} us, before its {CLOSE_WAIT_US} us"
+            held.waited_us >= CLOSE_WAIT_US,
+            "CONTROL: a blocking put returned after {} us, before its {CLOSE_WAIT_US} us",
+            held.waited_us
         );
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(held.unsent_drops, 1, "the dropped put is counted once");
     }
 
     /// Under the pico profile, a declared publisher's bare put that may be dropped, made while a
@@ -1248,9 +1324,8 @@ mod stalled_link {
     #[test]
     fn under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once() {
         each_seed(|seed| {
-            let (dropped, waited_us, _) =
-                declared_put_behind_a_blocking_one(seed, WriteFilterScope::Session);
-            assert_dropped_at_once(&dropped, waited_us);
+            let held = declared_put_behind_a_blocking_one(seed, WriteFilterScope::Session);
+            assert_dropped_at_once(&held);
         });
     }
 
@@ -1262,14 +1337,247 @@ mod stalled_link {
     #[test]
     fn under_the_pico_profile_a_named_droppable_put_is_not_held_behind_a_named_blocking_one() {
         each_seed(|seed| {
-            let (dropped, waited_us, namings) =
-                declared_put_behind_a_blocking_one(seed, WriteFilterScope::Link);
+            let held = declared_put_behind_a_blocking_one(seed, WriteFilterScope::Link);
             assert!(
-                namings > 0,
+                held.namings > 0,
                 "CONTROL: the bare puts were named in the session's tables"
             );
-            assert_dropped_at_once(&dropped, waited_us);
+            assert_dropped_at_once(&held);
         });
+    }
+
+    /// A declared publisher's bare put that may be dropped, on `key`, through a filter `prepare`
+    /// moved as it says, made as [`put_behind_a_blocking_one`] makes it.
+    fn bare_put_on(
+        seed: u64,
+        key: &'static str,
+        prepare: impl FnOnce(&Sim, &EngineHold<IpEngine>, &StandIn, FilterId),
+    ) -> HeldPut<(FilteredPut, bool)> {
+        put_behind_a_blocking_one(
+            seed,
+            WriteFilterScope::Session,
+            Dropping {
+                key,
+                count_local: false,
+                destination: Locality::Remote,
+            },
+            prepare,
+            |publisher, filter, payload| {
+                declared_put(publisher, filter, payload, CongestionControl::Drop)
+            },
+        )
+    }
+
+    /// Under the pico profile a declared publisher's bare put is answered as zenoh-pico answers it
+    /// in all four cases: its filter holding it back or not, the session free or held by a
+    /// blocking put. pico's put reads its filter before it tries its transmit lock
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a put
+    /// its filter holds back is answered `Z_OK` whether or not the lock is held, and only one it
+    /// lets through is dropped and told (`Z_ERR_TRANSPORT_TX_FAILED`). CONTROL: the filter on a
+    /// key no peer declares holds back, the one under the peer's `demo/**` does not. Turned red by
+    /// a dropped put answered before its filter is read (`CoopEngine::dropped_held_back`), which
+    /// answers the held-back put `HeldConduit` and counts it as a drop.
+    #[test]
+    fn under_the_pico_profile_a_declared_put_is_answered_as_picos_held_or_free() {
+        each_seed(|seed| {
+            let open = bare_put_on(seed, "demo/dropped", |_, publisher, _, filter| {
+                assert!(
+                    !publisher.write_filter_active(filter),
+                    "CONTROL: the peer's subscriber opened the filter"
+                );
+            });
+            assert!(
+                matches!(open.free, (FilteredPut::Sent(Ok(_)), false)),
+                "a put its filter lets through on a free session is sent: {:?}",
+                open.free
+            );
+            assert_dropped_at_once(&open);
+            let held_back = bare_put_on(seed, "quiet/dropped", |_, publisher, _, filter| {
+                assert!(
+                    publisher.write_filter_active(filter),
+                    "CONTROL: no peer declared the key, so the filter holds back"
+                );
+            });
+            assert_eq!(
+                held_back.free,
+                (FilteredPut::Suppressed, false),
+                "a put its filter holds back on a free session"
+            );
+            assert_eq!(
+                held_back.dropped.answer,
+                (FilteredPut::Suppressed, false),
+                "a put its filter holds back is answered so on a held session too"
+            );
+            assert_eq!(
+                held_back.dropped.took_us, 0,
+                "nothing waited for the session"
+            );
+            #[cfg(feature = "transport-stats")]
+            assert_eq!(held_back.unsent_drops, 0, "a put held back is no drop");
+        });
+    }
+
+    /// A put that finds the session held reads its filter's verdict as the last transition of
+    /// that filter left it, with nothing of the session taken: a peer's subscriber declared on the
+    /// key opens it, so the dropped put is let through and told; the same subscriber undeclared
+    /// again closes it, so the dropped put is held back. Each transition is a step of the session
+    /// made before the blocking put takes it, and the put reads what that step's hold published as
+    /// it let the session go (`Core::publish_verdicts`). Turned red by a verdict published at a
+    /// filter's declaration alone, or one not published again when the peers' tables move.
+    #[test]
+    fn a_dropped_put_reads_the_verdict_its_filters_last_transition_published() {
+        each_seed(|seed| {
+            let opened = |sim: &Sim, publisher: &EngineHold<IpEngine>, peer: &StandIn, filter| {
+                peer.send(Command::DeclareSubscriber(2, "quiet/**"));
+                sim.steps_until(
+                    publisher,
+                    0,
+                    "the peer's subscriber to open the filter",
+                    || !publisher.write_filter_active(filter),
+                );
+            };
+            let open = bare_put_on(seed, "quiet/dropped", opened);
+            assert_dropped_at_once(&open);
+            let closed = bare_put_on(seed, "quiet/dropped", |sim, publisher, peer, filter| {
+                opened(sim, publisher, peer, filter);
+                peer.send(Command::PushThenUndeclareSubscriber(2, "quiet/x", b"v"));
+                sim.steps_until(
+                    publisher,
+                    0,
+                    "the peer's undeclaration to close the filter",
+                    || publisher.write_filter_active(filter),
+                );
+            });
+            assert_eq!(
+                closed.dropped.answer,
+                (FilteredPut::Suppressed, false),
+                "a filter its peer closed again holds the dropped put back"
+            );
+            #[cfg(feature = "transport-stats")]
+            assert_eq!(closed.unsent_drops, 0, "a put held back is no drop");
+        });
+    }
+
+    /// Under the pico profile a put that may be dropped and is, behind a held conduit, reaches
+    /// none of the session's own subscribers and is answered as its drop, whether made by options
+    /// (`z_put`) or bare through a declared publisher whose filter counts the session's own:
+    /// zenoh-pico's put fails when the transmit lock it tries is held
+    /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
+    /// `return _z_mutex_try_lock(&ztc->_mutex_tx);`), dropping the message
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_INFO("Dropping zenoh message because of congestion control");`), and delivers locally
+    /// only a put its transport took (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). CONTROL: the
+    /// same puts on the free session reach the subscriber, and the filter is opened by it alone.
+    /// Turned red by a dropped put handed to the session's own subscribers (its answer read as
+    /// let through), or a dropped bare put sent again by options, which a free session delivers.
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn under_the_pico_profile_a_dropped_put_reaches_no_subscriber_of_the_session() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use wz_capi_port::{EntityOrder, SubscriberSink};
+        use wz_session_core::sink::SampleView;
+
+        each_seed(|seed| {
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = Arc::clone(&heard);
+            let counted = Arc::clone(&heard);
+            let held = put_behind_a_blocking_one(
+                seed,
+                WriteFilterScope::Session,
+                Dropping {
+                    key: "own/dropped",
+                    count_local: true,
+                    destination: Locality::Any,
+                },
+                move |_, publisher, _, filter| {
+                    publisher
+                        .declare_entity_on_wire(
+                            "own/**",
+                            WireKey::literal(),
+                            None,
+                            EntityOrder::Subscriber {
+                                allowed_origin: Locality::Any,
+                                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                    into.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            },
+                        )
+                        .expect("a session with ids left declares");
+                    assert!(
+                        !publisher.write_filter_active(filter),
+                        "CONTROL: the session's own subscriber opened the filter that counts it"
+                    );
+                },
+                move |publisher, filter, payload| {
+                    // Every destination, the session's own among them, as pico's default put.
+                    let options =
+                        PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+                    let by_options = publisher.publish_on_wire_all(
+                        "own/dropped",
+                        &WireKey::literal(),
+                        payload,
+                        &options,
+                    );
+                    let bare = FilteredWrite::Bare(BareWrite {
+                        reliable: true,
+                        congestion: CongestionControl::Drop,
+                    });
+                    let declared = match publisher.publish_filtered(filter, payload, bare) {
+                        FilteredPut::NotPlain => (
+                            publisher.publish_filtered(
+                                filter,
+                                payload,
+                                FilteredWrite::Options(&options),
+                            ),
+                            true,
+                        ),
+                        put => (put, false),
+                    };
+                    (by_options, declared, heard_now(&counted))
+                },
+            );
+            assert!(
+                matches!(held.free.0, Ok(_)) && matches!(held.free.1 .0, FilteredPut::Sent(Ok(_))),
+                "CONTROL: both puts on the free session were sent: {:?}",
+                (held.free.0, held.free.1)
+            );
+            assert_eq!(
+                held.free.2, 2,
+                "CONTROL: both puts on the free session reached the session's own subscriber"
+            );
+            let (by_options, declared, heard_after) = held.dropped.answer;
+            assert_eq!(
+                by_options,
+                Err(FanoutError::HeldConduit),
+                "a put by options is told"
+            );
+            // Where each face keeps its own send place the put takes the session, which is free,
+            // and that take answers a bare put the session's own subscriber wants not plain; its
+            // caller's put by options is then the one dropped at the face's place. Where the
+            // session is the conduit the bare put is dropped before any take and answered once.
+            assert_eq!(
+                declared,
+                (
+                    FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                    cfg!(wz_face_places)
+                ),
+                "a declared publisher's bare put is told"
+            );
+            assert_eq!(
+                heard_after, 2,
+                "a dropped put reached a subscriber of the session"
+            );
+            #[cfg(feature = "transport-stats")]
+            assert_eq!(held.unsent_drops, 2, "each dropped put is counted once");
+        });
+    }
+
+    /// How many puts the session's own subscriber counted.
+    #[cfg(feature = "local-subscriber")]
+    fn heard_now(heard: &std::sync::atomic::AtomicUsize) -> usize {
+        heard.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// What a droppable publish did while a blocking one held the session, waiting for room on the

@@ -276,8 +276,9 @@ fn looks(engine: &Engine) -> usize {
 /// A filter's answer read off what its peers declared is kept for the puts after it until a face's
 /// tables are written: a stream of puts searches the declarations no more, as zenoh-pico's filter
 /// keeps its state between the declarations that move it. A declaration that arrives writes the
-/// faces' tables, and the next put searches again (the CONTROL that the count sees a search), then
-/// keeps that answer.
+/// faces' tables, and the hold that wrote them reads the filters' answers again as it lets the
+/// session go, where a put that finds the session held reads them too (the CONTROL that the count
+/// sees a search); the puts after it keep that answer and search nothing.
 #[test]
 fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     let router = Router::start(CatchAll::None);
@@ -304,27 +305,23 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     }
     assert_eq!(looks(&engine), before, "no search while no face is written");
 
+    let before = looks(&engine);
     router.send(Command::DeclareSubscriber(2, "other/**"));
     until(&engine, "the other filter to open", || {
         !engine.write_filter_active(other)
     });
-    let before = looks(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        looks(&engine) - before,
-        1,
+    let read_again = looks(&engine);
+    assert!(
+        read_again > before,
         "CONTROL: a face was written since the answer was read, so it is read again"
     );
-    for _ in 0..9 {
+    for _ in 0..10 {
         assert_eq!(
             engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
     }
-    assert_eq!(looks(&engine) - before, 1, "and that answer is kept");
+    assert_eq!(looks(&engine), read_again, "and that answer is kept");
 }
 
 /// How many sends on a face were marked as the session holder's since the open.

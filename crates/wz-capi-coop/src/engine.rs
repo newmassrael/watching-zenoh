@@ -96,6 +96,9 @@ use wz_session_core::bounded::LendRefused;
 use wz_session_core::bounded::TableLender;
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
+use wz_session_core::filter_verdicts::FilterVerdicts;
+#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+use wz_session_core::filter_verdicts::FilterWays;
 #[cfg(all(feature = "liveliness", wz_round))]
 use wz_session_core::key_arena::KeyRef;
 #[cfg(not(wz_on_use))]
@@ -2978,18 +2981,25 @@ impl<T> InTurns<Mutex<T>> {
 /// the counts of the session's keys are touched only under this lock, so a key let go of after the
 /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
 /// racing a reader that holds the lock.
-/// Beside the lock, where a read task reads the faces on the kept set of its waits, the session's
-/// own due (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it
-/// lets go and the read task reads with nothing of the session held.
-struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(
-    InTurns<StateLock<Confined<Core<L, C>>>>,
+/// Beside the lock, the verdict of each of the session's write filters, and where a dropped put is
+/// handed to the next holder each filter's plain way, which every hold that moved what they are
+/// read off writes as it lets go (`Core::publish_verdicts`) and a put that finds the session held
+/// reads with nothing of it held (`CoopEngine::dropped_filter`). Where a read task reads the
+/// faces on the kept set of its waits, the session's own due (`direct::SessionDue`): one word as a
+/// face row's due is, which every hold writes as it lets go and the read task reads with nothing
+/// of the session held.
+struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    lock: InTurns<StateLock<Confined<Core<L, C>>>>,
+    verdicts: FilterVerdicts,
+    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+    ways: FilterWays,
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    direct::SessionDue<L, C>,
-);
+    due: direct::SessionDue<L, C>,
+}
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// The lock made in `at`, nobody holding it, and the place of the state it guards handed back,
@@ -3016,13 +3026,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
                 feature = "threads",
                 any(feature = "listen", feature = "group")
             ))]
-            core::ptr::addr_of_mut!((*at.as_ptr()).1).write(due);
+            core::ptr::addr_of_mut!((*at.as_ptr()).due).write(due);
+            core::ptr::addr_of_mut!((*at.as_ptr()).verdicts).write(FilterVerdicts::new());
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            core::ptr::addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
             SessionTurns::init_at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at.as_ptr()).0.turns
+                (*at.as_ptr()).lock.turns
             )));
             let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at.as_ptr()).0.lock),
+                core::ptr::addr_of_mut!((*at.as_ptr()).lock.lock),
             ));
             NonNull::new_unchecked(core::ptr::addr_of_mut!((*cell.as_ptr()).0))
         }
@@ -3082,42 +3095,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session);
         CoreGuard::taken(
-            take(&self.0),
+            take(&self.lock),
             held,
             rank,
+            self.published(),
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
                 any(feature = "listen", feature = "group")
             ))]
-            &self.1,
+            &self.due,
         )
     }
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
         #[cfg(feature = "threads")]
-        let guard = self.0.try_take()?;
+        let guard = self.lock.try_take()?;
         #[cfg(not(feature = "threads"))]
-        let guard = <CoopForm as LockForm>::try_lock(&self.0.lock)?;
+        let guard = <CoopForm as LockForm>::try_lock(&self.lock.lock)?;
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
             held,
             crate::form::rank_tried(HoldRank::Session),
+            self.published(),
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
                 any(feature = "listen", feature = "group")
             ))]
-            &self.1,
+            &self.due,
         ))
+    }
+
+    /// What a hold writes of the filters as it lets go, beside the lock.
+    fn published(&self) -> Published<'_> {
+        Published {
+            verdicts: &self.verdicts,
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            ways: &self.ways,
+        }
     }
 
     /// The state with no lock, the engine being let go of: the key arena is its owner's alone for
     /// the rest of the engine's drop, which drops every row that keeps a key on whichever thread
     /// let go of the engine last.
     fn dropping(&mut self) -> &mut Core<L, C> {
-        let core = &mut <CoopForm as LockForm>::get_mut(&mut self.0.lock).0;
+        let core = &mut <CoopForm as LockForm>::get_mut(&mut self.lock.lock).0;
         core.session.keys.owner_alone();
         core
     }
@@ -3131,6 +3155,15 @@ fn session_held_here(lock: *const ()) -> bool {
     wz_capi_port::sync::SessionHeld::held_on_this_thread(lock).unwrap_or(true)
 }
 
+/// What a hold of [`CoreLock`] writes of the session's write filters as it lets go, beside the
+/// lock: their verdicts, and where a dropped put is handed to the next holder, their plain ways.
+#[derive(Clone, Copy)]
+struct Published<'a> {
+    verdicts: &'a FilterVerdicts,
+    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+    ways: &'a FilterWays,
+}
+
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     guard: StateGuard<'a, Confined<Core<L, C>>>,
@@ -3141,6 +3174,8 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // slot and its lend of the face's place, so under it a face's slot and place are only tried,
     // never waited on, and the mark fails a debug build on such a wait.
     _rank: RankHeld,
+    /// What the hold writes of the write filters as it lets go.
+    published: Published<'a>,
     /// The session's due the hold writes as it lets go.
     #[cfg(all(
         not(wz_round),
@@ -3165,6 +3200,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
         guard: StateGuard<'a, Confined<Core<L, C>>>,
         held: wz_capi_port::sync::SessionHeld,
         rank: RankHeld,
+        published: Published<'a>,
         #[cfg(all(
             not(wz_round),
             feature = "threads",
@@ -3177,6 +3213,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
             guard,
             _held: held,
             _rank: rank,
+            published,
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -3202,21 +3239,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L, C> {
-    // Out of line where the body marks the arena, in a debug build, or writes the session's due:
-    // every hold of the session is let go through it. Elsewhere a release build's body is empty,
-    // and a call to it would be all it costs.
-    #[cfg_attr(
-        any(
-            debug_assertions,
-            all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            )
-        ),
-        inline(never)
-    )]
+    // Out of line: every hold of the session is let go through it, and each writes the filters'
+    // verdicts when what they are read off moved.
+    #[inline(never)]
     fn drop(&mut self) {
+        // Before the lock is let go of, so a put that finds the session held by a later holder
+        // reads at least what this hold left.
+        self.guard.0.publish_verdicts(self.published);
         // Written by every hold, whatever it changed: a word only some holds wrote would be stale
         // after the others, and a stale word skips a due. Written before the lock is let go of, so
         // a read of the word after a hold reads at least what that hold left.
@@ -4754,6 +4783,19 @@ struct LinksSettled {
     due_us: u64,
 }
 
+/// What the write filters' verdicts are read off, as one hold leaves it (`Core::publish_verdicts`):
+/// the count of the faces' writes, which moves at every change of what a peer declared and as a
+/// face comes or goes; the count of the session's own declarations, which moves at every entity
+/// and every filter declared or undeclared; and whether the session holds a group the filters do
+/// not ask. The policy that scopes them is fixed at the open. Equal at two holds, the verdicts
+/// published at the first are the verdicts at the second.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VerdictInputs {
+    written: u64,
+    declared: u64,
+    unasked: bool,
+}
+
 /// What the session's own due (`Core::quiet_due_ms`) is read off, as one hold leaves it: for each
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
 /// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
@@ -4847,6 +4889,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     links_settled: Option<LinksSettled>,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// What the write filters' verdicts were last published at ([`Self::publish_verdicts`]),
+    /// `None` before the first and after a filter's plain way was kept: a hold that moved none
+    /// of it publishes nothing.
+    verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(
@@ -8044,6 +8090,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     fn hand(&mut self) -> Dispatch<'_, FaceRec<C, L>> {
         Dispatch::over(&mut self.session)
     }
+
+    /// Whether the session holds a group the write filters do not ask, which is sent a write
+    /// whatever a filter says (`CoopEngine::holds_back_in`).
+    fn filters_left_unasked(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self
+            .transport
+            .groups()
+            .any(|group| !group.declarations().asks_for_filters())
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Write each write filter's verdict where a put reads it (`published`), and where a dropped
+    /// put is handed on each one's plain way, when what they are read off moved since they were
+    /// last written (`VerdictInputs`): by every hold as it lets the session go, and by a put that
+    /// reads a verdict under its take, so the one walk is the one writer of every verdict a put
+    /// reads. A filter holds a write back on this session when its own answer does
+    /// (`SessionTables::write_filter_row_open`), unless the session holds a group it does not
+    /// ask, which is sent whatever the filter says, or `write-filter-scope` is off, under which
+    /// the deployment's peers declare nothing and the filter's answer would hold every write back.
+    fn publish_verdicts(&self, published: Published<'_>) {
+        let tables = tables(&self.session.app);
+        let inputs = VerdictInputs {
+            written: self.session.matching.written(),
+            declared: tables.declared_epoch(),
+            unasked: self.filters_left_unasked(),
+        };
+        if self.verdicts_at.get() == Some(inputs) {
+            return;
+        }
+        self.verdicts_at.set(Some(inputs));
+        let rows = tables.kept_write_filters();
+        let judged = self.policy.write_filter_scope() != WriteFilterScope::Off && !inputs.unasked;
+        let peers = Peers::of(&self.session);
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        published.ways.publish(rows);
+        published.verdicts.publish(rows, |row| {
+            judged && !tables.write_filter_row_open(row, &peers)
+        });
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
@@ -10972,6 +11061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_round)]
             addr_of_mut!((*at).links_settled).write(None);
             addr_of_mut!((*at).ledger).write(ledger);
+            addr_of_mut!((*at).verdicts_at).write(core::cell::Cell::new(None));
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -11092,6 +11182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(wz_round)]
                     links_settled: _,
                 ledger: _,
+                verdicts_at: _,
                 #[cfg(all(
                     not(wz_round),
                     feature = "threads",
@@ -12388,12 +12479,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// A publish's leg to the faces (`LinkTx`), for one that takes the session's lock its own
     /// way: one leg through nothing, where each face's record holds its link and is reached under
     /// that lock.
+    /// No face's place is held apart from the session's lock, so nothing is dropped at one and
+    /// `_dropped` is never asked.
     #[cfg(wz_round)]
     #[inline(always)]
     fn on_faces(
         &self,
         _droppable: bool,
         leg: impl FnOnce(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        _dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         leg(core::marker::PhantomData)
     }
@@ -12467,9 +12561,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
                 Behind::Dropped { told, .. } => ToPublish::DroppedOn { told },
             };
-            #[cfg(feature = "transport-stats")]
-            self.unsent_drops.fetch_add(1, Ordering::Relaxed);
             return dropped;
+        }
+    }
+
+    /// Count a publish dropped before it reached a link (`transport-stats`): once, whatever the
+    /// faces it was dropped on, and only once its write filter let it through
+    /// (`Self::dropped_held_back`), as a put its filter holds back is dropped by nothing.
+    #[inline(always)]
+    fn count_unsent_drop(&self) {
+        #[cfg(feature = "transport-stats")]
+        self.unsent_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether the write filter of `put`, which found the session held and is dropped
+    /// (`ToPublish::DroppedOn`), holds it back: read with nothing of the session taken, as the
+    /// verdict the session's last hold published (`Core::publish_verdicts`), as zenoh-pico's put
+    /// reads its filter before it tries its transmit lock
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). A put held
+    /// back is answered so, with nothing dropped: pico's put answers it `Z_OK` whether or not the
+    /// lock was held. A put no filter names, or one of a filter with no verdict, is held back by
+    /// nothing.
+    fn dropped_held_back(&self, put: &PutOn<'_>) -> bool {
+        put.filter()
+            .and_then(row_of)
+            .and_then(|filter| self.core.verdicts.holds_back(filter))
+            .unwrap_or(false)
+    }
+
+    /// The plain way a dropped plain put is handed to the next holder by (`Self::hand_off`): the
+    /// one its caller gave, or for a put that brings nothing of its own the one its write filter
+    /// keeps, read with nothing of the session taken as the session's last hold wrote it
+    /// (`Core::publish_verdicts`). `None` for a put by options, and for a filter that keeps no
+    /// plain way, whose bare put is not plain here whether or not the session is held.
+    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+    fn dropped_way(&self, put: &PutOn<'_>) -> Option<PlainPutParams> {
+        match put.by {
+            PutBy::Options(_) => None,
+            PutBy::Plain {
+                given: Some(params),
+                ..
+            } => Some(params),
+            PutBy::Plain { given: None, .. } => self.core.ways.plain_way(row_of(put.filter()?)?),
         }
     }
 
@@ -13102,7 +13235,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (answer, sent) = {
             let asked = Asked::new();
             let sent = if remote {
-                self.on_faces(droppable, |tx| self.put_leg(put, &asked, tx))
+                self.on_faces(
+                    droppable,
+                    |tx| self.put_leg(put, &asked, tx),
+                    // A put dropped at a face's place another send holds, before anything of the
+                    // session is taken, is answered as one dropped behind the session. The round
+                    // holds no place apart from the session's lock and asks this never.
+                    |told| {
+                        #[cfg(not(wz_round))]
+                        return self.dropped_leg(put, &asked, told);
+                        #[cfg(wz_round)]
+                        {
+                            let _ = told;
+                            Ok(0)
+                        }
+                    },
+                )
             } else {
                 Ok(0)
             };
@@ -13156,9 +13304,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`): a take now would wait
-    /// behind the very send it was dropped for, so its filter is not asked, as zenoh-pico's put
-    /// that its held transmit lock drops is answered by that drop. One its caller names is answered
+    /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`), its filter's verdict
+    /// letting it through (`Self::dropped_held_back`): a take now would wait behind the very send
+    /// it was dropped for, as zenoh-pico's put that its held transmit lock drops is answered by
+    /// that drop. One its caller names is answered
     /// on that key, as a take answers it; one its write filter names is answered dropped and handed
     /// to none of the session's own subscribers, as zenoh-pico delivers locally only a put its
     /// transport took (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -13190,7 +13339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(core) = self.live() else {
             return given.map_or(Answer::HeldBack, Answer::Through);
         };
-        match Self::decide_put(&core.0, put, true) {
+        match Self::decide_put(&core.0, self.core.published(), put, true) {
             PutGoes::Unsent(answer) => answer,
             PutGoes::Plain(_, PlainBy::Planned(_, keyexpr)) => Answer::Through(keyexpr),
             PutGoes::Plain(_, PlainBy::Named { key, .. }) | PutGoes::Options(_, key) => {
@@ -13215,7 +13364,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // lock around it, as a put's path is the one a message takes each time.
     #[cfg_attr(wz_face_places, inline(never))]
     #[cfg_attr(not(wz_face_places), inline(always))]
-    fn decide_put<'p>(core: &Core<L, C>, put: &PutOn<'p>, first: bool) -> PutGoes<'p> {
+    fn decide_put<'p>(
+        core: &Core<L, C>,
+        published: Published<'_>,
+        put: &PutOn<'p>,
+        first: bool,
+    ) -> PutGoes<'p> {
         let row = Self::filter_row(core, put.filter());
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
         // hold no more has no entity to name it, and sends nothing.
@@ -13256,14 +13410,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             _ => None,
         };
-        // Under `write-filter-scope = off` nothing is held back: the deployment's peers declare
-        // nothing, so the filter's answer would hold every write back for good.
+        // The filter's verdict as it was published, which a put that finds the session held reads.
         if first
-            && scope != WriteFilterScope::Off
-            && !Self::filters_left_unasked(core)
-            && row.is_some_and(|row| {
-                !tables(&core.session.app).write_filter_row_open(row, &Peers::of(&core.session))
-            })
+            && row.is_some()
+            && put
+                .filter()
+                .is_some_and(|id| Self::holds_back_in(core, published, id))
         {
             return PutGoes::Unsent(Answer::HeldBack);
         }
@@ -13400,6 +13552,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         tables(&core.session.app).write_filters().get(handle)
     }
 
+    /// What a leg of `put` answers when the put was dropped before anything of the session was
+    /// taken: behind a send that holds the session (`ToPublish::DroppedOn`), or at the one face's
+    /// place another send holds (`direct`), `told` when its caller is told (the pico profile).
+    /// The first leg answers the put by its filter's verdict, read with nothing taken
+    /// (`Self::dropped_held_back`): one held back is answered so, nothing dropped or counted; a
+    /// leg after the first sends as the first answered. Where the session's other faces are owed
+    /// the put (`wz_round` with faces of its own), it is handed to the next holder of the session
+    /// (`Self::send_handed_now`), by its options or by the plain way it rides, which makes options
+    /// of the same put; a bare put of a filter that keeps no plain way is not plain here, and is
+    /// answered so before anything of it is dropped or counted, its caller's put by options being
+    /// the one that is. Otherwise it is the one drop counted, and answered as its drop.
+    #[cfg(not(wz_face_places))]
+    fn dropped_leg<'p>(
+        &self,
+        put: &PutOn<'p>,
+        asked: &Asked<'p>,
+        told: bool,
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))] faces: DroppedOn,
+    ) -> Result<usize, FanoutError> {
+        if asked.first() && self.dropped_held_back(put) {
+            asked.answer_first(Answer::HeldBack);
+            return Ok(0);
+        }
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        {
+            let plain;
+            let opts = match put.by {
+                PutBy::Options(opts) => opts,
+                PutBy::Plain { .. } => match self.dropped_way(put) {
+                    Some(params) => {
+                        plain = params.options();
+                        &plain
+                    }
+                    None => {
+                        asked.answer_first(Answer::NotPlain);
+                        return Ok(0);
+                    }
+                },
+            };
+            self.hand_off(Self::handed_key(put), put.payload, opts, faces);
+        }
+        self.count_unsent_drop();
+        asked.answer_first(Self::dropped_answer(put));
+        if told {
+            Err(FanoutError::HeldConduit)
+        } else {
+            Ok(0)
+        }
+    }
+
     /// `put`'s leg through `tx`, what the caller holds of the one link (`Self::put_on_links`):
     /// the session taken as the put's options say, the put answered by the first leg that holds
     /// it (`Self::decide_put`), and sent from its plan, from its plain way or from its options,
@@ -13459,116 +13661,104 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 faces,
                 told,
             } => {
-                // A put by options is owed to the faces it was not dropped on, and sent by a later
-                // holder, which asks its filter under its own take (`Self::send_handed_now`). A
-                // bare put names no options that holder could send it by: it is answered not
-                // plain, for its caller to send it the general way, which owes it to them.
-                #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                match &options {
-                    Some((opts, _)) => {
-                        self.hand_off(Self::handed_key(put), put.payload, opts, faces);
-                    }
-                    None => {
-                        asked.answer_first(Answer::NotPlain);
-                        return Ok(0);
-                    }
-                }
-                asked.answer_first(Self::dropped_answer(put));
-                return if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                };
+                return self.dropped_leg(
+                    put,
+                    asked,
+                    told,
+                    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+                    faces,
+                );
             }
         };
         let first = asked.first();
         let plain_meta;
-        let (kind, meta, send, head, plan_at, key) = match Self::decide_put(&core.0, put, first) {
-            PutGoes::Unsent(answer) => {
-                asked.answer_first(answer);
-                return Ok(0);
-            }
-            PutGoes::Plain(params, by) => {
-                // A plain put carries its QoS and nothing else of a publication's, and rides as its
-                // facts say, whether its plan writes it or its key is named.
-                plain_meta = PushMetadata {
-                    qos: params.qos,
-                    ..PushMetadata::default()
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: params.reliable,
-                    express: params.express,
-                    priority: params.priority,
-                };
-                match by {
-                    PlainBy::Planned(planned, keyexpr) => {
-                        asked.answer_first(Answer::Through(keyexpr));
-                        #[cfg(test)]
-                        self.takes.plans.fetch_add(1, Ordering::Relaxed);
-                        // A blocking put whose leg holds its face alone is sent with that face's
-                        // send place held and nothing of the session, as a put by options is
-                        // (`Self::publish_alone`) and as zenoh-pico's blocking put sends under its
-                        // transmit lock alone: a send under the session's lock holds the read up
-                        // for the whole system call, through which a loopback peer may already
-                        // have answered, and for as long as the sending thread is off its CPU.
-                        #[cfg(not(wz_round))]
-                        if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
-                            if let Some(alone) = tx.alone_wire() {
-                                let leg = LinkLeg {
-                                    named: planned.key(),
-                                    payload: put.payload,
-                                    kind: SampleKind::Put,
-                                    meta: &plain_meta,
-                                    send,
-                                    head: Some(planned.head()),
-                                    planned: true,
-                                    reach: Reach::new(put.links(), None),
-                                };
-                                #[cfg(feature = "listen")]
-                                let short = probes(false, core.0.transport.tx_pool_short);
-                                #[cfg(not(feature = "listen"))]
-                                let short = false;
-                                let (up, run) = Self::alone_run(&core.0, tx, short, leg.reach);
-                                drop(core);
-                                return self.send_leg_alone(&leg, alone, tx, up, run, Ok(0));
+        let (kind, meta, send, head, plan_at, key) =
+            match Self::decide_put(&core.0, self.core.published(), put, first) {
+                PutGoes::Unsent(answer) => {
+                    asked.answer_first(answer);
+                    return Ok(0);
+                }
+                PutGoes::Plain(params, by) => {
+                    // A plain put carries its QoS and nothing else of a publication's, and rides as its
+                    // facts say, whether its plan writes it or its key is named.
+                    plain_meta = PushMetadata {
+                        qos: params.qos,
+                        ..PushMetadata::default()
+                    };
+                    let send = wz_session_core::session_actions::SendAs {
+                        reliable: params.reliable,
+                        express: params.express,
+                        priority: params.priority,
+                    };
+                    match by {
+                        PlainBy::Planned(planned, keyexpr) => {
+                            asked.answer_first(Answer::Through(keyexpr));
+                            #[cfg(test)]
+                            self.takes.plans.fetch_add(1, Ordering::Relaxed);
+                            // A blocking put whose leg holds its face alone is sent with that face's
+                            // send place held and nothing of the session, as a put by options is
+                            // (`Self::publish_alone`) and as zenoh-pico's blocking put sends under its
+                            // transmit lock alone: a send under the session's lock holds the read up
+                            // for the whole system call, through which a loopback peer may already
+                            // have answered, and for as long as the sending thread is off its CPU.
+                            #[cfg(not(wz_round))]
+                            if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
+                                if let Some(alone) = tx.alone_wire() {
+                                    let leg = LinkLeg {
+                                        named: planned.key(),
+                                        payload: put.payload,
+                                        kind: SampleKind::Put,
+                                        meta: &plain_meta,
+                                        send,
+                                        head: Some(planned.head()),
+                                        planned: true,
+                                        reach: Reach::new(put.links(), None),
+                                    };
+                                    #[cfg(feature = "listen")]
+                                    let short = probes(false, core.0.transport.tx_pool_short);
+                                    #[cfg(not(feature = "listen"))]
+                                    let short = false;
+                                    let (up, run) = Self::alone_run(&core.0, tx, short, leg.reach);
+                                    drop(core);
+                                    return self.send_leg_alone(&leg, alone, tx, up, run, Ok(0));
+                                }
                             }
+                            let leg = LinkLeg {
+                                named: planned.key(),
+                                payload: put.payload,
+                                kind: SampleKind::Put,
+                                meta: &plain_meta,
+                                send,
+                                head: Some(planned.head()),
+                                planned: true,
+                                reach: Reach::new(put.links(), None),
+                            };
+                            // Marked as a publish for as long as it holds the session, as every put is.
+                            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+                            return self
+                                .send_on_links(&core.0, &leg, None, Pass::EVERY_FACE, tx)
+                                .0;
                         }
-                        let leg = LinkLeg {
-                            named: planned.key(),
-                            payload: put.payload,
-                            kind: SampleKind::Put,
-                            meta: &plain_meta,
-                            send,
-                            head: Some(planned.head()),
-                            planned: true,
-                            reach: Reach::new(put.links(), None),
-                        };
-                        // Marked as a publish for as long as it holds the session, as every put is.
-                        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-                        return self
-                            .send_on_links(&core.0, &leg, None, Pass::EVERY_FACE, tx)
-                            .0;
-                    }
-                    PlainBy::Named { head, plan_at, key } => {
-                        #[cfg(test)]
-                        self.takes.namings.fetch_add(1, Ordering::Relaxed);
-                        (SampleKind::Put, &plain_meta, send, head, plan_at, key)
+                        PlainBy::Named { head, plan_at, key } => {
+                            #[cfg(test)]
+                            self.takes.namings.fetch_add(1, Ordering::Relaxed);
+                            (SampleKind::Put, &plain_meta, send, head, plan_at, key)
+                        }
                     }
                 }
-            }
-            PutGoes::Options(head, key) => {
-                // A put by options read them before the take.
-                let Some((opts, meta)) = &options else {
-                    return Ok(0);
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
-                    priority: opts.priority_band(),
-                };
-                (opts.kind, meta, send, head, None, key)
-            }
-        };
+                PutGoes::Options(head, key) => {
+                    // A put by options read them before the take.
+                    let Some((opts, meta)) = &options else {
+                        return Ok(0);
+                    };
+                    let send = wz_session_core::session_actions::SendAs {
+                        reliable: opts.reliable_bool(),
+                        express: meta.is_express(),
+                        priority: opts.priority_band(),
+                    };
+                    (opts.kind, meta, send, head, None, key)
+                }
+            };
         asked.answer_first(Answer::Through(key.keyexpr));
         let publication = Publication {
             keyexpr: key.keyexpr,
@@ -13728,6 +13918,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ToPublish::Live(core) => core,
             ToPublish::Closed => return (None, Ok(0)),
             ToPublish::DroppedOn { told } => {
+                // Its filter's verdict, read with nothing taken (`Self::dropped_held_back`).
+                if self.dropped_held_back(put) {
+                    return (Some(Answer::HeldBack), Ok(0));
+                }
+                self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
                     (answer, Err(FanoutError::HeldConduit))
@@ -13738,7 +13933,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let plain_meta;
         let (kind, meta, send, head, plan_at, planned, key, keyexpr) =
-            match Self::decide_put(&core.0, put, true) {
+            match Self::decide_put(&core.0, self.core.published(), put, true) {
                 PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
                 PutGoes::Plain(params, by) => {
                     // A plain put carries its QoS and nothing else of a publication's, and rides as its
@@ -14516,12 +14711,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 leg
             };
-            // A publish its write filter names is asked of that filter under this take, as the
-            // thread that dropped it held none: one the filter holds back is sent nowhere. It is
-            // named by the filter's row, read under this take; one whose filter went since is its
-            // entity's no more, and is sent nowhere.
+            // A publish its write filter names was judged by that filter's verdict as the thread
+            // that dropped it read it (`Self::dropped_filter`), once, as zenoh-pico's put reads
+            // its filter once before it writes. It is named by the filter's row, read under this
+            // take; one whose filter went since is its entity's no more, and is sent nowhere.
             let named = match leg.filter() {
-                Some(filter) if Self::holds_back_in(core, filter) => None,
                 Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
                     // SAFETY: the row stands across the send, made under the take that read it.
                     unsafe { Self::row_key(core, row) }
@@ -16643,26 +16837,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Under `write-filter-scope = off` nothing is held back: the deployment's peers declare
     /// nothing, so the filter's answer would hold every write back for good. The filter's own
     /// answer, which a matching status reports, is the same under every scope.
-    fn holds_back_in(core: &Core<L, C>, id: FilterId) -> bool {
-        core.policy.write_filter_scope() != WriteFilterScope::Off
-            && !Self::filters_left_unasked(core)
-            && Self::filter_active_in(core, id)
-    }
-
-    /// Whether the session holds a group the write filters do not ask, which is sent a write
-    /// whatever a filter says ([`Self::holds_back_in`]).
-    fn filters_left_unasked(core: &Core<L, C>) -> bool {
-        #[cfg(feature = "group")]
-        if core
-            .transport
-            .groups()
-            .any(|group| !group.declarations().asks_for_filters())
-        {
-            return true;
-        }
-        #[cfg(not(feature = "group"))]
-        let _ = core;
-        false
+    ///
+    /// Read as the filter's verdict was published (`Core::publish_verdicts`), published first
+    /// when what it is read off moved under this take: the one answer a put that finds the
+    /// session held reads with nothing taken (`Self::dropped_filter`). A filter the session does
+    /// not hold holds nothing back.
+    fn holds_back_in(core: &Core<L, C>, published: Published<'_>, id: FilterId) -> bool {
+        core.publish_verdicts(published);
+        row_of(id)
+            .and_then(|filter| published.verdicts.holds_back(filter))
+            .unwrap_or(false)
     }
 
     /// How often what the peers declared was searched since the open: what a test of the cost of
@@ -17661,7 +17845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let Some(core) = self.live() else {
             return false;
         };
-        Self::holds_back_in(&core.0, id)
+        Self::holds_back_in(&core.0, self.core.published(), id)
     }
 
     // Out of line: each door that ends a filter calls this one reading of its row.
@@ -17707,6 +17891,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         };
         if let Some(handle) = row_of(filter) {
             tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
+            // The way is written where a dropped put reads it as this hold lets the session go.
+            core.0.verdicts_at.set(None);
         }
     }
 
