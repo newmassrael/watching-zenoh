@@ -12,6 +12,12 @@
  *
  * Include the drop-in header of the library first; the declarations here use its types.
  *
+ * A door of a capability a build may leave out is declared under the macro
+ * the build's config.h states that capability with (WZ_FEATURE_*, or one of
+ * zenoh-pico's Z_FEATURE_* switches), so the header declares what the library
+ * it is installed with exports: a call of a door that library does not have
+ * fails to compile rather than to link.
+ *
  * SIZED STRUCTS. Each struct a door writes into the program's memory, and the
  * counts and the tables of calls the doors read from it, starts with size_t
  * struct_size, which the program sets to the sizeof of the struct it was
@@ -56,8 +62,10 @@ extern "C" {
  *
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the reason. */
+#if defined(WZ_FEATURE_DEVICE_REQUIRES) && WZ_FEATURE_DEVICE_REQUIRES == 1
 z_result_t zext_config_device_requires(const z_loaned_config_t *config,
                                          z_owned_string_t *out_requirement);
+#endif
 
 /* The policies of the session z_open opens from this config, stated from
  * code. The open composes them, lowest first: the build defaults, the
@@ -107,12 +115,16 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * the document. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_entity_links is lent (see
  * there); a build without it refuses the member. */
+#if defined(WZ_FEATURE_CONFIG_POLICY) && WZ_FEATURE_CONFIG_POLICY == 1
 z_result_t zext_config_policy(z_loaned_config_t *config, const char *policy,
                                 const char *value);
 z_result_t zext_config_profile(z_loaned_config_t *config,
                                  const char *profile);
+#endif
+#if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
 z_result_t zext_config_document(z_loaned_config_t *config,
                                   const char *json5);
+#endif
 
 /* The config key (zp_config_insert) whose value states the limits of the
  * session the pico ABI's z_open opens from the config, in a build with the
@@ -162,7 +174,9 @@ z_result_t zext_config_document(z_loaned_config_t *config,
  * leaves out or that is over the build's value answer
  * _Z_ERR_CONFIG_INVALID_VALUE, whenever the call comes, and change nothing;
  * a NULL json5 answers _Z_ERR_NULL. */
+#if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
 z_result_t zext_runtime_limits_document(const char *json5);
+#endif
 
 /* A clock the program registers, which z_timestamp_new then stamps with in
  * place of the system clock: a disciplined hardware clock, or a time master
@@ -186,12 +200,14 @@ typedef int8_t zext_clock_read_fn(void *context, uint64_t *secs,
  *
  * Z_OK; Z_ERR_NULL for a NULL callback; Z_ERR_OVERFLOW when the build's
  * CLOCK_SOURCES are all taken. */
+#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
 z_result_t zext_clock_source_register(zext_clock_read_fn *read,
                                         void *context, uint32_t *out_handle);
 
 /* Remove a clock registered earlier; the library then no longer calls the
  * callback. Z_ERR_INVALID for a handle that is not registered. */
 z_result_t zext_clock_source_unregister(uint32_t handle);
+#endif
 
 /* What the program tells the library about the registered clock. The library
  * cannot know whether the clock follows a reference; the program can. A build
@@ -208,7 +224,9 @@ typedef uint8_t zext_clock_event_t;
 
 /* Z_OK; Z_ERR_INVALID for another value. Reporting what is already so is not
  * an error. */
+#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
 z_result_t zext_clock_report(zext_clock_event_t event);
+#endif
 
 /* The node's event log: a ring of fixed-size records that the library and the
  * program write events into and that a program reads back. An event is a
@@ -282,6 +300,7 @@ typedef struct zext_event_t {
  *
  * Z_OK; Z_ERR_OVERFLOW when a full log under drop-newest refused the event (it
  * is counted); Z_ERR_NULL for a NULL args with a count. */
+#if defined(WZ_FEATURE_EVENT_RING) && WZ_FEATURE_EVENT_RING == 1
 z_result_t zext_event_emit(uint8_t level, uint16_t source,
                              const uint64_t *args, size_t arg_count);
 
@@ -301,6 +320,7 @@ z_result_t zext_event_release(uint64_t upto);
 
 /* How many events a full log refused under drop-newest. */
 uint32_t zext_event_dropped(void);
+#endif /* WZ_FEATURE_EVENT_RING */
 
 /* The node's supervisor: checkpoints a program feeds, each with a deadline, and
  * a hook that runs once for a checkpoint that missed its deadline. Part of the
@@ -332,6 +352,7 @@ typedef void zext_supervision_hook_fn(void *context, uint8_t checkpoint);
  * still marked expired and makes the supervisor unhealthy. The hook must be safe
  * to call from the thread that calls zext_supervision_check, and context must
  * stay valid, for as long as it is set. Z_OK. */
+#if defined(WZ_FEATURE_SUPERVISION) && WZ_FEATURE_SUPERVISION == 1
 z_result_t zext_supervision_set_hook(zext_supervision_hook_fn *hook,
                                        void *context);
 
@@ -363,6 +384,7 @@ uint8_t zext_supervision_healthy(void);
 
 /* The state of a checkpoint, one of the values above. */
 uint8_t zext_supervision_state(uint8_t checkpoint);
+#endif /* WZ_FEATURE_SUPERVISION */
 
 /* The node's resource snapshot: a fixed-layout, versioned record of the CPU
  * use, the heap and the tasks the platform reports, and of how the messages the
@@ -408,6 +430,7 @@ typedef int8_t zext_snapshot_source_fn(void *context,
  * taken, with the message counts and no part of the platform's. The source must
  * be safe to call from the thread that calls zext_snapshot_poll, and context
  * must stay valid, for as long as it is set. Z_OK. */
+#if defined(WZ_FEATURE_RESOURCE_SNAPSHOT) && WZ_FEATURE_RESOURCE_SNAPSHOT == 1
 z_result_t zext_snapshot_set_source(zext_snapshot_source_fn *read,
                                       void *context);
 
@@ -428,6 +451,7 @@ size_t zext_snapshot_size(void);
  * capacity is less than zext_snapshot_size; Z_ERR_NULL for a null out or
  * length. */
 z_result_t zext_snapshot_read(uint8_t *out, size_t capacity, size_t *length);
+#endif /* WZ_FEATURE_RESOURCE_SNAPSHOT */
 
 /* The sending side of a declared segment profile: one message of the program's
  * own cut into pieces, each an ordinary sample on the message's key whose
@@ -506,6 +530,7 @@ typedef z_result_t zext_segment_piece_fn(void *context, const uint8_t *piece,
  * (-75) for text that is not UTF-8 or an unknown rollover;
  * _Z_ERR_CONFIG_INVALID_VALUE (-89) for a profile or values text that is
  * refused. */
+#if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
 z_result_t zext_segment_sender_new(zext_owned_segment_sender_t *this_,
                                      const char *profile_json,
                                      const char *values_json,
@@ -560,6 +585,7 @@ void zext_segment_sender_drop(zext_moved_segment_sender_t *this_);
 void zext_internal_segment_sender_null(zext_owned_segment_sender_t *this_);
 bool zext_internal_segment_sender_check(
     const zext_owned_segment_sender_t *this_);
+#endif /* WZ_FEATURE_SEGMENT_SENDER */
 
 /* Reception supervision per stream: whether each periodic stream a program
  * receives keeps arriving. Part of the unstable surface, and present only in a
@@ -663,6 +689,7 @@ typedef struct zext_moved_stream_supervisor_t {
  * Z_OK; Z_ERR_NULL for a NULL this_ or slots, or a NULL values under
  * last-value; Z_ERR_INVALID for a slot_count of 0 or past 2^32 - 1, a start
  * delay past 2147483647, or under last-value a value_cell of 0. */
+#if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 z_result_t zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
     size_t slot_count, uint8_t *values, size_t value_cell,
@@ -762,6 +789,7 @@ void zext_internal_stream_supervisor_null(
     zext_owned_stream_supervisor_t *this_);
 bool zext_internal_stream_supervisor_check(
     const zext_owned_stream_supervisor_t *this_);
+#endif /* WZ_FEATURE_E2E_SUPERVISION */
 
 /* End-to-end protection of the program's payload: a header in front of it
  * that lets a receiver judge whether the frame is the one its sender built
@@ -818,6 +846,7 @@ typedef struct zext_e2e_sender_options_t {
 } zext_e2e_sender_options_t;
 
 /* One stream, a first counter of 0, refuse after the largest, no cache. */
+#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
 void zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
 
 /* A sender for profile_json with the fixed header values values_json, made as
@@ -872,6 +901,7 @@ zext_moved_e2e_sender_t *zext_e2e_sender_move(
 void zext_e2e_sender_drop(zext_moved_e2e_sender_t *this_);
 void zext_internal_e2e_sender_null(zext_owned_e2e_sender_t *this_);
 bool zext_internal_e2e_sender_check(const zext_owned_e2e_sender_t *this_);
+#endif /* WZ_FEATURE_E2E_SENDER */
 
 /* How a receiver's streams are chosen. */
 #define ZEXT_E2E_KEYING_INDEXED 0         /* the program names the stream */
@@ -932,7 +962,9 @@ typedef struct zext_e2e_receiver_options_t {
 } zext_e2e_receiver_options_t;
 
 /* One stream named by the program, the profile's gap. */
+#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
 void zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
+#endif
 
 /* The verdict on one frame. The payload is frame + payload_offset, for
  * payload_len bytes, whatever the status. */
@@ -970,6 +1002,7 @@ typedef struct zext_e2e_verdict_t {
  * text or option refused (no stream, a gap above the profile's ceiling, sender
  * keying under a cell with no sender, more slots than E2E_SENDER_SLOTS, a bound
  * list that does not fit), refusal saying why. */
+#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
 z_result_t zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,
                                    const char *profile_json,
                                    const char *expected_json,
@@ -988,11 +1021,13 @@ z_result_t zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_,
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason
  * (either out may be NULL), and the sender a slot holds (false for a free
  * slot or no such slot). */
+#if defined(WZ_FEATURE_E2E_SENDER_DEMUX) && WZ_FEATURE_E2E_SENDER_DEMUX == 1
 z_result_t zext_e2e_receiver_counts(
     const zext_loaned_e2e_receiver_t *this_, uint64_t *not_listed,
     uint64_t *full);
 bool zext_e2e_receiver_slot_sender(const zext_loaned_e2e_receiver_t *this_,
                                      size_t slot, uint64_t *out);
+#endif
 
 const zext_loaned_e2e_receiver_t *zext_e2e_receiver_loan(
     const zext_owned_e2e_receiver_t *this_);
@@ -1002,6 +1037,7 @@ void zext_e2e_receiver_drop(zext_moved_e2e_receiver_t *this_);
 void zext_internal_e2e_receiver_null(zext_owned_e2e_receiver_t *this_);
 bool zext_internal_e2e_receiver_check(
     const zext_owned_e2e_receiver_t *this_);
+#endif /* WZ_FEATURE_E2E_RECEIVER */
 
 /* ---- Instance keys (instance-key) --------------------------------------- */
 
@@ -1098,6 +1134,7 @@ typedef struct zext_instance_key_t {
   size_t instance;  /* for _INDEXED */
 } zext_instance_key_t;
 
+#if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
 void zext_instance_keyer_options_default(
     zext_instance_keyer_options_t *this_);
 
@@ -1159,21 +1196,25 @@ z_result_t zext_instance_keyer_set_last(
  * verdict say; verdict is zeroed for a dropped frame, which moves nothing.
  * _Z_ERR_CONFIG_INVALID_VALUE for a receiver kept per sender or with fewer
  * streams than the keyer has instances. */
+#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
 z_result_t zext_instance_keyer_judge(
     const zext_loaned_instance_keyer_t *this_,
     const zext_loaned_e2e_receiver_t *receiver, const uint8_t *frame,
     size_t len, uint64_t now_ms, zext_instance_key_t *key,
     zext_e2e_verdict_t *verdict);
+#endif
 /* With e2e-sender: protect payload on sender's counter stream of its
  * instance. Z_EINVAL when the payload is no instance (key says why; nothing is
  * built and no counter value consumed); Z_ERR_OVERFLOW when capacity is
  * short; _Z_ERR_CONFIG_INVALID_VALUE for a sender with fewer streams than the
  * keyer has instances. */
+#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
 z_result_t zext_instance_keyer_protect(
     const zext_loaned_instance_keyer_t *this_,
     const zext_loaned_e2e_sender_t *sender, const uint8_t *payload,
     size_t len, uint64_t now_ms, uint8_t *out, size_t capacity,
     size_t *written, uint64_t *counter, zext_instance_key_t *key);
+#endif
 const zext_loaned_instance_keyer_t *zext_instance_keyer_loan(
     const zext_owned_instance_keyer_t *this_);
 zext_moved_instance_keyer_t *zext_instance_keyer_move(
@@ -1183,6 +1224,7 @@ void zext_instance_keyer_drop(zext_moved_instance_keyer_t *this_);
 void zext_internal_instance_keyer_null(zext_owned_instance_keyer_t *this_);
 bool zext_internal_instance_keyer_check(
     const zext_owned_instance_keyer_t *this_);
+#endif /* WZ_FEATURE_INSTANCE_KEY */
 
 /* wz's own result codes of the doors below, outside zenoh-pico's own codes
  * (-128 to -65), so a later zenoh-pico code cannot take them. */
@@ -1291,6 +1333,10 @@ typedef struct zext_owned_decl_watch_t {
  * build hears no declaration of that kind; _Z_ERR_SYSTEM_OUT_OF_MEMORY when
  * the session holds as many watches as its MAX_DECL_WATCHES admits, or as
  * many observers of what a peer declares as their bound allows. */
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+    WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+    WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
 z_result_t zext_decl_watch_declare(const z_loaned_session_t *session,
                                      zext_owned_decl_watch_t *watch,
                                      uint8_t entity,
@@ -1303,6 +1349,7 @@ z_result_t zext_decl_watch_declare(const z_loaned_session_t *session,
  * watch's own callback, when it runs as the callback returns. A NULL watch, or
  * one that holds none, is left as it is. */
 void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
+#endif
 
 /* z_get, addressed to the one node peer names: it is asked on the link that
  * reaches that node and on no other, not of the session's own queryables and
@@ -1349,6 +1396,7 @@ typedef struct {
  * is named once. Z_OK; Z_ERR_NULL for a NULL out, or a NULL slots with a
  * count; Z_ERR_INVALID for no slot or a slot past 63. A refused call leaves
  * out as it was. */
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
                                       zext_link_set_t *out);
 
@@ -1595,6 +1643,7 @@ typedef struct zext_entity_links_row_t {
 z_result_t zext_config_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows,
                                       size_t count);
+#endif /* WZ_FEATURE_SWITCH_DOORS */
 
 /* ---- A closed key set (key-set-closed) ---------------------------------- */
 
@@ -1799,6 +1848,7 @@ typedef struct zext_moved_replay_publisher_t {
 
 /* The storage a cache of shape takes; 0 for a NULL shape, one with no depth,
  * instance or frame room, or one whose size overflows. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
 size_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape);
 
 /* A cache of shape over storage, on session (whose policies and
@@ -1864,6 +1914,7 @@ void zext_internal_replay_publisher_null(
     zext_owned_replay_publisher_t *this_);
 bool zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
+#endif /* WZ_FEATURE_REPLAY_CACHE */
 
 /* One row of a subscriber's table of publishers. Its size is fixed with this
  * header, as zext_stream_slot_t's is. */
@@ -1943,6 +1994,7 @@ typedef struct zext_moved_replay_subscriber_t {
 
 /* No storage, a depth of 1, the querier's bound, stream 0, the library's
  * clock, and no deadlines. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
 void zext_replay_subscriber_options_default(
     zext_replay_subscriber_options_t *this_);
 
@@ -1989,6 +2041,7 @@ void zext_internal_replay_subscriber_null(
     zext_owned_replay_subscriber_t *this_);
 bool zext_internal_replay_subscriber_check(
     const zext_owned_replay_subscriber_t *this_);
+#endif /* WZ_FEATURE_REPLAY_CACHE */
 
 /* ---- Declarations told again ------------------------------------------- */
 
@@ -2015,7 +2068,9 @@ z_result_t zext_redeclare(const z_loaned_session_t *session);
  * tester holding a statement can tell whether this library is that build.
  * In a build with the conformance-digest capability (on in a build that
  * names nothing, off in the zenoh-pico preset). */
+#if defined(WZ_FEATURE_CONFORMANCE_DIGEST) && WZ_FEATURE_CONFORMANCE_DIGEST == 1
 const char *zext_conformance_digest(void);
+#endif
 
 /* ---- Key ids every node of a deployment shares (shared-key-ids) ---- */
 
@@ -2046,6 +2101,7 @@ const char *zext_conformance_digest(void);
  * states no dictionary, and with Z_ERR_OVERFLOW a dictionary of more entries
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
  * config's document states under zext/limits. */
+#if defined(WZ_FEATURE_SHARED_KEY_IDS) && WZ_FEATURE_SHARED_KEY_IDS == 1
 z_result_t zext_config_key_ids(z_loaned_config_t *config,
                                  const uint16_t *ids,
                                  const char *const *keys, size_t count);
@@ -2066,6 +2122,7 @@ z_result_t zext_config_key_ids(z_loaned_config_t *config,
 z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
                                            const char *locator,
                                            const char *form);
+#endif /* WZ_FEATURE_SHARED_KEY_IDS */
 
 /* ---- What one link is opened with (link-settings) ---- */
 
@@ -2585,6 +2642,7 @@ typedef struct zext_moved_transport_t {
  * A table longer than the library's is taken when every byte past the
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled. */
+#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
 z_result_t zext_transport_new(zext_owned_transport_t *this_,
                                 const zext_transport_t *transport);
 
@@ -2613,6 +2671,7 @@ z_result_t zext_transport_received(const zext_loaned_transport_t *transport,
 z_result_t zext_transport_event(const zext_loaned_transport_t *transport,
                                   zext_link_t link,
                                   zext_link_event_t event);
+#endif /* WZ_FEATURE_APP_TRANSPORT */
 
 /* Why a link went: a kind, and the stack's own number for it (errno, a
  * Winsock code, the program's own), 0 for none. Both engines read a socket's
@@ -2642,6 +2701,7 @@ typedef struct zext_link_cause_t {
  * struct or a kind no ZEXT_LINK_CAUSE_* names; ZEXT_ERR_UNSUPPORTED for a
  * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
+#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
 z_result_t zext_transport_failed(const zext_loaned_transport_t *transport,
                                    zext_link_t link,
                                    const zext_link_cause_t *cause);
@@ -2663,6 +2723,7 @@ zext_moved_transport_t *zext_transport_move(
 void zext_transport_drop(zext_moved_transport_t *this_);
 void zext_internal_transport_null(zext_owned_transport_t *this_);
 bool zext_internal_transport_check(const zext_owned_transport_t *this_);
+#endif /* WZ_FEATURE_APP_TRANSPORT */
 
 /* The local binding of a group link, read for the program's stack. The
  * program's open of a ZEXT_LINK_GROUP is handed the group's locator, whose
@@ -2700,7 +2761,9 @@ typedef struct zext_group_binding_t {
  * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the
  * build does not read (bind= without the multicast-locator-keys capability)
  * and for a group of a kind other than UDP. Nothing is written on a refusal. */
+#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
 z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
+#endif
 
 /* ================================================ why a link went
  *
@@ -2828,6 +2891,7 @@ typedef struct zext_moved_time_base_t {
  * or a NULL now_ns; Z_EINVAL for a struct_size short of the end of now_ns;
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
  * bytes past it are not all zero. */
+#if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
 z_result_t zext_time_base_new(zext_owned_time_base_t *this_,
                                 const zext_time_base_t *time_base);
 
@@ -2850,6 +2914,7 @@ zext_moved_time_base_t *zext_time_base_move(
 void zext_time_base_drop(zext_moved_time_base_t *this_);
 void zext_internal_time_base_null(zext_owned_time_base_t *this_);
 bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
+#endif /* WZ_FEATURE_TIME_BASE */
 
 /* ================================================ fixed pools for the library's objects
  *
@@ -2987,6 +3052,7 @@ typedef struct zext_object_pool_class_t {
  * _Z_ERR_SYSTEM_OUT_OF_MEMORY for more than the address space holds;
  * Z_EINVAL for a struct_size short of the base (THE SIZE) or a payload_bytes
  * not 0. */
+#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
 z_result_t zext_object_pool_bytes(const zext_object_pool_counts_t *counts,
                                     size_t *out_bytes);
 
@@ -3006,8 +3072,10 @@ z_result_t zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
  * (THE SIZE) or a payload_bytes not 0; _Z_ERR_SYSTEM_OUT_OF_MEMORY for a len
  * under what zext_object_pool_bytes answers. A refused call writes nothing
  * at base. */
+#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
 z_result_t zext_object_pool_place(void *base, size_t len,
                                     const zext_object_pool_counts_t *counts);
+#endif
 
 /* The pools of size class (0 to ZEXT_OBJECT_POOL_CLASSES - 1) together, in
  * out: the class's largest slot (slot_bytes; each slot of an object is the
@@ -3024,6 +3092,7 @@ z_result_t zext_object_pool_class(size_t class_index,
  * also when none are reserved; Z_EINVAL while an object is held in them,
  * which keeps them. */
 z_result_t zext_object_pool_release(void);
+#endif /* WZ_FEATURE_OBJECT_POOL */
 
 /* ================================================ channels in the program's memory
  *
@@ -3265,7 +3334,9 @@ typedef struct zext_object_pool_kind_t {
  * short of the struct or a number no kind has (a gap, or past the last);
  * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
  * the cooperative engine lies in its own arena). A refusal writes nothing. */
+#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
 z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
+#endif
 
 /* ================================================ the TLS library's memory
  *
@@ -3363,6 +3434,7 @@ typedef struct zext_message_entry_t {
  *
  * Z_OK; Z_ERR_NULL for a NULL this_ or text; Z_EINVAL (-75) for text that is
  * not UTF-8; _Z_ERR_CONFIG_INVALID_VALUE for a catalog refused. */
+#if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
 z_result_t zext_message_catalog_new(zext_owned_message_catalog_t *this_,
                                       const char *text,
                                       z_owned_string_t *refusal);
@@ -3409,10 +3481,12 @@ uint32_t zext_message_catalog_supervision_start_delay(
  * rollover; _Z_ERR_CONFIG_INVALID_VALUE when the node does not publish the
  * message, the message is not protected or an option is refused, refusal
  * saying why; Z_ERR_NULL for a NULL catalog or out. */
+#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
 z_result_t zext_message_catalog_e2e_sender_new(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     const zext_e2e_sender_options_t *options, zext_owned_e2e_sender_t *out,
     z_owned_string_t *refusal);
+#endif
 
 /* With e2e-receiver: the receiver node judges message index with, from the
  * message's profile and header values, with one slot per sender the entry
@@ -3424,9 +3498,11 @@ z_result_t zext_message_catalog_e2e_sender_new(
  * _Z_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
  * or it is not protected, refusal saying why; Z_ERR_NULL for a NULL catalog
  * or out. */
+#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
 z_result_t zext_message_catalog_e2e_receiver_new(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     zext_owned_e2e_receiver_t *out, z_owned_string_t *refusal);
+#endif
 
 /* With e2e-supervision: how many rows a reception supervisor of node takes
  * for message index (one per sender the entry lists, else one), and the door
@@ -3442,6 +3518,7 @@ z_result_t zext_message_catalog_e2e_receiver_new(
  * or its reception is not supervised; the code of
  * zext_stream_supervisor_add when the supervisor refuses a row, the rows
  * before it added and counted in written; Z_ERR_NULL for a NULL argument. */
+#if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 z_result_t zext_message_catalog_supervision_rows(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     size_t *out_rows, z_owned_string_t *refusal);
@@ -3449,6 +3526,7 @@ z_result_t zext_message_catalog_supervise(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     const zext_loaned_stream_supervisor_t *supervisor, uint32_t *out_streams,
     size_t capacity, size_t *written, z_owned_string_t *refusal);
+#endif
 
 const zext_loaned_message_catalog_t *zext_message_catalog_loan(
     const zext_owned_message_catalog_t *this_);
@@ -3459,6 +3537,7 @@ void zext_internal_message_catalog_null(
     zext_owned_message_catalog_t *this_);
 bool zext_internal_message_catalog_check(
     const zext_owned_message_catalog_t *this_);
+#endif /* WZ_FEATURE_MESSAGE_CATALOG */
 
 /* ================================================ the payload of a catalog message
  *
@@ -3552,6 +3631,7 @@ typedef struct zext_moved_message_payload_t {
  * every error; on _Z_ERR_CONFIG_INVALID_VALUE (-89) refusal (which may be
  * NULL) holds why the bytes are refused. Z_ERR_NULL (-127) for a NULL this_,
  * or NULL bytes with a length. */
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
 z_result_t zext_payload_schema_from_descriptor_set(
     zext_owned_payload_schema_t *this_, const uint8_t *bytes, size_t len,
     z_owned_string_t *refusal);
@@ -3701,6 +3781,7 @@ void zext_internal_message_payload_null(
     zext_owned_message_payload_t *this_);
 bool zext_internal_message_payload_check(
     const zext_owned_message_payload_t *this_);
+#endif /* WZ_FEATURE_MESSAGE_PAYLOAD */
 
 /* ================================================ the most memory a session holds
  *
@@ -3761,6 +3842,7 @@ typedef struct zext_session_memory_row_t {
 
 /* The most session holds, in out. A closed session reports what it held
  * while open. Z_OK; Z_ERR_NULL for a NULL out or a NULL session. */
+#if defined(WZ_FEATURE_SESSION_MEMORY) && WZ_FEATURE_SESSION_MEMORY == 1
 z_result_t zext_session_memory(const z_loaned_session_t *session,
                                  zext_session_memory_t *out);
 
@@ -3770,6 +3852,7 @@ z_result_t zext_session_memory(const z_loaned_session_t *session,
 z_result_t zext_session_memory_row(const z_loaned_session_t *session,
                                      size_t index,
                                      zext_session_memory_row_t *out);
+#endif
 
 /* ================================================ a locality, an encoding
  *
@@ -4028,7 +4111,10 @@ typedef struct zext_history_storage_t {
 /* The bytes a history of samples samples (one at least) takes when each
  * sample's key, payload, encoding schema and attachment take at most
  * sample_bytes together; 0 when the size overflows. */
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
 size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
+#endif
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
@@ -4060,9 +4146,12 @@ z_result_t zext_declare_advanced_publisher_in(
  * call of the old clock; one already running may still be inside it.
  *
  * Z_OK; Z_ERR_NULL for a NULL session. */
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
 z_result_t zext_session_history_clock(const z_loaned_session_t *session,
                                         zext_clock_read_fn *read,
                                         void *context);
+#endif
 
 /* ================================================ a session's region
  *
@@ -4095,6 +4184,7 @@ typedef struct zext_session_region_state_t {
  * ZEXT_ERR_UNSUPPORTED on the tokio engine. z_open over a region another
  * open or a session holds, or too short for the arena, answers
  * _Z_ERR_SYSTEM_OUT_OF_MEMORY. */
+#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
 z_result_t zext_config_session_region(z_loaned_config_t *config, void *base,
                                       size_t len);
 
@@ -4103,6 +4193,7 @@ z_result_t zext_config_session_region(z_loaned_config_t *config, void *base,
  * not aligned, or a head that holds no record. A refusal writes nothing. */
 z_result_t zext_session_region_state(const void *base,
                                      zext_session_region_state_t *out);
+#endif
 
 /* ================================================ the extension interface
  *
@@ -4128,6 +4219,13 @@ z_result_t zext_session_region_state(const void *base,
 #define ZEXT_INTERFACE_MAJOR 1
 #define ZEXT_INTERFACE_MINOR 3
 
+#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)
 typedef struct zext_interface_version_t {
     uint32_t struct_size;
     uint16_t major;
@@ -4164,8 +4262,10 @@ typedef struct zext_session_facts_t {
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
 } zext_session_facts_t;
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 z_result_t zext_interface_session_facts(const z_loaned_session_t *session,
                                           zext_session_facts_t *out);
+#endif
 
 /* What the library says of the process's runtime: the rows its limits lend
  * each machine a door of the additional features makes, how many messages
@@ -4238,9 +4338,11 @@ uint16_t zext_interface_major_1(void);
  * same with the version the doors need; Z_ERR_NULL for a NULL out; Z_EINVAL
  * for a struct_size smaller than the struct, nothing written. */
 z_result_t zext_additional_interface(zext_interface_version_t *out);
+#endif
 
 #ifdef __cplusplus
 }
 #endif
 
 #endif /* ZEXT_H */
+
