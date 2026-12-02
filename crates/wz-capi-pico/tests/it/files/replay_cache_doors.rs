@@ -100,6 +100,11 @@ type Seen = Arc<Mutex<Vec<Got>>>;
 unsafe extern "C" fn on_sample(context: *mut c_void, sample: *const zext_replay_sample_t) {
     let seen = &*context.cast_const().cast::<Seen>();
     let sample = &*sample;
+    // The library states the bytes it filled, which a program built later reads fields under.
+    assert_eq!(
+        sample.struct_size,
+        std::mem::size_of::<zext_replay_sample_t>()
+    );
     seen.lock().unwrap().push(Got {
         from_replay: sample.from_replay == 1,
         judged: sample.judged == 1,
@@ -166,6 +171,7 @@ impl Peer {
             Z_OK
         );
         let shape = zext_replay_shape_t {
+            struct_size: core::mem::size_of::<zext_replay_shape_t>(),
             frame_max: 64,
             depth: DEPTH,
             instances: 1,
@@ -215,6 +221,7 @@ impl Peer {
         let profile = CString::new(SEGMENTS).unwrap();
         let values = CString::new(SEGMENT_VALUES).unwrap();
         let mut options: zext_replay_serve_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_replay_serve_options_t>();
         zext_replay_serve_options_default(&mut options);
         options.segment_profile = profile.as_ptr();
         options.segment_values = values.as_ptr();
@@ -271,6 +278,7 @@ impl Listener {
         let held_cell = 64;
         let mut held = vec![0u8; 8 * (4 + held_cell)];
         let mut options: zext_replay_subscriber_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
         zext_replay_subscriber_options_default(&mut options);
         options.slots = slots.as_mut_ptr();
         options.slot_count = slots.len();
@@ -569,6 +577,7 @@ fn the_publisher_doors_refuse_by_name() {
         );
 
         let shape = zext_replay_shape_t {
+            struct_size: core::mem::size_of::<zext_replay_shape_t>(),
             frame_max: 8,
             depth: 2,
             instances: 1,

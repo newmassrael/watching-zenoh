@@ -2689,6 +2689,7 @@ mod tests {
     fn a_link_answers_its_accessors_and_survives_its_original() {
         use wz_capi_core::faces::LinkSnapshot;
         let snapshot = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "tcp/127.0.0.1:7447".to_owned(),
             dst: "tcp/127.0.0.1:35000".to_owned(),
             kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
@@ -2743,6 +2744,7 @@ mod tests {
     fn a_group_members_link_reads_as_zenohs_multicast_link() {
         use wz_capi_core::faces::{GroupLink, LinkSnapshot};
         let snapshot = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "udp/127.0.0.1:40000".to_owned(),
             dst: "udp/127.0.0.1:40001".to_owned(),
             kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
@@ -2807,6 +2809,7 @@ mod tests {
             (LinkKind::Udp, false, Z_RELIABILITY_BEST_EFFORT),
         ] {
             let snapshot = LinkSnapshot {
+                cause: wz_session_core::link::LinkCause::UNSTATED,
                 src: "quic/127.0.0.1:7447".to_owned(),
                 dst: "quic/127.0.0.1:35000".to_owned(),
                 kind: Some(kind),
@@ -2838,6 +2841,7 @@ mod tests {
     fn a_link_event_lends_its_link() {
         use wz_capi_core::faces::LinkSnapshot;
         let snapshot = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "tcp/a".to_owned(),
             dst: "tcp/b".to_owned(),
             kind: None,

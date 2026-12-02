@@ -13,13 +13,23 @@
  * Include the drop-in header of the library first; the declarations here use its types.
  *
  * SIZED STRUCTS. Each struct a door writes into the program's memory, and the
- * counts the object pool doors read from it, starts with size_t struct_size,
- * which the program sets to the sizeof of the struct it was compiled with. A
- * field is only ever added at the end of its struct. A door writes no byte
- * past struct_size and sets struct_size to the bytes it wrote; it reads no
- * count past struct_size, reading such a count as 0; and it refuses a
- * struct_size short of the struct as it was when it took its size with
- * Z_EINVAL, writing nothing.
+ * counts and the tables of calls the doors read from it, starts with size_t
+ * struct_size, which the program sets to the sizeof of the struct it was
+ * compiled with. A field is only ever added at the end of its struct. A door
+ * writes no byte past struct_size and sets struct_size to the bytes it wrote;
+ * it reads no field past struct_size, reading such a field as 0 (a call as
+ * NULL); it refuses a struct_size short of the struct's base (the struct as it
+ * was when it took its size, or as its own text says) with Z_EINVAL, writing
+ * nothing; and it refuses a struct read from the program that is longer than
+ * the library's and sets a byte past it with ZEXT_ERR_UNSUPPORTED.
+ *
+ * An options struct's *_default writes the library's defaults no further than
+ * struct_size, leaving struct_size and the program's bytes past the library's
+ * struct as they were, and writes nothing for a struct_size short of the
+ * base: zero the struct and set struct_size before asking for the defaults,
+ * e.g. zext_e2e_sender_options_t o = {.struct_size = sizeof o}; so a field
+ * this library does not have reads as unset. A door that takes options reads
+ * them under the rule above.
  */
 
 #ifndef ZEXT_H
@@ -473,6 +483,7 @@ typedef struct zext_segment_result_t {
 /* The options of a put. timestamp is a const z_timestamp_t *, BORROWED for the
  * call, that every piece carries; NULL for none. */
 typedef struct zext_segment_put_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const void *timestamp;
 } zext_segment_put_options_t;
 
@@ -590,7 +601,9 @@ bool zext_internal_segment_sender_check(
  * its lock. The clock and the callback run inside that lock on the thread that
  * polls, so neither may call a door of its own supervisor. */
 
-/* One row of the program's table, owned by the supervisor while it lives. */
+/* One row of the program's table, owned by the supervisor while it lives. Its
+ * size is fixed with this header, as an array of rows the program allocates
+ * is strided by it: a library that needs more per row takes a new type. */
 typedef struct zext_stream_slot_t {
   uint32_t _opaque[5];
 } zext_stream_slot_t;
@@ -599,15 +612,16 @@ typedef struct zext_stream_slot_t {
  * returns 0, or returns anything else when it cannot say what time it is. */
 typedef int8_t zext_stream_clock_fn(void *context, uint32_t *now_ms);
 
-/* One loss, as the callback reads it: 32 bytes on a 64-bit target, 24 on a
+/* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
  * 32-bit one. It and the value it points to are valid only for the call. */
 typedef struct zext_stream_loss_t {
+  size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
+                           CALLBACK IS HANDED, at zext_decl_event_t) */
   uint32_t stream;      /* the number zext_stream_supervisor_add gave it */
   uint32_t sender;      /* the sender it was added with */
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
-  uint16_t reserved;
-  uint32_t reserved2;
+  uint16_t reserved;    /* zero */
   const uint8_t *value; /* under last-value the stream's last payload; NULL
                            under status-only or when none was kept */
   size_t value_len;
@@ -792,6 +806,7 @@ typedef struct zext_moved_e2e_sender_t {
 } zext_moved_e2e_sender_t;
 
 typedef struct zext_e2e_sender_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint64_t first_counter; /* the first frame of every stream carries it */
   size_t streams;         /* how many streams, at least 1 */
   zext_e2e_rollover_t rollover; /* ZEXT_E2E_ROLLOVER_* */
@@ -903,6 +918,7 @@ typedef struct zext_moved_e2e_receiver_t {
 } zext_moved_e2e_receiver_t;
 
 typedef struct zext_e2e_receiver_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
                              0 for the profile's own */
   const uint64_t *senders; /* the bound list, BORROWED for the call */
@@ -1024,7 +1040,9 @@ bool zext_internal_e2e_receiver_check(
 
 #if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
 /* One .proto file: the name other files import it by, and its text, both
- * NUL-terminated UTF-8, borrowed for the call. */
+ * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
+ * header, as an array of files the program allocates is strided by it: a
+ * file that needs more is a new type. */
 typedef struct zext_proto_file_t {
   const char *name;
   const char *text;
@@ -1042,6 +1060,7 @@ typedef struct zext_moved_instance_keyer_t {
 } zext_moved_instance_keyer_t;
 
 typedef struct zext_instance_keyer_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *storage;      /* the last values, value_capacity bytes per
                             instance; the program's, valid and untouched until
                             the keyer is dropped */
@@ -1214,16 +1233,16 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_DECL_QUERYABLE 1
 #define ZEXT_DECL_TOKEN 2
 
-/* One event, as the callback reads it: 48 bytes on a 64-bit target, 40 on a
+/* One event, as the callback reads it: 56 bytes on a 64-bit target, 40 on a
  * 32-bit one. It and the key it points to are valid only for the call. */
 typedef struct zext_decl_event_t {
+  size_t struct_size; /* the bytes the library filled (below) */
   uint8_t kind;      /* ZEXT_DECL_DECLARED, _UNDECLARED, _SYNCED or _LOST */
   uint8_t entity;    /* the kind the watch is of: ZEXT_DECL_SUBSCRIBER,
                         _QUERYABLE or _TOKEN */
   uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
                         is not known */
-  uint8_t reserved;
-  uint32_t reserved2;
+  uint8_t reserved;  /* zero */
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST */
@@ -1234,7 +1253,14 @@ typedef struct zext_decl_event_t {
                         zid_len */
 } zext_decl_event_t;
 
-/* The program's callback. It runs where the session hands out its callbacks,
+/* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
+ * zext_replay_sample_t) are the library's, valid for the call. Each starts
+ * with size_t struct_size, the bytes the library filled, and a member is
+ * only ever added at its end: a program reads a member only when the member
+ * ends at or under struct_size, so a program built against a later header
+ * reads none this library does not fill.
+ *
+ * The program's callback. It runs where the session hands out its callbacks,
  * with no lock of the library held, so it may call into the session. */
 typedef void zext_decl_watch_fn(void *context,
                                   const zext_decl_event_t *event);
@@ -1291,7 +1317,8 @@ void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
  *
  * Declared where the drop-in header declares z_get: its types are the query
  * plane's, which a header without Z_FEATURE_QUERY does not have. */
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(WZ_FEATURE_GET_TO_PEER) && WZ_FEATURE_GET_TO_PEER == 1
 z_result_t zext_get_to_peer(const z_loaned_session_t *session,
                               const z_loaned_keyexpr_t *keyexpr,
                               const char *parameters,
@@ -1450,6 +1477,7 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
 #define ZEXT_REPLAY_NO_SUBSCRIBER 255
 
 typedef struct zext_replay_shape_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   size_t frame_max;   /* the longest frame kept, at least 1 */
   uint32_t depth;     /* frames per instance, 1 to REPLAY_DEPTH_MAX */
   uint32_t instances; /* at least 1 */
@@ -1470,6 +1498,7 @@ typedef struct zext_replay_publisher_counts_t {
  * next number: answers are numbered on, back to first_transfer only past the
  * largest number the field holds. */
 typedef struct zext_replay_serve_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *segment_profile;
   const char *segment_values;
   uint64_t first_transfer;
@@ -1554,7 +1583,8 @@ void zext_internal_replay_publisher_null(
 bool zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 
-/* One row of a subscriber's table of publishers. */
+/* One row of a subscriber's table of publishers. Its size is fixed with this
+ * header, as zext_stream_slot_t's is. */
 typedef struct zext_replay_publisher_slot_t {
   uint64_t _opaque[4];
 } zext_replay_publisher_slot_t;
@@ -1563,9 +1593,12 @@ typedef struct zext_replay_publisher_slot_t {
  * returns 0, or returns anything else when it cannot say what time it is. */
 typedef int8_t zext_replay_clock_fn(void *context, uint32_t *now_ms);
 
-/* One sample handed to the program: 128 bytes on a 64-bit target. It and the
- * frame it points to are valid only for the call. */
+/* One sample handed to the program: 136 bytes on a 64-bit target. It and the
+ * frame it points to are valid only for the call; struct_size states the
+ * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
+ * zext_decl_event_t). */
 typedef struct zext_replay_sample_t {
+  size_t struct_size;
   const uint8_t *frame;
   size_t len;
   zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */
@@ -1581,6 +1614,7 @@ typedef void zext_replay_deliver_fn(void *context,
 typedef void zext_replay_drop_fn(void *context);
 
 typedef struct zext_replay_subscriber_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   zext_replay_publisher_slot_t *slots; /* at least one row */
   size_t slot_count;
   uint8_t *held;    /* under hold-back: cells of 4 + held_cell bytes */
@@ -1686,7 +1720,9 @@ bool zext_internal_replay_subscriber_check(
  * The number of links told (0 when none is up), Z_ERR_SESSION_CLOSED for a
  * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
  * record of what it declared, Z_ERR_NULL for a null session. */
+#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
 z_result_t zext_redeclare(const z_loaned_session_t *session);
+#endif
 
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
@@ -1810,7 +1846,8 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
  * read; Z_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on
  * the tokio engine, which runs the session on a thread of its own; Z_ERR_NULL
  * for a NULL session. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 z_result_t zext_session_step(const z_loaned_session_t *session,
                                uint32_t timeout_ms);
 #endif
@@ -1850,39 +1887,51 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  * the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a transport that
  * an application-driven session holds bound to its drive thread. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-typedef uint8_t zext_drive_t;
-#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
-#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
-
 #define ZEXT_ERR_APP_DRIVEN (-27)       /* no read task drives this session */
 #define ZEXT_ERR_NOT_DRIVE_THREAD (-28) /* not the session's drive thread */
 #define ZEXT_ERR_STEP_REENTERED (-29)   /* a step inside a step or a transport
                                            call */
+#endif
+
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_CONFIG_DRIVE) && WZ_FEATURE_CONFIG_DRIVE == 1
+typedef uint8_t zext_drive_t;
+#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
+#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
 
 /* Z_OK; Z_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
  * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
  * second call replaces the first. */
 z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
+#endif
 
-/* What a step did and left. next_due_ms is how long the session can go
- * unstepped, in milliseconds of its clock (its time base's when the config
- * names one): 0 with input held for the next step, UINT32_MAX with nothing
- * due; a program sleeps until then, or until its own work or its transport's
- * input, and steps again. sends_not_made counts the datagrams not sent since
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
+
+/* What a step did and left, sized by the program (SIZED STRUCTS, at the top
+ * of this file): 24 bytes on a 64-bit target, 20 on a 32-bit one. next_due_ms
+ * is how long the session can go unstepped, in milliseconds of its clock (its
+ * time base's when the config names one): 0 with input held for the next
+ * step, UINT32_MAX with nothing due; a program sleeps until then, or until
+ * its own work or its transport's input, and steps again. sends_not_made counts the datagrams not sent since
  * the last report because another thread than the drive thread made them;
  * writes_not_sent the puts, deletes and gets refused since the last report
  * for want of a link up; faces_up the links up after the step, above 0 once
  * an application-driven open is done. */
 typedef struct zext_session_step_report_t {
+    size_t struct_size;
     uint32_t next_due_ms;
     uint32_t sends_not_made;
     uint32_t writes_not_sent;
     uint16_t faces_up;
+    uint16_t reserved; /* zero */
 } zext_session_step_report_t;
 
 /* zext_session_step, and what the step did and left written to report (only
- * with Z_OK). Its answers are zext_session_step's, and Z_ERR_NULL for a NULL
- * report. */
+ * with Z_OK, no further than its struct_size): set struct_size first,
+ * e.g. zext_session_step_report_t r = {.struct_size = sizeof r};. Its answers
+ * are zext_session_step's, Z_ERR_NULL for a NULL report, and Z_EINVAL for a
+ * struct_size short of the struct, the session not stepped then. */
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
                                     zext_session_step_report_t *report);
@@ -1925,7 +1974,9 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 /* How many callbacks the library did not run because the threads already
  * inside callbacks filled its table; 0 in a library with std, which runs
  * every one. */
+#if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
 size_t zext_callbacks_refused(void);
+#endif
 
 /* ================================================ the program's transport
  *
@@ -1949,8 +2000,10 @@ size_t zext_callbacks_refused(void);
  * Either engine of the library runs a session over it. z_open refuses a config
  * whose transport cannot carry what it names: another scheme (tls/, serial/,
  * ...), or a kind this build has no link of (a udp/ dial or a datagram
- * listener on the tokio engine without the udp link, a group without the
- * multicast transport, which the cooperative engine has not), with
+ * listener on the tokio engine without the udp link, a group in a build
+ * without the multicast-transport capability, which a build that names
+ * nothing has, the cooperative engine joining the group over the program's
+ * transport as over the system's sockets), with
  * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
  * (-92), as the same locator over the system's sockets is; a config with
  * neither connect nor listen (it would scout on the system's sockets) with
@@ -2075,8 +2128,11 @@ typedef uint8_t zext_link_event_t;
                                          drained */
 
 /* The calls the program supplies. open, send and close are required; drained
- * and drop may be NULL. */
+ * and drop may be NULL. struct_size is sizeof(zext_transport_t) as the
+ * program's header declares it, and the table is read no further (THE SIZE
+ * OF A TABLE, below). */
 typedef struct zext_transport_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
   zext_link_result_t (*open)(void *context, zext_link_t link,
                                zext_link_kind_t kind, const char *locator);
@@ -2100,7 +2156,18 @@ typedef struct zext_moved_transport_t {
 
 /* A transport over the calls in transport, which is copied. this_ holds the
  * null state on every error. Z_OK; Z_ERR_NULL for a NULL this_ or transport,
- * or a NULL open, send or close. */
+ * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
+ * of close; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * whose bytes past it are not all zero.
+ *
+ * THE SIZE OF A TABLE. A table of the program's calls (this one and
+ * zext_time_base_t) is read no further than its struct_size; a call past it
+ * is read as NULL, so a program built before an optional call was added
+ * still hands a whole table. Its base, the struct_size every program gives at
+ * least, ends after its last required call; a call added later is optional.
+ * A table longer than the library's is taken when every byte past the
+ * library's table is zero: a call the program sets and the library does not
+ * have is refused rather than left uncalled. */
 z_result_t zext_transport_new(zext_owned_transport_t *this_,
                                 const zext_transport_t *transport);
 
@@ -2130,6 +2197,38 @@ z_result_t zext_transport_event(const zext_loaned_transport_t *transport,
                                   zext_link_t link,
                                   zext_link_event_t event);
 
+/* Why a link went: a kind, and the stack's own number for it (errno, a
+ * Winsock code, the program's own), 0 for none. Both engines read a socket's
+ * failure into a kind through one table; the number is kept as the stack gave
+ * it. Sized by the program as every zext struct is: struct_size first,
+ * sizeof(zext_link_cause_t) when written. */
+typedef struct zext_link_cause_t {
+  size_t struct_size;
+  uint8_t kind;        /* a ZEXT_LINK_CAUSE_* */
+  uint8_t reserved[3]; /* zero */
+  int32_t native;
+} zext_link_cause_t;
+#define ZEXT_LINK_CAUSE_UNSTATED 0       /* no cause told */
+#define ZEXT_LINK_CAUSE_REFUSED 1        /* the far end refused it */
+#define ZEXT_LINK_CAUSE_RESET 2          /* reset or aborted */
+#define ZEXT_LINK_CAUSE_TIMEOUT 3        /* timed out */
+#define ZEXT_LINK_CAUSE_UNREACHABLE 4    /* no route to the network or host */
+#define ZEXT_LINK_CAUSE_CLOSED_BY_PEER 5 /* the peer ended it in order */
+#define ZEXT_LINK_CAUSE_OTHER 255        /* another failure: see native */
+
+/* link failed, for cause (read no further than its struct_size): the link is
+ * closed as zext_transport_event(.., ZEXT_LINK_EVENT_CLOSED) closes it, the
+ * bytes the session has not read still read first, and the session tells
+ * cause of the link's end (zext_link_event_cause). A link closed with
+ * ZEXT_LINK_EVENT_CLOSED alone ends as closed by its peer. Z_OK; Z_ERR_NULL
+ * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
+ * struct or a kind no ZEXT_LINK_CAUSE_* names; ZEXT_ERR_UNSUPPORTED for a
+ * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
+ * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
+z_result_t zext_transport_failed(const zext_loaned_transport_t *transport,
+                                   zext_link_t link,
+                                   const zext_link_cause_t *cause);
+
 /* A stream the program accepted on listener, whose remote end it names remote
  * (a locator such as "tcp/<address>:<port>"); out_link receives the new
  * link's handle, and 0 on every error. Z_OK; Z_ERR_NULL for a NULL transport,
@@ -2147,6 +2246,74 @@ zext_moved_transport_t *zext_transport_move(
 void zext_transport_drop(zext_moved_transport_t *this_);
 void zext_internal_transport_null(zext_owned_transport_t *this_);
 bool zext_internal_transport_check(const zext_owned_transport_t *this_);
+
+/* ================================================ why a link went
+ *
+ * zenoh-pico's link event has no room for a cause, and pico's link events
+ * listener is handed pico's event as it is. wz's listener
+ * (zext_declare_link_events_listener) is handed wz's link event instead:
+ * pico's event, which the value owns, and why its link left beside it, the
+ * cause the session was told (zext_link_cause_t), as the program's transport
+ * stated it (zext_transport_failed) or as the engine read it from its
+ * socket's failure. A PUT, and a link whose session was told no cause, carry
+ * ZEXT_LINK_CAUSE_UNSTATED.
+ *
+ * The event a callback is handed is lent for the call: read pico's event
+ * through z_link_event_loan(&event->event), and keep it past the call with
+ * zext_link_event_with_cause_clone, whose copy the program drops with
+ * zext_link_event_with_cause_drop. Every struct here is sized by the program,
+ * struct_size first. The listener's options, places
+ * (MAX_LINK_EVENTS_LISTENERS), order of events and undeclaration
+ * (z_undeclare_link_events_listener) are pico's link listener's. Present in a
+ * build with the link-event-cause capability (WZ_FEATURE_LINK_EVENT_CAUSE of
+ * the config.h of the library's build). */
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+typedef struct zext_link_event_with_cause_t {
+  size_t struct_size;
+  z_owned_link_event_t event; /* pico's event, owned by this value */
+  zext_link_cause_t cause;    /* why the link left */
+} zext_link_event_with_cause_t;
+
+typedef struct zext_link_event_with_cause_callback_t {
+  size_t struct_size;
+  void (*call)(const zext_link_event_with_cause_t *event, void *context);
+  void (*drop)(void *context); /* once, after the last call; may be NULL */
+  void *context;
+} zext_link_event_with_cause_callback_t;
+
+/* Declare wz's link listener on session, its handle in listener, undeclared
+ * with z_undeclare_link_events_listener; callback read no further than its
+ * struct_size; options as z_declare_link_events_listener's, NULL for none.
+ * Z_OK; Z_ERR_NULL for a NULL listener or callback; Z_EINVAL for a
+ * struct_size short of the struct or an options transport that holds
+ * nothing; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this
+ * library's; _Z_ERR_SESSION_CLOSED for a NULL or closed session: on each of
+ * these the context stays the program's and drop does not run.
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY when every place is held, drop run then. */
+z_result_t zext_declare_link_events_listener(
+    const z_loaned_session_t *session, z_owned_link_events_listener_t *listener,
+    const zext_link_event_with_cause_callback_t *callback,
+    z_link_events_listener_options_t *options);
+
+/* Why the link of event left, written to out no further than its
+ * struct_size. Z_OK; Z_ERR_NULL for a NULL event or out; Z_EINVAL for a
+ * struct_size of either short of its struct, nothing written. */
+z_result_t zext_link_event_cause(const zext_link_event_with_cause_t *event,
+                                   zext_link_cause_t *out);
+
+/* src copied into dst: pico's event cloned with z_link_event_clone and the
+ * cause with it; dst's struct_size kept, what it held not released. Z_OK;
+ * Z_ERR_NULL for a NULL dst or src; Z_EINVAL for a struct_size of either
+ * short of the struct, nothing written. */
+z_result_t zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
+                                   const zext_link_event_with_cause_t *src);
+
+/* Release what a clone holds: pico's event dropped, the cause left unstated.
+ * NULL, and a struct_size short of the struct, are left alone. Not for the
+ * event a callback is lent, which the library releases. */
+void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
+#endif
 
 /* ================================================ a time base the program supplies
  *
@@ -2181,8 +2348,11 @@ bool zext_internal_transport_check(const zext_owned_transport_t *this_);
  * reference goes.
  */
 
-/* The calls the program supplies. now_ns is required; drop may be NULL. */
+/* The calls the program supplies. now_ns is required; drop may be NULL.
+ * struct_size is sizeof(zext_time_base_t) as the program's header declares
+ * it (THE SIZE OF A TABLE, at zext_transport_new). */
 typedef struct zext_time_base_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
   uint64_t (*now_ns)(void *context);
   void (*drop)(void *context);
@@ -2200,7 +2370,9 @@ typedef struct zext_moved_time_base_t {
 
 /* A time base over the calls in time_base, which are copied. this_ holds the
  * null state on every error. Z_OK; Z_ERR_NULL for a NULL this_ or time_base,
- * or a NULL now_ns. */
+ * or a NULL now_ns; Z_EINVAL for a struct_size short of the end of now_ns;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
+ * bytes past it are not all zero. */
 z_result_t zext_time_base_new(zext_owned_time_base_t *this_,
                                 const zext_time_base_t *time_base);
 
@@ -2682,6 +2854,7 @@ bool zext_internal_payload_schema_check(
  * 0), at least zext_message_payload_storage_size(fields, bytes), the
  * program's and untouched until the payload is dropped. */
 typedef struct zext_message_payload_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *storage;
   size_t storage_len;
   size_t fields; /* values held at once */

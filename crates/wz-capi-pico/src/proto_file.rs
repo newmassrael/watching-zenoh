@@ -25,6 +25,11 @@ pub struct zext_proto_file_t {
     pub text: *const c_char,
 }
 
+// An array of files the program allocates is strided by this size, so it is fixed with the header
+// (`zext.h`): a file that needs more is a new type, not a longer one.
+const _: () =
+    assert!(core::mem::size_of::<zext_proto_file_t>() == 2 * core::mem::size_of::<usize>());
+
 /// The `count` files at `files`, as the schema reader takes them, borrowing the program's text.
 ///
 /// `Z_ERR_NULL` for a null `files` with a count, or a file with a null name or text; `Z_EINVAL`

@@ -35,7 +35,7 @@ use std::cell::Cell;
 use wz_admin::adminspace::{AdminLink, AdminSession};
 use wz_session_core::caps;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::peer_tables::PeerTables;
+use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
 use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_mcu::admin_fixed::{
@@ -186,7 +186,7 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
             &messages,
             peers.subscribers.mapping_spaces(),
             &mut peers.replies,
-            &mut peers.finals,
+            &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });
     let replies = staged(&peers);
@@ -257,7 +257,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
             &wildcard,
             a.subscribers.mapping_spaces(),
             &mut a.replies,
-            &mut a.finals,
+            &mut a.finals.of_link(PEER_LINK, 0),
         );
         // A second session asks the leg that fits, after the first was refused.
         QueryPeer::default().dispatch_messages(
@@ -265,7 +265,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
             &config_only,
             b.subscribers.mapping_spaces(),
             &mut b.replies,
-            &mut b.finals,
+            &mut b.finals.of_link(PEER_LINK, 0),
         );
     });
     let a_replies = staged(&a);

@@ -413,17 +413,6 @@ impl<V, const N: usize> PooledIdMap<V, N> {
         self.refused = self.refused.saturating_add(1);
     }
 
-    /// The ids the table holds, as a table of their own whose rows stay where they lie in the
-    /// pool, and this one left holding none and binding ids in rows of the same pool, its refusals
-    /// kept ([`PooledRows::split_off`](crate::row_pool::PooledRows::split_off)). Needs no space.
-    pub fn split_off(&mut self) -> Self {
-        Self {
-            rows: self.rows.split_off(),
-            refused: 0,
-            high: crate::pool_gauge::HighWater::new(),
-        }
-    }
-
     /// The table with its rows, to bind and unbind: `space` lent to it for as long as the borrow.
     ///
     /// # Safety
@@ -938,7 +927,7 @@ impl<V, const N: usize> PeerIds<V, crate::on_use::BudgetKeys> for CountedIdMap<V
 /// names, to read: the table is lent the handle ([`PeerIds::lend_ref`]) at each read.
 ///
 /// What a type that is passed on with a shorter borrow holds in place of [`PeerIds::Ref`]
-/// ([`crate::wireexpr_resolve::MappingSpaces`], handed to a resolver whose buffer lives shorter
+/// (`crate::wireexpr_resolve::MappingSpaces`, handed to a resolver whose buffer lives shorter
 /// than the tables). `PeerIds::Ref<'a>` is a projection through `'a`, and a type that holds a
 /// projection through a lifetime is invariant in it, so it could not be shortened; this pair
 /// holds only shared borrows and is covariant in `'a`, as a `&'a` of the table is.
@@ -1792,40 +1781,6 @@ mod tests {
             (1, 1),
             "and keeps the counts, read off the heads"
         );
-    }
-
-    /// A table split off a pooled one holds its ids in the order they were bound and keeps their
-    /// rows in the pool; the table it came from holds none and binds new ids in rows of the same
-    /// pool.
-    #[test]
-    fn a_split_off_table_keeps_its_rows_in_the_pool() {
-        let pool = pool_of::<crate::row_pool::Keyed<u32>>(3);
-        let space = pool.space();
-        let mut table: PooledIdMap<u32, 3> = PooledIdMap::new();
-        {
-            let mut table = lent_ids(&mut table, &space);
-            assert!(table.bind(2, 20).is_ok() && table.bind(1, 10).is_ok());
-        }
-        let mut owed = table.split_off();
-        {
-            let mut owed = lent_ids(&mut owed, &space);
-            assert_eq!(
-                owed.entries().collect::<std::vec::Vec<_>>(),
-                [(2, &20), (1, &10)],
-                "in the order bound"
-            );
-            assert_eq!(owed.unbind(1), Some(10));
-        }
-        assert_eq!(table.count(), 0, "the table it came from holds none");
-        assert_eq!(pool.counts().used, 1, "the rows stay in the pool");
-        assert!(
-            lent_ids(&mut table, &space).bind(5, 50).is_ok(),
-            "and it binds in the same pool"
-        );
-        assert_eq!(pool.counts().used, 2);
-        lent_ids(&mut owed, &space).reset();
-        lent_ids(&mut table, &space).reset();
-        assert_eq!(pool.counts().used, 0, "each gives back its own rows");
     }
 
     /// A lent table lent no pool refuses every new id, counted; made by `Default` and lent a pool,

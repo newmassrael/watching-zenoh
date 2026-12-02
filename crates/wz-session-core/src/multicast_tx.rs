@@ -650,7 +650,7 @@ pub fn multicast_tx_publication<R>(
 /// How many datagrams a push of `send` can take on a group of `params`, never fewer than it
 /// takes: one for a message that fits one frame, its fragment count for one that does not,
 /// measured over the body the push encodes and the frame budget it cuts by
-/// ([`chain_frames`](crate::frame_encode::chain_frames)). Without `transport-fragmentation` no
+/// (`chain_frames`). Without `transport-fragmentation` no
 /// message is cut, so every message counts one. What a sender that reserves the room of a whole
 /// chain on a group's lanes before it pushes asks for, as the unicast send asks its link for the
 /// room of every frame of a chain.

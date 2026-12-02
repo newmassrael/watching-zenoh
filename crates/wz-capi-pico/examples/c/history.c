@@ -215,7 +215,7 @@ int main(void) {
 
     /* The cache: DEPTH frames of one instance, each at most FRAME_MAX bytes, over storage the
      * program allocates at the size the library states for that shape. */
-    zext_replay_shape_t shape;
+    zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
     shape.frame_max = FRAME_MAX;
     shape.depth = DEPTH;
     shape.instances = 1;
@@ -266,7 +266,7 @@ int main(void) {
              * policy hold-back: both the program's, left to the subscriber while it lives. */
             static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
             static uint8_t held[8 * (4 + FRAME_MAX)];
-            zext_replay_subscriber_options_t options;
+            zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
             options.slots = rows;
             options.slot_count = PUBLISHER_ROWS;

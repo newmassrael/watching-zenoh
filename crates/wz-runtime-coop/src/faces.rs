@@ -83,6 +83,13 @@ pub trait FaceSession {
     /// The reason of the Close the link's peer sent, once it sent one.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
+    /// provided form tells nothing: a handle that reads its link's facts apart from its session
+    /// leaves the cause to the read that steps the session.
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        wz_session_core::link::LinkCause::UNSTATED
+    }
+
     /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
     /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
     /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
@@ -506,6 +513,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.session.close_reason()
+    }
+
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.session.end_cause()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -1611,15 +1622,15 @@ impl<W, D> Link<W, D> {
 }
 
 /// That a face's dial under way lies in the row of the dials its place of the faces' table holds
-/// ([`Link::Dialing`], [`TablePlace`]'s `face_and_row_mut`). Only the supervisor makes one, as
-/// it writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one
-/// in its row; the dial's type is the row's.
+/// ([`Link::Dialing`], `TablePlace::face_and_row_mut`). Only the supervisor makes one, as it
+/// writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one in
+/// its row; the dial's type is the row's.
 // A dial (its endpoint's text and the addresses its host resolved to) is far larger than a handle
 // on a link's place. Held in the place beside the face and not in its link, it takes the room it
 // took there, in the memory the table reserved, and the link is as large as a handle.
 pub struct DialRow<D>(core::marker::PhantomData<fn() -> D>);
 
-/// The row of the dials at one place of the faces' table ([`TablePlace`]'s `face_and_row`): the
+/// The row of the dials at one place of the faces' table (`TablePlace::face_and_row`): the
 /// dial under way of the face at that place, or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 

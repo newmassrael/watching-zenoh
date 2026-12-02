@@ -9,14 +9,14 @@
 //!
 //! The job is moved out for its run and back after it, so no lock is held while it runs and a
 //! stop never waits on a lock the run holds. Its runner is known by its thread's word
-//! ([`crate::os::current_word`]), which no thread has as 0.
+//! ([`wz_platform::os::current_word`]), which no thread has as 0.
 
 use core::ptr::{addr_of_mut, NonNull};
 
 use alloc::sync::Arc;
 
-use crate::os::{self, Condvar, Mutex};
 use crate::Tick;
+use wz_platform::os::{self, Condvar, Mutex};
 
 /// What the runner's word holds while no thread runs the job.
 const NO_RUNNER: usize = 0;

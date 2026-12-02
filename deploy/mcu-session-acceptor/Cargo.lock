@@ -1041,9 +1041,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -1067,6 +1067,14 @@ dependencies = [
 
 [[package]]
 name = "wz-host-sync"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
+name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -1116,6 +1124,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
+]
+
+[[package]]
 name = "wz-runtime-coop"
 version = "0.1.0"
 dependencies = [
@@ -1146,6 +1162,7 @@ dependencies = [
  "tokio",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",
@@ -1167,6 +1184,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

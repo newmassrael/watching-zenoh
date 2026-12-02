@@ -1492,9 +1492,9 @@ where
 /// that loop's body, unchanged, and the two drivers share it: the synchronous
 /// loop, and `multicast_session_task`, the `!Send` future a local set hosts.
 ///
-/// `Self::new` (a build without `session-slot`) builds the HOSTED form: its step
-/// does not pump the executor, so a caller that drives it by hand owns that pass,
-/// as with the unicast `SessionPump`.
+/// `Self::new` builds the HOSTED form: its step does not pump the executor,
+/// so a caller that drives it by hand owns that pass, as with the unicast
+/// `SessionPump`.
 pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {
     /// The group's member table, read while the walk hands its records out and changed only
     /// between two hand-outs ([`TableRef`]).
@@ -1806,7 +1806,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// messages (the frame the socket refused, the beacon, the pull seam, the executor's pass and
     /// the test budget) and its members' chains. A stop asked is polled before the budget, so a
     /// caller that asked gets `Stopped` on the iteration its request becomes visible, and a
-    /// carrier that went is the link lost (`LostCause::OsError`, as the AP loop reads a socket
+    /// carrier that went is the link lost (`LostCause::OsError(0)`, as the AP loop reads a socket
     /// that stopped working), before the budget too.
     pub fn step<'s, 'g, F, G>(
         &mut self,
@@ -1821,7 +1821,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         if core::mem::take(&mut self.lost_at_open) {
             // No transmit state was made, so nothing was opened: reported once, as the lost link
             // it is, with nothing sent.
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
+            return Some(MulticastOutcome::LinkLost(LostCause::OsError(0)));
         }
         let Some(step) = self.step.as_mut() else {
             return Some(MulticastOutcome::Stopped);

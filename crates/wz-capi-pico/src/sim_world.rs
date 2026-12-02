@@ -223,6 +223,7 @@ impl World {
             transport: index,
         });
         let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
             context: Box::into_raw(side).cast(),
             open: Some(opened),
             send: Some(sent),

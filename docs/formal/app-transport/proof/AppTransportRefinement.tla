@@ -22,7 +22,9 @@ EXTENDS AppTransportProof, AppTransportRefStepReserve, AppTransportRefStepWrite,
         AppTransportRefStepConnected, AppTransportRefStepProgramClosed, AppTransportRefStepWritable,
         AppTransportRefStepHand, AppTransportRefStepBeginSend,
         AppTransportRefStepProgramSendReturns, AppTransportRefStepSendAnswered,
-        AppTransportRefStepHostCall, AppTransportRefStepAccept, AppTransportRefStepTakeAccept
+        AppTransportRefStepHostCall, AppTransportRefStepAccept, AppTransportRefStepTakeAccept,
+        AppTransportRefStepLend, AppTransportRefStepCoopBeginSend,
+        AppTransportRefStepCoopSendAnswered, AppTransportRefStepGiveBack
 
 THEOREM InitRefInv == Init => RefInv
   BY DEF Init, RefInv, R1, R2, R3, R4, R5, R6, OnLink, SendHeld, IdleTicket
@@ -74,8 +76,16 @@ THEOREM StepRefInv == IndInv /\ RefInv /\ [Next]_vars => RefInv'
   BY <1>21, RefInvStepAccept
 <1>22. ASSUME NEW L \in Links, TakeAccept(L) PROVE RefInv'
   BY <1>22, RefInvStepTakeAccept
+<1>23. ASSUME NEW w \in Writers, NEW l \in Links, Lend(w, l) PROVE RefInv'
+  BY <1>23, RefInvStepLend
+<1>24. ASSUME NEW w \in Writers, CoopBeginSend(w) PROVE RefInv'
+  BY <1>24, RefInvStepCoopBeginSend
+<1>25. ASSUME NEW w \in Writers, CoopSendAnswered(w) PROVE RefInv'
+  BY <1>25, RefInvStepCoopSendAnswered
+<1>26. ASSUME NEW w \in Writers, GiveBack(w) PROVE RefInv'
+  BY <1>26, RefInvStepGiveBack
 <1>. QED
-  BY <1>1, <1>2, <1>3, <1>4, <1>5, <1>6, <1>7, <1>8, <1>9, <1>10, <1>11, <1>12, <1>13, <1>14, <1>15, <1>16, <1>17, <1>18, <1>19, <1>20, <1>21, <1>22 DEF Next
+  BY <1>1, <1>2, <1>3, <1>4, <1>5, <1>6, <1>7, <1>8, <1>9, <1>10, <1>11, <1>12, <1>13, <1>14, <1>15, <1>16, <1>17, <1>18, <1>19, <1>20, <1>21, <1>22, <1>23, <1>24, <1>25, <1>26 DEF Next
 
 THEOREM SpecInv == Spec => [](IndInv /\ RefInv)
 <1>1. Init => IndInv /\ RefInv
@@ -135,8 +145,16 @@ THEOREM StepRef == IndInv /\ RefInv /\ [Next]_vars => [S!Next]_S!vars
   BY <1>21, RefStepAccept
 <1>22. ASSUME NEW L \in Links, TakeAccept(L) PROVE [S!Next]_S!vars
   BY <1>22, RefStepTakeAccept
+<1>23. ASSUME NEW w \in Writers, NEW l \in Links, Lend(w, l) PROVE [S!Next]_S!vars
+  BY <1>23, RefStepLend
+<1>24. ASSUME NEW w \in Writers, CoopBeginSend(w) PROVE [S!Next]_S!vars
+  BY <1>24, RefStepCoopBeginSend
+<1>25. ASSUME NEW w \in Writers, CoopSendAnswered(w) PROVE [S!Next]_S!vars
+  BY <1>25, RefStepCoopSendAnswered
+<1>26. ASSUME NEW w \in Writers, GiveBack(w) PROVE [S!Next]_S!vars
+  BY <1>26, RefStepGiveBack
 <1>. QED
-  BY <1>1, <1>2, <1>3, <1>4, <1>5, <1>6, <1>7, <1>8, <1>9, <1>10, <1>11, <1>12, <1>13, <1>14, <1>15, <1>16, <1>17, <1>18, <1>19, <1>20, <1>21, <1>22 DEF Next
+  BY <1>1, <1>2, <1>3, <1>4, <1>5, <1>6, <1>7, <1>8, <1>9, <1>10, <1>11, <1>12, <1>13, <1>14, <1>15, <1>16, <1>17, <1>18, <1>19, <1>20, <1>21, <1>22, <1>23, <1>24, <1>25, <1>26 DEF Next
 
 THEOREM Refinement == Spec => S!Spec
 <1>1. Init => S!Init

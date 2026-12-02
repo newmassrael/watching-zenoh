@@ -358,7 +358,7 @@ mod query {
     /// without copying it reads the Query's chain through.
     ///
     /// The value (its identity's own arm) is read as its fields, an encoding and a payload
-    /// ([`ExtEntryView::value_parts`]), and is no plain ZBuf; every other identity is read by its
+    /// (`ExtEntryView::value_parts`), and is no plain ZBuf; every other identity is read by its
     /// encoding under the arm no identity names, where a ZBuf is plain.
     impl<S: QueryExtEntryStorage> ExtEntryView for QueryExtEntryOwned<S> {
         fn header(&self) -> u8 {

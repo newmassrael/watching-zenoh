@@ -147,7 +147,7 @@ the pair is mostly a structural step, as the ruling ranks it, and not a byte ste
 `Listener` (the transport and link events listeners' kept part) makes its delivery's lock where it
 lies (`Delivery::write_in`, `mutex_in`); the place keeps the part in `ManuallyDrop` and the hub's
 retire takes the closure out and leaves the lock. In an image whose lock is a kernel's object
-(`wz_capi_port::os`'s `kernel` arm, whose drop calls `wz_os_mutex_destroy`), a listener's lock is
+(`wz_platform::os`'s `kernel` arm, whose drop calls `wz_os_mutex_destroy`), a listener's lock is
 then never destroyed (twin-doors 7.7, read, not established by a run). `Listener`'s `KeptPast`
 gives an `END` that drops the part where it lies: `Delivery`'s drop runs its retire on an empty
 gate, then the gate's lock's drop. Cost: one body of a few instructions and a branch taken in the

@@ -4,7 +4,7 @@
 //! once the session's lock is let go ([`ColumnOut`]): a record the machine holds, handed to the
 //! subscriber's callback where it lies; a hole, told to its miss listeners; a get it asks. The
 //! session's round keeps each as a record of no bytes, so what the machine hands on keeps one order
-//! with the samples of the round (`round`).
+//! with the samples of the round (`crate::round`).
 
 use crate::entity_global_id::EntityGlobalId;
 

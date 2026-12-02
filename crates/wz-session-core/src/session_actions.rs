@@ -756,17 +756,14 @@ enum ControlBody<
     /// A Close of `reason`.
     #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
     Close { reason: u8 },
-    /// The establishment answer held for a replay, the very bytes that went out, in the builds
-    /// its one sender compiles in (`SessionLinkActions::resend_held_answer`).
+    /// The establishment answer held for a replay, the very bytes that went out.
+    // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
         any(feature = "session-unicast-open", feature = "session-unicast-accept"),
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(
                 test,
                 feature = "alloc",
@@ -1095,6 +1092,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// [`SessionLinkActions::note_declare_finals_in`], cleared by
     /// [`SessionLinkActions::reset_for_reopen`] with the gate itself.
     peer_declarations_final: core::sync::atomic::AtomicBool,
+    /// Why the session's link ended, the first cause told ([`SessionLinkActions::note_end_cause`]):
+    /// a word of [`crate::link::LinkCause::to_bits`], `0` while none was told. What a face's
+    /// departure tells a program of why its link went. Cleared by
+    /// [`SessionLinkActions::reset_for_reopen`].
+    end_cause: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
     /// and `u64::MAX` while no engine has noted the session's inbound events
@@ -1447,15 +1449,12 @@ impl HandshakeFacts {
     }
 }
 
-/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`), in the builds
-/// that admission compiles in.
+/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`), under the
+/// condition of the admission that returns it.
 #[cfg(all(
     feature = "codec-open-body",
     any(
-        all(
-            feature = "codec-frame",
-            any(feature = "alloc", feature = "session-slot")
-        ),
+        wz_frame_admission,
         all(test, feature = "alloc", not(feature = "session-slot"))
     )
 ))]
@@ -3147,7 +3146,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
@@ -4090,6 +4092,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "session-extshm")]
                 shm_auth: R::new_mutex(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
+                end_cause: AtomicU64::new(0),
                 #[cfg(feature = "declaration-sync-watch")]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
@@ -5418,14 +5421,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         buf: &mut crate::tx_buf::EncodeBuf<'_>,
         body: ControlBody,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let start = buf.len();
-        // Whether what was written is an establishment answer to hold for a replay.
-        let answer = match body {
+        match body {
             #[cfg(all(
                 feature = "tx-lend-only",
                 feature = "codec-init-body",
@@ -5437,6 +5433,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
+                let start = buf.len();
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5456,7 +5453,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
-                holds_answer(role)
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5474,6 +5471,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
+                let start = buf.len();
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5503,26 +5501,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
-                holds_answer(role)
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-            ControlBody::Close { reason } => {
-                crate::handshake_encode::encode_close_into(
-                    buf,
-                    reason,
-                    self.close_scope_is_session(),
-                )?;
-                false
-            }
+            ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
+                buf,
+                reason,
+                self.close_scope_is_session(),
+            )?,
             #[cfg(all(
                 feature = "tx-lend-only",
                 any(feature = "codec-init-body", feature = "codec-open-body"),
                 any(feature = "session-unicast-open", feature = "session-unicast-accept"),
                 any(
-                    all(
-                        feature = "codec-frame",
-                        any(feature = "alloc", feature = "session-slot")
-                    ),
+                    wz_frame_admission,
                     all(
                         test,
                         feature = "alloc",
@@ -5544,26 +5536,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     buf.append(&held[..])
                 })?;
-                // The bytes are the held answer itself.
-                false
             }
-        };
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        if answer {
+        }
+        Ok(())
+    }
+
+    /// Hold what `write_control` wrote for `role` from `start` on, when it is the establishment
+    /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
+    /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
+    /// the others leave unset.
+    #[cfg(all(
+        feature = "tx-lend-only",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+    ))]
+    fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
+        if holds_answer(role) {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
         }
-        // A build that holds no answer writes none: only a Close is written there.
-        #[cfg(not(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        )))]
-        let _ = answer;
-        Ok(())
     }
 
     /// Fixed-memory step S4 — the sends this lend-only session refused for want
@@ -7623,10 +7613,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-frame", feature = "session-slot")
         ),
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9114,14 +9101,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The rule the peer's fragments are staged under is written with the seed, from the patch
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
-    // In the builds the two admissions compile in.
+    // Under the condition of `admit_open_ack`, which holds wherever `admit_open_syn`'s does.
     #[cfg(all(
         feature = "codec-open-body",
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9157,10 +9141,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-open-body",
         feature = "session-unicast-accept",
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9257,10 +9238,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(feature = "codec-init-body", feature = "codec-open-body"),
         any(feature = "session-unicast-open", feature = "session-unicast-accept"),
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(
                 test,
                 feature = "alloc",
@@ -9327,10 +9305,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(
         feature = "codec-open-body",
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9824,8 +9799,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "codec-init-body",
             all(feature = "codec-open-body", feature = "session-unicast-accept")
         ),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -9846,8 +9820,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         target_has_atomic = "ptr",
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_admitted_for_remote(&self) -> bool {
         if !R::with_mutex_mut(&self.link.link_lease, |slot| slot.is_some()) {
@@ -9868,8 +9841,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         feature = "codec-open-body",
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_confirmed(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -9887,8 +9859,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_has_row(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
@@ -9936,8 +9907,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn refuse_link(&self) {
         self.send_close_with_reason(CloseReason::MaxLinks);
@@ -10113,6 +10083,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn note_peer_declarations_final(&self) {
         self.peer_declarations_final
             .store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    /// Why the session's link ended is `cause`, unless a cause was told already: the first is
+    /// kept, so a teardown that follows a loss does not tell over it.
+    pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        let _ = self.end_cause.compare_exchange(
+            0,
+            cause.to_bits(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
+    pub fn end_cause(&self) -> crate::link::LinkCause {
+        crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
+            .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
     /// Whether the peer's initial declarations have all arrived on this session
@@ -12243,7 +12230,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
-    /// caller: a caller that held it would carry its size in its own frame.
+    /// caller: a caller that held it would carry its size in its own frame. Out of line for the
+    /// same reason: each caller is a call to the one dispatch, not a copy of it.
+    #[inline(never)]
     #[cfg(all(
         any(not(feature = "alloc"), feature = "tx-lend-only"),
         any(
@@ -15400,6 +15389,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
@@ -16176,6 +16167,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has sent none of its initial declarations yet.
             self.peer_declarations_final
                 .store(false, core::sync::atomic::Ordering::Release);
+            // Why the closed transport's link ended is the closed transport's: the replacement's
+            // next end is told anew.
+            self.end_cause.store(0, Ordering::Release);
             #[cfg(feature = "declaration-sync-watch")]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);
@@ -16867,6 +16861,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// acts on ([`SessionLinkActions::carry_link_intents`]).
     pub fn carry_link_intents(&self) {
         self.inner.carry_link_intents();
+    }
+
+    /// Tell the bundle this binding acts on why the session's link ended
+    /// ([`SessionLinkActions::note_end_cause`]).
+    pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        self.inner.note_end_cause(cause);
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's

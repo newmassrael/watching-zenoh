@@ -186,7 +186,7 @@ public static class WzPerfNative {
     private static readonly IntPtr Invalid = new IntPtr(-1);
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, ShareReadWrite = 3;
     private const uint CreateAlways = 2, OpenExisting = 3, Normal = 0x80;
-    private const uint CreateSuspended = 0x4, CreateNoWindow = 0x08000000, UseStdHandles = 0x100;
+    private const uint CreateSuspended = 0x4, DetachedProcess = 0x8, UseStdHandles = 0x100;
     private const uint EventModifyState = 0x2;
     private const int ProcessorPerformance = 8, PerformanceRecord = 48, MaxCpus = 64;
 
@@ -218,7 +218,9 @@ public static class WzPerfNative {
         startup.hStdOutput = file;
         startup.hStdError = file;
         PROCESS_INFORMATION information;
-        bool started = CreateProcessW(program, line, IntPtr.Zero, IntPtr.Zero, true, CreateSuspended | CreateNoWindow,
+        // Detached: no console, so no console host (conhost.exe) is made for it, a process of its own that
+        // ran unpinned on the cell's CPUs and was counted as their foreign use. Its output goes to the file.
+        bool started = CreateProcessW(program, line, IntPtr.Zero, IntPtr.Zero, true, CreateSuspended | DetachedProcess,
             IntPtr.Zero, directory, ref startup, out information);
         int error = Marshal.GetLastWin32Error();
         CloseHandle(file);
@@ -1613,6 +1615,13 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
     $script:ClientMask = Get-Mask $client
     $script:ServerMask = Get-Mask $server
     $script:PinnedCpus = @(@($client) + @($server) | Sort-Object -Unique)
+    # The runner itself (this PowerShell, its timers and the output it reads) runs off the cell's CPUs:
+    # on them it was counted as their foreign use. A host with no CPU left beside the pinned ones keeps it.
+    $rest = [uint64]0
+    for ($cpu = 0; $cpu -lt [math]::Min($count, 63); $cpu++) {
+        if ($script:PinnedCpus -notcontains $cpu) { $rest = $rest -bor ([uint64]1 -shl $cpu) }
+    }
+    if ($rest -ne 0) { [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr][int64]$rest }
     $coreOf = [WzPerfNative]::CoreOf()
     $cores = [ordered]@{}
     foreach ($cpu in $script:PinnedCpus) { $cores["$cpu"] = $coreOf[$cpu] }

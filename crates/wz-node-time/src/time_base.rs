@@ -65,6 +65,10 @@ use alloc::vec::Vec;
 
 use wz_host_sync::{Mutex, MutexGuard, RwLock};
 
+// A time base over the calls a C program hands a door of either C ABI.
+mod program_calls;
+pub use program_calls::{over_calls, DropFn, NowFn};
+
 /// What the program's time is read through.
 pub trait ProgramTime: Send + Sync {
     /// The program's time, in nanoseconds since an epoch of its choosing. Called from whichever

@@ -49,7 +49,7 @@ pub fn zid_from_spki_der(spki_der: &[u8]) -> [u8; CREDENTIAL_ZID_BYTES] {
 /// builds it. Two spellings of one zid are the same zid to zenoh, so a comparison
 /// of raw bytes would call them two nodes; a caller matching a zid it READ against
 /// a zid it PARSED or was given compares both through this
-/// ([`crate::zid_hex::same_zid`], [`zid_from_wire`]).
+/// (`crate::zid_hex::same_zid`, [`zid_from_wire`]).
 pub fn canonical_zid(zid: &[u8]) -> &[u8] {
     let end = zid
         .iter()

@@ -1189,6 +1189,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
@@ -1203,6 +1204,7 @@ dependencies = [
  "tokio",
  "wz-capi-port",
  "wz-codecs",
+ "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio",
@@ -1237,6 +1239,7 @@ dependencies = [
  "wz-host-sync",
  "wz-msvc-runtime",
  "wz-node-time",
+ "wz-platform",
  "wz-runtime-posix",
  "wz-session-core",
 ]
@@ -1245,9 +1248,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -1384,6 +1387,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wz-msvc-runtime"
 version = "0.1.0"
 
@@ -1403,6 +1414,14 @@ dependencies = [
  "libc",
  "wz-capture",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
 ]
 
 [[package]]
@@ -1473,6 +1492,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -1498,6 +1518,8 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
+ "wz-platform",
  "wz-runtime-core",
  "zeroize",
 ]

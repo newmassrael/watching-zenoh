@@ -195,7 +195,7 @@ pub fn ext_keyexpr_body<E: ExtEntryView>(exts: Option<&[E]>) -> Option<&[u8]> {
 /// The key an `ext_keyexpr` body names, as its parts: the id its sender declared it under (0 for
 /// a literal) and its suffix (empty for none), or `None` for a body that does not parse or a
 /// suffix that is not text. What `resolve_ext_keyexpr` reads, for a reader that keeps the parts
-/// and resolves them later (`wireexpr_resolve::resolve_ext_parts_in`).
+/// and resolves them later (`crate::wireexpr_resolve::resolve_ext_parts_in`).
 pub fn ext_keyexpr_parts(body: &[u8]) -> Option<(crate::wire_id::ExprId, &str)> {
     let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_body(body)?;
     let suffix = if inner_header & INNER_HAS_SUFFIX != 0 {

@@ -225,21 +225,95 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         true
     }
 
-    /// The row of the leg in `chain` that `id` names, the whole id compared, and the row of the
-    /// leg before it in the chain (`NO_ROW` for the first).
-    fn find(&self, chain: &LegChain, id: RequestId) -> Option<(u32, u32)> {
-        let mut before = NO_ROW;
-        let mut at = chain.first;
-        while let Some(leg) = self.legs.get(at as usize) {
-            if leg.id == id {
-                return Some((before, at));
-            }
-            before = at;
-            at = leg.next;
+    /// The relation's rows as its walks read and write them, whatever its bound.
+    fn rows(&mut self) -> LegRows<'_, F, H> {
+        LegRows {
+            legs: &mut self.legs,
+            free: &mut self.free,
+            held: &mut self.held,
         }
-        None
     }
 
+    /// The get the answer carrying `id` of the face whose chain is `chain` is for, `None` for an
+    /// id no leg on that face holds.
+    pub fn get_of(&self, chain: &LegChain, id: RequestId) -> Option<H> {
+        find(&self.legs, chain, id)
+            .and_then(|(_, at)| self.legs.get(at as usize))
+            .map(|leg| leg.get)
+    }
+
+    /// A Final of the leg that `id` names on the face whose chain is `chain` came: the leg ends at
+    /// the last it owes, and its get is handed back for the caller to end the leg on its row.
+    /// `None` for a Final the leg owes more after, and for an id no leg on that face holds, a Final
+    /// past the last among them.
+    pub fn end_leg(&mut self, chain: &mut LegChain, id: RequestId) -> Option<H> {
+        self.rows().end_leg(chain, id)
+    }
+
+    /// Let go of every leg of `get`, which its row retired, each taken out of the chain `chains`
+    /// finds for its face: how many there were. No Final it is still owed is waited on.
+    pub fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
+        self.rows().forget(get, chains)
+    }
+
+    /// Let go of the leg of `get` on the face whose chain is `chain` alone, whose query did not
+    /// go out: how many there were, at most one.
+    pub fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
+        self.rows().forget_on(chain, get)
+    }
+
+    /// The face whose chain is `chain` is lost and its peer sends no Final now: each leg on it is
+    /// ended, its get handed to `ended` for the caller to end the leg on its row, and the chain is
+    /// left empty. The legs on other faces stay.
+    pub fn end_every_leg_of(&mut self, chain: &mut LegChain, ended: impl FnMut(H)) {
+        self.rows().end_every_leg_of(chain, ended);
+    }
+
+    /// Let go of every leg on a face `gone` answers `true` of, which went with its row and its
+    /// chain: no Final it is owed is waited on, and its get's row is told nothing, as the face's
+    /// loss told it already.
+    pub fn let_go_of(&mut self, gone: impl FnMut(F) -> bool) {
+        self.rows().let_go_of(gone);
+    }
+
+    /// How many legs are held.
+    pub fn len(&self) -> usize {
+        self.held as usize
+    }
+
+    /// Whether no leg is held.
+    pub fn is_empty(&self) -> bool {
+        self.held == 0
+    }
+}
+
+/// The row of the leg in `chain` that `id` names among `legs`, the whole id compared, and the
+/// row of the leg before it in the chain (`NO_ROW` for the first).
+fn find<F, H>(legs: &[GetLeg<F, H>], chain: &LegChain, id: RequestId) -> Option<(u32, u32)> {
+    let mut before = NO_ROW;
+    let mut at = chain.first;
+    while let Some(leg) = legs.get(at as usize) {
+        if leg.id == id {
+            return Some((before, at));
+        }
+        before = at;
+        at = leg.next;
+    }
+    None
+}
+
+/// A relation's legs as its walks read and write them: its rows, its first free row and the count
+/// it holds, whatever bound it keeps them under ([`LegRelation::rows`]). The session keeps a
+/// relation of each kind of get under a bound of its own; a walk over this view is one body for
+/// every kind, where one over the relation is compiled again for each bound, so the session's legs
+/// ([`Legs`]) pick the rows of the kind and walk them once.
+pub struct LegRows<'a, F, H> {
+    legs: &'a mut [GetLeg<F, H>],
+    free: &'a mut u32,
+    held: &'a mut u32,
+}
+
+impl<F: Copy + Eq, H: Copy + Eq> LegRows<'_, F, H> {
     /// Make `next` the leg after `before` in `chain` (the chain's first for `NO_ROW`): what
     /// takes the leg between them out of the chain.
     fn link(&mut self, chain: &mut LegChain, before: u32, next: u32) {
@@ -253,26 +327,15 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     fn release(&mut self, at: u32) {
         if let Some(leg) = self.legs.get_mut(at as usize) {
             leg.finals = 0;
-            leg.next = self.free;
-            self.free = at;
-            self.held = self.held.saturating_sub(1);
+            leg.next = *self.free;
+            *self.free = at;
+            *self.held = self.held.saturating_sub(1);
         }
     }
 
-    /// The get the answer carrying `id` of the face whose chain is `chain` is for, `None` for an
-    /// id no leg on that face holds.
-    pub fn get_of(&self, chain: &LegChain, id: RequestId) -> Option<H> {
-        self.find(chain, id)
-            .and_then(|(_, at)| self.legs.get(at as usize))
-            .map(|leg| leg.get)
-    }
-
-    /// A Final of the leg that `id` names on the face whose chain is `chain` came: the leg ends at
-    /// the last it owes, and its get is handed back for the caller to end the leg on its row.
-    /// `None` for a Final the leg owes more after, and for an id no leg on that face holds, a Final
-    /// past the last among them.
-    pub fn end_leg(&mut self, chain: &mut LegChain, id: RequestId) -> Option<H> {
-        let (before, at) = self.find(chain, id)?;
+    /// See [`GetLegs::end_leg`].
+    fn end_leg(&mut self, chain: &mut LegChain, id: RequestId) -> Option<H> {
+        let (before, at) = find(self.legs, chain, id)?;
         let leg = self.legs.get_mut(at as usize)?;
         leg.finals = leg.finals.saturating_sub(1);
         if leg.finals > 0 {
@@ -284,9 +347,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         Some(get)
     }
 
-    /// Let go of every leg of `get`, which its row retired, each taken out of the chain `chains`
-    /// finds for its face: how many there were. No Final it is still owed is waited on.
-    pub fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
+    /// See [`GetLegs::forget`].
+    fn forget<C: LegChains<F> + ?Sized>(&mut self, get: H, chains: &mut C) -> usize {
         let mut forgot: usize = 0;
         for at in 0..self.legs.len() {
             let Some(leg) = self.legs.get(at) else {
@@ -324,9 +386,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         }
     }
 
-    /// Let go of the leg of `get` on the face whose chain is `chain` alone, whose query did not
-    /// go out: how many there were, at most one.
-    pub fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
+    /// See [`GetLegs::forget_on`].
+    fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
         let mut before = NO_ROW;
         let mut at = chain.first;
         while let Some(leg) = self.legs.get(at as usize) {
@@ -342,10 +403,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         0
     }
 
-    /// The face whose chain is `chain` is lost and its peer sends no Final now: each leg on it is
-    /// ended, its get handed to `ended` for the caller to end the leg on its row, and the chain is
-    /// left empty. The legs on other faces stay.
-    pub fn end_every_leg_of(&mut self, chain: &mut LegChain, mut ended: impl FnMut(H)) {
+    /// See [`GetLegs::end_every_leg_of`].
+    fn end_every_leg_of(&mut self, chain: &mut LegChain, mut ended: impl FnMut(H)) {
         let mut at = chain.first;
         chain.first = NO_ROW;
         while let Some(leg) = self.legs.get(at as usize) {
@@ -356,10 +415,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         }
     }
 
-    /// Let go of every leg on a face `gone` answers `true` of, which went with its row and its
-    /// chain: no Final it is owed is waited on, and its get's row is told nothing, as the face's
-    /// loss told it already.
-    pub fn let_go_of(&mut self, mut gone: impl FnMut(F) -> bool) {
+    /// See [`GetLegs::let_go_of`].
+    fn let_go_of(&mut self, mut gone: impl FnMut(F) -> bool) {
         for at in 0..self.legs.len() {
             let Some(leg) = self.legs.get(at) else {
                 break;
@@ -371,16 +428,6 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
                 self.release(at);
             }
         }
-    }
-
-    /// How many legs are held.
-    pub fn len(&self) -> usize {
-        self.held as usize
-    }
-
-    /// Whether no leg is held.
-    pub fn is_empty(&self) -> bool {
-        self.held == 0
     }
 }
 
@@ -399,14 +446,8 @@ pub trait LegRelation<F, H> {
         get: H,
         finals: u32,
     ) -> bool;
-    /// [`GetLegs::forget_on`].
-    fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize;
-    /// [`GetLegs::forget`].
-    fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize;
-    /// [`GetLegs::end_every_leg_of`].
-    fn end_every_leg_of(&mut self, chain: &mut LegChain, ended: impl FnMut(H));
-    /// [`GetLegs::let_go_of`].
-    fn let_go_of(&mut self, gone: impl FnMut(F) -> bool);
+    /// The relation's rows, as every walk of them reads them; `None` for no relation.
+    fn rows(&mut self) -> Option<LegRows<'_, F, H>>;
 }
 
 impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> LegRelation<F, H>
@@ -427,20 +468,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> LegRelation<F, H>
         GetLegs::hold_owing(self, chain, face, id, get, finals)
     }
 
-    fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
-        GetLegs::forget_on(self, chain, get)
-    }
-
-    fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
-        GetLegs::forget(self, get, chains)
-    }
-
-    fn end_every_leg_of(&mut self, chain: &mut LegChain, ended: impl FnMut(H)) {
-        GetLegs::end_every_leg_of(self, chain, ended);
-    }
-
-    fn let_go_of(&mut self, gone: impl FnMut(F) -> bool) {
-        GetLegs::let_go_of(self, gone);
+    fn rows(&mut self) -> Option<LegRows<'_, F, H>> {
+        Some(GetLegs::rows(self))
     }
 }
 
@@ -458,17 +487,9 @@ impl<F, H> LegRelation<F, H> for NoLegs {
         false
     }
 
-    fn forget_on(&mut self, _: &mut LegChain, _: H) -> usize {
-        0
+    fn rows(&mut self) -> Option<LegRows<'_, F, H>> {
+        None
     }
-
-    fn forget(&mut self, _: H, _: &mut dyn LegChains<F>) -> usize {
-        0
-    }
-
-    fn end_every_leg_of(&mut self, _: &mut LegChain, _: impl FnMut(H)) {}
-
-    fn let_go_of(&mut self, _: impl FnMut(F) -> bool) {}
 }
 
 /// The chain of the legs a session asked of its own queryables, which no face's row holds, or
@@ -599,27 +620,38 @@ where
     S: LegRelation<F, H>,
     O: OwnLegs,
 {
+    /// The rows of each relation, the queries' first, each with whether it is the snapshots'.
+    fn each_relation(&mut self) -> [(Option<LegRows<'_, F, H>>, bool); 2] {
+        [
+            (Some(self.queries.rows()), false),
+            (self.snapshots.rows(), true),
+        ]
+    }
+
     /// Forget every leg of `get`, which its row retired, each taken out of its face's chain, the
-    /// face found in `faces`: no Final it is still owed is waited on. Out of line: a get's end and
-    /// its cancel each reach one body of it, not a copy of both relations' walks.
+    /// face found in `faces`: no Final it is still owed is waited on. One walk for every kind,
+    /// over each relation's rows in turn. Out of line: a get's end and its cancel each reach one
+    /// body of it.
     #[inline(never)]
     pub fn forget<Fs: LegFaces<F> + ?Sized>(&mut self, get: H, faces: &mut Fs) {
-        self.queries.forget(
-            get,
-            &mut ChainsOf {
-                faces: &mut *faces,
-                snapshots: false,
-                own: self.own.chain(),
-            },
-        );
-        self.snapshots.forget(
-            get,
-            &mut ChainsOf {
-                faces,
-                snapshots: true,
-                own: None,
-            },
-        );
+        let mut own = self.own.chain();
+        let relations = [
+            (Some(self.queries.rows()), false),
+            (self.snapshots.rows(), true),
+        ];
+        for (rows, snapshots) in relations {
+            let Some(mut rows) = rows else {
+                continue;
+            };
+            rows.forget(
+                get,
+                &mut ChainsOf {
+                    faces: &mut *faces,
+                    snapshots,
+                    own: if snapshots { None } else { own.take() },
+                },
+            );
+        }
     }
 
     /// The face whose heads are `heads` was lost: every leg of its chains ends, each get handed to
@@ -630,17 +662,26 @@ where
         heads: &mut Hd,
         mut ended: impl FnMut(H),
     ) {
-        self.queries.end_every_leg_of(heads.queries(), &mut ended);
-        if let Some(chain) = heads.snapshots() {
-            self.snapshots.end_every_leg_of(chain, &mut ended);
+        for (rows, snapshots) in self.each_relation() {
+            let chain = if snapshots {
+                heads.snapshots()
+            } else {
+                Some(heads.queries())
+            };
+            if let (Some(mut rows), Some(chain)) = (rows, chain) {
+                rows.end_every_leg_of(chain, &mut ended);
+            }
         }
     }
 
     /// Let go of the legs on every face `gone` answers `true` of, which went with their rows and
     /// their chains: their loss ended them on their gets' rows already.
     pub fn let_go_of(&mut self, mut gone: impl FnMut(F) -> bool) {
-        self.queries.let_go_of(&mut gone);
-        self.snapshots.let_go_of(&mut gone);
+        for (rows, _) in self.each_relation() {
+            if let Some(mut rows) = rows {
+                rows.let_go_of(&mut gone);
+            }
+        }
     }
 
     /// Whether one more leg of a get of `kind` may be held: a row of its relation free. A session
@@ -666,29 +707,35 @@ where
         get: H,
         finals: u32,
     ) -> bool {
-        if Fs::is_own(face) {
-            return kind == GetKind::Query
-                && match self.own.chain() {
-                    Some(chain) => self.queries.hold_owing(chain, face, rid, get, finals),
-                    None => false,
-                };
-        }
-        let Some(heads) = faces.heads_of(face) else {
-            return false;
+        // A query's leg, on a face or on the session's own queryables, is held by one call.
+        let chain = if Fs::is_own(face) {
+            match kind {
+                GetKind::Query => self.own.chain(),
+                GetKind::Snapshot => None,
+            }
+        } else {
+            let Some(heads) = faces.heads_of(face) else {
+                return false;
+            };
+            match kind {
+                GetKind::Query => Some(heads.queries()),
+                GetKind::Snapshot => {
+                    return match heads.snapshots() {
+                        Some(chain) => self.snapshots.hold_owing(chain, face, rid, get, finals),
+                        None => false,
+                    };
+                }
+            }
         };
-        match kind {
-            GetKind::Query => self
-                .queries
-                .hold_owing(heads.queries(), face, rid, get, finals),
-            GetKind::Snapshot => match heads.snapshots() {
-                Some(chain) => self.snapshots.hold_owing(chain, face, rid, get, finals),
-                None => false,
-            },
+        match chain {
+            Some(chain) => self.queries.hold_owing(chain, face, rid, get, finals),
+            None => false,
         }
     }
 
     /// Let go of the leg of the get `get` of `kind` on `face` alone, found as [`Self::hold`]
-    /// finds it, whose request or Interest did not go out: how many there were, at most one.
+    /// finds it, whose request or Interest did not go out: how many there were, at most one. The
+    /// relation and the chain are picked by the kind, and walked by one body.
     pub fn forget_on<Fs: LegFaces<F> + ?Sized>(
         &mut self,
         kind: GetKind,
@@ -696,21 +743,23 @@ where
         face: F,
         get: H,
     ) -> usize {
-        if Fs::is_own(face) {
-            return match (kind, self.own.chain()) {
-                (GetKind::Query, Some(chain)) => self.queries.forget_on(chain, get),
-                _ => 0,
+        let (rows, chain) = if Fs::is_own(face) {
+            match kind {
+                GetKind::Query => (Some(self.queries.rows()), self.own.chain()),
+                GetKind::Snapshot => (None, None),
+            }
+        } else {
+            let Some(heads) = faces.heads_of(face) else {
+                return 0;
             };
-        }
-        let Some(heads) = faces.heads_of(face) else {
-            return 0;
+            match kind {
+                GetKind::Query => (Some(self.queries.rows()), Some(heads.queries())),
+                GetKind::Snapshot => (self.snapshots.rows(), heads.snapshots()),
+            }
         };
-        match kind {
-            GetKind::Query => self.queries.forget_on(heads.queries(), get),
-            GetKind::Snapshot => match heads.snapshots() {
-                Some(chain) => self.snapshots.forget_on(chain, get),
-                None => 0,
-            },
+        match (rows, chain) {
+            (Some(mut rows), Some(chain)) => rows.forget_on(chain, get),
+            _ => 0,
         }
     }
 

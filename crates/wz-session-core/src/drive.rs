@@ -94,6 +94,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
+    engine.policy().actions().note_end_cause(cause.link_cause());
     step_session(
         engine,
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
@@ -398,10 +399,7 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
 /// beside them, an Init's or an Open's and empty for any other message, in the form the caller
 /// read it. The event the engine is to take is handed back in `to_engine`; the engine is read
 /// here, never driven. Inlined into each caller, so the frame each had before holds what it held.
-#[cfg(any(
-    all(feature = "alloc", feature = "codec-frame"),
-    all(feature = "codec-frame", feature = "session-slot")
-))]
+#[cfg(wz_frame_admission)]
 #[inline(always)]
 // The engine's state is read only by the handshake checks, which a build without the Init body
 // has none of.
@@ -1089,8 +1087,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// before it is admitted or merged.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
@@ -1121,8 +1118,7 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
@@ -1142,8 +1138,7 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 /// so no state of the establishment awaits nothing.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn awaited_in(
@@ -3595,8 +3590,29 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
+    if let Some(cause) = end_cause_of(event) {
+        engine.policy().actions().note_end_cause(cause);
+    }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();
+}
+
+/// Why a session's link ends when its machine is handed `event`, for the events that end it with
+/// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
+/// which it closes the link for. A loss of the link itself is told with its cause where it is read
+/// ([`dispatch_link_lost`]).
+fn end_cause_of(
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) -> Option<crate::link::LinkCause> {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let kind = match event {
+        E::LeaseExpired => LinkCauseKind::Timeout,
+        E::PeerClose => LinkCauseKind::ClosedByPeer,
+        E::FramingError => LinkCauseKind::Other,
+        _ => return None,
+    };
+    Some(LinkCause::new(kind, 0))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4133,5 +4149,33 @@ mod walk_frame_tests {
             [false, false],
             "CONTROL: a walk in no frame lends none"
         );
+    }
+}
+
+#[cfg(test)]
+mod end_cause_tests {
+    use super::end_cause_of;
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close and
+    /// a message this side refused as another failure; an event that ends nothing tells no cause.
+    /// Turned red by an end told as another kind.
+    #[test]
+    fn an_event_that_ends_the_link_names_its_cause() {
+        assert_eq!(
+            end_cause_of(E::LeaseExpired),
+            Some(LinkCause::new(LinkCauseKind::Timeout, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::PeerClose),
+            Some(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::FramingError),
+            Some(LinkCause::new(LinkCauseKind::Other, 0))
+        );
+        assert_eq!(end_cause_of(E::LinkLost), None);
+        assert_eq!(end_cause_of(E::SessionClose), None);
     }
 }

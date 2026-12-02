@@ -378,6 +378,7 @@ mod e2e {
             );
 
             let mut options: zext_e2e_sender_options_t = std::mem::zeroed();
+            options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
             zext_e2e_sender_options_default(&mut options);
             options.rollover = 9;
             assert_eq!(

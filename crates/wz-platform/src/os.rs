@@ -1031,7 +1031,7 @@ mod tests {
 
     /// The in-place lock, which a host library without `std` and a `std` build on macOS hold,
     /// takes no memory when first taken, waited on or notified, on the host the test runs on,
-    /// whichever form the build chose for the port's own.
+    /// whichever form the build chose for the platform's own.
     ///
     /// # Control
     ///

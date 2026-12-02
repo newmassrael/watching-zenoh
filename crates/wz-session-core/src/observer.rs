@@ -116,7 +116,6 @@ use crate::peer_tables::PeerTables;
 #[cfg(feature = "query-queryable")]
 use crate::query::QueryableRegistry;
 use crate::reply::ReplyRegistry;
-use crate::reply_stage::FinalStage;
 // The drains are generic over the sink traits, so the AP's `SessionLinkActions` and an MCU sink
 // drive the same observer.
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -608,6 +607,14 @@ impl ApplicationLayerObserver {
         self.querier_max_pending_queries.get()
     }
 
+    /// The most queries the session answers at once, each owing its Final
+    /// (`MAX_PENDING_FINALS`), as the session's creator stated it ([`Self::with_limits`]): what a
+    /// runtime that keeps its queries' Finals itself sizes their rows by
+    /// (`crate::query_plane::FinalHolds`).
+    pub const fn max_pending_finals(&self) -> crate::limit_binding::Quota {
+        self.peers.finals.quota()
+    }
+
     /// The bounds the session's replies are staged under (`MAX_PENDING_REPLIES`,
     /// `MAX_REPLY_PAYLOAD_BYTES`) as the session's creator stated them ([`Self::with_limits`]),
     /// the build's for an observer made by [`Self::new`]. A runtime that stages the replies of
@@ -854,29 +861,30 @@ impl ApplicationLayerObserver {
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
-        self.fan(event, |_peers| ());
+        self.fan::<NoKeeper>(event, None);
     }
 
-    /// [`Self::dispatch_event`], and `stage_finals` handed the `Final`s the dispatch left owed
-    /// ([`Self::take_pending_final_rids`]) in the same hold of the application half as the fan.
-    /// A half the faces of one node share serializes their one deferred queue: the jobs of the
-    /// handlers the fan staged and the `Final`s staged after them are one window of it, so no
-    /// drainer on another face takes the handlers' jobs without their `Final`s.
-    pub fn dispatch_event_staging_finals<Rt>(
+    /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
+    /// in `finals` (its rows of the queries it answers, `crate::query_plane::FinalHolds`): every
+    /// query the event carries arrives at `finals`, and nothing of it is staged in the peer's own
+    /// Finals. A build that dispatches no lent record, or answers no query, dispatches no query
+    /// here, and tells `finals` nothing.
+    pub fn dispatch_event_with_finals<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
-        stage_finals: impl FnOnce(FinalStage) -> Rt,
-    ) -> Rt {
-        self.fan(event, |peers| stage_finals(peers.finals.take_owed()))
+        finals: &mut F,
+    ) {
+        self.fan(event, Some(finals));
     }
 
-    /// The fan of [`Self::dispatch_event`], with `then` run over the peer's tables in the same
-    /// hold of the application half.
-    fn fan<Rt>(
+    /// The fan of [`Self::dispatch_event`] in one hold of the application half. With `finals`,
+    /// the event's queries are taken ahead of the planes and arrive at `finals`
+    /// ([`Self::dispatch_event_with_finals`]).
+    fn fan<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
-        then: impl FnOnce(&mut PeerTables) -> Rt,
-    ) -> Rt {
+        finals: Option<&mut F>,
+    ) {
         #[cfg(all(
             feature = "shared-application-half",
             feature = "interest-future",
@@ -897,9 +905,25 @@ impl ApplicationLayerObserver {
             if shared {
                 peers.subscribers.reconcile(&app.tables.subscribers);
             }
-            app.dispatch_event(&mut (), &mut *peers, requesters, event);
-            then(peers)
-        })
+            let taken = crate::slot_observer::TakenAhead {
+                queries: finals.is_some(),
+                ..crate::slot_observer::TakenAhead::default()
+            };
+            app.dispatch_event_among(
+                &mut (),
+                &mut *peers,
+                requesters,
+                event,
+                &crate::slot_observer::NoOtherPeers,
+                taken,
+            );
+            #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+            if let (Some(finals), IterationEvent::InPlace(record)) = (finals, event) {
+                app.dispatch_query_record(&mut (), &mut *peers, &record, finals);
+            }
+            #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
+            let _ = finals;
+        });
     }
 
     /// R311y521 — the LINK-LOSS hook: flush every remote liveliness token,
@@ -994,12 +1018,12 @@ impl ApplicationLayerObserver {
     ///
     /// R311li — this combined form (replies AND finals under one call)
     /// remains the raw-registry / MCU direct-drive drain. The
-    /// Session-tier dispatch SSOT instead calls
-    /// [`Self::flush_pending_replies`] under the observer lock and
-    /// emits the rids from [`Self::take_pending_final_rids`] AFTER the
-    /// deferred-fire drain, so a deferred queryable handler's replies
-    /// (emitted at the drain, outside the lock) still precede their
-    /// ResponseFinal on the wire.
+    /// Session-tier dispatch SSOT instead keeps each query's Final in the
+    /// session's own rows ([`Self::dispatch_event_with_finals`]) and calls
+    /// [`Self::flush_pending_replies`] under the observer lock, the Final
+    /// leaving when its last deferred handler lets go, so a deferred
+    /// queryable handler's replies (emitted at the drain, outside the lock)
+    /// still precede their ResponseFinal on the wire.
     ///
     /// R311lq — the `actions` bound is the union of the three observer
     /// drain-sink concerns ([`ResponseSink`] + [`DeclareReplySink`] +
@@ -1021,8 +1045,9 @@ impl ApplicationLayerObserver {
     /// R311li — drain every pending buffer EXCEPT the queryable
     /// ResponseFinal rids (replies, declarer interest-responses,
     /// terminated liveliness-get prunes). The Session-tier dispatch
-    /// SSOT pairs this with [`Self::take_pending_final_rids`]; raw /
-    /// MCU consumers keep the combined [`Self::flush_pending`].
+    /// SSOT pairs this with the session's own rows of its queries
+    /// ([`Self::dispatch_event_with_finals`]); raw / MCU consumers keep the
+    /// combined [`Self::flush_pending`].
     ///
     /// R311lq — a pure composition of the per-concern drains (the
     /// segregated `Self::drain_query_replies` /
@@ -1055,7 +1080,7 @@ impl ApplicationLayerObserver {
     /// drain.
     /// The staged query replies through `sink`, WITHOUT their finals: for a host that stages
     /// each owed final behind the deferred handler jobs that may still answer the same query
-    /// ([`Self::take_pending_final_rids`]), as a session does, so no final overtakes a reply.
+    /// ([`Self::dispatch_event_with_finals`]), as a session does, so no final overtakes a reply.
     pub fn flush_query_reply_bodies<S: ResponseSink>(&mut self, sink: &S) {
         self.drain_query_replies(sink);
     }
@@ -1170,28 +1195,20 @@ impl ApplicationLayerObserver {
         self.app.with(|app| app.drain_get_prunes(requesters, sink));
     }
 
-    /// R311li — take the staged queryable ResponseFinal rids out of the
-    /// observer. The Session-tier dispatch SSOT calls this under the
-    /// observer lock (after [`Self::flush_pending_replies`]) and emits
-    /// each rid through the actions layer AFTER the deferred-fire drain
-    /// — the Reply-before-Final invariant owner on the deferred path
-    /// (the combined [`Self::flush_pending`] owns it on the inline /
-    /// MCU path).
-    ///
-    /// R311y336 — signature-stable, no `query-queryable` gate. The gate this
-    /// carried was gratuitous: `peers.finals` is an UNCONDITIONAL field
-    /// (R311r made the staging buffers ungated precisely so the observer's
-    /// shape is stable across consumer-feature subsets), so the body compiles
-    /// in every subset and only the POPULATE side is gated. Without
-    /// `query-queryable` nothing ever stages a rid, so this honestly returns an
-    /// empty `Vec` — the same OFF projection its sibling drains
-    /// (`Self::drain_query_replies` / `Self::drain_query_finals`) already
-    /// document, and the shape a `pub` accessor owes its callers.
-    ///
-    /// The table left behind keeps the quota [`Self::with_limits`] stated and the count of
-    /// what it refused ([`FinalStage::take_owed`]).
-    pub fn take_pending_final_rids(&mut self) -> FinalStage {
-        self.peers.finals.take_owed()
+    /// Let go of every Final the last dispatches left owed, as a host that sent them would: how
+    /// many there were. The rows keep their quota and their count of refusals.
+    #[cfg(all(
+        test,
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
+        feature = "query-queryable"
+    ))]
+    pub(crate) fn let_go_of_owed_finals(&mut self) -> usize {
+        let mut owed = 0;
+        self.peers
+            .finals
+            .end_owed(crate::peer_tables::PEER_LINK, |_, _| owed += 1);
+        owed
     }
 
     /// What the staged-reply table has refused since this observer was built, by
@@ -1207,7 +1224,7 @@ impl ApplicationLayerObserver {
     /// quota [`Self::with_limits`] stated on either). All zero on the growable backing
     /// with no quota stated, which refuses nothing.
     pub fn request_refusals(&self) -> u32 {
-        self.peers.finals.refusals()
+        self.peers.finals.refused()
     }
 
     /// Combined fan + drain — the production single-call form used
@@ -1240,6 +1257,27 @@ impl ApplicationLayerObserver {
     /// R311r — type-ungated alongside the underlying buffer.
     pub fn pending_final_count(&self) -> usize {
         self.peers.finals.len()
+    }
+}
+
+/// The keeper of a fan that hands its queries to the planes and keeps none itself: never made.
+enum NoKeeper {}
+
+impl crate::reply_stage::RequestFinals for NoKeeper {
+    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
+        match *self {}
+    }
+
+    fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+        match *self {}
+    }
+
+    fn close(&mut self, _rid: crate::wire_id::RequestId) {
+        match *self {}
+    }
+
+    fn forget(&mut self, _rid: crate::wire_id::RequestId) {
+        match *self {}
     }
 }
 
@@ -3778,16 +3816,43 @@ mod shared_half_window_tests {
         }
     }
 
-    /// The `Final` a query to the half's queryable leaves owed is handed over while the half is
-    /// still held by the dispatch's fan, and taken from the observer. Red on a `fan` that runs
-    /// `then` after the half's hold ends, where the hand-over finds the half let go.
+    /// What a dispatch tells a keeper of Finals of each Request, in order.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    #[derive(Default)]
+    struct Told {
+        arrived: Vec<crate::wire_id::RequestId>,
+        owed: Vec<crate::wire_id::RequestId>,
+    }
+
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    impl crate::reply_stage::RequestFinals for Told {
+        fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+            self.arrived.push(rid);
+            true
+        }
+
+        fn owe_final(&mut self, rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+            self.owed.push(rid);
+        }
+
+        fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+
+        fn forget(&mut self, rid: crate::wire_id::RequestId) {
+            self.owed.push(rid);
+        }
+    }
+
+    /// A session that keeps what its queries owe of their Finals itself is told each query's
+    /// arrival and its Final by the observer's dispatch, and nothing of it is staged in the peer's
+    /// own Finals. The CONTROL is the plain dispatch, which stages the Final there. Turned red by a
+    /// dispatch that stages the Final as well, or tells the keeper nothing.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
     #[test]
-    fn the_finals_a_dispatch_leaves_owed_are_handed_over_in_its_hold_of_the_half() {
+    fn a_dispatch_with_the_sessions_finals_stages_none_in_the_peers() {
         let limits = crate::limits::SessionLimits::defaults();
-        let held = Arc::new(AtomicBool::new(false));
         let half: Arc<dyn HalfLock> = Arc::new(WatchedHalf {
             half: Mutex::new(SlotObserver::new()),
-            held: Arc::clone(&held),
+            held: Arc::new(AtomicBool::new(false)),
         });
         let mut observer = ApplicationLayerObserver::sharing(half, &limits);
         observer
@@ -3797,15 +3862,29 @@ mod shared_half_window_tests {
                 })
             })
             .expect("a table of the build's bound has room");
-        let mut handed: Vec<(bool, usize)> = Vec::new();
+        let mut told = Told::default();
         crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
-            observer.dispatch_event_staging_finals(event, |finals| {
-                handed.push((held.load(Ordering::SeqCst), finals.into_iter().count()));
-            })
+            observer.dispatch_event_with_finals(event, &mut told);
         });
-        assert_eq!(handed, vec![(true, 1)]);
-        assert_eq!(observer.pending_final_count(), 0, "the final was taken");
-        assert!(!held.load(Ordering::SeqCst));
+        assert_eq!(
+            told.arrived,
+            [42],
+            "the query arrives at the session's Finals"
+        );
+        assert_eq!(told.owed, [42], "and owes its Final there");
+        assert_eq!(
+            observer.pending_final_count(),
+            0,
+            "none staged in the peer's"
+        );
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event(event);
+        });
+        assert_eq!(
+            observer.pending_final_count(),
+            1,
+            "CONTROL: the plain dispatch stages it"
+        );
     }
 }
 

@@ -379,7 +379,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         entity,
         zid_len,
         reserved,
-        reserved2,
+        struct_size,
         id,
         keyexpr,
         keyexpr_len,

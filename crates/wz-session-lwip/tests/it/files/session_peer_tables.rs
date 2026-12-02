@@ -53,7 +53,6 @@ use wz_session_core::caps;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::peer_tables::PeerTables;
 use wz_session_core::pubsub::SubscriberTable;
-use wz_session_core::reply_stage::FinalStaging;
 use wz_session_core::sample::QosLevel;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
@@ -168,13 +167,25 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
             .expect("the finals table's bound is a wire id");
         for rid in 0..finals {
             assert!(peers.finals.has_room());
-            peers.finals.owe(rid, QosLevel::DEFAULT);
+            assert!(peers
+                .finals
+                .arrive(wz_session_core::peer_tables::PEER_LINK, rid, 0));
+            peers.finals.owe(
+                wz_session_core::peer_tables::PEER_LINK,
+                rid,
+                QosLevel::DEFAULT,
+            );
         }
         assert!(
             !peers.finals.has_room(),
             "A's finals table is full: its next query is refused"
         );
-        peers.finals.refuse_request();
+        assert!(
+            !peers
+                .finals
+                .arrive(wz_session_core::peer_tables::PEER_LINK, u32::MAX, 0),
+            "a request past the room is refused"
+        );
     }
 
     // Session B's peer asks the same, with the same ids, and is served.
@@ -185,7 +196,14 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
             peers.finals.has_room(),
             "B's finals table is untouched by A's"
         );
-        peers.finals.owe(0, QosLevel::DEFAULT);
+        assert!(peers
+            .finals
+            .arrive(wz_session_core::peer_tables::PEER_LINK, 0, 0));
+        peers.finals.owe(
+            wz_session_core::peer_tables::PEER_LINK,
+            0,
+            QosLevel::DEFAULT,
+        );
     }
 
     let (a_peers, b_peers) = (a.peers().borrow(), b.peers().borrow());
@@ -193,10 +211,10 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
         (
             a_peers.subscribers.interest_count(),
             a_peers.subscribers.interest_staging_refusals().future_interests,
-            a_peers.finals.refusals(),
+            a_peers.finals.refused(),
             b_peers.subscribers.interest_count(),
             b_peers.subscribers.interest_staging_refusals().future_interests,
-            b_peers.finals.refusals(),
+            b_peers.finals.refused(),
             b_peers.finals.len(),
         ),
         (caps::MAX_INBOUND_SUB_INTERESTS, 5, 1, 1, 0, 0, 1),
@@ -226,7 +244,14 @@ fn a_slot_comes_back_with_empty_peer_tables() {
         for id in 1..=4u64 {
             interest(&mut subscribers, &mut peers, id);
         }
-        peers.finals.owe(9, QosLevel::DEFAULT);
+        assert!(peers
+            .finals
+            .arrive(wz_session_core::peer_tables::PEER_LINK, 9, 0));
+        peers.finals.owe(
+            wz_session_core::peer_tables::PEER_LINK,
+            9,
+            QosLevel::DEFAULT,
+        );
         assert_eq!(peers.subscribers.interest_count(), 4);
     }
     drop(first);
@@ -293,15 +318,27 @@ fn a_stated_quota_of_two_finals_refuses_the_third_in_a_slot_built_session() {
         let mut peers = held.peers().borrow_mut();
         for rid in 0..2 {
             assert!(peers.finals.has_room(), "under the stated quota");
-            peers.finals.owe(rid, QosLevel::DEFAULT);
+            assert!(peers
+                .finals
+                .arrive(wz_session_core::peer_tables::PEER_LINK, rid, 0));
+            peers.finals.owe(
+                wz_session_core::peer_tables::PEER_LINK,
+                rid,
+                QosLevel::DEFAULT,
+            );
         }
         assert!(
             !peers.finals.has_room(),
             "the third request finds no room under the stated quota"
         );
-        peers.finals.refuse_request();
+        assert!(
+            !peers
+                .finals
+                .arrive(wz_session_core::peer_tables::PEER_LINK, u32::MAX, 0),
+            "a request past the room is refused"
+        );
         assert_eq!(
-            (peers.finals.len(), peers.finals.refusals()),
+            (peers.finals.len(), peers.finals.refused()),
             (2, 1),
             "(finals owed, requests refused) after the refusal"
         );
@@ -318,7 +355,14 @@ fn a_stated_quota_of_two_finals_refuses_the_third_in_a_slot_built_session() {
     let mut peers = built.peers().borrow_mut();
     for rid in 0..3 {
         assert!(peers.finals.has_room(), "under the build's limits");
-        peers.finals.owe(rid, QosLevel::DEFAULT);
+        assert!(peers
+            .finals
+            .arrive(wz_session_core::peer_tables::PEER_LINK, rid, 0));
+        peers.finals.owe(
+            wz_session_core::peer_tables::PEER_LINK,
+            rid,
+            QosLevel::DEFAULT,
+        );
     }
     assert_eq!(peers.finals.len(), 3);
 }

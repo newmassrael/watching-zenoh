@@ -696,6 +696,7 @@ static int stack_start(void) {
         net.host_id[h] = h;
         zext_transport_t calls;
         memset(&calls, 0, sizeof calls);
+        calls.struct_size = sizeof calls;
         calls.context = &net.host_id[h];
         calls.open = glue_open;
         calls.send = glue_send;

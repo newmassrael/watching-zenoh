@@ -41,7 +41,7 @@ use crate::owned_send::OwnedSend;
 
 /// A reply a group's sink hands its backing, lent for the call: each kind as what its writer is
 /// made from. A backing that queues owned messages queues [`Self::owned`]; one that encodes its
-/// replies where they wait writes `encoded`, and builds no owned record of it. The kinds
+/// replies where they wait writes `Self::encoded`, and builds no owned record of it. The kinds
 /// a build carries are this crate's features, read here and in no crate that backs the trait.
 #[derive(Clone, Copy)]
 pub enum MulticastReply<'a> {

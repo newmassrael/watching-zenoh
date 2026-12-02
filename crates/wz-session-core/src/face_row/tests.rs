@@ -6,7 +6,6 @@ use crate::bounded::Region;
 use crate::limits::SessionLimits;
 use crate::link_life::{LinkPhase, LinkRole, LinkTimes};
 use crate::peer_tables::PeerTables;
-use crate::reply_stage::FinalStaging;
 
 /// The times a test's row counts its life in: none of them is reached, as nothing steps the life.
 const TIMES: LinkTimes = LinkTimes {
@@ -60,7 +59,7 @@ fn a_row_is_whole_once_its_set_and_its_face_are_written() {
     assert_eq!(row.life.role(), LinkRole::Taken);
     assert!(!row.retracting, "a new row owes no retraction");
     assert_eq!(row.peer.subscribers.alias_count(), 0);
-    assert_eq!(row.peer.finals.owed(), 0);
+    assert!(row.peer.finals.is_empty());
     row.retracting = true;
     row.give_back();
     assert!(!row.retracting, "a row given back owes no retraction");

@@ -197,6 +197,7 @@ unsafe fn judge(
 
 fn indexed(streams: usize) -> zext_e2e_receiver_options_t {
     let mut options: zext_e2e_receiver_options_t = unsafe { std::mem::zeroed() };
+    options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
     unsafe { zext_e2e_receiver_options_default(&mut options) };
     options.streams = streams;
     options
@@ -207,6 +208,7 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
     let _program = crate::programs::admit();
     unsafe {
         let mut options: zext_e2e_sender_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut options);
         options.streams = 2;
         options.first_counter = 0xFFFE;
@@ -320,6 +322,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
         assert!(text.contains("@address"), "{text}");
         let mut bad: zext_e2e_sender_options_t = std::mem::zeroed();
+        bad.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut bad);
         bad.rollover = 7;
         assert_eq!(

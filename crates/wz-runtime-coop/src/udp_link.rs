@@ -52,7 +52,7 @@ use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 #[cfg(feature = "alloc")]
 use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxSlot, TxSlotGrant,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxSlot, TxSlotGrant,
     DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 #[cfg(feature = "session-unicast-accept")]
@@ -135,6 +135,16 @@ pub trait DatagramSocket: Sized {
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         let _ = ms;
         false
+    }
+
+    /// Whether `error`, from a receive, says the link over the socket ended, and why: what
+    /// [`SessionDatagramLink::lost`] tells the session. A socket of the platform's has no
+    /// connection to lose, so the provided answer is no and its peer's silence is the lease's to
+    /// judge; a socket over a transport that ends its links (the program's) says so, as the
+    /// stream twin does (`StreamSocket::lost_cause_of`).
+    fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
+        let _ = error;
+        None
     }
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
@@ -923,6 +933,13 @@ where
     T: TxStore + 'static,
     W: InputWaiter,
 {
+    // The last receive's failure, where the socket reads it as the link's end
+    // (`DatagramSocket::lost_cause_of`); asked once a step finds nothing to receive, so what
+    // was queued before the end is read first.
+    fn lost(&self) -> Option<LostCause> {
+        self.rx_error.get().as_ref().and_then(S::lost_cause_of)
+    }
+
     fn service(&self) {
         // A link its owner waits on reads what is queued and does not wait here.
         if self.owner_waits_input() {
@@ -1748,6 +1765,14 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     // The wait it names is its port's socket's.
     const NAMES_INPUT_WAIT: bool = S::NAMES_INPUT_WAIT;
+
+    // A failure of the port's socket is the port's: read as that socket reads it.
+    fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
+        match error {
+            PortPeerError::Socket(error) => S::lost_cause_of(error),
+            PortPeerError::Unbound => None,
+        }
+    }
 
     fn bind(_at: SocketAddr) -> Result<Self, Self::Error> {
         Err(PortPeerError::Unbound)

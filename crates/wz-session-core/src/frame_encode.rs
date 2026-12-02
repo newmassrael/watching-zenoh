@@ -614,7 +614,9 @@ where
 /// twice) and the lend-only count ([`push_capacity_hint`]), so each links one Push writer over
 /// the transmit sink, a link's owned sends and a group's alike (`owned_send::push`). Gated by
 /// those callers: a build that frames a Push only through `encode_frame_with_push` writes it with
-/// the vector's own sink.
+/// the vector's own sink. Every caller lives in a link's or a group's session (`storage-profile`
+/// with `session-unicast` or `session-multicast`), the lend-only count included, so a
+/// lend-only build without a session compiles none of them and not this either.
 #[cfg(all(
     feature = "codec-push",
     feature = "alloc",

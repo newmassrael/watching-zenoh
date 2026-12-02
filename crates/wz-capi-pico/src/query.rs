@@ -52,6 +52,7 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
@@ -62,8 +63,6 @@ use crate::abi::{
 };
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
-#[cfg(not(wz_process_pools))]
-use crate::prelude::Box;
 use crate::result::{
     ZResult, Z_ERR_INVALID, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
@@ -134,111 +133,80 @@ impl ReplyMetaOwned {
     }
 }
 
+/// The door a reply came by: zenoh-pico sends a Put and a Del through one body with the kind
+/// beside the payload (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_reply(`)
+/// and an Err through its own, with the encoding the options carried
+/// (`vendor/zenoh-pico/src/api/api.c` @ `_z_encoding_from_moved(opts.encoding));`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyKind {
+    /// `z_query_reply`.
+    Put,
+    /// `z_query_reply_del`.
+    Del,
+    /// `z_query_reply_err`.
+    Err,
+}
+
 /// One reply the C callback asked for, on its way to the responder of the query: the dispatch's,
 /// while the callback runs, or the held query's, for a query kept past it ([`QueryMarshal::reply`]).
 /// The key a sample is sent under is judged by the doors' one body ([`send_reply`]) and handed
 /// beside it, read where the caller holds it for the one call.
-enum PendingReply {
-    /// `z_query_reply`, with its payload, and `z_query_reply_del`, with none: one form, as
-    /// zenoh-pico sends both through one body with the kind beside the payload
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_reply(`).
-    Sample {
-        payload: Option<crate::bytes::ByteBuf>,
-        attachment: Option<crate::bytes::ByteBuf>,
-        meta: ReplyMetaOwned,
-    },
-    /// `z_query_reply_err` — an Err-form reply, with the encoding the options
-    /// carried: pico sends it with the error (`vendor/zenoh-pico/src/api/api.c` @
-    /// `_z_encoding_from_moved(opts.encoding));`).
-    Err {
-        payload: crate::bytes::ByteBuf,
-        encoding: Option<crate::encoding::OwnedEncoding>,
-    },
-}
-
-/// Emit one reply of an ESCAPED query NOW, on the query's own route.
-///
-/// `z_query_take_from_loaned` lets a C program answer a query from its own
-/// thread, arbitrarily later than the dispatch that delivered it — which is the
-/// whole point of `z_queryable_channel.c`. Two things must survive that escape:
-/// the ability to EMIT a reply, and the `ResponseFinal` that must not go out
-/// until the escaped query is dropped (pico's `_z_query_clear`,
-/// `src/net/query.c:54-61`).
-///
-/// R2953 (open-debt item 836) — both are the engine's keep of the query
-/// ([`Deferred`]), which answers on the query's own route (the wire, or this
-/// session's own pending GET for a query it asked of itself) and releases the
-/// Final on drop. This ABI only formats the reply, through the same
-/// [`flush_one`] the dispatch's responder is handed replies by.
-fn emit_held(
-    held: &Deferred,
-    query_key: &str,
-    keyexpr: &str,
-    reply: PendingReply,
-    query_qos: wz_session_core::sample::QosLevel,
-) -> ZResult {
-    let mut reply = Some(reply);
-    // A session gone answers nothing, and the reply is told `Z_OK` as before it was kept.
-    let mut code = Z_OK;
-    held.reply(query_key, &mut |out| {
-        if let Some(reply) = reply.take() {
-            let mut out = out;
-            code = flush_one(&mut out, keyexpr, reply, query_qos);
-        }
-    });
-    code
+struct PendingReply {
+    kind: ReplyKind,
+    /// The value of a Put or an Err; empty for a Del.
+    payload: crate::bytes::ByteBuf,
+    /// A Put's attachment; none for a Del, whose body encodes none, or an Err.
+    attachment: Option<crate::bytes::ByteBuf>,
+    /// What the options carried: a Put's or an Err's encoding, a sample's timestamp, source
+    /// identity and express bit.
+    meta: ReplyMetaOwned,
 }
 
 /// Route ONE reply into a [`ReplyOut`], a sample under `keyexpr`; an Err names no key, the
-/// responder sends it under the query's own. Shared by the dispatch's responder and the deferred
-/// emit so the two cannot answer differently.
+/// responder sends it under the query's own. The one body of every reply, whichever responder it
+/// is handed ([`QueryMarshal::reply`]), so no two answer differently.
 ///
 /// `query_qos` is the QoS of the query being answered: a reply takes its
 /// congestion control and priority from it and its express bit from its own
 /// options ([`ReplyMetaOwned::express`]).
 fn flush_one(
-    out: &mut &mut dyn ReplyOut,
+    out: &mut dyn ReplyOut,
     keyexpr: &str,
     reply: PendingReply,
     query_qos: wz_session_core::sample::QosLevel,
 ) -> ZResult {
-    match reply {
-        // R311y562 — ONE seam carries all four metadata arms now
-        // ([`ReplyMeta`]). The previous shape had to pick between
-        // `reply_keyed_attached` (attachment, no timestamp) and `reply_keyed`
-        // (neither), because no arm carried an attachment ALONGSIDE a timestamp
-        // and source_info — so a `z_query_reply` whose options set both lost
-        // one of them no matter which branch it took.
-        //
-        // A Del carries no attachment: a Del body encodes none
-        // (`has_attachment = _is_put && ..`, `message.c:263`), which is why
-        // `z_query_reply_del` takes-and-drops the caller's — as pico does. So the metadata of
-        // both kinds is read in one place, and the kind is the payload's presence.
-        PendingReply::Sample {
-            payload,
-            attachment,
-            meta,
-        } => {
-            let meta = meta.view(attachment.as_ref().map(|a| a.as_slice()), query_qos);
-            reply_code(match payload.as_ref() {
-                Some(payload) => out.reply_keyed_meta(keyexpr, payload, meta),
-                None => out.reply_keyed_del_meta(keyexpr, meta),
-            })
-        }
-        PendingReply::Err { payload, encoding } => {
-            // UNPACKED. `EncodingHint::packed_id` is the wire word
-            // `(id << 1) | has_schema`, while `ReplyOut::reply_err` documents its
-            // `encoding_id` as the content-type prefix and packs it itself, so the
-            // packed word would be shifted twice and put a different content type
-            // on the wire. The zenoh-c ABI's Err arm does the same projection.
-            let (id, schema) = match encoding.as_ref().map(crate::encoding::OwnedEncoding::view) {
-                Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
-                None => (None, None),
-            };
-            out.reply_err(id, schema, &payload);
-            Z_OK
-        }
+    let PendingReply {
+        kind,
+        payload,
+        attachment,
+        meta,
+    } = reply;
+    if kind == ReplyKind::Err {
+        // UNPACKED. `EncodingHint::packed_id` is the wire word
+        // `(id << 1) | has_schema`, while `ReplyOut::reply_err` documents its
+        // `encoding_id` as the content-type prefix and packs it itself, so the
+        // packed word would be shifted twice and put a different content type
+        // on the wire. The zenoh-c ABI's Err arm does the same projection.
+        let (id, schema) = match meta
+            .encoding
+            .as_ref()
+            .map(crate::encoding::OwnedEncoding::view)
+        {
+            Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
+            None => (None, None),
+        };
+        out.reply_err(id, schema, &payload);
+        return Z_OK;
     }
+    // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
+    // in one place with the kind beside it. A Del's attachment is none: its door took and dropped
+    // the caller's ([`send_reply`]).
+    let meta = meta.view(attachment.as_ref().map(|a| a.as_slice()), query_qos);
+    reply_code(if kind == ReplyKind::Put {
+        out.reply_keyed_meta(keyexpr, &payload, meta)
+    } else {
+        out.reply_keyed_del_meta(keyexpr, meta)
+    })
 }
 
 /// The code `z_query_reply` / `z_query_reply_del` answer for a reply the session's responder
@@ -259,101 +227,56 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
     }
 }
 
-/// A text a query's marshal reads: where the view holds it, for the one call the marshal is handed
-/// to ([`QueryMarshal::new`]), or a copy of the marshal's own, for a query kept past it
-/// ([`QueryMarshal::kept_texts`]).
-enum QueryText<T: ?Sized> {
-    /// The view's, which outlives the marshal that reads it.
-    Lent(*const T),
-    /// The marshal's own, on the heap, in a library without the process pools.
-    #[cfg(not(wz_process_pools))]
-    Owned(Box<T>),
-    /// The marshal's own, in the payload block `copy` holds and gives back when it
-    /// drops, the text read from it in the form it was copied from.
-    #[cfg(wz_process_pools)]
-    Pooled { copy: crate::bytes::ByteBuf },
-}
-
-/// The forms a query's text takes: its key is UTF-8 and its parameters are bytes. A copy in the
-/// process pools holds only the bytes, read back in the form they were copied from.
-trait TextForm {
-    /// The text `bytes` are a copy of.
-    ///
-    /// # Safety
-    /// `bytes` are a copy of a text of this form.
-    #[cfg(wz_process_pools)]
-    unsafe fn of_copy(bytes: &[u8]) -> &Self;
-}
-
-impl TextForm for str {
-    #[cfg(wz_process_pools)]
-    unsafe fn of_copy(bytes: &[u8]) -> &str {
-        // SAFETY: the caller's: the bytes are a copy of a text's, so they are UTF-8 as it is.
-        unsafe { core::str::from_utf8_unchecked(bytes) }
-    }
-}
-
-impl TextForm for [u8] {
-    #[cfg(wz_process_pools)]
-    unsafe fn of_copy(bytes: &[u8]) -> &[u8] {
-        bytes
-    }
-}
-
-impl<T: ?Sized + TextForm> QueryText<T> {
-    fn get(&self) -> &T {
-        match self {
-            // SAFETY: a lent text outlives the marshal that holds it (`QueryMarshal::new`).
-            Self::Lent(text) => unsafe { &**text },
-            #[cfg(not(wz_process_pools))]
-            Self::Owned(text) => text,
-            // SAFETY: the block holds a copy of a text of this form (`pooled_text`,
-            // `pooled_bytes`).
-            #[cfg(wz_process_pools)]
-            Self::Pooled { copy } => unsafe { T::of_copy(copy.as_slice()) },
-        }
-    }
-}
-
-#[cfg(wz_process_pools)]
-impl QueryText<str> {
-    /// A copy of `text` of the marshal's own, in the process pools' payload blocks.
-    fn pooled_text(text: &str) -> Result<Self, crate::bytes::NoRoom> {
-        Ok(Self::Pooled {
-            copy: crate::bytes::ByteBuf::copy_of(text.as_bytes())?,
-        })
-    }
-}
-
-#[cfg(wz_process_pools)]
-impl QueryText<[u8]> {
-    /// A copy of `bytes` of the marshal's own, in the process pools' payload blocks.
-    fn pooled_bytes(bytes: &[u8]) -> Result<Self, crate::bytes::NoRoom> {
-        Ok(Self::Pooled {
-            copy: crate::bytes::ByteBuf::copy_of(bytes)?,
-        })
-    }
-}
-
-/// What an escaped copy of a query owns of the query it was copied from
-/// ([`QueryMarshal::escaped_parts`]).
+/// What a query kept past its callback copies of the query it was copied from
+/// ([`QueryMarshal::escaped_parts`]): the bytes no row of the engine lends, its key, its
+/// parameters, its payload, its attachment and its encoding's schema, one after another in one
+/// block, and where each starts there. What a reply is built from beside the key (the replies the
+/// query accepts and its QoS) is the engine's kept row's, and its route is the keep's
+/// ([`Deferred`]).
 struct EscapedParts {
-    payload: crate::bytes::ByteBuf,
-    attachment: crate::bytes::ByteBuf,
-    encoding: Option<crate::encoding::EncodingState>,
-    texts: (QueryText<str>, QueryText<[u8]>),
+    block: crate::bytes::Block,
+    starts: [*const u8; 5],
 }
 
 /// A query kept past its dispatch: the id of the engine's keep, released once, at the drop, and
 /// the session, held weakly as zenoh-pico's `_z_query_t` holds its session, so a copy kept past its
-/// session holds none of the session's memory. The query's key and parameters are the copy's own
-/// ([`QueryMarshal::kept_texts`]).
+/// session holds none of the session's memory. The bytes the query reads are the copy's own
+/// ([`QueryMarshal::escaped_parts`]). The owned queries that hold it are counted, as zenoh-pico counts
+/// the clones of its `_z_query_rc_t`: a clone of a kept query is one count more of the same object,
+/// and the last let go of drops it, with its keep, so the query's Final leaves once.
 struct Deferred {
     engine: EngineHandle,
     id: wz_capi_port::HeldQueryId,
+    /// The owned queries that hold this one, one at its escape.
+    copies: AtomicU32,
 }
 
 impl Deferred {
+    /// The keep `id` of the query on `engine`, held by its one escaped copy.
+    fn kept(engine: &EngineHandle, id: wz_capi_port::HeldQueryId) -> Self {
+        Self {
+            engine: Clone::clone(engine),
+            id,
+            copies: AtomicU32::new(1),
+        }
+    }
+
+    /// One owned query more holds this one: refused with `Z_ERR_OVERFLOW` when the count is at the
+    /// most it holds, which it never passes.
+    fn hold_once_more(&self) -> Result<(), ZResult> {
+        self.copies
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |copies| {
+                copies.checked_add(1)
+            })
+            .map(|_| ())
+            .map_err(|_| crate::result::Z_ERR_OVERFLOW)
+    }
+
+    /// One owned query that held this one lets go: whether it was the last.
+    fn let_go_once(&self) -> bool {
+        self.copies.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+
     /// Answer the query, whose key is `query_key`, now, on its own route
     /// ([`wz_capi_port::SessionEngine::reply_held`]); a session gone answers nothing.
     fn reply(&self, query_key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
@@ -370,6 +293,8 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        #[cfg(test)]
+        tests::KEEPS_RELEASED.with(|released| released.set(released.get() + 1));
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
             wz_capi_port::SessionEngine::release_held(&*engine, self.id);
@@ -394,13 +319,11 @@ enum KeyVerdict {
 /// call, caches the loaned views the accessors hand back, and hands each reply the callback asks
 /// for to the dispatch's responder as it is asked for ([`Self::answer_with`]).
 pub(crate) struct QueryMarshal {
-    keyexpr: QueryText<str>,
-    parameters: QueryText<[u8]>,
-    /// pico's `_anyke`: whether this query accepts replies under ANY key rather
-    /// than only keys it covers. Derived from `parameters` at marshal time (see
-    /// [`parameters_has_anyke`]) — the same derivation pico does, and the gate
-    /// `z_query_reply` consults.
-    anyke: bool,
+    /// The query's key, where the view holds it for the callback's call, or in the block of a
+    /// query kept past it ([`Self::block`]).
+    keyexpr: *const str,
+    /// The query's parameters, where its key lies.
+    parameters: *const [u8],
     /// R311y559 — the query's `(zid, eid, sn)` source triple, in the pico ABI
     /// shape `z_query_source_info` hands back a POINTER to. Stored rather than
     /// synthesised per call for the same reason every cached view here is: the
@@ -459,9 +382,10 @@ pub(crate) struct QueryMarshal {
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
     /// which a reply issued long after it goes through. `None` means this
     /// marshal is the ordinary borrowed one, whose replies go to the dispatch's
-    /// responder while the callback runs ([`Self::answer_with`]). Each escape is its own hold (pushing the same
-    /// query into two channels is legal), released on its own drop; an escaped
-    /// marshal is the end of the chain and is not escaped again.
+    /// responder while the callback runs ([`Self::answer_with`]). Each escape from a callback
+    /// is its own hold (pushing the same query into two channels is legal); a clone of an escaped
+    /// marshal is one count more of it ([`Deferred::hold_once_more`]), and the hold is released
+    /// with the last of them.
     deferred: Option<Deferred>,
     /// The dispatch's responder, while the callback this marshal is handed to runs
     /// ([`Self::answer_with`]), and none otherwise.
@@ -481,6 +405,10 @@ pub(crate) struct QueryMarshal {
     /// so it is judged once however many replies name it. A `Cell` for the reason
     /// [`Self::responder`] is one.
     own_verdict: Cell<KeyVerdict>,
+    /// Held for its drop alone: the one block a query kept past its callback copied the bytes
+    /// it reads into ([`EscapedParts`]), which its key, parameters, payload, attachment and
+    /// schema read; none for a callback's own query, whose bytes are its view's.
+    block: Option<crate::bytes::Block>,
 }
 
 impl QueryMarshal {
@@ -497,9 +425,8 @@ impl QueryMarshal {
         // view's borrow ends, and an escaped copy keeps copies of its own.
         let parameters = view.parameters().unwrap_or_default();
         Self {
-            keyexpr: QueryText::Lent(view.keyexpr() as *const str),
-            anyke: parameters_has_anyke(parameters),
-            parameters: QueryText::Lent(parameters as *const [u8]),
+            keyexpr: view.keyexpr() as *const str,
+            parameters: parameters as *const [u8],
             // Absence collapses to EMPTY here, not to a flag: the accessors
             // must hand C a pointer either way (see the field docs).
             payload: view
@@ -537,7 +464,21 @@ impl QueryMarshal {
             deferred: None,
             responder: Cell::new(None),
             own_verdict: Cell::new(KeyVerdict::Unread),
+            block: None,
         }
+    }
+
+    /// The query's key.
+    fn key_text(&self) -> &str {
+        // SAFETY: the key lies where the view holds it for as long as the marshal lives
+        // (`Self::new`), or in the block the marshal holds (`Self::write_deferred_copy`).
+        unsafe { &*self.keyexpr }
+    }
+
+    /// The query's parameters.
+    fn parameter_bytes(&self) -> &[u8] {
+        // SAFETY: as `Self::key_text`'s.
+        unsafe { &*self.parameters }
     }
 
     /// Lend what the FACE's queries are held through, so this marshal can be escaped. Called only
@@ -587,50 +528,30 @@ impl QueryMarshal {
         }
     }
 
-    /// The key and the parameters of a copy kept past the dispatch, the copy's own: in the
-    /// process pools' payload blocks, reserved before the first session opened, whose having
-    /// no room for them refuses the copy as zenoh-pico refuses a copy it cannot allocate; on the
-    /// heap in a library without the pools, as its other objects are.
-    fn kept_texts(&self) -> Result<(QueryText<str>, QueryText<[u8]>), crate::bytes::NoRoom> {
-        #[cfg(not(wz_process_pools))]
-        let texts = (
-            QueryText::Owned(Box::from(self.keyexpr.get())),
-            QueryText::Owned(Box::from(self.parameters.get())),
-        );
-        #[cfg(wz_process_pools)]
-        let texts = (
-            QueryText::pooled_text(self.keyexpr.get())?,
-            QueryText::pooled_bytes(self.parameters.get())?,
-        );
-        Ok(texts)
-    }
-
-    /// What a copy kept past the dispatch owns of this query, each in a place of its own: its
-    /// payload and its attachment, its encoding's schema, and its key and parameters
-    /// ([`Self::kept_texts`]). Made in one body before the hold is taken, so that the want of room
-    /// for any of them holds nothing open and lets go of what was copied before it.
+    /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
+    /// the engine lends (its key, its parameters, its payload, its attachment and its encoding's
+    /// schema), copied once into one block, as a kept sample's are
+    /// ([`crate::pubsub::SampleParts::kept`]). Made before the hold is taken, so that no room for
+    /// them holds nothing open; refused as zenoh-pico refuses a copy it cannot allocate.
     fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
-        Ok(EscapedParts {
-            payload: self.payload.try_clone()?,
-            attachment: self.attachment.try_clone()?,
-            encoding: self
-                .encoding
+        let lent: [&[u8]; 5] = [
+            self.key_text().as_bytes(),
+            self.parameter_bytes(),
+            self.payload.as_slice(),
+            self.attachment.as_slice(),
+            self.encoding
                 .as_ref()
-                .map(crate::encoding::EncodingState::kept)
-                .transpose()?,
-            texts: self.kept_texts()?,
-        })
+                .and_then(|encoding| encoding.view().schema)
+                .unwrap_or_default(),
+        ];
+        let mut starts = [core::ptr::null::<u8>(); 5];
+        let block =
+            crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;
+        Ok(EscapedParts { block, starts })
     }
 
     /// An INDEPENDENT copy bound to a DEFERRED responder — what
-    /// `z_query_take_from_loaned` hands back.
-    ///
-    /// The copy owns everything the accessors read, so it stays valid for as
-    /// long as the C program keeps it; the cached views stay UNBOUND until
-    /// [`Self::bind`] runs at the copy's final address (see
-    /// [`crate::pubsub::SampleParts::kept`]). It holds no responder of
-    /// the dispatch: its replies go through `held`. `parts` ([`Self::escaped_parts`]) are the
-    /// copy's own, made before the hold is taken, so that no room for them holds nothing open.
+    /// `z_query_take_from_loaned` hands back — as a value, for the tests.
     #[cfg(test)]
     fn deep_copy_deferred(&self, held: Deferred, parts: EscapedParts) -> Self {
         let mut copy = core::mem::MaybeUninit::<Self>::uninit();
@@ -643,23 +564,45 @@ impl QueryMarshal {
 
     /// An INDEPENDENT copy bound to a DEFERRED responder, as `z_query_take_from_loaned` hands it
     /// back, written at `at`, where it stays, so no frame moves it there: each field written once in
-    /// place. Its views stay UNBOUND until [`Self::bind`] runs; it holds no responder of the
-    /// dispatch, its replies going through `held`, and `parts` ([`Self::escaped_parts`]) are its own.
+    /// place. It reads what it shows in the block of `parts` ([`Self::escaped_parts`]), which it
+    /// holds; its views stay UNBOUND until [`Self::bind`] runs, and it holds no responder of the
+    /// dispatch, its replies going through `held`.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for one and holds none.
     unsafe fn write_deferred_copy(&self, at: *mut Self, held: Deferred, parts: EscapedParts) {
-        let EscapedParts {
-            payload,
-            attachment,
-            encoding,
-            texts: (keyexpr, parameters),
-        } = parts;
+        // The copy is one object every clone of it reads, from any thread: its key is judged
+        // here, once, so no reply on it writes the verdict it keeps.
+        let _ = self.own_key();
+        let EscapedParts { block, starts } = parts;
+        let [key_at, parameters_at, payload_at, attachment_at, schema_at] = starts;
+        // SAFETY: `kept_parts` wrote each part's bytes at its start of `block`, the key's valid
+        // UTF-8 as they were; the copy holds the block, so what it reads there lives as long as it.
+        let at_block = |start: *const u8, len: usize| -> &'static [u8] {
+            unsafe { core::slice::from_raw_parts(start, len) }
+        };
+        let key = self.key_text();
+        // SAFETY: as `at_block`'s: a copy of the key's bytes.
+        let keyexpr =
+            unsafe { core::str::from_utf8_unchecked(at_block(key_at, key.len())) } as *const str;
+        let parameters = at_block(parameters_at, self.parameter_bytes().len()) as *const [u8];
+        // SAFETY (each): the bytes lie in the block the copy holds, unchanged until it is dropped.
+        let payload = unsafe {
+            crate::bytes::ByteBuf::lent(at_block(payload_at, self.payload.as_slice().len()))
+        };
+        let attachment = unsafe {
+            crate::bytes::ByteBuf::lent(at_block(attachment_at, self.attachment.as_slice().len()))
+        };
+        let encoding = self.encoding.as_ref().map(|encoding| {
+            let view = encoding.view();
+            let schema = view.schema.map(|schema| at_block(schema_at, schema.len()));
+            // SAFETY: as the payload's.
+            unsafe { crate::encoding::EncodingState::lent(view.packed_id, schema) }
+        });
         // SAFETY: the caller's: each field is written once through a pointer to it.
         unsafe {
             core::ptr::addr_of_mut!((*at).keyexpr).write(keyexpr);
             core::ptr::addr_of_mut!((*at).parameters).write(parameters);
-            core::ptr::addr_of_mut!((*at).anyke).write(self.anyke);
             core::ptr::addr_of_mut!((*at).encoding).write(encoding);
             core::ptr::addr_of_mut!((*at).source_info).write(self.source_info);
             core::ptr::addr_of_mut!((*at).payload).write(payload);
@@ -678,9 +621,9 @@ impl QueryMarshal {
                 .write(crate::encoding::z_loaned_encoding_t::unbound());
             core::ptr::addr_of_mut!((*at).rid).write(self.rid);
             core::ptr::addr_of_mut!((*at).qos).write(self.qos);
-            // The COPY is the escaped end of the chain: it carries the held query, which is what
-            // makes it un-escapable ([`clone_query_marshal`]) and what says whether its session
-            // has since been closed; the face's holder was lent for the callback alone.
+            // The COPY carries the held query, which its clones count ([`clone_query_marshal`]) and
+            // which says whether its session has since been closed; the face's holder was lent for
+            // the callback alone.
             core::ptr::addr_of_mut!((*at).holder).write(None);
             core::ptr::addr_of_mut!((*at).session).write(None);
             core::ptr::addr_of_mut!((*at).is_local).write(self.is_local);
@@ -688,6 +631,7 @@ impl QueryMarshal {
             core::ptr::addr_of_mut!((*at).responder).write(Cell::new(None));
             // The copy's key holds the bytes this verdict was found of.
             core::ptr::addr_of_mut!((*at).own_verdict).write(Cell::new(self.own_verdict.get()));
+            core::ptr::addr_of_mut!((*at).block).write(Some(block));
         }
     }
 
@@ -715,8 +659,8 @@ impl QueryMarshal {
     /// (`crate::keyexpr::write_row_loan`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
-        self.loaned_keyexpr =
-            z_loaned_keyexpr_t::borrowed(self.keyexpr.get().as_ptr(), self.keyexpr.get().len());
+        let key = self.key_text();
+        self.loaned_keyexpr = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
         self.loaned_payload = z_loaned_bytes_t::borrowed(&self.payload);
         self.loaned_attachment = z_loaned_bytes_t::borrowed(&self.attachment);
         if let Some(encoding) = self.encoding.as_ref() {
@@ -745,7 +689,7 @@ impl QueryMarshal {
     /// as [`crate::keyexpr::canon_key`] judges the key of every reply, the first time, and read
     /// from the verdict kept after.
     fn own_key(&self) -> Result<CanonKey<'_>, ZResult> {
-        let text = self.keyexpr.get();
+        let text = self.key_text();
         match self.own_verdict.get() {
             // SAFETY: the verdict is the canon check's of this text, which the marshal keeps
             // unchanged, or of the bytes a copy's text holds the same of.
@@ -792,16 +736,28 @@ impl QueryMarshal {
     /// Caller must be inside the callback that owns this marshal (the pico
     /// single-threaded-callback contract), so nothing else uses the responder.
     unsafe fn reply(&self, keyexpr: &str, reply: PendingReply) -> ZResult {
+        let qos = self.qos;
+        let mut reply = Some(reply);
+        // A session gone answers nothing, and the reply is told `Z_OK` as before it was kept.
+        let mut code = Z_OK;
+        let mut write = |out: &mut dyn ReplyOut| {
+            if let Some(reply) = reply.take() {
+                code = flush_one(out, keyexpr, reply, qos);
+            }
+        };
+        // A query kept past its callback is answered now, on its own route, with the Final held
+        // until the last of its clones is let go of (`Deferred`); a session gone answers nothing.
         if let Some(held) = self.deferred.as_ref() {
-            return emit_held(held, self.keyexpr.get(), keyexpr, reply, self.qos);
+            held.reply(self.key_text(), &mut write);
+            return code;
         }
         let Some(mut lent) = self.responder.get() else {
             return crate::result::Z_ERR_GENERIC;
         };
         // SAFETY: the caller's: the responder is set only while the callback runs, inside its
         // borrow, and nothing else uses it then (`Self::answer_with`).
-        let mut out: &mut dyn ReplyOut = unsafe { lent.as_mut() };
-        flush_one(&mut out, keyexpr, reply, self.qos)
+        write(unsafe { lent.as_mut() });
+        code
     }
 }
 
@@ -811,10 +767,10 @@ impl QueryMarshal {
 /// attachment reads as absent, as the view it was built from would.
 impl QueryView for QueryMarshal {
     fn keyexpr(&self) -> &str {
-        self.keyexpr.get()
+        self.key_text()
     }
     fn parameters(&self) -> Option<&[u8]> {
-        Some(self.parameters.get())
+        Some(self.parameter_bytes())
     }
     fn attachment(&self) -> Option<&[u8]> {
         (!self.attachment.is_empty()).then_some(self.attachment.as_slice())
@@ -1067,7 +1023,14 @@ pub(crate) fn queryable_sink(
 /// # Safety
 /// `handle` must be a live `QueryMarshal` handle.
 unsafe fn free_query_marshal(handle: *mut c_void) {
-    crate::object_slot::release(handle.cast::<QueryMarshal>());
+    let marshal = handle.cast::<QueryMarshal>();
+    // A kept query another owned one still holds stays where it lies.
+    if let Some(deferred) = (*marshal).deferred.as_ref() {
+        if !deferred.let_go_once() {
+            return;
+        }
+    }
+    crate::object_slot::release(marshal);
 }
 
 /// Escape a borrowed query into an owned one bound to a deferred responder.
@@ -1078,14 +1041,16 @@ unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_voi
     let Some(marshal) = query_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // Only a marshal the DISPATCH built can be escaped: the session it must reply through, held
-    // weakly by the copy, and the holder the keep is taken through both come from there. A
+    // A query kept already is the one object every clone of it holds: one count more of it.
+    if let Some(deferred) = marshal.deferred.as_ref() {
+        deferred.hold_once_more()?;
+        return Ok(src.cast_mut().cast::<c_void>());
+    }
+    // Only a marshal the DISPATCH built is escaped by a copy: the session it must reply through,
+    // held weakly by the copy, and the holder the keep is taken through both come from there. A
     // marshal with neither is one this crate built outside a dispatch (a unit-test fixture), and
     // escaping it would produce an owned query with no way to answer, reported as a failure rather
-    // than silently handed back. An escaped copy is the end of the chain and is not escaped again.
-    if marshal.deferred.is_some() {
-        return Err(crate::result::Z_ERR_GENERIC);
-    }
+    // than silently handed back.
     let (Some(holder), Some(engine)) = (marshal.holder(), marshal.session()) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
@@ -1118,10 +1083,7 @@ fn keep_escaped(
     engine: &EngineHandle,
 ) -> Result<Deferred, ZResult> {
     match holder.keep_query(marshal) {
-        Ok(Some(id)) => Ok(Deferred {
-            engine: Clone::clone(engine),
-            id,
-        }),
+        Ok(Some(id)) => Ok(Deferred::kept(engine, id)),
         Ok(None) => Err(crate::result::Z_ERR_GENERIC),
         Err(wz_capi_port::Refusal::Closed) => Err(Z_ERR_SESSION_CLOSED),
         Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
@@ -1246,10 +1208,6 @@ pub struct z_query_reply_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_query_reply_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
-
 /// The upstream layout this struct must match, measured against the vendored
 /// header with `Z_FEATURE_UNSTABLE_API` on: 48 B, `source_info` last at
 /// offset 40; without it, 40 B and 32 B for the two reply structs.
@@ -1288,6 +1246,40 @@ const _: () = {
 const _: () = {
     assert!(core::mem::size_of::<z_query_reply_options_t>() == 40);
     assert!(core::mem::size_of::<z_query_reply_del_options_t>() == 32);
+};
+
+// A reply's options are its encoding followed by a Del's options, field for field, so the doors'
+// one body reads the sample options of both where a Del's lie (`z_query_reply`).
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const TAIL: usize = offset_of!(z_query_reply_options_t, congestion_control);
+    assert!(TAIL == size_of::<*mut crate::encoding::z_moved_encoding_t>());
+    assert!(offset_of!(z_query_reply_del_options_t, congestion_control) == 0);
+    assert!(
+        offset_of!(z_query_reply_options_t, priority)
+            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, priority))
+    );
+    assert!(
+        offset_of!(z_query_reply_options_t, timestamp)
+            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, timestamp))
+    );
+    assert!(
+        offset_of!(z_query_reply_options_t, is_express)
+            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, is_express))
+    );
+    assert!(
+        offset_of!(z_query_reply_options_t, attachment)
+            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, attachment))
+    );
+    #[cfg(feature = "unstable-api")]
+    assert!(
+        offset_of!(z_query_reply_options_t, source_info)
+            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, source_info))
+    );
+    assert!(
+        size_of::<z_query_reply_options_t>()
+            == TAIL.wrapping_add(size_of::<z_query_reply_del_options_t>())
+    );
 };
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
@@ -1552,7 +1544,7 @@ impl PlainQueryable {
 }
 
 /// Declare a queryable (pico `z_declare_queryable`). Consumes the moved
-/// closure. A row of the one declaration body (`door::declare`): the session is read
+/// closure. A row of the one declaration body (`crate::door::declare`): the session is read
 /// and the key judged before the queryable's place is taken.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_queryable(
@@ -1660,8 +1652,8 @@ pub unsafe extern "C" fn z_query_parameters(
         }
         let (start, len) = match query_marshal(query) {
             Some(marshal) => (
-                marshal.parameters.get().as_ptr(),
-                marshal.parameters.get().len(),
+                marshal.parameter_bytes().as_ptr(),
+                marshal.parameter_bytes().len(),
             ),
             None => (core::ptr::null(), 0),
         };
@@ -1705,19 +1697,18 @@ pub unsafe extern "C" fn z_query_payload(
 }
 
 /// Which replies this query accepts (pico `z_query_accepts_replies`,
-/// `src/api/api.c:469`): `_anyke ? ANY : MATCHING_QUERY`.
-///
-/// This is the accessor for the very flag [`z_query_reply`] gates on, so a C
-/// queryable can ask the same question the library asks before it rejects a
-/// reply with [`Z_ERR_KEYEXPR_NOT_MATCH`]. A null / spent query reports
-/// `MATCHING_QUERY`, the conservative answer (pico would dereference and
-/// crash).
+/// `vendor/zenoh-pico/src/api/api.c` @ `_anyke ? Z_REPLY_KEYEXPR_ANY`): read from the
+/// parameters as zenoh-pico reads them, the reading the session's responder judges a reply by
+/// before [`z_query_reply`] answers [`Z_ERR_KEYEXPR_NOT_MATCH`]. Read on each call rather than
+/// kept: a C queryable asks it seldom, and a kept flag is one more fact every copy of the query
+/// carries. A null / spent query reports `MATCHING_QUERY`, the conservative answer (pico would
+/// dereference and crash).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_accepts_replies(
     query: *const z_loaned_query_t,
 ) -> z_reply_keyexpr_t {
     crate::ffi::guard_val(|| match query_marshal(query) {
-        Some(marshal) if marshal.anyke => Z_REPLY_KEYEXPR_ANY,
+        Some(marshal) if parameters_has_anyke(marshal.parameter_bytes()) => Z_REPLY_KEYEXPR_ANY,
         _ => Z_REPLY_KEYEXPR_MATCHING_QUERY,
     })
 }
@@ -1768,45 +1759,16 @@ pub unsafe extern "C" fn z_query_reply(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // Consume BOTH moved arguments FIRST so they are freed on every path
-        // (pico's "z_move consumes on all paths" contract). The attachment is a
-        // moved `z_bytes` like the payload, and `z_bytes_*` IS exported — so a C
-        // program can build one, and failing to take it here would leak it.
-        let buf = crate::pubsub::take_moved_bytes(payload);
-        // The moved `encoding` is consumed on every path alongside the
-        // attachment, matching pico's unconditional `z_encoding_drop(opts.encoding)`
-        // (`src/api/api.c:2152`) — an early return that skipped it would leak the
-        // caller's owned encoding.
-        let (attachment, meta) = if options.is_null() {
-            (Ok(None), ReplyMetaOwned::default())
-        } else {
-            let attachment = crate::pubsub::take_moved_bytes((*options).attachment);
-            let meta = ReplyMetaOwned {
-                encoding: crate::encoding::take_moved_encoding((*options).encoding as *mut c_void),
-                timestamp: crate::pubsub::timestamp_hint_of((*options).timestamp),
-                source_info: crate::pubsub::source_info_hint_of((*options).source_info()),
-                express: (*options).is_express,
-            };
-            (attachment, meta)
-        };
-        // A payload or an attachment moved out of a callback's sample is copied; with no room for
-        // the copy the reply is refused, every moved argument consumed all the same.
-        let (buf, attachment) = match (buf, attachment) {
-            (Ok(Some(buf)), Ok(attachment)) => (buf, attachment),
-            (Ok(None), _) => return Z_ERR_NULL,
-            (Err(no_room), _) | (_, Err(no_room)) => return no_room.code(),
-        };
-        send_reply(
-            query,
-            keyexpr,
-            PendingReply::Sample {
-                payload: Some(buf),
-                attachment,
-                meta,
-            },
-        )
-    })
+    let (encoding, sample) = match options.as_ref() {
+        // SAFETY: a reply's options are its encoding followed by a Del's options, field for field
+        // (asserted beside the two structs), so the tail is read as a Del's.
+        Some(options) => (
+            options.encoding.cast::<c_void>(),
+            core::ptr::addr_of!(options.congestion_control).cast::<z_query_reply_del_options_t>(),
+        ),
+        None => (core::ptr::null_mut(), core::ptr::null()),
+    };
+    send_reply(ReplyKind::Put, query, keyexpr, payload, encoding, sample)
 }
 
 /// Reply to a query with a Del (pico `z_query_reply_del`). Consumes the moved
@@ -1827,44 +1789,14 @@ pub unsafe extern "C" fn z_query_reply_del(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_query_reply_del_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // Consume the moved attachment on every path (see `z_query_reply`).
-        // A Del reply carries no attachment ON THE WIRE, so this is a
-        // take-and-drop: the C side's contract is still honoured (its `z_bytes`
-        // is freed and its source nulled) and nothing leaks.
-        //
-        // R311y562 — this is UPSTREAM PARITY, not a wz gap, and the earlier note
-        // calling it "the same named gap as the Put arm's `is_express`" was
-        // wrong about what it was looking at. `_z_push_body_encode` computes
-        // `has_attachment` as `pshb->_is_put && _z_bytes_check(..)`
-        // (`vendor/zenoh-pico/src/protocol/codec/message.c:263`), so pico's own
-        // `z_query_reply_del` — which does pass `opts.attachment` down into
-        // `_z_send_reply` (`src/api/api.c:2208-2212`) — emits a Del body with no
-        // attachment ext either. Carrying it further would build a field the
-        // codec discards.
-        //
-        // The `timestamp` and `source_info` DO ride a Del and are read.
-        let meta = if options.is_null() {
-            ReplyMetaOwned::default()
-        } else {
-            crate::pubsub::drop_moved_bytes((*options).attachment);
-            ReplyMetaOwned {
-                encoding: None,
-                timestamp: crate::pubsub::timestamp_hint_of((*options).timestamp),
-                source_info: crate::pubsub::source_info_hint_of((*options).source_info()),
-                express: (*options).is_express,
-            }
-        };
-        send_reply(
-            query,
-            keyexpr,
-            PendingReply::Sample {
-                payload: None,
-                attachment: None,
-                meta,
-            },
-        )
-    })
+    send_reply(
+        ReplyKind::Del,
+        query,
+        keyexpr,
+        core::ptr::null_mut(),
+        core::ptr::null_mut(),
+        options,
+    )
 }
 
 /// Reply to a query with an error (pico `z_query_reply_err`). Consumes the
@@ -1875,68 +1807,101 @@ pub unsafe extern "C" fn z_query_reply_err(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_err_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // Consume the moved payload and encoding FIRST (pico consume-on-all-paths
-        // contract), before any early return can skip them.
-        let buf = crate::pubsub::take_moved_bytes(payload);
-        let encoding = if options.is_null() {
-            None
-        } else {
-            crate::encoding::take_moved_encoding((*options).encoding)
-        };
-        let buf = match buf {
-            Ok(Some(buf)) => buf,
-            Ok(None) => return Z_ERR_NULL,
-            Err(no_room) => return no_room.code(),
-        };
-        send_reply(
-            query,
-            core::ptr::null(),
-            PendingReply::Err {
-                payload: buf,
-                encoding,
-            },
-        )
-    })
+    let encoding = options
+        .as_ref()
+        .map_or(core::ptr::null_mut(), |options| options.encoding);
+    send_reply(
+        ReplyKind::Err,
+        query,
+        core::ptr::null(),
+        payload,
+        encoding,
+        core::ptr::null(),
+    )
 }
 
-/// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`:
-/// the query the reply answers, refused on a closed session, the key a sample names judged in
-/// canon form and against the query's, and the reply handed to the query's responder. An Err
-/// names no key (`keyexpr` is not read) and goes out under the query's own. Each door consumed
-/// what it was moved before it calls this, so a refusal here drops the reply it is handed and
-/// leaks nothing. Out of line so that no door holds a copy of the judgement.
+/// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
+/// over the reply's `kind`: what the door was moved is consumed first, on every path (pico's
+/// "z_move consumes on all paths"), the payload, the options' encoding (`encoding`, a moved
+/// encoding or null) and, of the options a sample carries (`sample`, a Del's or a Put's tail),
+/// its attachment, timestamp, source identity and express bit; then the query the reply answers,
+/// refused on a closed session, the key a sample names judged in canon form and against the
+/// query's, and the reply handed to the query's responder. An Err names no key (`keyexpr` is not
+/// read) and goes out under the query's own. A Del carries no attachment, as a Del body encodes
+/// none (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is
+/// taken and dropped, as pico's is. Out of line so that no door holds a copy of it.
 ///
 /// # Safety
 /// `query` is null or a query this crate handed to a callback, or a copy of one, used by its
-/// callback or by the holder of the copy; `keyexpr` is null or a live loaned keyexpr.
+/// callback or by the holder of the copy; `keyexpr` is null or a live loaned keyexpr; `payload`
+/// is null or a moved payload; `encoding` is null or a moved encoding; `sample` is null or a
+/// Del's options, or a Put's read as one.
 #[inline(never)]
 unsafe fn send_reply(
+    kind: ReplyKind,
     query: *const z_loaned_query_t,
     keyexpr: *const z_loaned_keyexpr_t,
-    reply: PendingReply,
+    payload: *mut z_moved_bytes_t,
+    encoding: *mut c_void,
+    sample: *const z_query_reply_del_options_t,
 ) -> ZResult {
-    let Some(marshal) = query_marshal(query) else {
-        return Z_ERR_INVALID;
-    };
-    // pico refuses a reply on a closed session before reading anything else; the doors consumed
-    // their moved arguments first all the same, so none of them leaks.
-    if marshal.session_closed() {
-        return Z_ERR_SESSION_CLOSED;
-    }
-    let query_key = marshal.keyexpr.get();
-    if matches!(reply, PendingReply::Err { .. }) {
-        return marshal.reply(query_key, reply);
-    }
-    // A reply's key not in canon form is refused as every door refuses one, before it is
-    // judged against the query.
-    let key = match marshal.reply_key(keyexpr) {
-        Ok(key) => key,
-        Err(code) => return code,
-    };
-    // Whether the key is one the query accepts is the session's responder's to say, in the
-    // dialect the pico ABI opens its sessions in ([`reply_code`]).
-    marshal.reply(key.as_str(), reply)
+    guarded(|| {
+        let payload = crate::pubsub::take_moved_bytes(payload);
+        let mut meta = ReplyMetaOwned {
+            encoding: crate::encoding::take_moved_encoding(encoding),
+            ..ReplyMetaOwned::default()
+        };
+        let mut attachment = Ok(None);
+        if let Some(sample) = sample.as_ref() {
+            if kind == ReplyKind::Put {
+                attachment = crate::pubsub::take_moved_bytes(sample.attachment);
+            } else {
+                crate::pubsub::drop_moved_bytes(sample.attachment);
+            }
+            meta.timestamp = crate::pubsub::timestamp_hint_of(sample.timestamp);
+            meta.source_info = crate::pubsub::source_info_hint_of(sample.source_info());
+            meta.express = sample.is_express;
+        }
+        // A payload or an attachment moved out of a callback's sample is copied; with no room for
+        // the copy the reply is refused, every moved argument consumed all the same.
+        let payload = match payload {
+            Ok(Some(payload)) => payload,
+            Ok(None) if kind == ReplyKind::Del => crate::bytes::ByteBuf::new(),
+            Ok(None) => return Z_ERR_NULL,
+            Err(no_room) => return no_room.code(),
+        };
+        let attachment = match attachment {
+            Ok(attachment) => attachment,
+            Err(no_room) => return no_room.code(),
+        };
+        let Some(marshal) = query_marshal(query) else {
+            return Z_ERR_INVALID;
+        };
+        // pico refuses a reply on a closed session before reading anything else; what the door was
+        // moved is consumed all the same, so none of it leaks.
+        if marshal.session_closed() {
+            return Z_ERR_SESSION_CLOSED;
+        }
+        let reply = PendingReply {
+            kind,
+            payload,
+            attachment,
+            meta,
+        };
+        let query_key = marshal.key_text();
+        if kind == ReplyKind::Err {
+            return marshal.reply(query_key, reply);
+        }
+        // A reply's key not in canon form is refused as every door refuses one, before it is
+        // judged against the query.
+        let key = match marshal.reply_key(keyexpr) {
+            Ok(key) => key,
+            Err(code) => return code,
+        };
+        // Whether the key is one the query accepts is the session's responder's to say, in the
+        // dialect the pico ABI opens its sessions in ([`reply_code`]).
+        marshal.reply(key.as_str(), reply)
+    })
 }
 
 /// The query's ENCODING, or NULL when it carried none (pico
@@ -1981,13 +1946,13 @@ pub unsafe extern "C" fn z_query_source_info(
     })
 }
 
-/// Deep-copy a query into an owned one (pico `z_query_clone`).
+/// Clone a query into an owned one (pico `z_query_clone`).
 ///
-/// Routed through the SAME `clone_query_marshal` `z_query_take_from_loaned`
-/// uses, so the two cannot diverge; the only difference is that this leaves the
-/// source intact. Both are ESCAPES: the copy carries a deferred responder and
-/// holds the `ResponseFinal` open until it is dropped, which is what makes "the
-/// query is answered when the C side drops it" true for a clone too.
+/// Routed through the SAME `clone_query_marshal` `z_query_take_from_loaned` uses, so the two
+/// cannot diverge. A callback's query is copied once into a kept query, which holds the
+/// `ResponseFinal` open; a kept query is cloned as zenoh-pico clones its `_z_query_rc_t`, one count
+/// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
+/// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -2139,18 +2104,59 @@ mod tests {
         }
     }
 
-    /// The acceptance `z_query_accepts_replies` answers is the one the session's responder judges
-    /// a reply by, both read as zenoh-pico reads them: whatever `_anyke` the ABI reads, the
-    /// responder in the pico ABI's dialect reads too, so `z_query_reply` answers what the
-    /// responder decided and no reply the program was told `Z_OK` for is refused after.
-    ///
-    /// Measured over every list of one to three segments drawn from the shapes on which pico's
-    /// byte scan and zenoh's key split could part (a valued flag, a prefix, a suffix, an `&`
-    /// list, an empty segment), with and without a trailing `;`, and over a list that is not
-    /// UTF-8, where zenoh's reading finds no flag and zenoh-pico's does. Turned red by the ABI or
-    /// the responder reading zenoh's dialect.
+    /// zenoh-pico's reading of a bare `_anyke` as its source spells it
+    /// (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`): every
+    /// occurrence of the token whose left is the list's start or a `;` and whose right is its end
+    /// or a `;`, the search going on past the token and one byte more. The oracle the door's
+    /// answers are held to.
+    fn pico_has_anyke(parameters: &[u8]) -> bool {
+        const TOKEN: &[u8] = b"_anyke";
+        let mut start = 0usize;
+        while let Some(found) = parameters[start..]
+            .windows(TOKEN.len())
+            .position(|window| window == TOKEN)
+        {
+            let at = start + found;
+            let left = at == 0 || parameters[at - 1] == b';';
+            let right =
+                at + TOKEN.len() == parameters.len() || parameters[at + TOKEN.len()] == b';';
+            if left && right {
+                return true;
+            }
+            start = at + TOKEN.len() + 1;
+            if start > parameters.len() {
+                break;
+            }
+        }
+        false
+    }
+
+    /// A [`StagesReplies`](wz_session_core::reply_stage::StagesReplies) that takes every reply and
+    /// counts it.
+    #[derive(Default)]
+    struct CountStaged(usize);
+
+    impl wz_session_core::reply_stage::StagesReplies for CountStaged {
+        fn stage_reply(
+            &mut self,
+            _parts: wz_session_core::reply_stage::ReplyParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    /// The door judges no reply key: the session's responder, reading the query's parameters in
+    /// zenoh-pico's dialect, does, and the door answers its verdict. Over every list of one to
+    /// three segments drawn from the shapes on which zenoh-pico's byte scan and zenoh's key split
+    /// part (a valued flag, a prefix, a suffix, an `&` list, an empty segment), with and without a
+    /// trailing `;`, and a list that is not UTF-8: a reply under the query's key is staged, one off
+    /// it is staged where zenoh-pico finds a bare `_anyke` and answered `Z_ERR_KEYEXPR_NOT_MATCH`,
+    /// staging nothing, where it does not, and `z_query_accepts_replies` answers the same reading.
+    /// Turned red by the responder reading zenoh's dialect (`\xff;_anyke`, `_anyke=true`), or by
+    /// `reply_code` answering `Z_OK` for a refusal.
     #[test]
-    fn the_abi_admits_no_reply_the_core_responder_would_refuse() {
+    fn the_door_answers_the_responders_verdict_as_pico_does() {
         use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
         let segments: [&[u8]; 10] = [
             b"_anyke",
@@ -2180,37 +2186,67 @@ mod tests {
             .collect();
         lists.extend(trailing);
         lists.push(b"\xff;_anyke".to_vec());
+        lists.push(b"\xff;_anyke=1".to_vec());
 
         let mut flagged = 0usize;
         for list in &lists {
+            let shown = String::from_utf8_lossy(list);
+            let anyke = pico_has_anyke(list);
+            flagged += usize::from(anyke);
             let query = ParamsQuery {
                 parameters: list.clone(),
             };
             // SAFETY: the marshal is dropped before `query`.
-            let marshal = unsafe { QueryMarshal::new(&query) };
-            let shown = String::from_utf8_lossy(list);
-            let responder =
-                ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list.as_slice()));
-            assert_eq!(
-                marshal.anyke,
-                responder == ReplyKeyExpr::Any,
-                "the ABI and the responder read {shown:?} alike"
+            let mut marshal = unsafe { QueryMarshal::new(&query) };
+            marshal.bind();
+            let mut staged = CountStaged::default();
+            let mut responder = wz_session_core::query::QueryResponder::borrowing(
+                query.rid(),
+                query.keyexpr(),
+                ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list)),
+                query.qos(),
+                &mut staged,
             );
-            flagged += usize::from(marshal.anyke);
+            marshal.answer_with(&mut responder, |marshal| unsafe {
+                let query = marshal as *const QueryMarshal as *const z_loaned_query_t;
+                let mut own: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::keyexpr::z_view_keyexpr_from_str(&mut own, c"a/b".as_ptr()),
+                    Z_OK
+                );
+                let mut other: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::keyexpr::z_view_keyexpr_from_str(&mut other, c"z/k".as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_query_accepts_replies(query),
+                    if anyke {
+                        Z_REPLY_KEYEXPR_ANY
+                    } else {
+                        Z_REPLY_KEYEXPR_MATCHING_QUERY
+                    },
+                    "{shown:?}"
+                );
+                let own = crate::keyexpr::z_view_keyexpr_loan(&own);
+                assert_eq!(z_query_reply_del(query, own, core::ptr::null()), Z_OK);
+                let other = crate::keyexpr::z_view_keyexpr_loan(&other);
+                assert_eq!(
+                    z_query_reply_del(query, other, core::ptr::null()),
+                    if anyke { Z_OK } else { Z_ERR_KEYEXPR_NOT_MATCH },
+                    "{shown:?}"
+                );
+            });
+            drop(responder);
+            assert_eq!(staged.0, 1 + usize::from(anyke), "{shown:?}");
         }
         assert!(
             flagged > 0 && flagged < lists.len(),
             "the corpus holds both answers: {flagged} of {}",
             lists.len()
         );
-        let valued = b"_anyke=true";
-        assert_eq!(
-            ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(valued.as_slice())),
-            ReplyKeyExpr::MatchingQuery,
-            "a valued flag is no flag to zenoh-pico, whose responder refuses a reply off the key"
-        );
+        assert!(pico_has_anyke(b"\xff;_anyke") && !pico_has_anyke(b"_anyke=true"));
     }
-
     #[test]
     fn bind_points_the_cached_views_at_this_marshals_own_fields() {
         let view = FakeQuery {
@@ -2302,16 +2338,18 @@ mod tests {
         use wz_session_core::qos::{CongestionControl, Priority};
         use wz_session_core::sample::QosLevel;
         let query_qos = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, false);
-        let put = |express| PendingReply::Sample {
-            payload: Some(crate::bytes::ByteBuf::copy_of(&[1u8]).expect("room for a byte")),
+        let put = |express| PendingReply {
+            kind: ReplyKind::Put,
+            payload: crate::bytes::ByteBuf::copy_of(&[1u8]).expect("room for a byte"),
             attachment: None,
             meta: ReplyMetaOwned {
                 express,
                 ..ReplyMetaOwned::default()
             },
         };
-        let del = |express| PendingReply::Sample {
-            payload: None,
+        let del = |express| PendingReply {
+            kind: ReplyKind::Del,
+            payload: crate::bytes::ByteBuf::new(),
             attachment: None,
             meta: ReplyMetaOwned {
                 express,
@@ -2320,11 +2358,10 @@ mod tests {
         };
         let mut tap = QosTap::default();
         {
-            let mut out: &mut dyn ReplyOut = &mut tap;
-            flush_one(&mut out, "a/b", put(true), query_qos);
-            flush_one(&mut out, "a/b", del(true), query_qos);
-            flush_one(&mut out, "a/b", put(false), query_qos.with_express(true));
-            flush_one(&mut out, "a/b", del(false), query_qos.with_express(true));
+            flush_one(&mut tap, "a/b", put(true), query_qos);
+            flush_one(&mut tap, "a/b", del(true), query_qos);
+            flush_one(&mut tap, "a/b", put(false), query_qos.with_express(true));
+            flush_one(&mut tap, "a/b", del(false), query_qos.with_express(true));
         }
         let expressed = query_qos.with_express(true);
         assert_eq!(
@@ -2633,6 +2670,95 @@ mod tests {
         );
     }
 
+    /// A [`ReplyOut`] that records the kind and the attachment of each staged sample.
+    #[derive(Default)]
+    struct AttachmentTap {
+        seen: Vec<(&'static str, Option<Vec<u8>>)>,
+    }
+
+    impl ReplyOut for AttachmentTap {
+        fn reply(&mut self, _payload: &[u8]) {}
+        fn reply_del(&mut self) {}
+        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+        fn reply_keyed_meta(
+            &mut self,
+            _keyexpr: &str,
+            _payload: &[u8],
+            meta: ReplyMeta<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.seen.push(("put", meta.attachment.map(<[u8]>::to_vec)));
+            Ok(())
+        }
+        fn reply_keyed_del_meta(
+            &mut self,
+            _keyexpr: &str,
+            meta: ReplyMeta<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.seen.push(("del", meta.attachment.map(<[u8]>::to_vec)));
+            Ok(())
+        }
+    }
+
+    /// The one body reads a Put's sample options where a Del's lie: a Put's attachment is moved
+    /// into its reply, and a Del's is consumed and carried by none, as a Del body encodes none.
+    /// Turned red by a Put's options read at another offset than its own (its attachment lost) or
+    /// a Del that carries or leaks the caller's attachment.
+    #[test]
+    fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
+        let view = FakeQuery {
+            keyexpr: "demo/q".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        marshal.bind();
+        let mut tap = AttachmentTap::default();
+        marshal.answer_with(&mut tap, |marshal| unsafe {
+            let query = marshal as *const QueryMarshal as *const z_loaned_query_t;
+            let own = z_query_keyexpr(query);
+            let mut payload = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut payload, c"p".as_ptr()),
+                Z_OK
+            );
+            let mut attachment = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut attachment, c"att".as_ptr()),
+                Z_OK
+            );
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_query_reply(query, own, crate::bytes::z_bytes_move(&mut payload), &put),
+                Z_OK
+            );
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut attachment, c"gone".as_ptr()),
+                Z_OK
+            );
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(z_query_reply_del(query, own, &del), Z_OK);
+            assert!(
+                !crate::bytes::z_internal_bytes_check(&attachment),
+                "a Del's attachment is consumed"
+            );
+        });
+        assert_eq!(
+            tap.seen,
+            vec![("put", Some(b"att".to_vec())), ("del", None)]
+        );
+    }
+
     /// A query whose value carries an encoding with a schema.
     struct EncodedQuery {
         encoding: wz_session_core::sample::EncodingHint,
@@ -2677,12 +2803,127 @@ mod tests {
 
     /// A keep of a query held by a session that is gone.
     fn held_by_no_session() -> Deferred {
-        Deferred {
-            engine: no_session(),
-            id: wz_capi_port::HeldQueryId {
+        Deferred::kept(
+            &no_session(),
+            wz_capi_port::HeldQueryId {
                 generation: 0,
                 rid: 7,
             },
+        )
+    }
+
+    std::thread_local! {
+        /// How many keeps of a query this thread's copies let go of: each is the Final the
+        /// query's session sends once its last hold is let go.
+        pub(super) static KEEPS_RELEASED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// A clone of a kept query is one count more of the same object, not a copy: it reads the same
+    /// key where the kept query lies, a drop of either lets go of nothing while the other holds it,
+    /// and the last one let go of releases the keep once, which is when the query's Final leaves.
+    /// The clone outlives the query it was cloned from, reads its key and replies on its route (a
+    /// session gone answers as closed, as the first would). The CONTROL is the escape, kept once.
+    /// Turned red by a clone that copies, one refused, a drop that releases the keep while a clone
+    /// holds it, or a keep released twice.
+    #[test]
+    fn a_cloned_querys_keep_is_released_once_after_its_last_clone() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/clones".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        let holder = Keeping::answering(KEPT);
+        let session = no_session();
+        let (code, mut first) = clone_in_callback(&view, &holder, Some(&session));
+        assert_eq!(code, Z_OK, "CONTROL: the query is kept");
+        drop(view);
+        let released = || KEEPS_RELEASED.with(core::cell::Cell::get);
+        let before = released();
+        // SAFETY: an owned element's null value is all zero bits; the queries are live and owned
+        // here, and each is dropped once.
+        unsafe {
+            let mut second: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(z_query_clone(&mut second, z_query_loan(&first)), Z_OK);
+            let mut third: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut third, z_query_loan(&second)),
+                Z_OK,
+                "a clone of a clone is a clone"
+            );
+            assert_eq!(holder.asked.load(Ordering::SeqCst), 1, "kept once");
+            assert!(
+                core::ptr::eq(z_query_loan(&first), z_query_loan(&third)),
+                "every clone is the one kept query"
+            );
+            z_query_drop(z_query_move(&mut first));
+            z_query_drop(z_query_move(&mut second));
+            assert_eq!(released(), before, "the third clone holds the keep");
+            let query = z_query_loan(&third);
+            assert_eq!(
+                keyexpr_str(z_query_keyexpr(query)),
+                Some("demo/kept/clones"),
+                "the clone reads its key after the first was let go"
+            );
+            let mut payload = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut payload, c"late".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                z_query_reply(
+                    query,
+                    z_query_keyexpr(query),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    core::ptr::null()
+                ),
+                Z_ERR_SESSION_CLOSED,
+                "the clone replies on the kept query's route"
+            );
+            z_query_drop(z_query_move(&mut third));
+        }
+        assert_eq!(
+            released(),
+            before + 1,
+            "the last clone released the keep once"
+        );
+    }
+
+    /// A clone of a kept query whose count is at the most it holds is refused, answered
+    /// `Z_ERR_OVERFLOW` with the destination left null, and the count stays where it was rather
+    /// than wrap to nothing. The CONTROL is the clone one under the most, taken. Turned red by a
+    /// count that wraps, which would let the next drop release the keep under its clones.
+    #[test]
+    fn a_clone_past_the_most_a_count_holds_is_refused() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/most".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        let holder = Keeping::answering(KEPT);
+        let session = no_session();
+        let (code, mut first) = clone_in_callback(&view, &holder, Some(&session));
+        assert_eq!(code, Z_OK);
+        // SAFETY: the kept query is live and owned here; its count is restored before its drop.
+        unsafe {
+            let marshal = &*z_query_loan(&first).cast::<QueryMarshal>();
+            let copies = &marshal.deferred.as_ref().expect("a kept query").copies;
+            copies.store(u32::MAX - 1, Ordering::SeqCst);
+            let mut taken: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut taken, z_query_loan(&first)),
+                Z_OK,
+                "CONTROL"
+            );
+            let mut refused: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut refused, z_query_loan(&first)),
+                crate::result::Z_ERR_OVERFLOW
+            );
+            assert!(!z_internal_query_check(&refused), "nothing was handed out");
+            assert_eq!(copies.load(Ordering::SeqCst), u32::MAX);
+            copies.store(2, Ordering::SeqCst);
+            z_query_drop(z_query_move(&mut taken));
+            z_query_drop(z_query_move(&mut first));
         }
     }
 
@@ -3356,32 +3597,85 @@ mod tests {
     }
 }
 
-/// The key and the parameters a kept copy owns lie in the pools of payload blocks of the process
-/// pools, in a library that has them.
+/// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
+/// a library that has them.
 #[cfg(all(test, wz_process_pools))]
 mod pooled_text_tests {
     use super::*;
 
-    /// A text copied for a kept query reads what it copied from a place of its own, and one longer
-    /// than the largest payload block holds is refused, as zenoh-pico refuses a copy it cannot
-    /// allocate.
-    /// The CONTROL is the short text, copied. Turned red by a copy that lends the source's bytes,
-    /// or that falls back to the heap.
-    #[test]
-    fn a_kept_text_is_a_copy_in_the_pools_and_one_past_them_is_refused() {
-        let source = String::from("demo/kept/text");
-        let text = QueryText::pooled_text(&source).expect("CONTROL: room for a short text");
-        assert_eq!(text.get(), "demo/kept/text");
-        assert_ne!(text.get().as_ptr(), source.as_ptr(), "a copy of its own");
-        let bytes = QueryText::pooled_bytes(b"a=1;b=two").expect("room for the parameters");
-        assert_eq!(bytes.get(), b"a=1;b=two");
-        let empty = QueryText::pooled_bytes(b"").expect("no parameters take no block");
-        assert!(empty.get().is_empty());
+    /// A query of `key` and `parameters` with a payload.
+    struct Asked {
+        key: String,
+        parameters: &'static [u8],
+    }
 
-        let long = "k".repeat(crate::process_pool::LARGEST_BLOCK + 1);
+    impl QueryView for Asked {
+        fn keyexpr(&self) -> &str {
+            &self.key
+        }
+        fn parameters(&self) -> Option<&[u8]> {
+            Some(self.parameters)
+        }
+        fn attachment(&self) -> Option<&[u8]> {
+            None
+        }
+        fn payload(&self) -> Option<&[u8]> {
+            Some(b"value")
+        }
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            1
+        }
+        fn qos(&self) -> wz_session_core::sample::QosLevel {
+            wz_session_core::sample::QosLevel::DEFAULT
+        }
+    }
+
+    /// The bytes a kept query reads are copied once, one after another, into one block of the
+    /// pools, which its key, parameters and payload then read; a query whose bytes are longer than
+    /// the largest payload block holds is refused, as zenoh-pico refuses a copy it cannot
+    /// allocate. The CONTROL is the short query, copied. Turned red by a copy that lends the
+    /// source's bytes, one that copies each part into a block of its own, or one that falls back
+    /// to the heap.
+    #[test]
+    fn a_kept_querys_bytes_are_one_copy_in_the_pools_and_one_past_them_is_refused() {
+        let short = Asked {
+            key: String::from("demo/kept/text"),
+            parameters: b"a=1;b=two",
+        };
+        // SAFETY: the marshal is dropped before `short`.
+        let marshal = unsafe { QueryMarshal::new(&short) };
+        let EscapedParts { block, starts } = marshal
+            .escaped_parts()
+            .expect("CONTROL: room for a short query");
+        let [key_at, parameters_at, payload_at, ..] = starts;
+        assert_ne!(key_at, short.key.as_ptr(), "a copy of its own");
+        assert_eq!(
+            (parameters_at, payload_at),
+            (
+                key_at.wrapping_add(short.key.len()),
+                key_at.wrapping_add(short.key.len() + short.parameters.len())
+            ),
+            "the parts lie one after another in the one block"
+        );
+        // SAFETY: `escaped_parts` wrote the parts at their starts of `block`, held here.
+        unsafe {
+            assert_eq!(
+                core::slice::from_raw_parts(key_at, short.key.len()),
+                b"demo/kept/text"
+            );
+            assert_eq!(core::slice::from_raw_parts(payload_at, 5), b"value");
+        }
+        drop(block);
+
+        let long = Asked {
+            key: "k".repeat(crate::process_pool::LARGEST_BLOCK + 1),
+            parameters: b"",
+        };
+        // SAFETY: the marshal is dropped before `long`.
+        let marshal = unsafe { QueryMarshal::new(&long) };
         assert!(
-            QueryText::pooled_text(&long).is_err(),
-            "a text past the largest payload block is refused"
+            marshal.escaped_parts().is_err(),
+            "a query past the largest payload block is refused"
         );
     }
 }
@@ -3459,6 +3753,30 @@ mod kept_query_tests {
         if unsafe { z_reply_is_ok(reply) } {
             seen.replies.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// One get of the asking session: the data replies it heard, and whether it ended.
+    #[derive(Default)]
+    struct Asking {
+        replies: AtomicUsize,
+        ended: core::sync::atomic::AtomicBool,
+    }
+
+    /// A get's callback: each data reply is counted on its own `Asking`.
+    unsafe extern "C" fn asking_heard(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        // SAFETY: the context is the test's `Asking` of this get, which outlives it.
+        let asking = unsafe { &*context.cast::<Asking>() };
+        // SAFETY: the reply is the callback's own.
+        if unsafe { z_reply_is_ok(reply) } {
+            asking.replies.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A get's drop: its end.
+    unsafe extern "C" fn asking_ended(context: *mut c_void) {
+        // SAFETY: as `asking_heard`'s.
+        let asking = unsafe { &*context.cast::<Asking>() };
+        asking.ended.store(true, Ordering::SeqCst);
     }
 
     /// Wait until `done`, at most ten seconds; whether it came.
@@ -3658,6 +3976,166 @@ mod kept_query_tests {
                 Z_OK
             );
             z_session_drop(z_session_move(&mut dialler));
+        }
+    }
+
+    /// A clone of a kept query is the same query on a live session: the original let go of, the
+    /// clone still reads its key and its parameters and its reply reaches the get that asked it;
+    /// that get stays open while the clone holds the query, and ends once its last clone is let go
+    /// of, which is when its Final leaves. Each get names itself in its parameters, so the one
+    /// whose query was kept is told from the others the dialler asked, and each hands its replies
+    /// as they come, so a reply heard is no sign of its end. The CONTROL is the reply heard. Turned red by a clone whose texts went with the original, a drop of the original
+    /// that sends the Final, or a last drop that sends none.
+    #[test]
+    fn a_clone_outlives_the_original_and_the_final_leaves_with_the_last() {
+        let seen = Seen::default();
+        let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
+        let mut asked: Vec<Box<Asking>> = Vec::new();
+        // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
+        // outlive both sessions, whose callbacks read them.
+        unsafe {
+            let mut listener = listening_on_loopback();
+            let locator = engine_held(
+                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
+            )
+            .listening()
+            .into_iter()
+            .next()
+            .expect("the listener is bound");
+            let locator = CString::new(locator).expect("a locator");
+
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_first), None, context),
+                Z_OK
+            );
+            let mut options: z_queryable_options_t = core::mem::zeroed();
+            z_queryable_options_default(&mut options);
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    &options,
+                ),
+                Z_OK
+            );
+
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_CONNECT_KEY,
+                    locator.as_ptr()
+                ),
+                Z_OK
+            );
+            let mut dialler: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+
+            // The dialler asks until a query reaches the queryable, each get under parameters that
+            // name it.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
+                assert!(Instant::now() < deadline, "no query reached the queryable");
+                let asking = Box::new(Asking::default());
+                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let named = CString::new(format!("n={}", asked.len())).expect("parameters");
+                asked.push(asking);
+                let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(
+                        &mut reply,
+                        Some(asking_heard),
+                        Some(asking_ended),
+                        get_context
+                    ),
+                    Z_OK
+                );
+                // Replies handed as they come, and no timeout inside the test's waits, so only the
+                // Final ends the get.
+                let mut get: z_get_options_t = core::mem::zeroed();
+                z_get_options_default(&mut get);
+                get.consolidation = crate::get::z_query_consolidation_none();
+                get.timeout_ms = 120_000;
+                let _ = z_get(
+                    z_session_loan(&dialler),
+                    z_view_keyexpr_loan(&key),
+                    named.as_ptr(),
+                    z_closure_reply_move(&mut reply),
+                    &mut get,
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut first = seen
+                .kept
+                .lock()
+                .expect("an unpoisoned lock")
+                .take()
+                .expect("the copy");
+            let mut clone: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(z_query_clone(&mut clone, z_query_loan(&first)), Z_OK);
+            z_query_drop(z_query_move(&mut first));
+
+            let query = z_query_loan(&clone);
+            assert_eq!(
+                keyexpr_str(z_query_keyexpr(query)),
+                Some("demo/kept/q"),
+                "the clone reads its key after the original was let go of"
+            );
+            let mut parameters: z_view_string_t = core::mem::zeroed();
+            z_query_parameters(query, &mut parameters);
+            let named = core::slice::from_raw_parts(parameters._start, parameters._len);
+            let get: usize = core::str::from_utf8(named)
+                .ok()
+                .and_then(|named| named.strip_prefix("n="))
+                .and_then(|index| index.parse().ok())
+                .expect("the clone reads its parameters after the original was let go of");
+            let asking = &asked[get];
+            let mut answer = payload(c"cloned");
+            assert_eq!(
+                z_query_reply(
+                    query,
+                    z_query_keyexpr(query),
+                    z_bytes_move(&mut answer),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert!(
+                within_ten_seconds(|| asking.replies.load(Ordering::SeqCst) >= 1),
+                "CONTROL: the clone's reply reaches the get that asked"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                !asking.ended.load(Ordering::SeqCst),
+                "the get stays open while the clone holds the query"
+            );
+            z_query_drop(z_query_move(&mut clone));
+            assert!(
+                within_ten_seconds(|| asking.ended.load(Ordering::SeqCst)),
+                "the last clone let go of, the Final ends the get"
+            );
+
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(
+                    z_close(z_session_loan_mut(session), core::ptr::null()),
+                    Z_OK
+                );
+                z_session_drop(z_session_move(session));
+            }
         }
     }
 }

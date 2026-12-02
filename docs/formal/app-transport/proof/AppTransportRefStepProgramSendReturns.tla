@@ -13,6 +13,7 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
   BY DEF ProgramSendReturns, G1, G5, OnLink
 <1>q. /\ \A v \in Writers \ {w} : tk'[v] = tk[v]
       /\ tk'[w].ph = "back" /\ tk'[w].l = ll /\ tk'[w].n = t.n /\ tk'[w].seen = t.seen
+      /\ tk'[w].s = t.s
       /\ tk' \in [Writers -> Ticket]
   BY DEF ProgramSendReturns, TypeOK, TV22, Ticket, Answers
 <1>r. \A v \in Writers, i \in Links : OnLink(v, i)' <=> OnLink(v, i)
@@ -44,11 +45,11 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
   BY <1>b, <1>0 DEF TV22, RefInv, R4, R6, LinkInv, L16, OnLink
 <1>1. CASE (\E k \in 1..tk[w].n : tk' = [tk EXCEPT ![w] = [tk[w] EXCEPT !.ph = "back", !.ans = "took", !.k = k]] /\ taken' = [taken EXCEPT ![L] = @ + k] /\ fatal' = (IF L \in Datagram /\ k < tk[w].n THEN [fatal EXCEPT ![L] = TRUE] ELSE fatal) /\ UNCHANGED <<blocks, owesWritable, blockedAns>>)
   <2>1. ASSUME NEW j \in Links PROVE R1(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. ASSUME NEW j \in Links PROVE R2(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>3. ASSUME NEW j \in Links PROVE R3(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>4. ASSUME NEW j \in Links PROVE R4(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)',
                         ~(tk'[v].ph = "back" /\ tk'[v].ans = "block")
@@ -73,7 +74,7 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
     <3>. QED
       BY <3>1, <3>2
   <2>5. ASSUME NEW j \in Links PROVE R5(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>6. ASSUME NEW j \in Links PROVE R6(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)', fatal'[j], m'[j] \in {"Open", "Blocked"}
                  PROVE /\ tk'[v].ph = "back"
@@ -111,11 +112,11 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
     BY <2>1, <2>2, <2>3, <2>4, <2>5, <2>6 DEF RefInv
 <1>2. CASE (blocks[L] < MaxBlocks /\ tk' = [tk EXCEPT ![w] = [tk[w] EXCEPT !.ph = "back", !.ans = "block"]] /\ blocks' = [blocks EXCEPT ![L] = @ + 1] /\ owesWritable' = [owesWritable EXCEPT ![L] = TRUE] /\ blockedAns' = [blockedAns EXCEPT ![L] = TRUE] /\ UNCHANGED <<taken, fatal>>)
   <2>1. ASSUME NEW j \in Links PROVE R1(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. ASSUME NEW j \in Links PROVE R2(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>3. ASSUME NEW j \in Links PROVE R3(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>4. ASSUME NEW j \in Links PROVE R4(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)',
                         ~(tk'[v].ph = "back" /\ tk'[v].ans = "block")
@@ -143,7 +144,7 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
     <3>. QED
       BY <3>1, <3>2
   <2>5. ASSUME NEW j \in Links PROVE R5(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>6. ASSUME NEW j \in Links PROVE R6(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)', fatal'[j], m'[j] \in {"Open", "Blocked"}
                  PROVE /\ tk'[v].ph = "back"
@@ -174,11 +175,11 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
     BY <2>1, <2>2, <2>3, <2>4, <2>5, <2>6 DEF RefInv
 <1>3. CASE (\E a \in {"closed", "failed"} : tk' = [tk EXCEPT ![w] = [tk[w] EXCEPT !.ph = "back", !.ans = a]] /\ fatal' = [fatal EXCEPT ![L] = TRUE] /\ UNCHANGED <<taken, blocks, owesWritable, blockedAns>>)
   <2>1. ASSUME NEW j \in Links PROVE R1(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. ASSUME NEW j \in Links PROVE R2(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>3. ASSUME NEW j \in Links PROVE R3(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>4. ASSUME NEW j \in Links PROVE R4(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)',
                         ~(tk'[v].ph = "back" /\ tk'[v].ans = "block")
@@ -203,7 +204,7 @@ THEOREM RefInvStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers
     <3>. QED
       BY <3>1, <3>2
   <2>5. ASSUME NEW j \in Links PROVE R5(j)'
-    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G3, G4, G5, G6, G7, G8, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named
+    BY <1>b, <1>e, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, Ticket, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>6. ASSUME NEW j \in Links PROVE R6(j)'
     <3> SUFFICES ASSUME NEW v \in Writers, OnLink(v, j)', fatal'[j], m'[j] \in {"Open", "Blocked"}
                  PROVE /\ tk'[v].ph = "back"
@@ -248,6 +249,7 @@ THEOREM RefStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers, P
   BY DEF ProgramSendReturns, G1, G5, OnLink
 <1>q. /\ \A v \in Writers \ {w} : tk'[v] = tk[v]
       /\ tk'[w].ph = "back" /\ tk'[w].l = ll /\ tk'[w].n = t.n /\ tk'[w].seen = t.seen
+      /\ tk'[w].s = t.s
       /\ tk' \in [Writers -> Ticket]
   BY DEF ProgramSendReturns, TypeOK, TV22, Ticket, Answers
 <1>r. \A v \in Writers, i \in Links : OnLink(v, i)' <=> OnLink(v, i)
@@ -296,9 +298,9 @@ THEOREM RefStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers, P
     /\ (StOf(L)' = StOf(L) \/ (StOf(L) = "leaving" /\ StOf(L)' = "released"))
     /\ offEnd[L] - taken[L] = tk[w].n /\ tk[w].n \in Nat \ {0}
     BY <1>V1, <1>V2, <1>V3, <1>V4, <1>V5
-  <2>2. \A j \in Links : j # L => /\ StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j)
-                                 /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j]
-    BY <1>b, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>1 DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G8, IdleTicket
+  <2>2. \A j \in Links : j # L =>
+        (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j])
+    BY <1>b, <1>0, <1>t DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf
   <2>3. AbsSt' \in S!Ended(L)
     <3>1. CASE StOf(L)' = StOf(L)
       <4>1. AbsSt' = AbsSt
@@ -330,9 +332,9 @@ THEOREM RefStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers, P
     /\ (StOf(L)' = StOf(L) \/ (StOf(L) = "leaving" /\ StOf(L)' = "released"))
     /\ offEnd[L] - taken[L] = tk[w].n /\ tk[w].n \in Nat \ {0}
     BY <1>V1, <1>V2, <1>V3, <1>V4, <1>V5
-  <2>2. \A j \in Links : j # L => /\ StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j)
-                                 /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j]
-    BY <1>b, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>2 DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G8, IdleTicket
+  <2>2. \A j \in Links : j # L =>
+        (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j])
+    BY <1>b, <1>0, <1>t DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf
   <2>3. AbsSt' \in S!Ended(L)
     <3>1. CASE StOf(L)' = StOf(L)
       <4>1. AbsSt' = AbsSt
@@ -364,9 +366,9 @@ THEOREM RefStepProgramSendReturns == ASSUME IndInv, RefInv, NEW w \in Writers, P
     /\ (StOf(L)' = StOf(L) \/ (StOf(L) = "leaving" /\ StOf(L)' = "released"))
     /\ offEnd[L] - taken[L] = tk[w].n /\ tk[w].n \in Nat \ {0}
     BY <1>V1, <1>V2, <1>V3, <1>V4, <1>V5
-  <2>2. \A j \in Links : j # L => /\ StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j)
-                                 /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j]
-    BY <1>b, <1>0, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>w, <1>3 DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, G1, G2, G8, IdleTicket
+  <2>2. \A j \in Links : j # L =>
+        (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j])
+    BY <1>b, <1>0, <1>t DEF ProgramSendReturns, StOf, CallOf, DrainOwedOf
   <2>3. AbsSt' \in S!Ended(L)
     <3>1. CASE StOf(L)' = StOf(L)
       <4>1. AbsSt' = AbsSt

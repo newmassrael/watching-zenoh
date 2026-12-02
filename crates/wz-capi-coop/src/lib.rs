@@ -46,7 +46,7 @@
 //!
 //! `no_std` with `alloc`, so the pico C ABI on an MCU runs on this engine and not on a copy of it
 //! (`docs/upstream-parity.md` section 5a). What the engine asks of an operating system (its mutex,
-//! its read task's thread, its sleep) is `wz-capi-port`'s `os`; the `std` feature, on by default,
+//! its read task's thread, its sleep) is `wz-platform`'s `os`; the `std` feature, on by default,
 //! gives it the host's, and the runtime's critical sections the process's lock (`host-lock`).
 //! Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
 //! implementation. Scouting with a socket for each interface (`scout`) and a group joined on the

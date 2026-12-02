@@ -144,13 +144,17 @@ impl Refusal {
                 PcapError::TruncatedFileHeader
                 | PcapError::TruncatedRecordHeader { .. }
                 | PcapError::TruncatedRecord { .. } => Refusal::Truncated,
-                PcapError::BadMagic(_) | PcapError::LooksLikePcapNg => Refusal::NotACapture,
+                // Two captures of two formats joined are not one capture: the
+                // caller hands them over one container at a time.
+                PcapError::BadMagic(_)
+                | PcapError::LooksLikePcapNg
+                | PcapError::PcapngAfterPcap { .. } => Refusal::NotACapture,
             },
             CaptureError::Pcapng(e) => match e {
                 PcapngError::Truncated { .. } => Refusal::Truncated,
-                PcapngError::NotPcapng { .. } | PcapngError::BadByteOrderMagic { .. } => {
-                    Refusal::NotACapture
-                }
+                PcapngError::NotPcapng { .. }
+                | PcapngError::BadByteOrderMagic { .. }
+                | PcapngError::PcapAfterPcapng { .. } => Refusal::NotACapture,
                 PcapngError::BadBlockLength { .. }
                 | PcapngError::LengthMismatch { .. }
                 | PcapngError::UnknownInterface { .. }

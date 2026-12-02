@@ -1517,17 +1517,17 @@ impl OpenPlan {
 
     /// Hold the process to what the document states of the limits of its machines, before the
     /// open binds or dials anything: the one snapshot of the process's runtime
-    /// (`wz_capi_port::runtime_limits`) takes the stated rows while no machine of the process has
+    /// (`wz_session_core::process_limits`) takes the stated rows while no machine of the process has
     /// been made, and once one has, an open that states the rows it was made under, or none,
     /// proceeds and one that states others is refused ([`OpenRefusal::ProcessLimitsTaken`]). A
     /// reading of the plan that opens nothing (`config-verdict`) does not call it.
     pub fn admit_process_limits(&self) -> Result<(), OpenRefusal> {
-        use wz_capi_port::runtime_limits::{self, StateRefused};
+        use wz_session_core::process_limits::snapshot::{self, StateRefused};
 
         if self.process_limits.is_empty() {
             return Ok(());
         }
-        match runtime_limits::agree(&self.process_limits) {
+        match snapshot::agree(&self.process_limits) {
             Ok(_) => Ok(()),
             Err(StateRefused::Taken) => Err(OpenRefusal::ProcessLimitsTaken),
             Err(StateRefused::Limit(refused)) => Err(OpenRefusal::ProcessLimitOverBuild {
@@ -2105,12 +2105,12 @@ mod tests {
         // No machine of the process has been made: the open's rows become the process's.
         assert_eq!(one.admit_process_limits(), Ok(()));
         assert_eq!(
-            wz_capi_port::runtime_limits::held().message_catalog_entries,
+            wz_session_core::process_limits::snapshot::held().message_catalog_entries,
             1
         );
         // A machine is made under them.
         assert_eq!(
-            wz_capi_port::runtime_limits::take().message_catalog_entries,
+            wz_session_core::process_limits::snapshot::take().message_catalog_entries,
             1
         );
         assert_eq!(
@@ -2125,7 +2125,7 @@ mod tests {
             "another value is refused"
         );
         assert_eq!(
-            wz_capi_port::runtime_limits::held().message_catalog_entries,
+            wz_session_core::process_limits::snapshot::held().message_catalog_entries,
             1,
             "a refused open changes nothing"
         );

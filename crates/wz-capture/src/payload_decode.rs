@@ -1935,14 +1935,98 @@ impl KeyCarriage {
     }
 }
 
+/// Which side's table a `WireExpr`'s id is an entry of: the `M` flag of the
+/// header that carries it, the word a document's `keyexpr_mapping` carries.
+///
+/// The words are zenoh's own names for the two values (`Mapping::Sender` and
+/// `Mapping::Receiver` in `zenoh-protocol`'s `network` module): `1` names
+/// the table of the side that SENT the message, `0` the table of the side it
+/// was sent to. A reader of a resolved key cannot recover it: the same id names
+/// different keys in the two tables, and the key already says only which one
+/// answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMapping {
+    /// `M = 1`: the id is one the sending side declared.
+    Sender,
+    /// `M = 0`: the id is one the receiving side declared.
+    Receiver,
+}
+
+impl KeyMapping {
+    /// Every mapping, so a document's vocabulary and a test's walk are one list.
+    pub const ALL: [Self; 2] = [Self::Sender, Self::Receiver];
+
+    /// The word a machine reads for this mapping.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Sender => "sender",
+            Self::Receiver => "receiver",
+        }
+    }
+
+    /// The mapping the walk's `mapping` bit names: `1` is the sender's.
+    pub const fn of_bit(bit: u64) -> Self {
+        if bit == 1 {
+            Self::Sender
+        } else {
+            Self::Receiver
+        }
+    }
+}
+
+/// A `WireExpr` as the wire wrote it, read off the `keyexpr` node and against
+/// no table: the scope id, the suffix and the `M` flag.
+///
+/// It borrows the suffix from the walked tree, so a caller that keeps only the
+/// outcome ([`subtree_keyexpr_outcome`]) pays nothing for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireKey<'f> {
+    /// The scope id, `0` when the reference names no declared id.
+    pub id: u64,
+    /// The suffix, verbatim; `None` when the reference wrote none or an empty
+    /// one, as [`UnresolvedRef::suffix`] reads it.
+    pub suffix: Option<&'f str>,
+    /// The `M` flag, or `None` when the header that carries the reference has
+    /// none: the key expression a `DeclareKeyExpr` declares, whose table the
+    /// wire does not place.
+    pub mapping: Option<KeyMapping>,
+}
+
+impl WireKey<'_> {
+    /// How the reference carried its key.
+    pub fn carriage(&self) -> KeyCarriage {
+        KeyCarriage::of(self.id, self.suffix)
+    }
+
+    /// The declared id the reference named, or `None` for scope `0`, where the
+    /// suffix is the whole key and no id was used.
+    pub fn declared_id(&self) -> Option<u64> {
+        (self.id != 0).then_some(self.id)
+    }
+
+    /// Whose table [`Self::declared_id`] is an entry of, or `None` when there
+    /// is no id to place or the header carries no `M` flag. A scope-0 reference
+    /// still has an `M` bit on the wire, and it places nothing.
+    pub fn id_mapping(&self) -> Option<KeyMapping> {
+        self.declared_id().and(self.mapping)
+    }
+}
+
 /// One keyexpr reference as [`subtree_keyexpr_reference`] read it: what the
-/// tables made of it, and how the wire carried it.
+/// tables made of it, and what the wire wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyReference {
+pub struct KeyReference<'f> {
     /// The resolved key, or why the tables could not answer.
     pub outcome: Result<String, UnresolvedRef>,
+    /// The `WireExpr` as written, whatever the tables answered.
+    pub wire: WireKey<'f>,
+}
+
+impl KeyReference<'_> {
     /// How the `WireExpr` carried the key, whatever the tables answered.
-    pub carriage: KeyCarriage,
+    pub fn carriage(&self) -> KeyCarriage {
+        self.wire.carriage()
+    }
 }
 
 /// R2458 (open-debt item 703) — the same walk, answering WHY when it does not
@@ -1987,10 +2071,14 @@ pub fn subtree_keyexpr_outcome(
     subtree_keyexpr_reference(field, at).map(|reference| reference.outcome)
 }
 
-/// [`subtree_keyexpr_outcome`], answering also how the wire carried the key
-/// ([`KeyReference::carriage`]). The same walk and the same node: the carriage
-/// is read where the outcome is, so the two always describe one reference.
-pub fn subtree_keyexpr_reference(field: &Field, at: KeyexprAt<'_>) -> Option<KeyReference> {
+/// [`subtree_keyexpr_outcome`], answering also what the wire wrote
+/// ([`KeyReference::wire`]): the id, the suffix and the `M` flag the key is
+/// resolved from. The same walk and the same node, so the two always describe
+/// one reference and the `WireExpr` is read once.
+pub fn subtree_keyexpr_reference<'f>(
+    field: &'f Field,
+    at: KeyexprAt<'_>,
+) -> Option<KeyReference<'f>> {
     if field.name == "keyexpr" {
         if let FieldValue::Nested(parts) = &field.value {
             let mut id = 0u64;
@@ -2046,7 +2134,11 @@ pub fn subtree_keyexpr_reference(field: &Field, at: KeyexprAt<'_>) -> Option<Key
             };
             return Some(KeyReference {
                 outcome,
-                carriage: KeyCarriage::of(id, suffix),
+                wire: WireKey {
+                    id,
+                    suffix: suffix.filter(|s| !s.is_empty()),
+                    mapping: mapping.map(KeyMapping::of_bit),
+                },
             });
         }
     }
