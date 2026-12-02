@@ -296,3 +296,110 @@ the flip already took it.
 - No figure here was built or measured; the estimate is the design's.
 - That part 5 is one commit: the group shape may need its own.
 - That the 43 region-only sites are all the flip touches: the count is of one `cfg` spelling.
+
+## Appendix A. The merge of main at `2ba62534de` (`2aa9a8de22`)
+
+The branch at `348aeae98a` and main at `2ba62534de` (406 commits, base `0438702dbb`) met in
+22 files and 92 hunks. Where the branch's design replaces main's structure, the branch's stands,
+and the intent of each fix main made under the structure it replaced is carried onto the
+branch's: its tests are ported where the structure they test still exists. The follow-up merge
+`86fbdeda55` takes `dcb03b87bf`, whose 12 commits touch no crate.
+
+Session core:
+
+- `get_legs.rs`, `get_legs/tests.rs`: the branch's. The legs are a column of a get's row, so
+  `GetLegs` is gone, and with it the place `7ae3d6dd34` gave its holders; that change has
+  nothing left to land on, and its test tested `GetLegs`.
+- `declare/liveliness_subscriber.rs`, `reply.rs`: main's `cfg` of `MappingSpaces`. It reads
+  `any(alloc, all(storage-profile, ..))` where the branch reads `all(storage-profile, any(alloc,
+  ..))`; `alloc` implies `storage-profile`, so the two name the same builds.
+- `multicast_reply_sink.rs`: the branch's doc, with main's "has no means to carry".
+
+Runtime:
+
+- `session-lwip/session_drive.rs`: main's `unsafe { owner.reference() }` and its SAFETY note
+  (`CellOwner::reference` became unsafe on main), with the branch's `(actions, hold, _key)`.
+- `runtime-coop/group_transport.rs`: the doc names both `holds_input` and main's
+  `rest_input_wait`.
+- `runtime-coop/owned_session.rs`: main moved a session's gate from the actions' cell into a
+  table of the runtime (`gates::RuntimeGates`). `GatedActions` keeps main's form, the actions
+  and a count on that table, under the branch's `held-sessions` gate. `held_actions` takes the
+  gate's place from a new table (`new_gates`), and keeps the branch's owner and key path.
+  `owned_actions` uses main's `OpenedLink::into_parts`. The test reads the pump through main's
+  unsafe `reference`. `CellRc` moved under `held-sessions`, the only build that claims a cell.
+- `runtime-coop/session_runtime.rs`: the branch's `GatedHold<D, N, W, G>`. Its `G` now
+  defaults to main's `GatesRef`, which keeps the gate's table past the retire. The hold that
+  owns the actions' cell passes the owner as `G`.
+- `runtime-coop/transport/state.rs`: main's `ActionsCell<R, T>` (no gate inside). The branch's
+  owner fields stay, and the owner type is `CellOwner<ActionsCellOf<T>, ..>`. The hold is
+  `GatedHold::new(held, actions_owner)`, and its SAFETY note names the session's gate table.
+  `runtime_impl.rs` names main's new `gates` field in the pattern that proves every field
+  written.
+
+Ports and extensions:
+
+- `capi-port/engine.rs`: the branch's doc, with main's link to `Refusal::NotBuilt`.
+- `ext-pubsub/advanced_subscriber/host.rs`: the branch's `scope: Option<CallScope>` beside
+  main's `base_keyexpr: &str`. In `host/tests.rs`, the callback walks the column route (the
+  branch's) over main's `RowSink`, and keeps its `stands` check, the fix for a sample handed
+  to a row retracted since.
+
+The engine (`wz-capi-coop`):
+
+- `engine/registry.rs`, hunks 1 to 6: the branch's region form of the face sets. Hunk 7 takes
+  main's test `the_face_table_holds_its_members_rows_apart`. Main's `958e86c584` lends a
+  group's members' rows apart from the faces. Here that is `FacePeerRows`
+  (`PeerRows<GROUP_PEERS, FACE_PLACES, FacePolicy>`), lent from the arena beside the sets.
+  `Sets::face_table` gave way to `Sets::write_face_table`, which writes the table at its place
+  with those rows (`FaceTable::write_in`). `FACE_PEER_ROW_BYTES` sizes their part of the plan.
+  Main's `take_pending_final_rids` is gone with its import.
+- `engine.rs`, 18 hunks: the branch's `EngineHalf`, seat and legs column. Main's facts are
+  ported onto it:
+  - `reply_keys` and `longest_key` (`b0692ad8e2`) in `link_tables` and the reader's setup;
+  - the session's `row_gates` table (a `_row_gates` field written at the open, and a group's
+    joining takes `new_gates`);
+  - `tie_links_by(wire, policy.link_tie_order())`;
+  - `lock_called()` at the sites off a message's path;
+  - `message_reading(&faces)`.
+  
+  Main's `next_face_on` is taken whole. `RoundOwners` names main's `ActionsCell` in place of
+  the branch's `TaskActionsCell`. `wake_left_to_groups` reads the wake and the clock's mover off
+  `self.engine`, where the branch keeps them.
+- `engine/direct.rs`, 23 hunks: the branch's reader's seat (`ReaderOwn`, `wait_on_kept`,
+  `KeptPass`). Main's `8911bd5795` waits on a bool and reads the due late, through
+  `pass_wait_due` inside `pump_wait`. Main's `22afc9c625` adds `ReadyRun`, `PassReading` and
+  `QuietPass`, lent from the pump's run: `quiet_reading`, `kept_pass` and `wait_on_kept` carry
+  the ready entries, and `KeptPass::Served` holds the `PassReading`. Main's group fix
+  `awaited_alone` reads `core.engine.groups`, and the rest after a group read is
+  `rest_groups_on_their_input`.
+- `engine/group.rs`: the branch's `pace: PaceRef` beside main's `gates: GatesRef`. Main's
+  `rest_input_wait` reaches the place through the branch's row (`self.row.place`).
+- `engine/query.rs`: both `cfg`s joined,
+  `all(test, queryable, any(wz_face_spans, all(wz_on_use, std, liveliness, any(listen,
+  group))))`.
+- `engine/registry/described.rs`, `tests/arena.rs`: the branch's. The plan's test of the face
+  table's peer rows is gated `all(group, wz_face_spans)`, the only form that lays them.
+- `arena.rs`: `FACE_PEER_ROWS` lays the members' rows where a group's faces take spans, and
+  `FacePeers` is a part of that form alone.
+- `tests/column.rs`: main's sim world (`Sim::new(SEED)`, `stand_in`, `steps_until`). The
+  branch's three side-row tests are moved onto it, and the one that sends its router nothing
+  binds `_router`.
+- `form.rs`, `form/one_thread_lock.rs` (no conflict; a red the merged tree showed). With main's
+  in-turn session lock, a `threads` build that keeps the round takes neither `LockForm::lock`
+  nor `try_lock`, and its `-D warnings` check failed. Both are now gated on the builds that
+  call them: one thread, the direct read's slots, and the form's tests.
+
+Gate file: `scripts/lib/limit_read_gate.py` lists no `QUERY_LEGS` (main's) and no
+`SNAPSHOT_LEGS`. The column replaced both constants, so both entries had no site left to
+read.
+
+Checked at the merge (`cargo check --tests`, one crate per command):
+
+- every coop form A to S;
+- `wz-runtime-coop`: default, `session-unicast,alloc` with and without `held-sessions`, and
+  all features;
+- `wz-session-core`: default and all features;
+- each of: `wz-ext-pubsub`, `wz-capi-port`, `wz-session-lwip`, `wz-capi-core`,
+  `wz-runtime-tokio`, `wz-runtime-posix`, `wz-session-mcu`, `wz-mcu-session-acceptor`,
+  `wz-admin`, `wz-conformance-build`, `wz-capi-c`;
+- `wz-capi-pico`: default and the preset's features.
