@@ -820,7 +820,12 @@ IMAGES = (
         # `wz_app_main` 2,016 to 1,536, and the worst chain is the receive under the session
         # pump (`drain_declare_replies` 5,016 above a send through the channel's handshake),
         # no longer the dial under `fixed_admin::start`. Which frames fell was not attributed.
-        peak=9832,
+        # 8,816 bytes over 30 frames on 2026-12-02, read by scripts/kit-lane.sh build: the admin
+        # core's report (`AdminCore::report`) is a body of its own and no longer inlines through
+        # the tick into `wz_app_main`, whose frame held the rows it builds and moves into the
+        # status, so `wz_app_main` 2,128 to 528 under the same chain (10,416 to 8,816; 2,144 at
+        # 0e84586930 against 1,536 at 7f1c008dde, the rows copied twice there).
+        peak=8816,
     ),
     # The pico C ABI on the cooperative engine for Zephyr, arm W of the MCU speed matrix
     # (`deploy/zephyr-mcu-speed`, `scripts/mcu-speed.sh`, which runs this row on each image of the
