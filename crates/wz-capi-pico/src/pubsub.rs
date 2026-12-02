@@ -68,11 +68,14 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite, Subscri
 /// (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put answers when its held transmit lock dropped the
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and any other
-/// refusal the generic error.
+/// refusal the generic error. A blocking publication its link took nothing of within the deadline,
+/// the session kept by `tx-expiry-keeps-session`, is pico's failed send too, the code pico's
+/// stream write answers when the stream did not take the whole frame
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
 fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(FanoutError::HeldConduit) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(FanoutError::HeldConduit | FanoutError::Expired) => Z_ERR_TRANSPORT_TX_FAILED,
         Err(FanoutError::NotHonoured(_)) => crate::result::ZEXT_ERR_UNSUPPORTED,
         Err(_) => Z_ERR_GENERIC,
     }
@@ -104,6 +107,16 @@ mod publish_code_tests {
             ))),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "a statement the engine does not carry out is wz's own code"
+        );
+    }
+
+    /// A blocking publication that expired on its link, the session kept, answers pico's failed
+    /// send, never `Z_OK`. Turned red by an expiry that falls to the generic error or to success.
+    #[test]
+    fn a_publication_expired_on_its_link_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::Expired)),
+            Z_ERR_TRANSPORT_TX_FAILED
         );
     }
 }

@@ -10800,7 +10800,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(SendWireError::HeldConduit);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(SendWireError::TransportUnavailable);
+                    return Err(SendWireError::Expired);
                 }
                 Ok(Dispatched::Sent)
             }
@@ -11610,9 +11610,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// No room in that time is settled here as the send settles it: counted as a congestion drop
     /// and the expiry judged by the `tx-expiry-keeps-session` policy, answered `Expired` where the
-    /// session closes and [`SendWireError::TransportUnavailable`] where it is kept, as the send
-    /// answers then. A link with no outbound slot claimable is `Send`: its stack is not what it
-    /// waits for, and the sender's own send finds the slot or waits for it its own way.
+    /// session closes and [`SendWireError::Expired`] where it is kept, as the send answers then.
+    /// A link with no outbound slot claimable is `Send`: its stack is not what it waits for, and
+    /// the sender's own send finds the slot or waits for it its own way.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn wait_for_wire_room(&self, priority: Priority) -> Result<WireRoom, SendWireError> {
         if self.congestion_close_ordered() || !self.session_send_available() {
@@ -11643,7 +11643,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             &crate::stats::NetworkStatsClass::unread(),
         );
         if self.settle_blocking_expiry() == TxExpiry::Kept {
-            return Err(SendWireError::TransportUnavailable);
+            return Err(SendWireError::Expired);
         }
         Ok(WireRoom::Expired)
     }

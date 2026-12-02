@@ -1000,6 +1000,13 @@ pub enum FanoutError {
     /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
     /// drop is the publish's success, and this is never answered.
     HeldConduit,
+    /// The publish may not be dropped, a face's link took nothing of it within its deadline
+    /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
+    /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
+    /// and its caller is told, as the policy states. The face is up, so this is not the skip of
+    /// a face that is down: a publish answered as sent there would never reach its peer. Under
+    /// upstream's behaviour the expiry closes the session and this is never answered.
+    Expired,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

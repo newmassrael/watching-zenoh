@@ -46,8 +46,9 @@ pub enum TxExpiry {
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`),
     /// with the sender told nothing.
     Closing,
-    /// The policy: the message is dropped, the sender is told the transport is not available,
-    /// and the session stays open.
+    /// The policy: the message is dropped, the sender is told
+    /// ([`SendWireError::Expired`](crate::send_wire_error::SendWireError::Expired)), and the
+    /// session stays open.
     Kept,
 }
 

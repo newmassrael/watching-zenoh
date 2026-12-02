@@ -236,6 +236,9 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             #[cfg(feature = "tx-lend-only")]
             W::LinkRefused(cause) => Self::LinkRefused(cause),
             W::HeldConduit => Self::HeldConduit,
+            // A declaration the link did not take within its deadline is one the transport did
+            // not take now: a replay paces it and tries again, as it does a link that is down.
+            W::Expired => Self::TransportUnavailable,
         }
     }
 }

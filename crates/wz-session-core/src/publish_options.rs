@@ -970,6 +970,11 @@ impl From<SendWireError> for PublishError {
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
+            // A publish told of an expiry the policy kept the session through reads it as the
+            // transport not taking the message now, which it was. An engine that fans a put out
+            // over links and skips a link that is down reads the send's own error instead, where
+            // the two differ (`SendWireError::Expired`).
+            SendWireError::Expired => PublishError::TransportUnavailable,
         }
     }
 }

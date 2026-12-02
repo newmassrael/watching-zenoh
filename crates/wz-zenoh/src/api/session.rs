@@ -4326,6 +4326,12 @@ mod tokio_engine {
                 publication.key
             )
             .into(),
+            FanoutError::Expired => zerror!(
+                "the publication on {} was dropped: its link took nothing of it within the \
+                 deadline, and the session's tx-expiry-keeps-session policy kept the session",
+                publication.key
+            )
+            .into(),
         }
     }
 

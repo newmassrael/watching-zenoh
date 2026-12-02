@@ -6627,9 +6627,15 @@ fn face_ended(stands: bool, established: bool) -> bool {
     stands && !established
 }
 
-/// What one send's failure means for a publish: a link that is down skips it, anything else is
-/// a message no link could have carried.
+/// What one send's failure means for a publish: a link that is down skips it, a link that is up
+/// but took nothing within the deadline fails it, and anything else is a message no link could
+/// have carried.
 fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> {
+    // The policy kept the session through the expiry and the message is dropped: read as a link
+    // that is down, the put would be answered as sent and never reach the peer.
+    if let Err(SendWireError::Expired) = result {
+        return Err(FanoutError::Expired);
+    }
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
@@ -18910,6 +18916,17 @@ mod leg_outcome_tests {
     fn a_sent_frame_and_a_link_that_is_down_are_no_failure() {
         assert_eq!(leg_outcome(Ok(())), Ok(0));
         assert_eq!(leg_outcome(Err(SendWireError::TransportUnavailable)), Ok(0));
+    }
+
+    /// A message its link took nothing of within the deadline, the session kept, fails the
+    /// publish: it is not a link that is down. Turned red by an expiry read through the publish
+    /// error, which folds it into the transport not taking it and answers it as sent.
+    #[test]
+    fn a_message_expired_on_a_link_that_is_up_fails_the_publish() {
+        assert_eq!(
+            leg_outcome(Err(SendWireError::Expired)),
+            Err(wz_capi_port::FanoutError::Expired)
+        );
     }
 }
 

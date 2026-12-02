@@ -5025,6 +5025,9 @@ mod timestamps;
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 mod tx_pool;
+// A stream link that owes its stream what it did not take: the stall the tests make.
+#[cfg(feature = "tx-stream-owed")]
+mod tx_expiry;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
 /// build script): a build whose read task runs beside the program's calls with no lock of each
