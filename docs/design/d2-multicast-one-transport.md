@@ -81,8 +81,10 @@ extension and stays, behind the switch of section 4.
 The session layer (L3, `u1-one-session-core.md` section 2) is the same for both carriers: a face
 row holds the session's view of one face (its set, its told column, its replay), and each network
 message is handed to the one record hand with the face and the peer it came from, as zenoh-pico
-hands `_z_handle_network_message` the peer. In a group session the face table has one row, face 0,
-the group's; its peers are the members (`multicast-parity.md` 3.1: a member is a peer row with a
+hands `_z_handle_network_message` the peer. In a group session the face table has one row, the
+group's, at the first place past the dial role's, which a session that dials nothing lends no rows
+(so no face 0 is moved); its peers are the members (`multicast-parity.md` 3.1: a member is a peer
+row with a
 common head, zenoh-pico's `_z_transport_peer_common_t` embedded in both of its peer kinds). This is
 layered architecture as the OSI reference model states it for a transport service: the session
 entity uses one service interface whatever carries it. The carrier changes where the L2 value
@@ -139,7 +141,7 @@ with `hold` then `make`; twin text -336 B, no added RAM); D2-2 gives it to the c
 |---|---|---|
 | the session's transport | `Carrier::Links` or `Carrier::Group`, fixed at open | the face table, rows of kind link or group |
 | a group's L2 value (link, driver, send place parts, pump, member rows) | the carrier's one value, laid in the session's region at open | a row's column (`group-face.md` section 3; today the table of groups) |
-| the face table in a group session | one L3 row (face 0), no link L2 slot laid | link rows and group rows |
+| the face table in a group session | one L3 row (the group's), no link L2 slot laid | link rows and group rows |
 | the read | the group's blocking receive, or the links' demultiplexer | one demultiplexer over link and group handles |
 | a put | one leg: the carrier's write | a face leg per link, the group's as a face leg |
 | the open | links opened, or one group joined | links, then each group of the config |
@@ -204,7 +206,7 @@ Cut from the pico preset image:
 
 | generality | cut by | where it lives with the switch |
 |---|---|---|
-| a group beside links; several groups; the table of groups and its loop | `cfg(feature = "multicast-beside-unicast")` | `crates/wz-capi-coop/src/engine/group_faces.rs` (new; `GroupTable`, `GroupSlot`, `SlotRef`, `join_groups`, the arena's `lay_group_rows`) |
+| a group beside links; several groups; the table of groups and its loop | `cfg(feature = "multicast-beside-unicast")` | `crates/wz-capi-coop/src/engine/group_faces.rs` (new; the walks of a row for each group, `GroupCarrier`'s `GroupRows` and `hold` by row), and `join_groups`' loop beside the carrier's one join; the counts at `GROUP_FACES` (`MAX_TASKS` with the switch, one without) |
 | the per-row kind column for groups and the read slot's group column | the same cfg | `RowKind::Group` and the group column, behind it |
 | the groups' legs beside the face legs, the groups' arms of declare, retract, filter and ask | the same cfg | `group_faces.rs` |
 | the links' wait's group arm, `group_turn`'s demultiplex against face rows | the same cfg | `group_faces.rs` |
@@ -213,7 +215,9 @@ The check that the image does not contain them (section 7, A6) is three readings
 the build without the feature compiles with the module absent (so nothing names it); the size
 ledger's explain of each pico preset case attributes 0 B to `engine/group_faces.rs`, inlined lines
 included (the ledger reads DWARF's inline chains); and `nm -C` of each image lists no symbol under
-`engine::group_faces::` nor any of `GroupTable`, `GroupSlot`, `join_groups`, `group_turn`. The
+`engine::group_faces::` nor `group_turn` once D2-3 lands. `GroupSlot` (the group's L2 value),
+`SlotRef` (its handle), `join_groups` and `lay_group_rows` stay in both forms, as section 3 says
+the group's L2 type is one; without the switch they hold and lay one group. The
 analysis lane's figure of the area's unreached bytes is added to this note when it arrives.
 
 ## 7. Acceptance criteria (fixed before code)
@@ -246,7 +250,7 @@ bodies and classes of section 1; Ir estimates are `multicast-parity.md`'s where 
 |---|---|---|---:|---|---|
 | **D2-0** | main reads the base: A1 to A7 on the twin, the client and zenoh-pico's best build | | 0 | | |
 | **D2-1** | the capability and the contract: `multicast-beside-unicast` in `deploy/wz-config.toml`, `wz-capi-pico`, `wz-capi-coop`; the config states the carrier; off, an open with a group beside a link or listen, or two groups, is refused by name before anything is built | `CoopConfig::groups` as a list (off: one optional group) | -100 to -400 | 0 | `a_group_beside_a_link_is_refused_without_the_switch`, `a_second_group_is_refused_without_the_switch` (red if the open answers `Ok` or lays a region); `a_group_alone_opens_as_the_sessions_transport` |
-| **D2-2** | the carrier: a group session's L2 value is `Carrier::Group`, laid in the region at open by the two-phase join (2.7); face 0 its L3 row; the beside form's holder moves under the switch into `group_faces.rs` | `GroupTable`, `GroupSlot`, `SlotRef`, `join_groups`' loop and its `MAX_TASKS` bound, `lay_group_rows`, the group's `free_place` | -6,000 to -10,000 | O: -5 to -15 % | `a_group_session_lays_one_group_and_no_link_rows` (red if the plan lays a link L2 slot or a table of groups); `a_refused_join_leaves_no_carrier`; the rejoin-in-place tests moved onto the carrier |
+| **D2-2** | the carrier: a group session's L2 value is the one row of `GroupCarrier`, laid in the region at open (the two-phase join of 2.7 joins it with `8487fd2692`); the group's L3 row the one face; the beside form's walks move under the switch into `group_faces.rs` | the row walks of `GroupTable`, `join_groups`' loop and its `MAX_TASKS` bound, the faces, link slots and waits a group session counted for `max_faces` | -6,000 to -10,000 | O: -5 to -15 % | `a_group_session_lays_one_group_and_no_link_rows` (red if the plan lays a link L2 slot or a table of groups); `a_refused_join_leaves_no_carrier`; the rejoin-in-place tests moved onto the carrier |
 | **D2-3** | one read (2.3): the group carrier's blocking receive; the walk hands each message by a direct call to the record hand (MP4, MP5) | `group_turn`'s demultiplex, the links' wait's group arm, the pump's move, the group arms of the event glue | -3,000 to -6,500 | M1: -1,950 to -2,400 | k datagrams cost k receives and one bookkeeping turn (red if a receive finds none after a datagram, or the bookkeeping runs per datagram); a group session's read never walks a face row |
 | **D2-4** | one write (2.4): the carrier's write is one leg; the send place holds the batch buffer, the SNs and one held datagram (MP6, MP7) | `publish_to_groups`, the groups' leg beside the face legs, `GroupTxStage`'s lanes and records outside `transport-qos` | -4,000 to -7,500 | M2: -150 to -400 | a put on a group session writes once with the session taken once and no face leg built; a refused datagram leaves first at the next write |
 | **D2-5** | one telling (MP9, U5-2, U5-3): a declaration, retraction, filter and ask reach the carrier's group by the one telling; a member's ask is the session's one Interest answer | `send_join_on_groups`' walk, `ask_groups_for_keyexprs`, the groups' arms of declare and retract, `GroupKeyexprAnswers`, `answer_asks` | -2,000 to -4,000 | 0 | a declaration reaches the group once (red if told twice or by a second walk) |

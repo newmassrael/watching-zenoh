@@ -75,6 +75,24 @@ fn a_reads_waits_are_reserved_for_every_face_the_session_admits() {
         1 + 3 + 2 + 1,
         "four faces, two ports and the clock's word"
     );
+    // A session whose transport is one group waits on no face beside it, whatever `max_faces`
+    // it states, and on one group of the two its config names.
+    #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+    {
+        let member = CoopConfig {
+            groups: vec![
+                super::arena::group_join(1_024),
+                super::arena::group_join(2_048),
+            ],
+            max_faces: 3,
+            ..client_config()
+        };
+        assert_eq!(
+            read_wait_room(&member),
+            1 + 1 + 1,
+            "the dial role's place, the group and the clock's word"
+        );
+    }
 }
 
 /// A client that attaches no face holds the one link it dials, and its runtime one cell for that

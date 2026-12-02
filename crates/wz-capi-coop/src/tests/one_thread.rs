@@ -857,6 +857,35 @@ mod group {
         assert_eq!(network.joins_of(1), 0, "neither group was asked for");
     }
 
+    /// A session whose one group its stack will not join is refused by the group's row, and the
+    /// refused join leaves the stack holding no link of it, so the same member opens again over
+    /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
+    /// with the session up and no group (`Core::join_groups` passing the carrier's one group
+    /// over), or by a refused join that leaves its link with the stack (`Core::join_group_at`).
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_refused_join_leaves_no_carrier() {
+        use crate::{EndpointAt, OpenError};
+
+        let network = Arc::new(Network::default());
+        let refused = open_member(&network, 1, member_config(1, "udp/239.0.0.9:7447")).err();
+        assert!(
+            matches!(
+                &refused,
+                Some(OpenError::Group(refusal)) if refusal.endpoint == EndpointAt::Group(0)
+            ),
+            "refused by the group's row: {refused:?}"
+        );
+        assert!(
+            network.joined.lock().unwrap().is_empty(),
+            "the refused join holds no link of the stack's"
+        );
+        let held = open_member(&network, 1, member_config(1, GROUP))
+            .expect("CONTROL: the same member joins the group the stack serves");
+        assert_eq!(network.joins_of(1), 1);
+        drop(held);
+    }
+
     /// Without `multicast-beside-unicast` a face attached to a session whose transport is its group
     /// is refused, naming the endpoint as one named apart, and the group stays the session's one
     /// face. Turned red by an attach that dials beside the group.

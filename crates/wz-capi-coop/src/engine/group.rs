@@ -36,7 +36,11 @@ use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::transport::{GroupRecord, GroupRows};
+use wz_runtime_coop::transport::GroupRecord;
+// The carrier's walks of the session's one group are here; the walks of a row for each group are
+// `super::group_faces`'s.
+#[cfg(any(test, not(feature = "multicast-beside-unicast")))]
+use wz_runtime_coop::transport::GroupRows;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_round))]
 use wz_runtime_coop::CoopRuntime;
@@ -149,16 +153,17 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 /// The join a group's row holds ([`GroupSlot`]), with the place of its row in the face table.
 type RowJoin<K, C, G> = (usize, GroupFace<K, C, G>);
 
-/// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
-/// the config states and kept where it lies for the session's life: the group's current join, held
-/// from its first by the place of its row in the face table; the transport, transmit state and
-/// cells each join places in it ([`GroupRow`]); and the group's member table, which each join's
-/// session is stepped over and renews. What a join hands its session, its read slot and its records reaches the row by a handle
-/// ([`SlotRef`]); no `&mut` of a row is made, so a handle stays good while the join is replaced.
+/// One group's row of the session's carrier of groups ([`GroupCarrier`]), made at the open for a
+/// group the config states and kept where it lies for the session's life: the group's current
+/// join, held from its first by the place of its row in the face table; the transport, transmit
+/// state and cells each join places in it ([`GroupRow`]); and the group's member table, which each
+/// join's session is stepped over and renews. What a join hands its session, its read slot and its
+/// records reaches the row by a handle ([`SlotRef`]); no `&mut` of a row is made, so a handle
+/// stays good while the join is replaced.
 pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     // The join goes first, then what its handles reached, the row in its own order, then the
     // member table.
-    held: core::cell::UnsafeCell<Option<RowJoin<K, C, G>>>,
+    pub(super) held: core::cell::UnsafeCell<Option<RowJoin<K, C, G>>>,
     /// The place of the group's session, where the read steps it, which the group's read slot
     /// alone reaches (`GroupPump`), across the group's joins.
     #[cfg(not(wz_round))]
@@ -206,8 +211,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// The join the row holds, with the place of its row in the face table.
-    fn held(&self) -> Option<&RowJoin<K, C, G>> {
-        // SAFETY: the join is changed only with the table held alone (`GroupTable`'s `&mut`),
+    pub(super) fn held(&self) -> Option<&RowJoin<K, C, G>> {
+        // SAFETY: the join is changed only with the table held alone (`GroupCarrier`'s `&mut`),
         // so no reference to it is live beside this shared one.
         unsafe { &*self.held.get() }.as_ref()
     }
@@ -234,8 +239,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> Copy for SlotRef<K, C, 
 
 impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> SlotRef<K, C, G> {
     fn slot(&self) -> &GroupSlot<K, C, G> {
-        // SAFETY: the row lies where the open made it while a handle is used (`GroupTable::slot`),
-        // and is reached through shared references alone.
+        // SAFETY: the row lies where the open made it while a handle is used
+        // (`GroupCarrier::slot`), and is reached through shared references alone.
         unsafe { self.0.as_ref() }
     }
 
@@ -294,10 +299,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Coo
     pub(crate) const GROUP_REPLY_BYTES: usize = core::mem::size_of::<Option<QueuedReply>>();
 }
 
-/// The session's table of groups (`TransportState::groups`): a row for each group the config
-/// states, in the config's order, made at the open (`crate::arena::ArenaPlan::lay_group_rows`).
-pub(super) struct GroupTable<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
-    rows: GroupSlots<K, C, G>,
+/// The groups the session's transport carries (`TransportState::groups`), made at the open
+/// (`crate::arena::ArenaPlan::lay_group_rows`): the one group that is the session's transport,
+/// as zenoh-pico's session holds one (docs/design/d2-multicast-one-transport.md); with
+/// `multicast-beside-unicast`, a row for each group the config states, in the config's order,
+/// beside the session's links (`super::group_faces`).
+pub(super) struct GroupCarrier<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
+    pub(super) rows: GroupSlots<K, C, G>,
     /// The heads and the bodies of the replies every group's session queues, each row's share of
     /// them made over them (`ReplySlots`). After the rows, which reach them.
     /// Held for its drop alone: the rows' shares reach its memory.
@@ -328,7 +336,7 @@ type ReplyBodies = BoundedVec<u8, { usize::MAX }, Lent>;
 #[cfg(all(not(wz_round), wz_on_use))]
 type ReplyBodies = BoundedVec<u8, { usize::MAX }, OnUse>;
 
-/// The table of the replies every group's session queues (`GroupTable::replies`): a head and a
+/// The table of the replies every group's session queues (`GroupCarrier::replies`): a head and a
 /// body of `stride` bytes for each of the `count` replies of each group, each group's a share of
 /// it ([`Self::share`]).
 #[cfg(not(wz_round))]
@@ -554,7 +562,7 @@ pub(super) struct NoReplySlots;
 #[cfg(wz_round)]
 pub(super) const NO_REPLY_SLOTS: ReplyShape = NoReplySlots;
 
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTable<K, C, G> {
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupCarrier<K, C, G> {
     /// The table of `rows` groups' rows, lent by `arena`, each made where it lies, then the
     /// replies their sessions queue, laid out as `replies` says, in the order the plan lays them
     /// out (`crate::arena::ArenaPlan::lay_group_replies`).
@@ -641,46 +649,53 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             .get(row)
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
+}
 
-    /// Hold `group`, joined at the place `at` of the face table, in the row of its config's
-    /// group, the join it replaces let go of; a group past the table is let go of.
+/// The session's one group, its transport: the carrier holds a row for it alone.
+#[cfg(not(feature = "multicast-beside-unicast"))]
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupCarrier<K, C, G> {
+    /// Hold `group`, joined at the place `at` of the face table, as the session's one group, the
+    /// join it replaces let go of; with no row made for it, it is let go of.
     pub(super) fn hold(&mut self, at: usize, group: GroupFace<K, C, G>) {
-        if let Some(slot) = self.rows.get(group.row()) {
-            // SAFETY: the table is held alone, so no reference to the row's join is live; the
+        if let Some(slot) = self.rows.first() {
+            // SAFETY: the carrier is held alone, so no reference to the row's join is live; the
             // handles of the row reach its other parts alone.
             unsafe { *slot.held.get() = Some((at, group)) };
         }
     }
 }
 
+#[cfg(not(feature = "multicast-beside-unicast"))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupRows
-    for GroupTable<K, C, G>
+    for GroupCarrier<K, C, G>
 {
     type Group = GroupFace<K, C, G>;
 
     fn placed(&self) -> impl Iterator<Item = (usize, &GroupFace<K, C, G>)> {
         self.rows
-            .iter()
-            .filter_map(|slot| slot.held().map(|(at, group)| (*at, group)))
+            .first()
+            .and_then(GroupSlot::held)
+            .map(|(at, group)| (*at, group))
+            .into_iter()
     }
 
     fn placed_mut(&mut self, at: usize) -> Option<&mut GroupFace<K, C, G>> {
-        self.rows.iter().find_map(|slot| {
-            // SAFETY: the table is held alone, so this is the one reference to the row's join.
-            let held = unsafe { &mut *slot.held.get() };
-            held.as_mut()
-                .filter(|(place, _)| *place == at)
-                .map(|(_, group)| group)
-        })
+        let slot = self.rows.first()?;
+        // SAFETY: the carrier is held alone, so this is the one reference to the row's join.
+        let held = unsafe { &mut *slot.held.get() };
+        held.as_mut()
+            .filter(|(place, _)| *place == at)
+            .map(|(_, group)| group)
     }
 
     fn let_go(&mut self, free: &mut dyn FnMut(usize)) {
-        for slot in self.rows.iter() {
-            // SAFETY: as in `Self::placed_mut`.
-            if let Some((at, group)) = unsafe { &mut *slot.held.get() }.take() {
-                drop(group);
-                free(at);
-            }
+        let Some(slot) = self.rows.first() else {
+            return;
+        };
+        // SAFETY: as in `Self::placed_mut`.
+        if let Some((at, group)) = unsafe { &mut *slot.held.get() }.take() {
+            drop(group);
+            free(at);
         }
     }
 }
@@ -5251,25 +5266,27 @@ mod place_tests {
         }
     }
 
-    /// The session's table of groups holds a row for each group its config states, made at the
-    /// open, holding no join until one is held in it: a handle on a row reaches the row's member
-    /// table, which no session built yet, and the row's one place of its session, which holds
-    /// none; a row past the table is none; a table that holds no join lets none go. Turned red by a table that makes no row (`GroupTable::filled`), hands one
-    /// past its rows (`GroupTable::slot`), or reads a row holding no join as a group.
-    #[test]
-    fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
-        type Table = GroupTable<
+    /// The carrier of `rows` groups' rows, each made where it lies: lent by an arena of their bytes
+    /// alone, or taken of the allocator, as the open makes them.
+    fn carrier_of(
+        rows: usize,
+    ) -> GroupCarrier<
+        dyn wz_session_core::link::BoxedLinkDriver,
+        Frozen,
+        wz_runtime_coop::group_transport::NoGroup,
+    > {
+        type Carrier = GroupCarrier<
             dyn wz_session_core::link::BoxedLinkDriver,
             Frozen,
             wz_runtime_coop::group_transport::NoGroup,
         >;
-        // A table whose groups queue no reply: the rows alone are lent.
+        // A carrier whose groups queue no reply: the rows alone are lent.
         #[cfg(not(wz_round))]
         let replies = (0, 0);
         #[cfg(wz_round)]
         let replies = NO_REPLY_SLOTS;
         #[cfg(not(wz_on_use))]
-        let mut table = {
+        {
             use wz_session_core::bounded::ARENA_ALIGN;
 
             #[derive(Clone, Copy)]
@@ -5277,7 +5294,7 @@ mod place_tests {
             struct Block([u8; ARENA_ALIGN]);
 
             let bytes = Arena::stride_bytes(
-                2,
+                rows,
                 core::mem::size_of::<
                     GroupSlot<
                         dyn wz_session_core::link::BoxedLinkDriver,
@@ -5290,17 +5307,27 @@ mod place_tests {
             let region: &'static mut [Block] =
                 alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
             // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
-            // leaked, so nothing else uses it and it outlives every table lent from it.
+            // leaked, so nothing else uses it and it outlives every carrier lent from it.
             let mut arena =
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
-            Table::lent_in(&mut arena, 2, replies).expect("the arena holds both rows")
-        };
+            Carrier::lent_in(&mut arena, rows, replies).expect("the arena holds every row")
+        }
         #[cfg(wz_on_use)]
-        let mut table = Table::counted(2, replies).expect("the allocator holds both rows");
-        let first = table.slot(0).expect("the first group's row");
-        assert!(table.slot(1).is_some(), "the second group's row");
-        assert!(table.slot(2).is_none(), "no row past the config's groups");
-        // SAFETY: read on this thread, with no step of the table under way.
+        Carrier::counted(rows, replies).expect("the allocator holds every row")
+    }
+
+    /// The carrier's row of a group, made at the open, holds no join until one is held in it: a
+    /// handle on the row reaches its member table, which no session built yet, and its one place
+    /// of its session, which holds none; a carrier that holds no join lets none go.
+    fn assert_a_vacant_row(
+        carrier: &mut GroupCarrier<
+            dyn wz_session_core::link::BoxedLinkDriver,
+            Frozen,
+            wz_runtime_coop::group_transport::NoGroup,
+        >,
+    ) {
+        let first = carrier.slot(0).expect("the first group's row");
+        // SAFETY: read on this thread, with no step of the carrier under way.
         assert!(
             unsafe { first.members().read() }.is_none(),
             "no session built the row's member table yet"
@@ -5311,15 +5338,52 @@ mod place_tests {
             "the row's place holds no session before a read slot builds one"
         );
         assert_eq!(
-            table.slot(0).map(|again| again.place()),
+            carrier.slot(0).map(|again| again.place()),
             Some(first.place()),
             "every handle on the row reaches its one place"
         );
-        assert_eq!(table.placed().count(), 0, "no row holds a join yet");
-        assert!(table.placed_mut(0).is_none());
+        assert_eq!(carrier.placed().count(), 0, "no row holds a join yet");
+        assert!(carrier.placed_mut(0).is_none());
         let mut freed = alloc::vec::Vec::new();
-        table.let_go(&mut |at| freed.push(at));
+        carrier.let_go(&mut |at| freed.push(at));
         assert!(freed.is_empty(), "no join to let go of");
+    }
+
+    /// With groups beside the links, the carrier holds a row for each group its config states and
+    /// none past them. Turned red by a carrier that makes no row (`GroupCarrier::filled`), hands
+    /// one past its rows (`GroupCarrier::slot`), or reads a row holding no join as a group.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
+        let mut table = carrier_of(2);
+        assert!(table.slot(1).is_some(), "the second group's row");
+        assert!(table.slot(2).is_none(), "no row past the config's groups");
+        assert_a_vacant_row(&mut table);
+    }
+
+    /// Where the session's transport is one group, the carrier holds the row of that group alone,
+    /// which reads as no group until a join is held in it, and the join held there, at its place
+    /// of the face table, is the one group its walks find. Turned red by a carrier that reads a
+    /// vacant row as a group (`GroupRows::placed`), or finds the held join at another place or
+    /// lets it go without handing its place back (`GroupRows::placed_mut`, `GroupRows::let_go`).
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn the_carrier_holds_the_sessions_one_group_and_no_row_past_it() {
+        let mut carrier = carrier_of(1);
+        assert!(
+            carrier.slot(1).is_none(),
+            "no row past the session's one group"
+        );
+        assert_a_vacant_row(&mut carrier);
+        let mut none = carrier_of(0);
+        assert!(
+            none.slot(0).is_none(),
+            "a session that joins no group has no row"
+        );
+        assert_eq!(none.placed().count(), 0);
+        let mut freed = alloc::vec::Vec::new();
+        none.let_go(&mut |at| freed.push(at));
+        assert!(freed.is_empty());
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state

@@ -25,7 +25,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     // row: the table the session's state owns (`SessionParts::Faces`).
     type Places = registry::FaceTable<FaceRec<C, L>>;
     #[cfg(feature = "group")]
-    type Groups = group::GroupTable<SinkOf<L>, C, GroupOf<L>>;
+    type Groups = group::GroupCarrier<SinkOf<L>, C, GroupOf<L>>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
     #[cfg(wz_round)]
