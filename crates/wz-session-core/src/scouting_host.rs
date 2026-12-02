@@ -292,6 +292,40 @@ impl PartialEq<Vec<u8>> for ScoutFrame {
     }
 }
 
+/// The Scout of `params` as one datagram: the header, the protocol's version, the flags byte
+/// stating `what` and, when the window names its asker, the zid. `None` when it does not fit a
+/// frame, which no Scout this codec writes does; the host then reports the send as failed.
+fn scout_frame(params: &ScoutParams) -> Option<ScoutFrame> {
+    // `what` in the flags byte's low three bits; the I flag and the zid's length above them are
+    // the document's, from whether a zid is presented. No zid is the Scout that names no asker
+    // (I clear), as zenoh's own is.
+    let mut flags = Scout::new();
+    flags.set_what(params.what);
+    let body = ScoutParts {
+        version: wire_const::PROTOCOL_VERSION,
+        cbyte: flags.cbyte,
+        // A zid holds its bytes within the codec's own bounds (`zid_len_m1` is four bits).
+        zid: params.zid.as_ref().map(SessionZid::as_field),
+    };
+    // The whole message, header and chain included, by its document
+    // (`sources/codecs/scouting_scout.scxml`).
+    let message = ScoutingScoutParts {
+        header: wire_const::S_MID_SCOUT,
+        body: &body,
+        extensions: None,
+    };
+    let mut frame = ScoutFrame {
+        bytes: [0; SCOUT_DATAGRAM_BYTES],
+        len: 0,
+    };
+    let mut sink = SliceSink::new(&mut frame.bytes);
+    let len = ScoutingScoutWire::encode_source(&message, &mut sink)
+        .map(|()| sink.position())
+        .ok()?;
+    frame.len = len;
+    Some(frame)
+}
+
 /// How many datagrams a window observed and did not take as a Hello: the record a window over a
 /// lent table keeps in place of a list. By verdict (`ScoutRxIgnored`) with `scout-rx-verdicts`;
 /// without it in one count, as zenoh-pico's scout names one error for each
@@ -413,6 +447,7 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
 /// verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule` refuses. The
 /// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
 /// to, which the session's control reads show theirs to as well.
+#[inline(never)]
 fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
     let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
     let mut view = ScoutingHelloView::default();
@@ -1001,44 +1036,11 @@ impl<R: Runtime, K: HelloRecord<R>> ScoutingActions<R, K> {
     /// host to transmit. Pure: no socket access. Mirrors zenoh-pico's `_z_link_send_wbuf` in
     /// `scout.c`, except the send itself is the host's job.
     fn scout_emit(&self) {
-        let a = self;
-        R::with_mutex_mut(&a.trace, |trace| {
+        R::with_mutex_mut(&self.trace, |trace| {
             trace.scout_emit = trace.scout_emit.saturating_add(1)
         });
-        let zid = a.params.zid;
-        // `what` in the flags byte's low three bits; the I flag and the zid's length
-        // above them are the document's, from whether a zid is presented. No zid
-        // is the Scout that names no asker (I clear), as zenoh's own is.
-        let mut flags = Scout::new();
-        flags.set_what(a.params.what);
-        let body = ScoutParts {
-            version: wz_codecs::wire_const::PROTOCOL_VERSION,
-            cbyte: flags.cbyte,
-            // A zid holds its bytes within the codec's own bounds (`zid_len_m1`
-            // is four bits).
-            zid: zid.as_ref().map(SessionZid::as_field),
-        };
-        // The whole message, header and chain included, by its document
-        // (`sources/codecs/scouting_scout.scxml`).
-        let message = ScoutingScoutParts {
-            header: wire_const::S_MID_SCOUT,
-            body: &body,
-            extensions: None,
-        };
-        let mut frame = ScoutFrame {
-            bytes: [0; SCOUT_DATAGRAM_BYTES],
-            len: 0,
-        };
-        let mut sink = SliceSink::new(&mut frame.bytes);
-        let written =
-            ScoutingScoutWire::encode_source(&message, &mut sink).map(|()| sink.position());
-        // A Scout this codec writes fits the frame; one that did not would stage nothing, and the
-        // host reports the send as failed.
-        let staged = written.ok().map(|len| {
-            frame.len = len;
-            frame
-        });
-        R::with_mutex_mut(&a.pending_scout, |slot| *slot = staged);
+        let staged = scout_frame(&self.params);
+        R::with_mutex_mut(&self.pending_scout, |slot| *slot = staged);
     }
 
     /// `hello.received`: record the staged Hello whole.
@@ -1580,6 +1582,33 @@ impl<S: WindowHolding> Drop for ScoutWindowPlace<S> {
             unsafe { self.window.assume_init_drop() };
         }
     }
+}
+
+pub mod hello_list;
+pub mod hello_table;
+pub mod window;
+
+/// A Hello datagram as the wire spells it: `[S_MID_HELLO | L][version][cbyte][zid][n][len][locator]...`,
+/// the role in the low two bits of the flags byte and the zid's length less one above them.
+#[cfg(test)]
+fn hello_wire(whatami: u8, zid: &[u8], locators: &[&str]) -> Vec<u8> {
+    const L_FLAG: u8 = 0x20;
+    let header = wire_const::S_MID_HELLO | if locators.is_empty() { 0 } else { L_FLAG };
+    let zid_len_m1 = u8::try_from(zid.len() - 1).expect("a zid of at most 16 bytes");
+    let mut bytes = alloc::vec![
+        header,
+        wire_const::PROTOCOL_VERSION,
+        (whatami & 0x03) | (zid_len_m1 << 4)
+    ];
+    bytes.extend_from_slice(zid);
+    if !locators.is_empty() {
+        bytes.push(u8::try_from(locators.len()).expect("fewer than 128 locators"));
+        for locator in locators {
+            bytes.push(u8::try_from(locator.len()).expect("a locator shorter than 128 bytes"));
+            bytes.extend_from_slice(locator.as_bytes());
+        }
+    }
+    bytes
 }
 
 #[cfg(test)]
