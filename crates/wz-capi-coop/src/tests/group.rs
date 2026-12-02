@@ -1661,8 +1661,8 @@ mod mapped {
     /// the walk that declares it to the faces, from its row, and retracted from it by the walk
     /// that retracts it from the faces once its last hold goes: each leaves one datagram of the
     /// member's at once, the declaration naming the key. CONTROL: the declaration's datagram.
-    /// Turned red by a fan-out that tells the faces alone: the group arm of `Core::announce_row`
-    /// (no datagram at the hold) or of `Core::retract_at` (none at the let go) left out.
+    /// Turned red by a fan-out that tells the faces alone: the group arm of `Core::announce`
+    /// (no datagram at the hold) or of `Core::retract` (none at the let go) left out.
     #[test]
     fn a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks() {
         let network = Arc::new(Network::default());
@@ -3947,7 +3947,7 @@ mod link_slots {
 
     /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
     /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
-    /// Turned red by a declaration told to every group whatever its set (`Core::announce_row`), or
+    /// Turned red by a declaration told to every group whatever its set (`Core::announce`), or
     /// to none of them.
     #[test]
     fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {

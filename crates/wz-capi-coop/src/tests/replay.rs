@@ -726,7 +726,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// session's lock, is told to the new peer once, by the replay: the announce leaves alone a link
 /// still owed its lap, which reads the declaration off the tables. The CONTROL is that the
 /// declaration was made in that window. Turned red, in a build that reaches no pace, by an
-/// announce that tells such a link at once (`announce_on`'s `emits_now`): the peer hears it
+/// announce that tells such a link at once (`fan_out`'s `synced`): the peer hears it
 /// twice.
 #[cfg(not(wz_round))]
 #[test]

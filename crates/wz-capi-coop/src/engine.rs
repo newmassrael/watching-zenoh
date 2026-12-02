@@ -459,7 +459,7 @@ type KeyStore = KeySpace;
 type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
-use replay::{Replay, Retract, SendTo, TurnEnd};
+use replay::{Delta, Replay, SendTo, TurnEnd};
 
 #[cfg(feature = "listen")]
 mod faces_added;
@@ -4384,11 +4384,11 @@ fn retraction_of(
     table: DeclaredTable,
     id: EntityId,
     names: Option<(ExprId, &str)>,
-) -> Option<Retract<'_>> {
+) -> Option<Delta<'_>> {
     if table == DeclaredTable::LivelinessSubscribers {
-        return Some(Retract::Interest(u64::from(id)));
+        return Some(Delta::InterestEnds(u64::from(id)));
     }
-    replay::entity_kind(table).map(|kind| Retract::Entity { kind, id, names })
+    replay::entity_kind(table).map(|kind| Delta::EntityGone { kind, id, names })
 }
 
 /// Whether an entity of `table` is one a matching listener may count as the session's own: a
@@ -9307,7 +9307,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let (Some(place), Some(mapping_id)) = (place, mapping_id) else {
             return;
         };
-        self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), RowLinks::ANY, tx);
+        self.retract(
+            place,
+            Some(Delta::KeyexprGone(mapping_id)),
+            RowLinks::ANY,
+            tx,
+        );
     }
 
     /// Ask each link, through `tx`, and each group the session joined for the tokens of the
@@ -15075,7 +15080,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .retraction
                     .as_ref()
                     .map(|retraction| retraction.names());
-                core.retract_at(place, retraction_of(row.table, id, names), links, tx);
+                core.retract(place, retraction_of(row.table, id, names), links, tx);
                 core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
                 core.retract_keyexpr(named_place, undeclared.named, tx);
                 // An aggregate answer a subscriber alone stood for is retracted now, as it was
@@ -17491,18 +17496,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             let declared =
                 tables_mut(&mut core.session.app).declare_keyexpr_where(keyexpr, false, usable)?;
             let id = declared.id;
-            // A declaration held once more is told no one again. A new one a link refuses is not
-            // made, and the links that took it take it back; one made while a link is down, or that
-            // a replay has not reached, is sent in its turn. A link refuses one it cannot carry.
-            // Either way the hold is handed out in one place below.
+            // A declaration held once more is told no one again. A new one is told each link from
+            // its row, as every declaration is; one made while a link is down, or that a replay has
+            // not reached, is sent in its turn. It is not made, and nothing of it is sent, when no
+            // link could carry it: the outbound key gate judges the key as the tables keep it, so
+            // every link would refuse it alike. A link's refusal is that link's, the declaration
+            // standing at every other, but a client's one link refusing it fails it whole
+            // (`Core::announce`). Either way the hold is handed out in one place below.
             if declared.new {
-                // Each link is told it from the row, as every declaration is.
-                let taken = core.announce_or_undo(
-                    DeclaredRow::of(declared.handle),
-                    Retract::Keyexpr(id),
-                    tx,
-                );
-                if !taken {
+                let carried = !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE
+                    || tables(&core.session.app)
+                        .keyexprs()
+                        .get(declared.handle)
+                        .is_some_and(|row| {
+                            wz_session_core::keyexpr_canon::outbound_key_gate(row.key()).is_ok()
+                        });
+                if !carried || core.announce(DeclaredRow::of(declared.handle), tx) {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);
                 }

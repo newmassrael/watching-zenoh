@@ -248,7 +248,9 @@ profiles); it still refines the service, whose promise without the switch does n
 
 Not modelled: the paced transfer (its cursor keeps the order and the once of the one-lap form,
 and is compiled only where the pacing policy is reachable), the Interests a peer asks (a filtered
-transfer), the undo of a declaration a destination refused, and the queue a send waits in.
+transfer), the caller's refusal where a declaration fails whole (local admission, a client's one
+destination), and the queue a send waits in. A destination's refusal undoes nothing elsewhere, in
+the model as in the engine.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 

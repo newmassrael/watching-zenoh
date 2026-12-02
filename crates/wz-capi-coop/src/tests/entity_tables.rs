@@ -21,6 +21,7 @@ use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
+use wz_session_core::WhatAmI;
 
 use super::client_config;
 use super::sim::{each_seed, Sim, SimEngine};
@@ -1261,43 +1262,61 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
     });
 }
 
-/// A key expression declaration the link refuses is not made: nothing is sent for it, the session
-/// keeps no row or block of it, and the replay is left as it was, so the next declaration is the
-/// one the link is told. The CONTROL is a key the link takes, declared after. A build without the
-/// outbound key gate refuses nothing for the key: it is declared and told as it is held, as
-/// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
+/// A key expression declaration no link could carry is not made, in a client's session and in a
+/// peer's alike: the outbound key gate judges the key alone, so the declaration is refused before
+/// any link is told, nothing is sent for it, the session keeps no row or block of it, and the
+/// replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a
+/// key the link takes, declared after, and the client's session, which a refusal of its one link
+/// would fail as well. A build without the outbound key gate refuses nothing for the key: it is
+/// declared and told as it is held, as zenoh-pico sends it. Turned red by the gate's switch and the
+/// session's refusal disagreeing, or by a peer's session that stores the key and tells no link
+/// (the judgement left to each link's send).
 #[test]
-fn a_key_expression_the_link_refuses_is_not_declared() {
+fn a_key_expression_no_link_could_carry_is_not_declared() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = open_under(&sim, SessionLimits::defaults());
-        let used = engine.key_counts().used;
-        let seen = router.seen(|s| s.declares);
-        // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
-        // refuses to send its declaration where the build has the gate.
-        let aborting = engine.acquire_keyexpr("**/a/*");
-        if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-            let _held = aborting.expect("a build without the gate declares the key as it is held");
-            sim.reads_until(&engine, "the router to see the declaration", || {
-                router.seen(|s| s.declares) > seen
-            });
-            return;
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            refuses_a_key_no_link_could_carry(seed, whatami);
         }
-        assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
-        assert_eq!(
-            engine.key_counts().used,
-            used,
-            "the refused key keeps no block"
-        );
-        sim.rest(&engine);
-        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-        let _held = engine
-            .acquire_keyexpr("demo/kx/ok")
-            .expect("CONTROL: a key the link takes");
+    });
+}
+
+/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`.
+fn refuses_a_key_no_link_could_carry(seed: u64, whatami: WhatAmI) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(CoopConfig {
+        whatami,
+        ..sim.config()
+    });
+    let used = engine.key_counts().used;
+    let seen = router.seen(|s| s.declares);
+    // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): no link
+    // could send its declaration where the build has the gate.
+    let aborting = engine.acquire_keyexpr("**/a/*");
+    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+        let _held = aborting.expect("a build without the gate declares the key as it is held");
         sim.reads_until(&engine, "the router to see the declaration", || {
             router.seen(|s| s.declares) > seen
         });
+        return;
+    }
+    assert_eq!(aborting, Err(Refusal::ExceedsCapacity), "{whatami:?}");
+    assert_eq!(
+        engine.key_counts().used,
+        used,
+        "{whatami:?}: the refused key keeps no block"
+    );
+    sim.rest(&engine);
+    assert_eq!(
+        router.seen(|s| s.declares),
+        seen,
+        "{whatami:?}: nothing was sent"
+    );
+    let _held = engine
+        .acquire_keyexpr("demo/kx/ok")
+        .expect("CONTROL: a key the link takes");
+    sim.reads_until(&engine, "the router to see the declaration", || {
+        router.seen(|s| s.declares) > seen
     });
 }
 

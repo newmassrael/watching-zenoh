@@ -14,7 +14,7 @@
 //! The place of an entry is its kind's offset in that order plus
 //! its index in the list, so a declaration or a retraction that is made while the replay goes on
 //! asks the cursor what to do about the peer, and every list's push and remove goes through it
-//! (`announce` and `retract_at`).
+//! (`announce` and `retract`, by the one walk of the faces, `fan_out`).
 //!
 //! Without the `declaration-sync-pacing` policy the replay is one turn of the whole sequence, as
 //! zenoh-pico's client reopens (`vendor/zenoh-pico/src/net/session.c` @
@@ -54,9 +54,9 @@ use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
+use wz_runtime_coop::faces::FacePlaces;
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::LendsSession;
-use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
@@ -75,6 +75,7 @@ use wz_session_core::session_tables::WireForm;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, FilterInterest};
 use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
+use wz_session_core::WhatAmI;
 
 use super::{Core, Face};
 use crate::LinkCount;
@@ -102,16 +103,6 @@ fn lap_of(table: DeclaredTable) -> DeclaredTable {
         | DeclaredTable::Queryables => DeclaredTable::Subscribers,
         other => other,
     }
-}
-
-/// What a live declaration the link refused leaves of the replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OnRefusal {
-    /// The declaration is stored all the same and counts as told, as a refused live send always
-    /// has here: the peer learns it when the session declares over a new link.
-    Forget,
-    /// The declaration is not made: the replay is as it was.
-    Undo,
 }
 
 /// What a turn of a replay leaves of the link it was told over.
@@ -317,7 +308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let wire = self.session.faces.face(at)?.link.wire()?;
         let tables = super::tables(&self.session.app);
         // A declaration whose links do not admit the face is not told to it, which counts as
-        // taken: its retraction is not told to it either (`Self::retract_at`).
+        // taken: its retraction is not told to it either (`fan_out`).
         let link = self
             .session
             .faces
@@ -516,43 +507,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             })
     }
 
-    /// Tell each face that is up of the declaration `declared` names, from its row, unless it is
-    /// not to be told now, and say whether it was taken: the tables stored it before any link is
-    /// told of it. It is not told to a face that is not up, which declares it when it comes up, and
-    /// when that face's replay has not reached its place, which sends it in its turn; both count
-    /// as taken. A refusal is answered as `on_refusal` says: [`OnRefusal::Forget`] counts what
-    /// was refused as told, and [`OnRefusal::Undo`] makes the declaration over, putting every
-    /// face's replay back as it was and taking back, with `undo`, what the faces that took it
-    /// were told. Call it once for each declaration.
-    // Out of line: every kind's declaration announces through it, and the message of each kind
-    // is built in `told` alone, whether the declaration may be undone or not.
+    /// Tell each face of the declaration `declared` names ([`fan_out`]), read off its row once
+    /// before any face is walked, and each group the declaration's links reach, as the group's
+    /// declarations tell it: the tables stored it before any link is told of it. Whether the
+    /// declaration failed whole: a destination's refusal is that destination's, and the declaration
+    /// stands at every other one, as zenoh-pico's peer sends a declaration to each of its peers and
+    /// reads no peer's refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`); only where the session
+    /// is a client, whose one link is every destination it has, does a refusal fail it
+    /// ([`fails_whole`]), and then no group is told of it. Call it once for each declaration.
+    // Out of line: every kind's declaration announces through it, and the message of each kind is
+    // built by the one send of a change (`Delta::tell`).
     #[inline(never)]
-    fn announce_row(
+    pub(super) fn announce(
         &mut self,
         declared: DeclaredRow,
-        on_refusal: OnRefusal,
-        undo: Option<Retract<'_>>,
         tx: super::LinkTxOf<'_, C, L>,
     ) -> bool {
         let place = self.place_of(declared);
-        let app = &self.session.app;
-        // An entity declared on a set is told to the faces its links admit alone.
-        let links = super::tables(app).links_of(declared);
-        let taken = announce_on(
+        let whatami = self.config.whatami;
+        let tables = super::tables(&self.session.app);
+        // An entity declared on a set is told to the faces and groups its links admit alone.
+        let links = tables.links_of(declared);
+        let delta = declared_value(tables, declared);
+        let refused = fan_out(
             self.transport.links.places_mut(&mut self.session.faces),
-            place,
-            on_refusal,
-            &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
-            undo,
+            Place::Made(place),
+            delta.as_ref(),
             links,
             tx,
         );
-        // A group's row is told it once the faces took it, from the same row, as the group's
-        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row,
-        // to the groups whose slots the entity's links name.
+        let failed = fails_whole(refused, whatami);
+        // A group's row is told it from the same row, as the group's declarations tell it
+        // (`tell_group`), unless the declaration failed: the groups whose slots its links name.
         #[cfg(feature = "group")]
-        if taken {
-            let tables = super::tables(app);
+        if !failed {
             let groups = self.transport.groups();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| {
@@ -560,32 +549,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 });
             }
         }
-        taken
-    }
-
-    /// Tell each face that is up of the declaration `declared` names ([`Self::announce_row`]),
-    /// through `tx`, which the caller took with the one link's place before the session's lock
-    /// (`CoopEngine::live_on_link`): a refusal leaves it stored.
-    // Out of line: one body for every caller of a declaration that is not undone.
-    #[inline(never)]
-    pub(super) fn announce(&mut self, declared: DeclaredRow, tx: super::LinkTxOf<'_, C, L>) {
-        self.announce_row(declared, OnRefusal::Forget, None, tx);
-    }
-
-    /// [`Self::announce_row`] for a declaration that is not made when a link refuses it, `undo`
-    /// taking it back from the links that took it: whether it was made.
-    pub(super) fn announce_or_undo(
-        &mut self,
-        declared: DeclaredRow,
-        undo: Retract<'_>,
-        tx: super::LinkTxOf<'_, C, L>,
-    ) -> bool {
-        self.announce_row(declared, OnRefusal::Undo, Some(undo), tx)
+        failed
     }
 
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
     /// with `interest`, the Interest it held last: tell each face whose peer was asked it its
-    /// Final, and move every face's replay past the place ([`Self::retract_at`]), which a
+    /// Final, and move every face's replay past the place ([`Self::retract`]), which a
     /// filter that asked nothing held too. Nothing when `rank` is `None`.
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.
     #[inline(never)]
@@ -597,59 +566,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) {
         if let Some(at) = rank {
             let place = self.place(DeclaredTable::Interests, at);
-            let retract = interest.map(|interest| Retract::Interest(u64::from(interest)));
-            self.retract_at(place, retract, RowLinks::ANY, tx);
+            let ends = interest.map(|interest| Delta::InterestEnds(u64::from(interest)));
+            self.retract(place, ends, RowLinks::ANY, tx);
         }
     }
 
-    /// The declaration that lay at `place` in the replay's order was removed: tell `retract`,
-    /// when there is one, to each face that is up, that `links` (the declaration's, read while it
-    /// stood) admits and whose peer was told of it, through `tx` ([`tell_on`]), and move every
-    /// face's replay past it. Call it once, after the row went, with the place read while it
-    /// stood: a send then finds none of the session's tables borrowed, and nothing is kept to
-    /// send later.
+    /// The declaration that lay at `place` in the replay's order was removed: tell `gone`, its
+    /// retraction when there is one, to each group `links` (the declaration's, read while it
+    /// stood) reaches, and to each face ([`fan_out`]), and move every face's replay past it. Call
+    /// it once, after the row went, with the place read while it stood: a send then finds none of
+    /// the session's tables borrowed, and nothing is kept to send later. A refusal of a retraction
+    /// is the refusing link's: its peer learns what stands when the session declares over a new
+    /// link.
     #[inline(never)]
-    pub(super) fn retract_at(
+    pub(super) fn retract(
         &mut self,
         place: usize,
-        retract: Option<Retract<'_>>,
+        gone: Option<Delta<'_>>,
         links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
-        // A group's row is told it as the group was told what went (`Retract::tell_group`), if
+        // A group's row is told it as the group was told what went (`Delta::tell_group`), if
         // the declaration's links reach the group.
         #[cfg(feature = "group")]
-        if let Some(retract) = retract {
+        if let Some(gone) = gone {
             let groups = self.transport.groups();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-                super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
+                super::through_group::<L, C>(group, tx, |push| gone.tell_group(group, push));
             }
         }
         let faces = self.transport.links.places_mut(&mut self.session.faces);
-        for (_, held) in faces.placed_mut() {
-            if held.row.life.phase() != LinkPhase::Up {
-                continue;
-            }
-            // The wire and the replay are fields apart: the replay's cursor moves while the wire
-            // is held.
-            let face = held.face;
-            let Some(wire) = face.link.wire() else {
-                continue;
-            };
-            // A build that reaches no pace told the peer everything with the lap its link came up
-            // with, once that lap ran.
-            let told = if ReplayPacing::REACHABLE {
-                matches!(face.replay.cursor.removed(place), Removal::Retract)
-            } else {
-                !face.replay.lap_owed
-            };
-            // A face the declaration's links did not admit was never told it.
-            let admitted = links.admits(link_sets::face_link(&*held.row));
-            if let Some(retract) = retract.filter(|_| told && admitted) {
-                tell_on(wire, tx, retract);
-            }
-        }
+        let _ = fan_out(faces, Place::Gone(place), gone.as_ref(), links, tx);
     }
+}
+
+/// Whether a declaration some destination `refused` failed whole in a session that is `whatami`:
+/// only in a client's, whose one link is every destination it has, as zenoh-pico's client takes
+/// back what it registered and answers the program with the refusal of its one transport
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). A
+/// peer's and a router's destination refusing is that destination's alone.
+fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
+    refused && whatami == WhatAmI::Client
 }
 
 /// The declaration at `place` in the replay's order of `tables`; `None` for a place with nothing
@@ -681,49 +638,23 @@ fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize 
 }
 
 /// Tell the peer over `actions` of the declaration `declared` names, read from its row in
-/// `tables`: whether the link took it. One body for every kind, which reads the kind, so a turn of
-/// the replay and a declaration announced to the faces build each kind's message here alone. A row
-/// that names none has nothing to send, which counts as taken.
+/// `tables` ([`declared_value`]): whether the link took it. A row that names none has nothing to
+/// send, which counts as taken.
 fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
     tables: &super::CoopTables,
     actions: &LinkActions<C, D>,
     declared: DeclaredRow,
 ) -> bool {
-    told(tables, actions, declared).unwrap_or(true)
+    declared_value(tables, declared).is_none_or(|delta| delta.tell(actions))
 }
 
-/// [`tell`], `None` when `declared` names no row. A key the tables name no more is refused.
-/// The row is read by one body for every link ([`declared_value`]); only the send is the link's.
-fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    tables: &super::CoopTables,
-    actions: &LinkActions<C, D>,
-    declared: DeclaredRow,
-) -> Option<bool> {
-    Some(match declared_value(tables, declared)? {
-        Declared::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
-        Declared::Interest(interest) => super::send_interest(interest, actions),
-        Declared::Entity {
-            kind,
-            id,
-            key,
-            complete,
-        } => actions
-            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
-            .is_ok(),
-        #[cfg(feature = "liveliness")]
-        Declared::Ask {
-            id,
-            key,
-            form,
-            history,
-        } => super::liveliness::ask(actions, id, key, form, history),
-        Declared::Unnamed => false,
-    })
-}
-
-/// A declaration of the session as a link is told it, read off its row: what the send of its kind
-/// writes, borrowed from the tables while a turn holds them.
-enum Declared<'t> {
+/// A change of the session's declarations as a link is told it, one value for every kind and for
+/// either way: a declaration, read off its row while the tables hold it and borrowed from them,
+/// or a retraction, read before its row went and borrowing nothing of the tables. One send for
+/// all of them ([`Self::tell`]), so a change fanned out to the faces and a turn of the replay
+/// build each kind's message there alone.
+#[derive(Clone, Copy)]
+pub(super) enum Delta<'t> {
     /// A key expression declared as this mapping id.
     Keyexpr(ExprId, &'t str),
     /// A write filter's Interest.
@@ -746,6 +677,80 @@ enum Declared<'t> {
     },
     /// An entity whose key the tables name no more: refused.
     Unnamed,
+    /// The key expression declaration of this mapping id is retracted.
+    KeyexprGone(ExprId),
+    /// The Interest of this id ends.
+    InterestEnds(u64),
+    /// A subscriber, a queryable or a token is retracted, its kind as data, with the declaration
+    /// and the rest of the key its retraction names, for an entity whose declaration asked to be
+    /// retracted by its key.
+    EntityGone {
+        kind: DeclaredKind,
+        id: EntityId,
+        names: Option<(ExprId, &'t str)>,
+    },
+}
+
+impl Delta<'_> {
+    /// Send it over `actions`: whether the link took it. A retraction counts as taken once it is
+    /// handed to the link, as one always has here.
+    // Out of line: the fan-out of every change and every turn of the replay send through it, and
+    // every kind's message is built by the session's one send of that kind.
+    #[inline(never)]
+    fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        self,
+        actions: &LinkActions<C, D>,
+    ) -> bool {
+        match self {
+            Self::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
+            Self::Interest(interest) => super::send_interest(interest, actions),
+            Self::Entity {
+                kind,
+                id,
+                key,
+                complete,
+            } => actions
+                .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
+                .is_ok(),
+            #[cfg(feature = "liveliness")]
+            Self::Ask {
+                id,
+                key,
+                form,
+                history,
+            } => super::liveliness::ask(actions, id, key, form, history),
+            Self::Unnamed => false,
+            Self::KeyexprGone(id) => {
+                actions.send_undeclare_kexpr(id);
+                true
+            }
+            Self::InterestEnds(id) => {
+                actions.send_interest_final(id);
+                true
+            }
+            Self::EntityGone { kind, id, names } => {
+                actions.send_undeclare_entity(kind, u64::from(id), names);
+                true
+            }
+        }
+    }
+
+    /// Tell it to `group`: a key expression's retraction. An entity's is told the groups from its
+    /// row before the row goes (`retract_from_group`), an Interest's Final is told no group, and a
+    /// liveliness subscriber's ask of the groups is ended apart; a declaration is told the groups
+    /// from its row (`tell_group`).
+    #[cfg(feature = "group")]
+    fn tell_group<K, C, G, P>(self, group: &super::group::GroupFace<K, C, G>, push: &P)
+    where
+        P: super::group::GroupPush + ?Sized,
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+    {
+        if let Self::KeyexprGone(id) = self {
+            group.retract_keyexpr(push, id);
+        }
+    }
 }
 
 /// The declaration `declared` names, read off its row in `tables`: `None` for a row that names
@@ -753,12 +758,12 @@ enum Declared<'t> {
 /// by one body whichever it sends through; a build of one link's has one caller, which it is left
 /// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
 /// more and no copy fewer.
-fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
+fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Delta<'_>> {
     let bits = declared.row;
     let (kind, id, key, complete) = match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
-            return Some(Declared::Keyexpr(row.id(), row.key()));
+            return Some(Delta::Keyexpr(row.id(), row.key()));
         }
         // One table holds every kind of entity, whichever of their names the word gives: the row's
         // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
@@ -775,7 +780,7 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
                 #[cfg(feature = "liveliness")]
                 ListenerKind::Tokens => {
                     let row = row.liveliness()?;
-                    return Some(Declared::Ask {
+                    return Some(Delta::Ask {
                         id: row.id(),
                         key: row.key().as_str(),
                         form: tables.wire_of(row.key()),
@@ -795,17 +800,17 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
             let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
-            return Some(Declared::Interest(row.interest()?));
+            return Some(Delta::Interest(row.interest()?));
         }
     };
     Some(match tables.named(key) {
-        Some(key) => Declared::Entity {
+        Some(key) => Delta::Entity {
             kind,
             id,
             key,
             complete,
         },
-        None => Declared::Unnamed,
+        None => Delta::Unnamed,
     })
 }
 
@@ -821,56 +826,6 @@ pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
         #[cfg(feature = "liveliness")]
         DeclaredTable::Tokens => Some(DeclaredKind::Token),
         _ => None,
-    }
-}
-
-/// A retraction as a link is told it: the id of what went and, for an entity whose declaration
-/// asked to be retracted by its key, the declaration and the rest of the key it names, read before
-/// its row went. It borrows nothing of the session's tables, so it is told once the rows went,
-/// over a link lent apart from the session's state ([`tell_on`]).
-#[derive(Clone, Copy)]
-pub(super) enum Retract<'a> {
-    /// The key expression declaration of this mapping id.
-    Keyexpr(ExprId),
-    /// The Interest of this id ends.
-    Interest(u64),
-    /// A subscriber, a queryable or a token, its kind as data.
-    Entity {
-        kind: DeclaredKind,
-        id: EntityId,
-        names: Option<(ExprId, &'a str)>,
-    },
-}
-
-impl Retract<'_> {
-    /// Tell it over `actions`.
-    // Out of line: a retraction and an announce undone each tell one, and every kind's message is
-    // built by the session's one send of an entity's retraction.
-    #[inline(never)]
-    fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(self, actions: &LinkActions<C, D>) {
-        match self {
-            Self::Keyexpr(id) => actions.send_undeclare_kexpr(id),
-            Self::Interest(id) => actions.send_interest_final(id),
-            Self::Entity { kind, id, names } => {
-                actions.send_undeclare_entity(kind, u64::from(id), names)
-            }
-        }
-    }
-
-    /// Tell it to `group`: a key expression's retraction. An entity's is told the groups from its
-    /// row before the row goes (`retract_from_group`), an Interest's Final is told no group, and a
-    /// liveliness subscriber's ask of the groups is ended apart.
-    #[cfg(feature = "group")]
-    fn tell_group<K, C, G, P>(self, group: &super::group::GroupFace<K, C, G>, push: &P)
-    where
-        P: super::group::GroupPush + ?Sized,
-        K: ?Sized + DynSink,
-        C: ClockSource + 'static,
-        G: wz_runtime_coop::group_transport::SplitGroup + 'static,
-    {
-        if let Self::Keyexpr(id) = self {
-            group.retract_keyexpr(push, id);
-        }
     }
 }
 
@@ -949,110 +904,62 @@ fn with_group_entity(
     });
 }
 
-/// Tell `retract` to the peer of the face whose record holds `wire`: through the held face's
-/// wire in `tx` where `wire` lies in the face whose place the caller holds, taken before the
-/// session's lock (`CoopEngine::live_on_link`), and by a try of the face's place otherwise
-/// ([`super::send_on`]). It leaves the face owed nothing, as a replay tells only declarations
-/// that stand. Nothing while the face's place holds no wire.
-#[cfg(not(wz_round))]
-fn tell_on<L: CoopLinks + 'static, C: ClockSource + 'static>(
-    wire: &super::direct::DirectWire<L, C>,
-    tx: super::LinkTxOf<'_, C, L>,
-    retract: Retract<'_>,
-) {
-    if let Some(held) = tx.held_wire(wire) {
-        if let Some(held) = held {
-            retract.tell(&held.actions);
-        }
-    } else {
-        let _ = super::send_on(wire, &|actions: &LinkActions<C, SinkOf<L>>| {
-            retract.tell(actions);
-            true
-        });
-    }
+/// Where a change lies in the replay's order, and which way it moves a face's replay.
+#[derive(Clone, Copy)]
+enum Place {
+    /// A declaration was made at this place.
+    Made(usize),
+    /// The declaration that lay at this place went.
+    Gone(usize),
 }
 
-/// Tell `retract` over the link `wire` holds, through the face's record, which the session's
-/// lock alone reaches where each record holds its link, as every send of the session on a face
-/// is made there ([`super::send_on`]). It leaves the face owed nothing: a replay tells only
-/// declarations that stand, so a retraction is told as it is made or not at all.
-#[cfg(wz_round)]
-fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    wire: &impl LendsSession<Session = super::LinkSession<C, D>>,
-    _tx: super::LinkTx<'_, C, D>,
-    retract: Retract<'_>,
-) {
-    let _ = super::send_on(wire, &|actions: &LinkActions<C, D>| {
-        retract.tell(actions);
-        true
-    });
-}
-
-/// [`Core::announce_row`] over `faces` alone, so a caller can read another part of the session
-/// (a row of the session core's tables) in `send` while the faces are written. One body for every
-/// kind of declaration: `send` and `undo` are handed by reference, not as types of their own.
+/// Tell `delta`, when there is one, to each face of `faces` that is up, through `tx`, where the
+/// face's replay is past `place` and the declaration's `links` admit the face's link, and move
+/// the replay of every face that is up by `place`: whether a face it was sent to refused it. The
+/// one walk of the faces for every change, a declaration and a retraction of every kind alike;
+/// `faces` alone, so a caller can read another part of the session (a row of the session core's
+/// tables, which `delta` borrows) while the faces are written.
 ///
-/// Each face that is up is offered the declaration where its replay stands, and the replays move
-/// only once the declaration is made: a refusal that undoes it stops at the face that refused,
-/// takes back what the faces before it were sent and leaves every replay as it was, so nothing is
-/// kept to put back.
+/// A face whose replay has not reached the place tells the declaration in its turn, and was never
+/// told one that went before it, so a retraction is told only to a face whose peer was told what
+/// it retracts; in a build that reaches no pace, the replay is the one lap its link came up with,
+/// past everything once it ran. A face the declaration's links do not admit is told nothing of it,
+/// now or in its replay. A refusal is the refusing face's: every other face is told all the same,
+/// and nothing is taken back from a face that took it.
 #[inline(never)]
-fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
+fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
-    place: usize,
-    on_refusal: OnRefusal,
-    send: &dyn SendTo<C, SinkOf<L>>,
-    undo: Option<Retract<'_>>,
+    place: Place,
+    delta: Option<&Delta<'_>>,
     links: RowLinks,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
-    // Whether the replay of `face` is past the declaration, so its link is told it now: in a
-    // build that reaches no pace, once the lap its link came up with ran. A face the
-    // declaration's links do not admit is told nothing of it, now or in its replay.
-    let emits_now = |face: &Face<C, L>, row: &super::registry::RowHold| {
-        if !links.admits(link_sets::face_link(row)) {
-            return false;
+    let mut refused = false;
+    for (_, held) in faces.placed_mut() {
+        if held.row.life.phase() != LinkPhase::Up {
+            continue;
         }
-        if !ReplayPacing::REACHABLE {
-            return !face.replay.lap_owed;
-        }
-        let mut cursor = face.replay.cursor;
-        cursor.inserted(place) == Insertion::EmitNow
-    };
-    let mut refused_at = None;
-    for (at, held) in faces.placed() {
+        // The wire and the replay are fields apart: the replay's cursor moves while the wire is
+        // held.
         let face = held.face;
-        let Some(wire) = face.up(held.row) else {
+        let Some(wire) = face.link.wire() else {
             continue;
         };
-        if emits_now(face, held.row)
-            && super::send_through(wire, tx, send) == Some(false)
-            && on_refusal == OnRefusal::Undo
-        {
-            refused_at = Some(at);
-            break;
-        }
-    }
-    if let Some(refused) = refused_at {
-        for (_, held) in faces.placed().take_while(|(at, _)| *at < refused) {
-            let face = held.face;
-            if let (Some(wire), Some(undo)) = (face.up(held.row), undo) {
-                if emits_now(face, held.row) {
-                    tell_on(wire, tx, undo);
-                }
+        let synced = if ReplayPacing::REACHABLE {
+            match place {
+                Place::Made(at) => face.replay.cursor.inserted(at) == Insertion::EmitNow,
+                Place::Gone(at) => face.replay.cursor.removed(at) == Removal::Retract,
             }
-        }
-        return false;
-    }
-    if ReplayPacing::REACHABLE {
-        for (_, held) in faces.placed_mut() {
-            if held.face.up(held.row).is_some() {
-                // The face was told it above, or its replay tells it in its turn.
-                let _ = held.face.replay.cursor.inserted(place);
-            }
+        } else {
+            !face.replay.lap_owed
+        };
+        let admitted = links.admits(link_sets::face_link(&*held.row));
+        if let Some(&delta) = delta.filter(|_| synced && admitted) {
+            let send = |actions: &LinkActions<C, SinkOf<L>>| delta.tell(actions);
+            refused |= super::send_through(wire, tx, &send) == Some(false);
         }
     }
-    true
+    refused
 }
 
 #[cfg(test)]
@@ -1100,7 +1007,7 @@ mod tests {
         }
         assert!(matches!(
             super::super::retraction_of(DeclaredTable::Subscribers, 7, Some((3, "x"))),
-            Some(Retract::Entity {
+            Some(Delta::EntityGone {
                 kind: DeclaredKind::Subscriber,
                 id: 7,
                 names: Some((3, "x")),
@@ -1108,9 +1015,31 @@ mod tests {
         ));
         assert!(matches!(
             super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, None),
-            Some(Retract::Interest(9))
+            Some(Delta::InterestEnds(9))
         ));
         assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
+    }
+
+    /// A destination's refusal fails a declaration whole only in a client's session, whose one
+    /// link is every destination it has; a peer's and a router's declaration stands at every
+    /// other destination, and a declaration no destination refused fails in none. The CONTROL is
+    /// the client's refused declaration. Turned red by a refusal that fails a peer's or a router's
+    /// declaration (the undo of every destination's refusal) or none of a client's.
+    #[test]
+    fn a_refusal_fails_a_declaration_whole_in_a_clients_session_alone() {
+        assert!(
+            fails_whole(true, WhatAmI::Client),
+            "CONTROL: a client's one link refused it"
+        );
+        for whatami in [WhatAmI::Peer, WhatAmI::Router] {
+            assert!(
+                !fails_whole(true, whatami),
+                "{whatami:?}: one destination's refusal is its own"
+            );
+        }
+        for whatami in [WhatAmI::Client, WhatAmI::Peer, WhatAmI::Router] {
+            assert!(!fails_whole(false, whatami), "{whatami:?}: nothing refused");
+        }
     }
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
@@ -1196,7 +1125,7 @@ mod tests {
                 .expect("the subscriber is declared");
             let row = DeclaredRow::of(declared.handle);
             match declared_value(tables, row) {
-                Some(Declared::Entity {
+                Some(Delta::Entity {
                     kind: DeclaredKind::Subscriber,
                     id,
                     complete: false,
@@ -1273,7 +1202,7 @@ mod tests {
                 DeclaredTable::Subscribers,
             ] {
                 match declared_value(tables, DeclaredRow { table, row: bits }) {
-                    Some(Declared::Ask { id, history, .. }) => {
+                    Some(Delta::Ask { id, history, .. }) => {
                         assert_eq!(id, live.id, "the row's own id is told");
                         assert!(history, "with the history it asked for");
                     }
