@@ -3168,10 +3168,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// `link_admission::judge_second_link_by` judges a second link, the same rule at both ends:
     /// two links that went opposite ways are two nodes that dialled each other at once, and each
     /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
-    /// whichever came up first. Of two that went the same way, with the link admission, the one up
-    /// first is kept: a second link to a node the session holds, which the admission refuses in its
-    /// handshake already; without it each is a face of its own, as each link zenoh-pico's peer is
-    /// dialled over is a peer of its own. The face
+    /// whichever came up first. With the link admission the handshakes are the admission's, which
+    /// refuses a second link to a node the session holds and settles two that cross alike at both
+    /// ends, so only a link up is judged here, whichever way it went, and of two that went the
+    /// same way the one up first is kept; without it each link that went the same way is a face of
+    /// its own, as each link zenoh-pico's peer is dialled over is a peer of its own. The face
     /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
     /// the new link the other one is ended, its peer told. A dial role's handshake that ended
     /// without coming up at a node another face holds stands the face by, and a face that stands
@@ -3248,7 +3249,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// The other link to the node the link of the face at `at`, numbered `id`, reached, which
     /// the rule judges this one against (`Self::read_node`): one that went the other way, up or
-    /// in its handshake, or, with the link admission, one that went the same way and is up.
+    /// in its handshake, or, with the link admission, one that is up, whichever way it went.
     /// `None` when no face holds such a link, or the face's own link names no node yet.
     #[cfg(feature = "listen")]
     fn rival_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize, id: FaceId) -> Option<Rival> {
@@ -3262,12 +3263,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let wire = place.face.link().wire()?;
             let held = wire.node()?;
             let dialled = wire.dialled();
-            // Two links that went opposite ways are two nodes that dialled each other at once, which
-            // every build resolves; a second one that went the same way is the admission's to
-            // refuse, and a build without it keeps it as a face of its own.
-            let crossing = dialled != own_dialled;
-            let second = cfg!(feature = "link-admission") && wire.established();
-            (same_zid(held.as_slice(), node.as_slice()) && (crossing || second)).then_some(Rival {
+            // Two links that went opposite ways are two nodes that dialled each other at once. The
+            // admission settles every link still in its handshake, either way it went, by both
+            // ends' books, so a rival there is not one yet: ending this link for it would end
+            // the one each book keeps, leaving the pair none. Without the admission, a crossing
+            // link is this rule's to resolve in any phase, and one that went the same way is a
+            // face of its own.
+            let rival = if cfg!(feature = "link-admission") {
+                wire.established()
+            } else {
+                dialled != own_dialled
+            };
+            (same_zid(held.as_slice(), node.as_slice()) && rival).then_some(Rival {
                 at: place_at,
                 node,
                 dialled,
@@ -6666,8 +6673,9 @@ mod tests {
     /// kept, and the dial role's stands by in either order. The two ends of one pair read the two
     /// cases, and keep the same link. Turned red by a rule read only at the dial role's end (a
     /// taken face kept beside a dial role's link up first), or by one that keeps the link that came
-    /// up first at each end, which leaves the pair two links or none.
-    #[cfg(feature = "listen")]
+    /// up first at each end, which leaves the pair two links or none. A build with the link
+    /// admission leaves links in their handshakes to it (the test below).
+    #[cfg(all(feature = "listen", not(feature = "link-admission")))]
     #[test]
     fn crossing_links_keep_the_one_the_lower_zid_dialled_in_either_order() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -6764,6 +6772,76 @@ mod tests {
             "then the dial role stands by"
         );
         assert_eq!(taken_ended.get(), 0);
+    }
+
+    /// With the link admission, a crossing link still in its handshake is the admission's to
+    /// settle, which both ends' books do alike: a link that comes up beside it is kept, whichever
+    /// zid is lower, and neither link's peer is told an end. The CONTROL is the same pair with the
+    /// crossing link up, which the rule judges by the zids: the taken face's link, the one the
+    /// lower zid dialled, is kept and the dial role's peer told its end. Turned red by a rule that
+    /// ends a link that came up for a crossing one still in its handshake
+    /// (`LinkSupervisor::rival_link`), which leaves two nodes that dialled each other at once with
+    /// no link where each book kept the same one.
+    #[cfg(feature = "link-admission")]
+    #[test]
+    fn with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link to `node`, up when `dial_up` and in its handshake otherwise, and a
+        // taken face's link to it, and the counts of the Close each link's peer was told.
+        let pair = |local_zid: SessionZid, dial_up: bool| {
+            let (dial, taken) = (
+                dialled(session(dial_up, Some(&node))),
+                session(false, Some(&node)),
+            );
+            let ended = (dial.ended.clone(), taken.ended.clone());
+            let mut faces = supervisor(Link::Wire(wire(&local, dial, false, true)), 2);
+            faces.links.tie_links_by(local_zid, order);
+            let taken = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Wire(wire(&local, taken, false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            (faces, ended)
+        };
+        let taken_up = |faces: &mut Supervised<Net>| {
+            faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
+        };
+
+        for (local_zid, lower) in [
+            (below_the_node(), "this session's"),
+            (above_the_node(), "the node's"),
+        ] {
+            let (mut faces, (dial_ended, taken_ended)) = pair(local_zid, false);
+            assert_eq!(
+                taken_up(&mut faces),
+                LinkInput::Established,
+                "the lower zid {lower}: the taken face's link is kept"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 0),
+                "the lower zid {lower}: no peer is told its link ends"
+            );
+        }
+        let (mut faces, (dial_ended, taken_ended)) = pair(above_the_node(), true);
+        assert_eq!(
+            taken_up(&mut faces),
+            LinkInput::Established,
+            "CONTROL: the link the lower zid dialled is kept"
+        );
+        assert_eq!(
+            (dial_ended.get(), taken_ended.get()),
+            (1, 0),
+            "CONTROL: the dial role's peer is told its link ends"
+        );
     }
 
     /// A second link this session dialled to a node it holds a link up to, the same way as that
