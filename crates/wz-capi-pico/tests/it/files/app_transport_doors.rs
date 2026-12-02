@@ -1544,6 +1544,7 @@ mod link_cause {
     /// or a door that reads anything but the event.
     #[test]
     fn each_end_of_a_failed_stream_is_told_why_it_went() {
+        let _program = crate::programs::admit();
         each_end_is_told_why_it_went(LISTEN);
     }
 
@@ -1552,11 +1553,12 @@ mod link_cause {
     #[cfg(any(not(feature = "engine-tokio"), feature = "link-udp"))]
     #[test]
     fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
+        let _program = crate::programs::admit();
         each_end_is_told_why_it_went(DATAGRAM_LISTEN);
     }
 
+    /// The caller holds its program's permit.
     fn each_end_is_told_why_it_went(locator: &str) {
-        let _program = crate::programs::admit();
         let pipe = Arc::new(Pipe::default());
         let listening = make_transport(&pipe, Side::Listening);
         let dialling = make_transport(&pipe, Side::Dialling);

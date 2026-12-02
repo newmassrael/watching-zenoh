@@ -173,6 +173,7 @@ fn a_session_opened_without_its_read_task_is_stepped_by_the_program() {
 /// short struct, or one that leaves `struct_size` as the program set it.
 #[test]
 fn a_step_report_is_written_no_further_than_its_struct_size() {
+    let _program = crate::programs::admit();
     /// The report as a later header lays it out: one field past this library's.
     #[repr(C)]
     struct Later {
@@ -181,7 +182,6 @@ fn a_step_report_is_written_no_further_than_its_struct_size() {
     }
     const OWN: usize = std::mem::size_of::<zext_session_step_report_t>();
 
-    let _program = crate::programs::admit();
     let port = free_port();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
