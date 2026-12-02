@@ -758,6 +758,31 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
+    /// Hand `record` ([`Self::hand_record`]) with the hold a group's step is made under let go
+    /// of around it: every record `Self::record` takes but a group's Push it hands under its hold.
+    // Out of line where the build joins groups on threads: inlined, the dispatch's registers are
+    // saved and restored in the walk's hand, around every group Push handed there under the hold.
+    #[cfg_attr(all(feature = "group", feature = "threads"), inline(never))]
+    #[cfg_attr(not(all(feature = "group", feature = "threads")), inline(always))]
+    fn hand_let_go(&mut self, record: InPlaceRecord<'_, '_>) {
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_records_let_go
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(all(feature = "group", feature = "threads"))]
+        let held = self.let_go();
+        self.hand_record(record);
+        #[cfg(all(feature = "group", feature = "threads"))]
+        self.hold_again(held);
+    }
+
     /// The one dispatch of a record, as zenoh-pico's switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
@@ -1013,22 +1038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
                 return;
             }
         }
-        #[cfg(all(feature = "group", feature = "threads", test))]
-        if self
-            .group
-            .as_ref()
-            .is_some_and(|group| group.held.is_some())
-        {
-            self.engine
-                .takes
-                .group_records_let_go
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        #[cfg(all(feature = "group", feature = "threads"))]
-        let held = self.let_go();
-        self.hand_record(record);
-        #[cfg(all(feature = "group", feature = "threads"))]
-        self.hold_again(held);
+        self.hand_let_go(record);
     }
 
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
