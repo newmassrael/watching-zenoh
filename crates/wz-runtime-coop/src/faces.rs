@@ -1279,6 +1279,8 @@ impl SiteFacts {
 
     /// The facts of no link, as the place is given a link or emptied of one: by the holder of
     /// the face's read.
+    // Out of line: each place given a link or emptied of one inlined the node's write.
+    #[inline(never)]
     fn clear(&self) {
         let _one = self.one_teller();
         self.read.store(0, Ordering::Release);
