@@ -8204,38 +8204,99 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     assert_eq!(subscriber.id, 1, "no id spent");
 }
 
-/// Tables that keep no kind but the subscribers' reach the subscribers' column alone: a subscriber
-/// is read by its handle with its kind and its id, its slot named as a liveliness subscriber's
-/// names no row, and a walk for rows whose last call ended finds none. The CONTROL is the
-/// subscriber read by its handle. Turned red by a kind the tables keep none of read off a slot or
-/// answered from a column.
+/// Callbacks a call of may run after the tables are let go, of tables that keep no kind but the
+/// subscribers: a queryable's row is of a subscriber's row type, and the tables keep none.
+enum SinksAlone {}
+
+impl RowCallbacks for SinksAlone {
+    type Subscriber = Counted;
+    type Queryable = Counted;
+    type LivelinessSubscriber = u32;
+    type Matching = u32;
+    type Reply = u32;
+    type QueryablePresence = Absent;
+    type LivelinessPresence = Absent;
+    type FilterPresence = Absent;
+    type GetPresence = Absent;
+}
+
+/// A kind the tables keep none of reaches no column, even where its column holds a row: a
+/// subscriber's row moved into the queryables' column, under a slot of the queryables' kind, is
+/// not read off its slot, read by its handle or at its place, begun, found by its address, retired,
+/// judged drained or taken. The CONTROL is the same row and slot read through the column and the
+/// slots themselves. Turned red by any one dispatch of the relation that reads a column by a kind
+/// the tables keep none of (`Entities::keeps`).
 #[test]
-fn tables_that_keep_subscribers_alone_reach_no_other_kinds_column() {
-    let rows = small_rows();
-    let mut lent = arena(SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
+fn a_kind_the_tables_keep_none_of_reaches_no_column() {
+    let mut tables = SessionTables::<SinksAlone>::new();
     let declared = tables
-        .declare_subscriber("s", Locality::Any, KeyForm::default(), 1)
+        .declare_subscriber("q", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
-    let (kind, head) = tables
-        .subscribers()
-        .entity(declared.handle)
-        .expect("CONTROL: the subscriber read by its handle");
-    assert_eq!((kind, head.id()), (ListenerKind::Samples, declared.id));
+    let entities = &mut tables.entities;
+    let from = entities
+        .slots
+        .place_of(declared.handle, ListenerKind::Samples.rows(), false)
+        .unwrap();
+    let row = entities.samples.give(from).unwrap();
+    entities.slots.give_slot(declared.handle);
+    let (at, vacant) = entities.queries.vacant().expect("the column has room");
+    let lies = core::ptr::from_ref(&*vacant.insert(row)).cast::<u8>();
+    let handle = entities
+        .slots
+        .take_slot(ListenerKind::Queries.index(), at)
+        .unwrap();
     assert_eq!(
-        tables.subscribers().kind_of(declared.handle),
-        Some(ListenerKind::Samples)
+        entities.slots.kind_of(handle),
+        Some(ListenerKind::Queries.index()),
+        "CONTROL: its slot names the queryables' kind"
     );
-    let word = DeclaredRow {
-        table: DeclaredTable::LivelinessSubscribers,
-        row: DeclaredRow::of(declared.handle).row,
-    };
+    assert_eq!(
+        entities.queries.row(at).map(|row| row.head.id()),
+        Some(declared.id),
+        "CONTROL: its row stands in the queryables' column"
+    );
+    assert_eq!(
+        entities.queries.place_over(lies),
+        Some(at),
+        "CONTROL: the column finds it by its address"
+    );
+    assert_eq!(entities.kind_of(handle), None, "read off its slot");
+    assert!(entities.entity(handle).is_none(), "read by its handle");
     assert!(
-        tables.entity_row(word).is_none(),
-        "named as a liveliness subscriber, no row"
+        entities.head_at(ListenerKind::Queries, at).is_none(),
+        "read at its place"
     );
-    assert!(tables.release_drained_subscriber(&mut 0).is_none());
-    assert!(tables.subscribers().contains(declared.handle));
+    assert!(
+        entities.begin_at(ListenerKind::Queries, at).is_none(),
+        "begun"
+    );
+    assert!(
+        entities.place_over(ListenerKind::Queries, lies).is_none(),
+        "found by its address"
+    );
+    assert!(
+        entities.retire_at(ListenerKind::Queries, at).is_none(),
+        "retired"
+    );
+    assert!(
+        entities
+            .queries
+            .row(at)
+            .is_some_and(|row| row.callback.retire() && row.callback.drained()),
+        "CONTROL: retired through its column, no call running"
+    );
+    assert!(
+        !entities.drained_at(ListenerKind::Queries, at),
+        "judged drained"
+    );
+    assert!(
+        entities.take_at(ListenerKind::Queries, at).is_none(),
+        "taken"
+    );
+    assert!(
+        entities.queries.give(at).is_some(),
+        "CONTROL: the row still stands in its column"
+    );
 }
 
 /// An entity takes the hold of each declaration its key names once, as it is declared: one refused
