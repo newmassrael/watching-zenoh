@@ -4644,6 +4644,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The end of a pass's wait `wait`, `told` whether a take of the session's lock told what it
     /// found: told now, under a take of its own, where none did, and its buffer put back in `room`.
+    // Out of line: the open's turn, a read's turn and a read on the read task's kept wait each end
+    // their wait here, where a copy at each was measured larger.
+    #[inline(never)]
     fn end_wait(&self, room: &mut WaitRoom, wait: Option<IdleWait>, told: bool) {
         let Some(wait) = wait else {
             return;
