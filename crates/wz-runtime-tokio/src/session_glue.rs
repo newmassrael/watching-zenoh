@@ -7543,7 +7543,8 @@ mod link_congestion_tests {
     }
 
     /// The `tx-expiry-keeps-session` policy: a blocking push that found no room is dropped, the
-    /// sender is told the transport is not available, and no close is staged. The control below
+    /// sender is told it expired (`SendWireError::Expired`, not a link that is down), and no close
+    /// is staged. The control below
     /// is the same push under upstream's behaviour.
     #[test]
     fn with_the_policy_on_an_expired_blocking_push_is_refused_and_the_session_stays() {
@@ -7562,7 +7563,7 @@ mod link_congestion_tests {
         link.set_room(LinkRoom::Congested);
         assert_eq!(
             blocking_push(&actions),
-            Ok(SendWireError::TransportUnavailable),
+            Ok(SendWireError::Expired),
             "the sender is told, since the session is not going away to tell it"
         );
         assert!(link.frames().is_empty(), "nothing reached the link");
@@ -7653,14 +7654,11 @@ mod link_congestion_tests {
             wz_session_core::limit_binding::Quota::at_most(2),
             |actions| {
                 link.set_room(LinkRoom::Congested);
-                assert_eq!(
-                    blocking_push(&actions),
-                    Ok(SendWireError::TransportUnavailable)
-                );
+                assert_eq!(blocking_push(&actions), Ok(SendWireError::Expired));
                 assert!(!actions.take_congestion_close(), "the first is kept");
                 assert_eq!(
                     blocking_push(&actions),
-                    Ok(SendWireError::TransportUnavailable),
+                    Ok(SendWireError::Expired),
                     "the second is refused to its sender all the same"
                 );
                 assert!(link.frames().is_empty(), "nothing reached the link");
@@ -7682,15 +7680,12 @@ mod link_congestion_tests {
             |actions| {
                 link.set_room(LinkRoom::Congested);
                 for _ in 0..2 {
-                    assert_eq!(
-                        blocking_push(&actions),
-                        Ok(SendWireError::TransportUnavailable)
-                    );
+                    assert_eq!(blocking_push(&actions), Ok(SendWireError::Expired));
                     assert!(!actions.take_congestion_close(), "kept, the run is short");
                 }
                 assert_eq!(
                     blocking_push(&actions),
-                    Ok(SendWireError::TransportUnavailable),
+                    Ok(SendWireError::Expired),
                     "the message that completes the run was dropped, and its sender is told"
                 );
                 assert!(

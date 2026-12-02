@@ -45,9 +45,9 @@ use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
-    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal, ReplyCallback, Tick,
-    TickerId, WireKey,
+    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    HeldQueryId, HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal,
+    ReplyCallback, Tick, TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -815,15 +815,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
-    /// engine holds no more (`Suppressed` too: its entity is gone). A write with `opts` goes the
-    /// general way. One with none brings nothing of its own: it goes the plain way its filter's
-    /// row keeps ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent,
-    /// for the caller to send it again with the options it is sent with the general way.
+    /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
+    /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
+    /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
+    /// ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
+    /// caller to send it again with the options it is sent with the general way.
     fn publish_filtered(
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut;
 
     /// Whether the session has a transport to carry a batch window: a face, or a listener that

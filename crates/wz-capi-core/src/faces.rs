@@ -148,6 +148,9 @@ mod multicast;
 #[cfg(feature = "multicast-transport")]
 pub use multicast::{dispatch_mcast_event, sweep_mcast_face, McastFaceParts};
 mod send_deferral;
+// A blocking put past its deadline on a session the policy keeps: answered as expired.
+#[cfg(test)]
+mod tx_expiry_tests;
 
 // R311y498 — NO `use crate::pubsub` / `use crate::query` here, deliberately.
 //
@@ -748,6 +751,13 @@ enum Leg {
     /// session's own subscribers after it (pico's `_z_write` delivers locally only once the
     /// remote send succeeded).
     Dropped,
+    /// The frame may not be dropped, the face's link took nothing within its deadline, and the
+    /// `tx-expiry-keeps-session` policy kept the face's session (`PublishError::Expired`): the
+    /// frame is dropped on that face, the other faces are still sent the sample, and the publish
+    /// is answered [`FanoutError::Expired`], with nothing delivered to the session's own
+    /// subscribers after it, as for [`Self::Dropped`]. Read as a link that is down, the put would
+    /// be answered as sent and never reach that peer.
+    Expired,
 }
 
 impl Leg {
@@ -760,6 +770,7 @@ impl Leg {
             Ok(WireProbe::NoRoom) => Leg::NoRoom,
             Err(PublishError::TransportUnavailable) => Leg::Skipped,
             Err(PublishError::HeldConduit) => Leg::Dropped,
+            Err(PublishError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -774,6 +785,7 @@ impl Leg {
                 Leg::Skipped
             }
             Err(PublishAliasError::HeldConduit) => Leg::Dropped,
+            Err(PublishAliasError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -784,6 +796,7 @@ impl Leg {
             Ok(n) => Leg::Delivered(n),
             Err(PublishError::TransportUnavailable) => Leg::Skipped,
             Err(PublishError::HeldConduit) => Leg::Dropped,
+            Err(PublishError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -798,6 +811,7 @@ impl Leg {
                 Leg::Skipped
             }
             Err(PublishAliasError::HeldConduit) => Leg::Dropped,
+            Err(PublishAliasError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -843,6 +857,8 @@ fn admission_passes(
                 // An offer does not wait for a held conduit either: it is told there is no room
                 // (`Leg::NoRoom`), so this is a drop some other leg reported.
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                // Nor for room within a deadline: an offer that expired is answered as one.
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
         if taken || no_room.is_empty() || passes_left == 0 {
@@ -922,6 +938,8 @@ fn atomic_passes<H>(
                         // A send under a reservation holds its room and waits for its conduit,
                         // so no profile drops it at a held one; answered as any such drop is.
                         Leg::Dropped => return Err(FanoutError::HeldConduit),
+                        // Nor does it wait for room past a deadline; answered as any expiry is.
+                        Leg::Expired => return Err(FanoutError::Expired),
                     }
                 }
                 return Ok(Some(delivered));
@@ -5306,7 +5324,7 @@ impl SharedSession {
                     ));
                 }
                 _ => {
-                    let mut dropped = false;
+                    let mut failed = None;
                     for (session, slot) in targets.faces.iter().zip(targets.slots.iter()) {
                         if !wanted(session, slot) {
                             continue;
@@ -5315,14 +5333,19 @@ impl SharedSession {
                             Leg::Delivered(n) => delivered += n,
                             Leg::Skipped | Leg::NoRoom => {}
                             Leg::Refused => return Err(FanoutError::ExceedsCapacity),
-                            Leg::Dropped => dropped = true,
+                            Leg::Dropped => {
+                                failed.get_or_insert(FanoutError::HeldConduit);
+                            }
+                            Leg::Expired => {
+                                failed.get_or_insert(FanoutError::Expired);
+                            }
                         }
                     }
-                    // The faces whose conduits were free have the sample; the put is answered
-                    // as dropped, and nothing goes to a group or to this session's subscribers
-                    // after it (see `Leg::Dropped`).
-                    if dropped {
-                        return Err(FanoutError::HeldConduit);
+                    // The faces that took the frame have the sample; the put is answered as the
+                    // first face that did not take it was, and nothing goes to a group or to this
+                    // session's subscribers after it (see `Leg::Dropped`, `Leg::Expired`).
+                    if let Some(failed) = failed {
+                        return Err(failed);
                     }
                 }
             }
@@ -5352,6 +5375,7 @@ impl SharedSession {
                 Leg::Skipped | Leg::NoRoom => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
         Ok(delivered)
@@ -5463,6 +5487,7 @@ impl SharedSession {
                     Leg::Skipped | Leg::NoRoom => {}
                     Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                     Leg::Dropped => return Err(FanoutError::HeldConduit),
+                    Leg::Expired => return Err(FanoutError::Expired),
                 }
                 continue;
             }
@@ -5482,6 +5507,7 @@ impl SharedSession {
                 Leg::Skipped | Leg::NoRoom => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
         Ok(delivered)
@@ -7016,7 +7042,7 @@ impl SharedSession {
             {
                 return None;
             }
-            let mut dropped = false;
+            let mut failed = None;
             for session in sessions.iter() {
                 if session.peer_wants_no_put_on(keyexpr) {
                     continue;
@@ -7026,15 +7052,20 @@ impl SharedSession {
                     // Per-face and transient, as in the general fan-out: the surviving faces
                     // still receive the sample.
                     Err(PublishError::TransportUnavailable) => {}
-                    // Dropped behind another sender of that face, as the general fan-out's
-                    // `Leg::Dropped`: the other faces are sent it, and the put is answered as
-                    // dropped.
-                    Err(PublishError::HeldConduit) => dropped = true,
+                    // Dropped behind another sender of that face, or past its deadline on a kept
+                    // session, as the general fan-out's `Leg::Dropped` and `Leg::Expired`: the
+                    // other faces are sent it, and the put is answered as the first such face was.
+                    Err(PublishError::HeldConduit) => {
+                        failed.get_or_insert(FanoutError::HeldConduit);
+                    }
+                    Err(PublishError::Expired) => {
+                        failed.get_or_insert(FanoutError::Expired);
+                    }
                     Err(_) => return Some(Err(FanoutError::ExceedsCapacity)),
                 }
             }
-            if dropped {
-                return Some(Err(FanoutError::HeldConduit));
+            if let Some(failed) = failed {
+                return Some(Err(failed));
             }
         }
         // The loopback leg ran for nobody (nothing here wants the put), as the general
@@ -11408,6 +11439,30 @@ mod face_up_order_tests {
         assert!(matches!(
             Leg::of_probe_alias(Err(PublishAliasError::HeldConduit)),
             Leg::Dropped
+        ));
+    }
+
+    /// A face whose link took nothing within a blocking frame's deadline, on a session the policy
+    /// kept, is an expiry on every kind of leg: neither a skip, which would answer the put as sent,
+    /// nor a refusal, which says the message could never be sent. Turned red by an expiry folded
+    /// into a link that is down.
+    #[test]
+    fn an_expiry_on_a_kept_session_is_classified_as_an_expiry() {
+        assert!(matches!(
+            Leg::of_publish(Err(PublishError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_alias(Err(PublishAliasError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_probe(Err(PublishError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_probe_alias(Err(PublishAliasError::Expired)),
+            Leg::Expired
         ));
     }
 

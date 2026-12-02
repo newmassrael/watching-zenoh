@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId,
-    QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
+    FilteredWrite, HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity,
+    QblId, QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
     SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
@@ -808,12 +808,12 @@ impl SessionEngine for RouterState {
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // The node's filters hold nothing back; a bare write is answered for the caller to send
         // the general way. A write goes on the key its filter's record keeps, as it names it; a
         // filter gone has no entity to write for.
-        let Some(opts) = opts else {
+        let FilteredWrite::Options(opts) = write else {
             return FilteredPut::NotPlain;
         };
         match self.engine.filter_wire(filter) {

@@ -797,7 +797,7 @@ pub enum PublishStatement {
 pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {
     /// Where the Put may go: the wire, this session's own subscribers, or both.
     pub destination: Locality,
@@ -809,6 +809,26 @@ pub struct PlainPutParams {
     pub express: bool,
     /// The priority conduit it rides.
     pub priority: Priority,
+}
+
+impl PlainPutParams {
+    /// Options that make this plain Put, for a holder that sends it the general way: a put with
+    /// each fact laid over it, of which [`PublishOptions::plain_put_params`] answers these facts
+    /// again. A Put that carries no QoS byte and rides another conduit than the default's (a
+    /// build without `pubsub-qos`, whose byte never reaches the wire) keeps its conduit in a
+    /// byte the wire leaves out, as the options it was read off kept it.
+    pub fn options(&self) -> PublishOptions<'static> {
+        let qos = self.qos.or_else(|| {
+            (self.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+        });
+        PublishOptions {
+            allowed_destination: self.destination,
+            reliability: Reliability::from_reliable_bool(self.reliable),
+            qos,
+            ..PublishOptions::put()
+        }
+    }
 }
 
 /// W3 (SCE pin 7a94d084a) — typed reject from the literal / direct-aliased publish path (the
@@ -880,6 +900,13 @@ pub enum PublishError {
     /// ([`SendWireError::FeatureDisabled`]). No wire bytes were emitted. An engine's own publish
     /// runs its loopback leg alone in such a build and does not answer it.
     FeatureDisabled,
+    /// The publication may not be dropped, its link took nothing within the deadline its queue
+    /// states, and the `tx-expiry-keeps-session` policy kept the session: the message was dropped
+    /// and the caller is told ([`SendWireError::Expired`]). No wire bytes of it were emitted. Kept
+    /// apart from [`Self::TransportUnavailable`], which a fan-out reads as a link that is down and
+    /// skips: read so, the put would be answered as sent and never reach the peer. Under upstream's
+    /// behaviour the session closes instead, and this is never answered.
+    Expired,
 }
 
 impl core::fmt::Display for PublishError {
@@ -935,6 +962,11 @@ impl core::fmt::Display for PublishError {
                 "PublishError: this build has no Push codec (codec-push is off); \
                  the Push was not emitted"
             ),
+            PublishError::Expired => write!(
+                f,
+                "PublishError: the link took nothing within the deadline and the \
+                 session was kept; the Push was dropped"
+            ),
         }
     }
 }
@@ -970,6 +1002,7 @@ impl From<SendWireError> for PublishError {
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
+            SendWireError::Expired => PublishError::Expired,
         }
     }
 }
@@ -1219,6 +1252,22 @@ mod plain_put_tests {
         assert!(text.contains("codec-push"), "{text}");
     }
 
+    /// A blocking send that expired on a session the policy kept is a publish refused as expired,
+    /// not as a link that is down, which a fan-out skips and answers as sent. Turned red by an arm
+    /// that folds the expiry into `TransportUnavailable`.
+    #[test]
+    fn an_expired_send_is_a_publish_refused_as_expired() {
+        assert_eq!(
+            PublishError::from(SendWireError::Expired),
+            PublishError::Expired
+        );
+        assert_ne!(
+            PublishError::from(SendWireError::Expired),
+            PublishError::from(SendWireError::TransportUnavailable),
+            "CONTROL: a link that is down keeps its own answer"
+        );
+    }
+
     /// The QoS knobs set in place merge into the one packed byte as the builder's do: each keeps
     /// what the others set, and the knobs left alone read as a default publish's. Turned red by
     /// an in-place setter that writes the whole byte from a zeroed or default base.
@@ -1251,6 +1300,32 @@ mod plain_put_tests {
             SENDS_PLAIN_PUTS
         );
         assert!(PublishOptions::del().plain_put_params().is_none());
+    }
+
+    /// The options a plain way makes are read back as that plain way, whatever it says of its
+    /// destination, reliability, priority, congestion and express: a holder that sends a plain
+    /// Put the general way sends the same Put. Turned red by a fact `PlainPutParams::options`
+    /// leaves out.
+    #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
+    #[test]
+    fn the_options_of_a_plain_way_are_that_plain_way() {
+        let made = [
+            PublishOptions::put(),
+            PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_reliability(Reliability::BestEffort),
+            PublishOptions::put()
+                .with_priority(Priority::RealTime)
+                .with_congestion_control(CongestionControl::Block)
+                .with_express(true),
+            PublishOptions::put()
+                .with_locality(Locality::SessionLocal)
+                .with_priority(Priority::Background),
+        ];
+        for options in made {
+            let params = options.plain_put_params().expect("a plain put");
+            assert_eq!(params.options().plain_put_params(), Some(params));
+        }
     }
 
     #[cfg(feature = "publish-statements")]

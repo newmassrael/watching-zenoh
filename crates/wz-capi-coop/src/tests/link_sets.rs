@@ -250,8 +250,16 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         || !engine.write_filter_active(away) && !engine.write_filter_active(here),
     );
     let options = PublishOptions::put();
-    let _ = engine.publish_filtered(away, b"away", Some(&options));
-    let _ = engine.publish_filtered(here, b"here", Some(&options));
+    let _ = engine.publish_filtered(
+        away,
+        b"away",
+        wz_capi_port::FilteredWrite::Options(&options),
+    );
+    let _ = engine.publish_filtered(
+        here,
+        b"here",
+        wz_capi_port::FilteredWrite::Options(&options),
+    );
     until(
         &engine,
         "the publisher on slot 0 to reach the router",

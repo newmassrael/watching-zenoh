@@ -746,6 +746,9 @@ pub enum PublishAliasError {
     /// The build has no Push codec; projected from the underlying
     /// [`PublishError::FeatureDisabled`]. No wire bytes were emitted.
     FeatureDisabled,
+    /// The blocking Push found no room within its deadline and the session was kept; projected
+    /// from the underlying [`PublishError::Expired`]. No wire bytes of it were emitted.
+    Expired,
 }
 
 impl std::fmt::Display for PublishAliasError {
@@ -806,6 +809,11 @@ impl std::fmt::Display for PublishAliasError {
                 "PublishAliasError: this build has no Push codec (codec-push is \
                  off); the Push was not emitted"
             ),
+            PublishAliasError::Expired => write!(
+                f,
+                "PublishAliasError: the link took nothing within the deadline and \
+                 the session was kept; the Push was dropped"
+            ),
         }
     }
 }
@@ -824,6 +832,7 @@ impl From<PublishError> for PublishAliasError {
             PublishError::HeldConduit => PublishAliasError::HeldConduit,
             PublishError::ExceedsCacheRoom => PublishAliasError::ExceedsCacheRoom,
             PublishError::FeatureDisabled => PublishAliasError::FeatureDisabled,
+            PublishError::Expired => PublishAliasError::Expired,
         }
     }
 }

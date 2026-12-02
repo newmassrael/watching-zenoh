@@ -4585,7 +4585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // before any wait; a cell word, the confined form's, is read under the lock alone, after it
         // (`Self::quiet_dues`).
         if <LinkWord as RowWordRead>::UNLOCKED {
-            match self.core.1.due_us(self.epoch_us) {
+            match self.core.due.due_us(self.epoch_us) {
                 Some(due_us) if due_us > kept.now_us => until_us = until_us.min(due_us),
                 _ => return self.end_on_kept(wait),
             }
@@ -4665,7 +4665,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     fn quiet_now_us(&self) -> Option<u64> {
-        let due = &self.core.1;
+        let due = &self.core.due;
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
@@ -4685,7 +4685,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads"
     ))]
     pub(crate) fn quiet_due_word(&self) -> u64 {
-        self.core.1.due_ms()
+        self.core.due.due_ms()
     }
 
     /// How many reads wait behind the read that leads the session's reads now (`HandBack`): what
@@ -5152,7 +5152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return self.closed.load(Ordering::Acquire)
                 || self
                     .core
-                    .1
+                    .due
                     .due_us(self.epoch_us)
                     .is_none_or(|due_us| now_us >= due_us);
         }
@@ -6828,7 +6828,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// A publish's leg where the dial role's face is the only face: `leg` under a hold of its
     /// send place, unless the place holds no link. What the leg came to when it failed, else
-    /// `Ok(0)`, as a leg's own faces answer.
+    /// `Ok(0)`, as a leg's own faces answer. A droppable publish that finds the place held and is
+    /// dropped there, before anything of the session is taken, is what `dropped` answers, handed
+    /// whether its caller is told.
     // Inlined whole: a publish's path is the one a message takes each time.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     #[inline(always)]
@@ -6836,6 +6838,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         droppable: bool,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         // A place another thread holds is held only where there are other threads.
@@ -6863,7 +6866,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 match self.behind_held_place(0) {
                     Behind::TryAgain => core::hint::spin_loop(),
                     Behind::WaitForSession => break,
-                    Behind::Dropped { told, .. } => return self.dropped_on_face(told),
+                    // Dropped before anything of the session was taken: the caller answers it, as
+                    // it answers a put dropped behind the session.
+                    Behind::Dropped { told, .. } => return dropped(told),
                 }
             }
         }
@@ -6910,7 +6915,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// writes every peer's socket under its one transmit lock
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(`). What the
     /// leg came to. A droppable publish is never held behind another send: on the one thread of
-    /// the form nothing else holds the session or a face's place while it is called.
+    /// the form nothing else holds the session or a face's place while it is called, so nothing is
+    /// dropped at a place and `_dropped` is never asked.
     // Inlined whole: a publish's path is the one a message takes each time.
     #[cfg(wz_one_send_place)]
     #[inline(always)]
@@ -6918,6 +6924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         _droppable: bool,
         leg: impl FnOnce(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        _dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         leg(FaceTx {
             every: PhantomData,
@@ -6942,8 +6949,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// What a droppable publish's leg answers once it is dropped on a face whose send place
-    /// another holder has, counted as the transport's drop as a drop behind the session is.
-    #[cfg(not(wz_one_send_place))]
+    /// another holder has, counted as the transport's drop as a drop behind the session is: a leg
+    /// the one take of the session decided, its filter asked there. The dial role's face alone is
+    /// tried before the session is taken, so its drop is answered by its caller (`Self::on_faces`).
+    #[cfg(wz_face_places)]
     fn dropped_on_face(&self, told: bool) -> Result<usize, FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
@@ -7203,7 +7212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let _ = self.on_face_legs(false, take, &mut { leg });
         }
         #[cfg(not(wz_face_places))]
-        let _ = self.on_faces(false, leg);
+        let _ = self.on_faces(false, leg, |_| Ok(0));
         (legs.get(), reached.get())
     }
 

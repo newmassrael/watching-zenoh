@@ -8,9 +8,9 @@
 use std::any::Any;
 
 use wz_capi_port::{
-    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, MatchId,
-    MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed, SessionDrive,
-    SessionEngine, WireKey,
+    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
+    SessionDrive, SessionEngine, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -707,22 +707,26 @@ impl SessionEngine for SharedSession {
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        match opts {
+        // A bare write rides as the plain way the session's filter entry keeps, which its send
+        // reads where it decides how it waits.
+        match write {
             // A link that names keys its own way is sent a bare write the general way.
             #[cfg(feature = "shared-key-ids")]
-            None if SharedSession::names_keys_by_link(self) => {
+            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
                 if SharedSession::write_filter_holds_back(self, filter) {
                     FilteredPut::Suppressed
                 } else {
                     FilteredPut::NotPlain
                 }
             }
-            None => SharedSession::put_kept_plain(self, filter, payload),
+            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
             // On the key the filter's entry keeps, named as it names it, to the links the session's
             // `write-filter-scope` sends it to.
-            Some(opts) => SharedSession::publish_through_filter(self, filter, payload, opts),
+            FilteredWrite::Options(opts) => {
+                SharedSession::publish_through_filter(self, filter, payload, opts)
+            }
         }
     }
 

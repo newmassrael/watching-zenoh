@@ -907,11 +907,15 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// Best-effort, as the ordinary publish is: a put no face took is not an error to a C caller,
 /// which has no per-face handle to retry with. A sample the publisher refused for want of a time
 /// (the `trusted-only` policy withholding an untrusted clock's stamp, or a session with no time
-/// left) was never made, which the caller is told.
+/// left) was never made, which the caller is told. A blocking sample whose link took nothing within
+/// its deadline on a session that was kept was dropped, and is answered as the ordinary publish
+/// answers it.
 fn advanced_put_code(sent: Result<usize, wz_runtime_tokio::session::PublishError>) -> ZResult {
     use wz_runtime_tokio::session::PublishError;
     match sent {
-        Err(PublishError::ClockUntrusted | PublishError::TimestampExhausted) => Z_EGENERIC,
+        Err(
+            PublishError::ClockUntrusted | PublishError::TimestampExhausted | PublishError::Expired,
+        ) => Z_EGENERIC,
         _ => Z_OK,
     }
 }
@@ -2067,10 +2071,11 @@ mod tests {
         );
     }
 
-    /// A sample refused for want of a time is an error to the C caller; every other outcome of an
-    /// advanced put stays best-effort, as it was.
+    /// A sample refused for want of a time, or dropped past its deadline on a kept session, is an
+    /// error to the C caller; every other outcome of an advanced put stays best-effort, as it was.
+    /// Turned red by an expiry answered `Z_OK` with the best-effort refusals.
     #[test]
-    fn only_a_sample_refused_for_want_of_a_time_is_an_error_of_the_put() {
+    fn a_sample_refused_for_want_of_a_time_or_expired_is_an_error_of_the_put() {
         use wz_runtime_tokio::session::PublishError;
         assert_eq!(advanced_put_code(Ok(3)), Z_OK);
         assert_eq!(advanced_put_code(Ok(0)), Z_OK);
@@ -2086,6 +2091,11 @@ mod tests {
         assert_eq!(
             advanced_put_code(Err(PublishError::TimestampExhausted)),
             Z_EGENERIC
+        );
+        assert_eq!(
+            advanced_put_code(Err(PublishError::Expired)),
+            Z_EGENERIC,
+            "a blocking sample dropped past its deadline is told, as the ordinary publish tells it"
         );
     }
 

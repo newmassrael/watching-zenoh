@@ -1209,6 +1209,162 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
+/// The verdict each write filter's row was published with is read back through its handle, and
+/// through no other: a row let go of answers nothing once the walk that follows is published, and a
+/// handle of a row whose slot was taken again answers nothing either, though a verdict stands at
+/// its place. Turned red by a walk that leaves a let-go row's word (`publish_rows` skipping the
+/// places between rows), or a read that does not compare the row's generation (`word_of`).
+#[test]
+fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
+    use crate::filter_verdicts::FilterVerdicts;
+    let mut tables = Tables::new();
+    let verdicts = FilterVerdicts::new();
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let held = declare(&mut tables, "held");
+    let open = declare(&mut tables, "open");
+    assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
+    verdicts.publish(tables.kept_write_filters(), |row| row.key() == "held");
+    assert_eq!(verdicts.holds_back(held), Some(true));
+    assert_eq!(verdicts.holds_back(open), Some(false));
+    assert!(tables.undeclare_write_filter_quietly(held).is_some());
+    verdicts.publish(tables.kept_write_filters(), |_| false);
+    assert_eq!(
+        verdicts.holds_back(held),
+        None,
+        "a row let go of answers nothing"
+    );
+    assert_eq!(
+        verdicts.holds_back(open),
+        Some(false),
+        "CONTROL: the other row stands"
+    );
+    let again = declare(&mut tables, "again");
+    verdicts.publish(tables.kept_write_filters(), |_| false);
+    assert_eq!(
+        tables.write_filters().iter().count(),
+        2,
+        "CONTROL: the new row took the slot let go of"
+    );
+    assert_eq!(verdicts.holds_back(again), Some(false));
+    assert_eq!(
+        verdicts.holds_back(held),
+        None,
+        "a handle of the slot's earlier row reads the later row's verdict"
+    );
+}
+
+/// A reader on another thread that reads a row's verdict while the session lets the row go and
+/// takes its slot again for rows that let everything through, over and over, reads the row's own
+/// verdict or none, never a later row's, and once it reads none it reads what the walk that let the
+/// row go was published after: the release of each word and the acquire of its read order them.
+/// Turned red by a word stored before the facts it answers for, or a read that does not compare
+/// the row's generation.
+#[test]
+fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
+    use crate::filter_verdicts::FilterVerdicts;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        publishers: 1,
+        queriers: 0,
+        matching_listeners: 0,
+        key_listeners: 0,
+        ..rows()
+    });
+    let verdicts = FilterVerdicts::new();
+    let turns = AtomicU32::new(0);
+    let done = AtomicBool::new(false);
+    let first = tables
+        .declare_write_filter(Plane::Subscribers, "held", false)
+        .unwrap()
+        .handle;
+    verdicts.publish(tables.kept_write_filters(), |_| true);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let (mut own, mut none) = (0u32, 0u32);
+            while !done.load(Ordering::Acquire) {
+                match verdicts.holds_back(first) {
+                    Some(true) => own += 1,
+                    Some(false) => panic!("a later row's verdict was read through the first"),
+                    None => {
+                        assert!(
+                            turns.load(Ordering::Relaxed) >= 1,
+                            "the row read gone before the walk that let it go was published"
+                        );
+                        none += 1;
+                    }
+                }
+            }
+            (own, none)
+        });
+        let mut row = first;
+        for turn in 1..=2_000u32 {
+            assert!(tables.undeclare_write_filter_quietly(row).is_some());
+            row = tables
+                .declare_write_filter(Plane::Subscribers, "open", false)
+                .unwrap()
+                .handle;
+            turns.store(turn, Ordering::Relaxed);
+            verdicts.publish(tables.kept_write_filters(), |_| false);
+        }
+        done.store(true, Ordering::Release);
+        let (_, none) = reader
+            .join()
+            .expect("the reader read every verdict it was owed");
+        assert!(none > 0, "CONTROL: the reader read the row gone at last");
+    });
+    assert_eq!(verdicts.holds_back(first), None);
+}
+
+/// Every row of any kind of the one table of entities and every write filter, declared or
+/// undeclared, moves the declared epoch once: a filter that counts the session's own entities
+/// reads them anew after any of them. A refusal and an undeclaration of a row already gone move
+/// nothing. Turned red by a kind whose declaration or undeclaration leaves the count where it was
+/// (a queryable's put, `SubscriberPlace::put_listener` moving it for a subscriber alone), or by a
+/// filter declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+#[test]
+fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let mut at = tables.declared_epoch();
+    let mut moved = |tables: &Tables, what: &str, by: u64| {
+        assert_eq!(tables.declared_epoch(), at.wrapping_add(by), "{what}");
+        at = tables.declared_epoch();
+    };
+    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
+    moved(&tables, "a subscriber declared", 1);
+    assert!(tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .is_err());
+    moved(&tables, "a refusal moves nothing", 0);
+    let queryable = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
+        .unwrap();
+    moved(&tables, "a queryable declared", 1);
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", true)
+        .unwrap()
+        .handle;
+    moved(&tables, "a write filter declared", 1);
+    assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
+    moved(&tables, "a subscriber undeclared", 1);
+    assert!(tables.undeclare_queryable(queryable.handle).is_some());
+    moved(&tables, "a queryable undeclared", 1);
+    assert!(tables.undeclare_write_filter_quietly(filter).is_some());
+    moved(&tables, "a write filter undeclared", 1);
+    assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
+    assert!(tables.undeclare_write_filter_quietly(filter).is_none());
+    moved(&tables, "a row already gone moves nothing", 0);
+}
+
 /// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped
 /// unput declares nothing and gives its slot back; an admission refused hands nothing back, the
 /// callback never having left its caller. Turned red by a place dropped unput that leaves a row

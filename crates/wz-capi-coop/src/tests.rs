@@ -1304,6 +1304,16 @@ fn config_zid(byte: u8) -> Option<SessionZid> {
     Some(SessionZid::from([byte; 4]))
 }
 
+/// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
+/// from `PublishOptions::put`, as the tests keep theirs unless they say otherwise: it rides as
+/// that way does.
+fn bare() -> wz_capi_port::FilteredWrite<'static> {
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a put with no options of its own is plain");
+    wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
 fn client_config() -> CoopConfig {
@@ -2602,12 +2612,12 @@ fn a_filtered_publish_is_held_back_then_sent() {
     });
     let opts = PublishOptions::put();
     assert_eq!(
-        engine.publish_filtered(filter, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -2625,14 +2635,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::NotPlain,
         "a row that keeps no plain form sends nothing itself"
     );
@@ -2645,7 +2655,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
@@ -5016,6 +5026,9 @@ mod timestamps;
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 mod tx_pool;
+// A stream link that owes its stream what it did not take: the stall the tests make.
+#[cfg(feature = "tx-stream-owed")]
+mod tx_expiry;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
 /// build script): a build whose read task runs beside the program's calls with no lock of each

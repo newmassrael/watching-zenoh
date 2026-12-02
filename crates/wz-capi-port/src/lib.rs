@@ -987,6 +987,13 @@ pub enum FanoutError {
     /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
     /// drop is the publish's success, and this is never answered.
     HeldConduit,
+    /// The publish may not be dropped, a face's link took nothing of it within its deadline
+    /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
+    /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
+    /// and its caller is told, as the policy states. The face is up, so this is not the skip of
+    /// a face that is down: a publish answered as sent there would never reach its peer. Under
+    /// upstream's behaviour the expiry closes the session and this is never answered.
+    Expired,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -1121,6 +1128,46 @@ pub enum BatchStep {
     Flush,
     /// Close the windows, writing what they hold (zenoh-pico `zp_batch_stop`).
     Stop,
+}
+
+/// What a write of a declared entity brings of its own ([`SessionEngine::publish_filtered`]).
+#[derive(Clone, Copy)]
+pub enum FilteredWrite<'a> {
+    /// Options of its own: the write goes the general way, sent and judged by them.
+    Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
+    /// Nothing of its own: the write goes the plain way its filter's row keeps
+    /// ([`SessionEngine::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
+    Bare(BareWrite),
+}
+
+/// How a declared entity's write that brings nothing of its own rides on a full link: the
+/// reliability and the congestion control the entity was declared with, which its caller keeps
+/// with the entity and reads with no lock. They are what an engine judges, before it takes
+/// anything, whether the write may be dropped, so a write that may be dropped is never held behind
+/// a send that waits for room, as zenoh-pico's write is handed its publisher's congestion control
+/// and tries its transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). The way
+/// the filter's row keeps is the one these were stated from, at the entity's declare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BareWrite {
+    /// Whether the write rides the reliable channel.
+    pub reliable: bool,
+    /// What the write does on a link with no room.
+    pub congestion: wz_session_core::qos::CongestionControl,
+}
+
+impl BareWrite {
+    /// How a write sent from `params` rides: a way with no QoS of its own rides with the default
+    /// QoS, as its send reads it.
+    pub fn of_plain(params: &wz_session_core::publish_options::PlainPutParams) -> Self {
+        Self {
+            reliable: params.reliable,
+            congestion: params
+                .qos
+                .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
+                .congestion(),
+        }
+    }
 }
 
 /// What a put through a write filter did.

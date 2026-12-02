@@ -34,6 +34,10 @@ pub fn publish_refusal(why: wz_capi_core::faces::FanoutError) -> ZResult {
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
         wz_capi_core::faces::FanoutError::HeldConduit => Z_OK,
+        // A blocking message its link took nothing of within the deadline, the session kept by
+        // `tx-expiry-keeps-session`: a put that failed, which zenoh-c answers with its generic
+        // error.
+        wz_capi_core::faces::FanoutError::Expired => Z_EGENERIC,
     }
 }
 
@@ -173,6 +177,11 @@ mod tests {
             publish_refusal(FanoutError::HeldConduit),
             Z_OK,
             "a congestion drop is a success to zenoh-c's caller"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::Expired),
+            Z_EGENERIC,
+            "a blocking message dropped past its deadline is a failed put, never a success"
         );
     }
 

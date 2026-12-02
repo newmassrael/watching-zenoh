@@ -2620,6 +2620,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]).
     subscriber_epoch: u64,
+    /// Moves after every row of the one table of entities or of the write filters declared or
+    /// undeclared ([`Self::declared_epoch`]).
+    declared_epoch: u64,
     /// Which subscribers the keys delivered lately reached, valid at one `subscriber_epoch`: the
     /// subscriber table's receive match cache, over these rows' places.
     memo: MatchMemo<P>,
@@ -3271,6 +3274,7 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, SUBSCRIBER_ROWS, P>,
     facts: RowFacts,
     epoch: &'a mut u64,
+    declared: &'a mut u64,
 }
 
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
@@ -3319,6 +3323,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         if kind == ListenerKind::Samples {
             *self.epoch = self.epoch.wrapping_add(1);
         }
+        *self.declared = self.declared.wrapping_add(1);
         Ok(declared)
     }
 
@@ -3363,6 +3368,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             next_expr: 1,
             subscriber_epoch: 0,
+            declared_epoch: 0,
             memo,
             key_gate: KeyGate::of_build(),
             keyexprs: SlotMap::new(),
@@ -3510,6 +3516,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let undeclared = undeclare_retracted(&mut self.subscribers, &mut self.keyexprs, handle);
         if undeclared.is_some() {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+            self.declared_epoch = self.declared_epoch.wrapping_add(1);
         }
         undeclared
     }
@@ -3859,6 +3866,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             place,
             facts,
             epoch: &mut self.subscriber_epoch,
+            declared: &mut self.declared_epoch,
         })
     }
 
@@ -4474,10 +4482,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         });
         // A filter's row holds one declaration at most, the one its key is named by (its own is
         // that one, or none), so its refusal took no hold before the one refused and keeps none.
-        declared.map_err(|refused| {
+        let declared = declared.map_err(|refused| {
             debug_assert_eq!(refused.kept, (None, None), "a filter holds one declaration");
             refused.why
-        })
+        })?;
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        Ok(declared)
     }
 
     /// Undeclare the write filter `handle` names, and every matching listener declared on it:
@@ -4513,6 +4523,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
         Some(FilterUnwatched {
             interest_final,
             spent,
@@ -4709,6 +4720,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.listeners = row.listeners.saturating_sub(1);
         }
         Some(removal)
+    }
+
+    /// A count that moves after every row of the one table of entities or of the write filters is
+    /// declared or undeclared: an answer read off the session's own entities, or off which filters
+    /// it holds, holds for as long as this reads what it read when the answer was taken, as one
+    /// read off the peers holds for [`PeerDeclarations::written`].
+    pub fn declared_epoch(&self) -> u64 {
+        self.declared_epoch
     }
 
     /// Whether the session's own entities of `plane` that hear what the session itself sends
@@ -5849,6 +5868,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             next_entity: EntityIds::default(),
             next_expr: 1,
             subscriber_epoch: 0,
+            declared_epoch: 0,
             // The memory a table of fixed size keeps (`memo_slots`): the build's
             // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.
             memo: MatchMemo::new(0),

@@ -233,16 +233,16 @@ impl WriteFilter {
 
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
-    /// keeps and names. A write with no options of its own goes the plain way the row keeps
-    /// ([`Self::keep_plain`]), or comes back `NotPlain`, for the caller to send it again with the
-    /// options it is sent with.
+    /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, how the entity
+    /// rides) goes the plain way the row keeps ([`Self::keep_plain`]), or comes back `NotPlain`,
+    /// for the caller to send it again with the options it is sent with.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,
         payload: &[u8],
-        opts: Option<&wz_session_core::publish_options::PublishOptions>,
+        write: wz_capi_port::FilteredWrite<'_>,
     ) -> FilteredPut {
-        engine.publish_filtered(self.id, payload, opts)
+        engine.publish_filtered(self.id, payload, write)
     }
 
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on

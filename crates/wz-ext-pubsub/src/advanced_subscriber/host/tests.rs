@@ -17,8 +17,8 @@ use wz_capi_port::column::{Ask, Column, Entry, Handed, Staged};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine, SubId,
-    SubscriberSink, Tick, TickerId, WireKey,
+    FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine,
+    SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -603,12 +603,12 @@ impl SessionEngine for Script {
         &self,
         _filter: FilterId,
         _payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // The script keeps no write filter's key, and sends nothing, as its general publish does.
-        match opts {
-            Some(_) => FilteredPut::Sent(Ok(0)),
-            None => FilteredPut::NotPlain,
+        match write {
+            FilteredWrite::Options(_) => FilteredPut::Sent(Ok(0)),
+            FilteredWrite::Bare(_) => FilteredPut::NotPlain,
         }
     }
     fn batch_all(&self, _step: BatchStep) -> usize {
