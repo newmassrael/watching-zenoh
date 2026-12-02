@@ -426,10 +426,14 @@ so a git pin and a path pin work alike, and it refuses, by name:
 **The lock.** A pinning repository's lock starts from `crates/Cargo.lock` (copied over its own, then
 `cargo metadata`), and starts again so on every pin move: cargo keeps the seeded version of every
 package the crate reaches. Cargo resolves a lockfile with the crate's own features, not the build's,
-so the crate declares a feature that is never built, `wz-lock`, reaching every feature of the ABI
-crate; without it the first pinned run resolved thiserror, syn and others at newer versions than
-wz's, never written to the lock. The printed build is `--locked`, `--print` refuses a `wz-lock` that
-misses a feature, and a package wz patches cannot reach a dependent (its build is refused).
+so the crate declares a feature that is never built, `wz-lock`, naming the ABI crate's own
+`pinning-lock`, which reaches every other feature of the ABI crate; without it the first pinned run
+resolved thiserror, syn and others at newer versions than wz's, never written to the lock. The list
+of features is the ABI crate's alone: a pinning repository that listed them itself fell behind the
+first time wz added one. The printed build is `--locked`, `--print` refuses a `wz-lock` that does
+not name `pinning-lock` and a `pinning-lock` that misses a feature (`wz-capi-pico` names it
+`refused` for its documentation sets, as no build holds it), and a package wz patches cannot reach a
+dependent (its build is refused).
 
 `pico_windows_package.py` and `wz_package.py` call its Python function for their own builds, so the
 command a product runs and the one wz's release runs are one code path. It needs Python 3 and the
