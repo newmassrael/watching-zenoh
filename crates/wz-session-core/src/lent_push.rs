@@ -982,30 +982,41 @@ mod tests {
 
     /// The direct writer and the codec's encoder write the same bytes: for a literal key and
     /// for an id, with and without a suffix, for the default QoS byte and for others, and for
-    /// payloads whose lengths take one, two and three VLE bytes.
+    /// payloads whose lengths take one, two and three VLE bytes. Under Miri the axes are one
+    /// value of each VLE width (`crate::test_axes`): the equivalence is the native run's proof.
     #[test]
     fn the_direct_writer_is_the_codecs_bytes() {
+        use crate::test_axes::{across_widths, first_of};
         let mut compared = 0usize;
+        let mut skipped = 0usize;
         // The ids reach every VLE width an `ExprId` takes, the three-byte one included.
-        for id in [0u16, 1, 127, 128, 300, 16_383, 16_384, 65_535] {
-            for suffix in [
-                None,
-                Some("a"),
-                Some("test/thr"),
-                Some("a/much/longer/key/x"),
-            ] {
+        let ids = across_widths(&[0u16, 1, 127, 128, 300, 16_383, 16_384, 65_535], u64::from);
+        let suffixes = first_of(&[
+            None,
+            Some("a"),
+            Some("test/thr"),
+            Some("a/much/longer/key/x"),
+        ]);
+        let raws = first_of(&[0x05u8, 0x1a, 0x00, 0xff]);
+        let payloads = across_widths(
+            &[
+                &b""[..],
+                &b"x"[..],
+                &[7u8; 127][..],
+                &[9u8; 300][..],
+                &[1u8; 20_000][..],
+            ],
+            |payload| payload.len() as u64,
+        );
+        for &id in &ids {
+            for &suffix in &suffixes {
                 if id == 0 && suffix.is_none() {
+                    skipped += 1;
                     continue;
                 }
-                for raw in [0x05u8, 0x1a, 0x00, 0xff] {
+                for &raw in &raws {
                     let qos = crate::sample::QosLevel::from_raw(raw);
-                    for payload in [
-                        &b""[..],
-                        &b"x"[..],
-                        &[7u8; 127][..],
-                        &[9u8; 300][..],
-                        &[1u8; 20_000][..],
-                    ] {
+                    for &payload in &payloads {
                         let mut want = alloc::vec::Vec::new();
                         put_with_qos(id, suffix, payload, qos)
                             .expect("within the bounds")
@@ -1031,7 +1042,11 @@ mod tests {
                 }
             }
         }
-        assert!(compared > 500, "{compared}");
+        assert_eq!(
+            compared,
+            (ids.len() * suffixes.len() - skipped) * raws.len() * payloads.len()
+        );
+        assert!(compared > 0);
     }
 
     /// The borrowed composition and the owned builder it replaces put the same bytes on
@@ -1180,29 +1195,38 @@ mod tests {
     /// for an id, with and without a suffix, with and without the QoS extension, and for payloads
     /// whose lengths take one, two and three VLE bytes; and zero for a Put the writer refuses. The encoder the send hands its link is the writer itself, so with
     /// the same length the link lends the same room and the same bytes are written into it, into
-    /// a batch or a frame of their own.
+    /// a batch or a frame of their own. Under Miri the axes are one value of each VLE width
+    /// (`crate::test_axes`): the agreement on every combination is the native run's proof.
     #[test]
     fn the_worked_out_length_is_the_counted_one() {
+        use crate::test_axes::{across_widths, first_of};
         let long = "k".repeat(200);
         let mut compared = 0usize;
-        for id in [0u16, 1, 127, 128, 16_383, 16_384, 65_535] {
-            for suffix in [
-                None,
-                Some(""),
-                Some("a"),
-                Some("demo/thr"),
-                Some(long.as_str()),
-            ] {
-                for raw in [crate::sample::QosLevel::DEFAULT.raw, 0x00, 0x05, 0x1a, 0xff] {
+        let ids = across_widths(&[0u16, 1, 127, 128, 16_383, 16_384, 65_535], u64::from);
+        let suffixes = first_of(&[
+            None,
+            Some(""),
+            Some("a"),
+            Some("demo/thr"),
+            Some(long.as_str()),
+        ]);
+        let raws = first_of(&[crate::sample::QosLevel::DEFAULT.raw, 0x00, 0x05, 0x1a, 0xff]);
+        let payloads = across_widths(
+            &[
+                &b""[..],
+                &b"x"[..],
+                &[7u8; 127][..],
+                &[7u8; 128][..],
+                &[9u8; 16_383][..],
+                &[9u8; 16_384][..],
+            ],
+            |payload| payload.len() as u64,
+        );
+        for &id in &ids {
+            for &suffix in &suffixes {
+                for &raw in &raws {
                     let qos = crate::sample::QosLevel::from_raw(raw);
-                    for payload in [
-                        &b""[..],
-                        &b"x"[..],
-                        &[7u8; 127][..],
-                        &[7u8; 128][..],
-                        &[9u8; 16_383][..],
-                        &[9u8; 16_384][..],
-                    ] {
+                    for &payload in &payloads {
                         let mut written = alloc::vec::Vec::new();
                         write_plain_put(
                             &mut crate::tx_buf::TxSink::new(&mut written),
@@ -1224,7 +1248,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(compared, 7 * 5 * 5 * 6);
+        assert_eq!(
+            compared,
+            ids.len() * suffixes.len() * raws.len() * payloads.len()
+        );
+        assert!(compared > 0);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let qos = crate::sample::QosLevel::DEFAULT;
         let mut written = alloc::vec::Vec::new();

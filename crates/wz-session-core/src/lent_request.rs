@@ -376,25 +376,34 @@ mod tests {
     }
 
     /// The envelope and the key: every key form, request ids of every VLE width, every
-    /// consolidation, target, timeout width and QoS, with and without parameters.
+    /// consolidation, target, timeout width and QoS, with and without parameters. Under Miri the
+    /// axes are one value of each VLE width (`crate::test_axes`): the agreement on every
+    /// combination is the native run's proof.
     #[test]
     fn a_get_is_written_as_the_owned_path_writes_it() {
-        let consolidations = [
+        use crate::test_axes::{across_widths, first_of};
+        let forms = first_of(&keys());
+        let rids = across_widths(&[0u32, 1, 300, u32::MAX], u64::from);
+        let consolidations = first_of(&[
             None,
             Some(ConsolidationMode::None),
             Some(ConsolidationMode::Monotonic),
             Some(ConsolidationMode::Latest),
-        ];
-        let targets = [None, Some(QueryTarget::All), Some(QueryTarget::AllComplete)];
-        let parameters: [&[u8]; 3] = [b"", b"_time=[..]", &[b'p'; 200]];
+        ]);
+        let targets = first_of(&[None, Some(QueryTarget::All), Some(QueryTarget::AllComplete)]);
+        let parameters = across_widths::<&[u8]>(&[b"", b"_time=[..]", &[b'p'; 200]], |params| {
+            params.len() as u64
+        });
+        let timeouts = across_widths(&[0u32, 1, 10_000, u32::MAX], u64::from);
+        let qoses = first_of(&[QosLevel::DEFAULT, QOS_DECLARE]);
         let mut compared = 0usize;
-        for key in keys() {
-            for rid in [0u32, 1, 300, u32::MAX] {
-                for consolidation in consolidations {
-                    for target in targets {
-                        for params in parameters {
-                            for timeout_ms in [0u32, 1, 10_000, u32::MAX] {
-                                for qos in [QosLevel::DEFAULT, QOS_DECLARE] {
+        for &key in &forms {
+            for &rid in &rids {
+                for &consolidation in &consolidations {
+                    for &target in &targets {
+                        for &params in &parameters {
+                            for &timeout_ms in &timeouts {
+                                for &qos in &qoses {
                                     let parts = GetParts {
                                         rid,
                                         key,
@@ -417,7 +426,17 @@ mod tests {
             }
         }
         // Every combination was compared; a loop that compared none would pass.
-        assert_eq!(compared, 4 * 4 * 4 * 3 * 3 * 4 * 2);
+        assert_eq!(
+            compared,
+            forms.len()
+                * rids.len()
+                * consolidations.len()
+                * targets.len()
+                * parameters.len()
+                * timeouts.len()
+                * qoses.len()
+        );
+        assert!(compared > 0);
     }
 
     /// Each preset numbers consolidation as its stock peer does: the zenoh numbering one higher
