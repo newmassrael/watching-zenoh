@@ -870,9 +870,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "and `advanced-history` (the startup and late-publisher history), which the tokio "
         "runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, "
         "`advanced-retention` (the sweep of the sources that went away, which the tokio "
-        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), and "
+        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), "
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
-        "engine's C ABI turns on). `host-sync` is the one this crate's tests do not turn on: its "
+        "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
+        "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
+        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
         "C library's `os-host` form, which selects it where `advanced` builds the plane; the "
@@ -888,6 +891,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "advanced-history",
                 "advanced-retention",
                 "engine-host",
+                "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
             }
         ),

@@ -542,6 +542,11 @@ object-pool|files::ext_handles_across_threads::"
     # other tests of the module, are compiled in no other build, so no row above runs them.
     "wz-capi-pico|hook|config-document,shared-key-ids|config_policy::tests::"
     "wz-capi-pico|hook|shared-key-ids|key_ids::"
+    # A key whose tables take their memory on use (`tables-on-use`, the engine's, which the library
+    # forwards): a share or a copy of a declared key is a text of its own rather than the arena's
+    # block, and its places are taken of the allocator (`keyexpr::arena_key_tests`), which only that
+    # feature compiles. The module path.
+    "wz-capi-pico|hook|tables-on-use|keyexpr::"
     # The same doors driven from C-shaped calls over loopback: sessions joined by the program's
     # transport (`app_transport_doors`), behind its feature on top of the default peer, query and
     # queryable.
