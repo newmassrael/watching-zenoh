@@ -142,7 +142,7 @@ UNITS: tuple[Unit, ...] = (
     Unit("arena-cells", "wz-session-core", "args",
          ("--features", "codec-push,codec-request,codec-response,codec-response-final"), lanes=MIRI,
          filters=("key_arena::", "bounded::", "lent_control::", "lent_push::", "lent_request::",
-                  "lent_response::")),
+                  "lent_response::", "test_axes::")),
     Unit("arena-cells-fixed", "wz-session-core", "args",
          ("--no-default-features", "--features", "alloc,bounded-heapless"), lanes=MIRI,
          filters=("key_arena::", "bounded::")),
@@ -157,6 +157,12 @@ UNITS: tuple[Unit, ...] = (
     Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
+    # The reader's seat: what the reader owns stays in its place (an `UnsafeCell`) and sitting
+    # only marks it taken, under a lock and condition in a build of threads and a flag in one of
+    # one thread; the interpreter reads each form's hand-over of that place.
+    Unit("seat", "wz-capi-coop", "args", (), lanes=MIRI, filters=("seat::",)),
+    Unit("seat-one-thread", "wz-capi-coop", "args", ("--no-default-features", "--features", "std"),
+         lanes=MIRI, filters=("seat::",)),
     # The heads of the answers a thread's callbacks nest, each answer in the frame of its call:
     # the head read back through an address the frame exposed.
     Unit("answer-heads", "wz-capi-coop", "args", ("--features", "queryable"), lanes=MIRI,
