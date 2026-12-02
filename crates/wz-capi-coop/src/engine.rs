@@ -17253,6 +17253,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
 
+    fn redeclare_entity(&self, row: EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        // Every kind is a row of the one table of entities; a word no row writes names none.
+        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        };
+        self.live_on_link(|core, tx| core.reannounce(declared, tx))
+            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+    }
+
     #[inline(never)]
     fn publish_on_wire_all(
         &self,

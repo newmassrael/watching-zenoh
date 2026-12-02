@@ -57,6 +57,9 @@ pub enum RedeclareRefusal {
     Unsupported,
     /// The session is closed.
     Closed,
+    /// The entity was undeclared, or the row names no entity of the session
+    /// ([`SessionEngine::redeclare_entity`]).
+    Undeclared,
 }
 
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
@@ -391,6 +394,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
     /// answer.
     fn redeclare(&self) -> Result<usize, RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// Tell the peer of every link that is up, and that the entity's links admit, the
+    /// declaration of the one entity `row` names again, under its id, as [`Self::redeclare`]
+    /// tells every entity: the count of links told. A link whose own telling of the session's
+    /// declarations has not reached the entity is told it by that telling, and not counted.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that keeps
+    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
+    /// answer.
+    fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
         Err(RedeclareRefusal::Unsupported)
     }
 

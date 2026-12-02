@@ -1715,6 +1715,27 @@ bool zext_internal_replay_subscriber_check(
 z_result_t zext_redeclare(const z_loaned_session_t *session);
 #endif
 
+/* The same telling narrowed to one entity: the peer of every link that is up
+ * and that the entity's links admit (its link set, when it was declared on
+ * one) is told the entity's declaration again, under its id. A link whose own
+ * telling of the session's declarations has not reached the entity is told it
+ * by that telling, and is not counted. Nothing the session holds changes.
+ *
+ * The number of links told (0 when none is up), Z_ERR_INVALID for an entity
+ * whose declaration no longer stands, Z_ERR_SESSION_CLOSED for an entity of a
+ * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
+ * record of what it declared, Z_ERR_NULL for a NULL entity. */
+#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
+z_result_t zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_queryable_redeclare(const z_loaned_queryable_t *queryable);
+#endif
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_liveliness_token_redeclare(
+    const z_loaned_liveliness_token_t *token);
+#endif
+#endif
+
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
  * static. It is the digest of the conformance statement of the configuration

@@ -172,9 +172,10 @@ entity. Nothing the session holds changes. The answer is `zext_redeclare`'s: the
 of its declarations, `Z_ERR_NULL`; and `Z_ERR_INVALID` for an entity that was undeclared.
 
 **Engines.** The cooperative engine sends the row's declaration through each face's link as its replay
-does (`Core::emit`, which judges the row's links); a face whose replay has not yet passed the row is
-not told twice, since its replay tells it. The tokio engine re-announces the row on each face the
-registry holds (`SharedSession::redeclare`'s walk, narrowed to the row).
+does (`tell`, judged by the row's links); a face whose replay has not yet passed the row is not told
+twice, since its replay tells it, and no replay's cursor moves (`Core::reannounce`). The tokio
+engine keeps no record it tells again for `zext_redeclare` either, and answers both doors
+`ZEXT_ERR_UNSUPPORTED` (`SessionEngine::redeclare_entity`'s provided answer).
 
 ## 4. A declaration watch narrowed to a key, with the phase of each event
 
