@@ -984,9 +984,10 @@ locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
 encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
 # `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
 # a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
-# became of it. The node is a statement of the publish (`wz-session-core`'s `publish-statements`),
-# which the cooperative engine sends only with its `publish-target`, selected here where that engine
-# is the build's; the tokio engine sends one in every build.
+# became of it, and `zext_declare_publisher`, a publisher for one node. The node is a statement of
+# the publish (`wz-session-core`'s `publish-statements`), which the cooperative engine sends only
+# with its `publish-target`, selected here where that engine is the build's; the tokio engine sends
+# one in every build and declares no publisher for one node.
 publication-options = [
     "unstable-api",
     "wz-session-core/publish-statements",

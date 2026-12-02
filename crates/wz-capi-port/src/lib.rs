@@ -1029,7 +1029,8 @@ pub enum StatementNotHonoured {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
-    /// The one node a query or a publish is addressed to (policy `targeted-query`).
+    /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
+    /// `targeted-publication`) is addressed to.
     TargetPeer,
 }
 
@@ -1084,8 +1085,8 @@ impl core::fmt::Display for StatementNotHonoured {
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query or a publish to one node \
-                 (policy targeted-query)"
+                "this engine does not address a query, a publish or a publisher to one node \
+                 (policy targeted-query or targeted-publication)"
             }
         })
     }

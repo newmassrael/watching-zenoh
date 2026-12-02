@@ -17,6 +17,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 #[cfg(feature = "liveliness")]
@@ -234,6 +235,10 @@ pub struct FilteredRequest<'a> {
     /// which the door admitted by the session's policy and the filter's record keeps
     /// ([`SessionEngine::limit_write_filter_links`]): `Any` for a door that states none.
     pub links: LinkRestriction,
+    /// The one node every write of the entity is addressed to (policy `targeted-publication`),
+    /// which the door admitted by the session's policy and the filter's record keeps
+    /// ([`SessionEngine::address_write_filter`]): `None` for every node.
+    pub node: Option<SessionZid>,
 }
 
 /// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
@@ -408,6 +413,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         count_local,
         schema,
         links,
+        node,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
         .map_err(DeclareRefusal::Key)?;
@@ -436,6 +442,13 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     // hold, undeclared: nothing is left declared.
     if links.is_restricted() {
         if let Err(refused) = engine.limit_write_filter_links(declared.filter, links) {
+            engine.undeclare_write_filter(declared.filter);
+            return Err(DeclareRefusal::Entity(refused));
+        }
+    }
+    // A node the engine cannot address refuses the entity as a set does.
+    if let Some(node) = node {
+        if let Err(refused) = engine.address_write_filter(declared.filter, node) {
             engine.undeclare_write_filter(declared.filter);
             return Err(DeclareRefusal::Entity(refused));
         }

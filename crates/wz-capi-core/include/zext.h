@@ -3146,11 +3146,12 @@ void zext_publication_options_default(zext_publication_options_t *options);
  * its own); the attachment is the write's (on a put, Z_EINVAL when its options
  * carry one too, both spent, nothing sent); a destination sends the write to
  * that node alone, on the one link that reaches it, to no multicast group and
- * to no subscriber of the session, admitted by the session's targeted-query
- * policy (ZEXT_ERR_POLICY_OFF while it is off; Z_ERR_INVALID for an all-zero
- * id; ZEXT_ERR_UNSUPPORTED on a publisher's write, whose reach is fixed when
- * it is declared). The report is written last, on every path that read the
- * struct; a short report is Z_EINVAL, nothing sent. */
+ * to no subscriber of the session, admitted by the session's
+ * targeted-publication policy (ZEXT_ERR_POLICY_OFF while it is off;
+ * Z_ERR_INVALID for an all-zero id; ZEXT_ERR_UNSUPPORTED on a publisher's
+ * write, whose reach is fixed when it is declared: zext_declare_publisher
+ * below, or zext_put for a write of its own). The report is written last, on
+ * every path that read the struct; a short report is Z_EINVAL, nothing sent. */
 z_result_t zext_put(const z_loaned_session_t *session,
                     const z_loaned_keyexpr_t *keyexpr,
                     z_moved_bytes_t *payload, const z_put_options_t *options,
@@ -3166,6 +3167,37 @@ z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher,
 z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
                                  const z_publisher_delete_options_t *options,
                                  const zext_publication_options_t *publication);
+#endif
+
+/* What a publisher's declaration states beside its upstream options: its
+ * properties for its life, which no change of its settings moves. A struct
+ * the library reads, under the SIZED STRUCTS rule; its base is the whole
+ * struct as declared here, and every member's zero is its absent value. */
+typedef struct zext_publisher_declare_options_t {
+  size_t struct_size;                 /* set by the program */
+  const z_id_t *destination;          /* borrowed; NULL for every node */
+} zext_publisher_declare_options_t;
+
+#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) &amp;&amp; WZ_FEATURE_PUBLICATION_OPTIONS == 1
+/* Nothing stated, written no further than struct_size, which is kept. */
+void zext_publisher_declare_options_default(
+    zext_publisher_declare_options_t *options);
+
+/* z_declare_publisher when declaration is NULL or states no destination.
+ * A destination makes every put and delete of the publisher go to that node
+ * alone, on the one link that reaches it, to no multicast group and to no
+ * subscriber of the session; its write filter and its matching listeners
+ * count that node's subscribers alone, and its allowed_destination reads
+ * back as Z_LOCALITY_REMOTE (Z_EINVAL for options declaring it
+ * Z_LOCALITY_SESSION_LOCAL). Admitted by the session's targeted-publication
+ * policy: ZEXT_ERR_POLICY_OFF while it is off; Z_ERR_INVALID for an all-zero
+ * id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no publisher. The
+ * options' moved encoding is consumed on every path once publisher is a
+ * valid out-parameter, and a refused declaration leaves publisher null. */
+z_result_t zext_declare_publisher(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_publisher_declare_options_t *declaration);
 #endif
 
 /* ================================================ a live publisher's settings

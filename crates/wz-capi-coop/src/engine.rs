@@ -3744,6 +3744,10 @@ struct PutKey<'p> {
     /// (`SessionEngine::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     links: RowLinks,
+    /// The one node its publisher is addressed to, as the filter's row keeps it
+    /// (`SessionEngine::address_write_filter`), which a put that names no node of its own goes to
+    /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
+    node: Option<SessionZid>,
 }
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
@@ -3790,13 +3794,19 @@ impl<'a> PutOn<'a> {
         }
     }
 
-    /// The faces and groups the put goes to, `links` and `matching` as its caller read them: of a
-    /// put addressed to one node, that node's face alone.
-    fn reach<'k>(&self, links: RowLinks, matching: Option<FilterMatch<'k>>) -> Reach<'k>
+    /// The faces and groups the put goes to, `links`, `matching` and `node`, its filter's row's
+    /// node, as its caller read them: of a put addressed to one node, by its options or by its
+    /// filter's row, that node's face alone.
+    fn reach<'k>(
+        &self,
+        links: RowLinks,
+        matching: Option<FilterMatch<'k>>,
+        node: Option<SessionZid>,
+    ) -> Reach<'k>
     where
         'a: 'k,
     {
-        let reach = Reach::new(links, matching);
+        let reach = Reach::new(links, matching).of_row(node);
         match self.by {
             PutBy::Options(opts) => reach.of_publish(opts),
             PutBy::Plain(_) => reach,
@@ -4962,6 +4972,24 @@ type SessionState<Rec> = wz_session_core::session_state::SessionState<CoopSessio
 /// while the place holds a row and no face.
 type FaceRec<C, L> =
     wz_runtime_coop::faces::TablePlace<Face<C, L>, <L as SessionLinks<LinkCount>>::Dial>;
+
+/// Each face's node, read off what its link said of its peer as it came up (`Face::facts`): what
+/// a write filter addressed to one node counts the faces by (`Core::peers`).
+#[cfg(feature = "publish-target")]
+impl<C: ClockSource + 'static, L: CoopLinks + 'static> registry::FaceNodes
+    for FaceTable<FaceRec<C, L>>
+{
+    fn names(&self, face: FaceId, node: &[u8]) -> bool {
+        self.placed().any(|(_, place)| {
+            place.row.id == face
+                && place
+                    .face
+                    .facts(place.row)
+                    .and_then(|facts| facts.peer.as_ref())
+                    .is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
+        })
+    }
+}
 
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
 /// table of faces holding the engine's record `Rec` of each face: named by type alone, never made.
@@ -8029,6 +8057,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+    /// What the peers of the session's faces declared, as a write filter's answer and its matching
+    /// listeners read it: each face's node read off what its link said of its peer as it came up,
+    /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
+    /// a build that sends no addressed write no face is any node's.
+    fn peers(&self) -> Peers<'_> {
+        #[cfg(feature = "publish-target")]
+        {
+            Peers::of(&self.session).naming(&self.session.faces)
+        }
+        #[cfg(not(feature = "publish-target"))]
+        {
+            Peers::of(&self.session)
+        }
+    }
+
     /// The first place past the dial role's no face holds a row at, where the next face taken
     /// beside it goes, a group's among them: none where every place is held, and none in a table
     /// of the dial role's face alone.
@@ -13243,14 +13286,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         // Under `write-filter-scope = off` nothing is held back: the deployment's peers declare
         // nothing, so the filter's answer would hold every write back for good.
+        // A group is no one node's link, so one the filters do not ask lets no write of a filter
+        // addressed to a node through.
         if first
             && scope != WriteFilterScope::Off
-            && !Self::filters_left_unasked(core)
             && row.is_some_and(|row| {
-                !tables(&core.session.app).write_filter_row_open(row, &Peers::of(&core.session))
+                (row.node().is_some() || !Self::filters_left_unasked(core))
+                    && !tables(&core.session.app).write_filter_row_open(row, &core.peers())
             })
         {
             return PutGoes::Unsent(Answer::HeldBack);
+        }
+        // A put of a filter addressed to one node is never sent the plain way, which writes to
+        // every face: the caller takes the general publish, which reaches that node alone.
+        if key.node.is_some() && matches!(put.by, PutBy::Plain(_)) {
+            return PutGoes::Unsent(Answer::NotPlain);
         }
         // The way the row keeps, read once: what a bare put is sent from, and the head any plain
         // Put of the filter's entity is written from, one with options among them.
@@ -13309,6 +13359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wire: PutWire::Given(wire),
                 matching: None,
                 links: RowLinks::ANY,
+                node: None,
             }),
             // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
             // retracts it, cannot while the put runs (`Self::row_key`).
@@ -13348,6 +13399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             wire: PutWire::Row(wire),
             matching: FilterMatch::under(core.policy.write_filter_scope(), row.plane(), keyexpr),
             links: row.links(),
+            node: row.node(),
         }
     }
 
@@ -13555,7 +13607,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
-            reach: put.reach(link_sets::of_put(put.links(), key.links), key.matching),
+            reach: put.reach(
+                link_sets::of_put(put.links(), key.links),
+                key.matching,
+                key.node,
+            ),
         };
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
@@ -13796,6 +13852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let reach = put.reach(
             link_sets::of_put(links, key.as_ref().map_or(RowLinks::ANY, |key| key.links)),
             key.as_ref().and_then(|key| key.matching),
+            key.as_ref().and_then(|key| key.node),
         );
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
@@ -14507,6 +14564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     wire: PutWire::Given(&whole),
                     matching: None,
                     links: RowLinks::ANY,
+                    node: None,
                 }),
             };
             if let Some(named) = named {
@@ -14534,6 +14592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             ),
                             named.matching,
                         )
+                        .of_row(named.node)
                         .of_publish(&opts),
                     },
                     Some(leg.dropped_on()),
@@ -16498,7 +16557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// after the lock hands it: after a step that wrote the faces' tables, and after each
     /// declaration of the session's own that may move a verdict.
     fn read_matching(&self, core: &Core<L, C>) {
-        let peers = Peers::of(&core.session);
+        let peers = core.peers();
         core.session
             .matching
             .read_at(core.session.matching.written());
@@ -16608,7 +16667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return false;
         };
         // What the peers answered is kept by the filter's row until a face's tables are written.
-        let open = tables(&core.session.app).write_filter_open(handle, &Peers::of(&core.session));
+        let open = tables(&core.session.app).write_filter_open(handle, &core.peers());
         open.is_some_and(|open| !open)
     }
 
@@ -17703,6 +17762,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let kept = row_of(filter).is_some_and(|handle| {
             tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
         });
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
+        }
+    }
+
+    // A publisher addressed to one node, which every write of it that names none of its own goes
+    // to alone (`Reach::of_row`) and whose answer and listeners count that node's face alone
+    // (`Core::peers`); a build without `publish-target` refuses it by name, as the port does.
+    #[cfg(feature = "publish-target")]
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter)
+            .is_some_and(|handle| tables(&core.0.session.app).address_write_filter(handle, node));
         if kept {
             Ok(())
         } else {

@@ -12,11 +12,12 @@
 //! every upstream door hands as `WriteStatements::none` and which a build without the capability
 //! keeps no byte of.
 //!
-//! A destination is admitted on a session's write by that session's `targeted-query` policy, the
-//! policy that admits a call addressed to one node (`ZEXT_ERR_POLICY_OFF` while it is off). A
-//! publisher's write states none: a publisher's reach is what its write filter counts and its
-//! matching listeners report, fixed when it is declared, and its write is refused one with
-//! `ZEXT_ERR_UNSUPPORTED`.
+//! A destination is admitted on a session's write by that session's `targeted-publication`
+//! policy (`ZEXT_ERR_POLICY_OFF` while it is off). A publisher's write states none: a publisher's
+//! reach is what its write filter counts and its matching listeners report, fixed when it is
+//! declared, and its write is refused one with `ZEXT_ERR_UNSUPPORTED`. The node a publisher is
+//! for is stated as it is declared (`zext_declare_publisher`, `zext_publisher_declare_options_t`)
+//! and admitted by the same policy; it is the publisher's for its life, as its locality is.
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
@@ -28,6 +29,8 @@ use core::cell::Cell;
 
 #[cfg(feature = "publication-options")]
 use wz_capi_port::FanoutError;
+#[cfg(feature = "publication-options")]
+use wz_session_core::peer_target::PeerTargetError;
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::qos::{CongestionControl, Priority};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
@@ -40,7 +43,7 @@ use crate::abi::z_moved_bytes_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
 #[cfg(feature = "publication-options")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 #[cfg(feature = "publication-options")]
@@ -288,6 +291,16 @@ fn node_of(id: &z_id_t) -> Result<SessionZid, ZResult> {
     SessionZid::new(bytes).map_err(|_| Z_ERR_INVALID)
 }
 
+/// The code a target refused by the session's policy answers: `ZEXT_ERR_POLICY_OFF` while the
+/// policy is off, `Z_ERR_INVALID` for an identity of no node's shape.
+#[cfg(feature = "publication-options")]
+const fn target_refusal(refused: PeerTargetError) -> ZResult {
+    match refused {
+        PeerTargetError::PolicyOff => ZEXT_ERR_POLICY_OFF,
+        PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_ERR_INVALID,
+    }
+}
+
 /// Whether an established link of `engine`'s session reaches the node `node` names: the test a
 /// write addressed to it is reported `ZEXT_SEND_NO_ROUTE` by, made as the write is.
 #[cfg(feature = "publication-options")]
@@ -418,7 +431,7 @@ impl WriteStatements {
     /// it moved in is spent: the code its reading answered; `Z_EINVAL` for an attachment stated
     /// both here and in `opts`, the upstream options the write folded; and for a destination,
     /// `ZEXT_ERR_POLICY_OFF` while `policy`, the snapshot of the session written on, has its
-    /// `targeted-query` off, and `ZEXT_ERR_UNSUPPORTED` on a publisher's write (`None`).
+    /// `targeted-publication` off, and `ZEXT_ERR_UNSUPPORTED` on a publisher's write (`None`).
     pub(crate) fn admitted(
         &self,
         opts: Option<&PublishOptions<'_>>,
@@ -432,8 +445,8 @@ impl WriteStatements {
             }
             if let Some(node) = &stated.destination {
                 let policy = policy.ok_or(ZEXT_ERR_UNSUPPORTED)?;
-                wz_session_core::peer_target::admit_by(Some(node.as_slice()), policy)
-                    .map_err(|_| ZEXT_ERR_POLICY_OFF)?;
+                wz_session_core::peer_target::admit_publication_by(Some(node.as_slice()), policy)
+                    .map_err(target_refusal)?;
             }
             Ok(())
         }
@@ -644,11 +657,204 @@ pub unsafe extern "C" fn zext_publisher_delete(
     })
 }
 
+/// The one node a publisher is declared for, as a door hands it to the declaration body it shares
+/// with `z_declare_publisher`: what `zext_declare_publisher` stated and the session's
+/// `targeted-publication` policy admitted, or the code its refusal answers, which the body answers
+/// once it has consumed what the call moved in. Every other door hands [`DoorNode::NONE`]; a build
+/// without `publication-options` keeps no byte of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DoorNode {
+    #[cfg(feature = "publication-options")]
+    stated: Result<Option<SessionZid>, ZResult>,
+}
+
+impl DoorNode {
+    /// No node: what every upstream door hands, a publisher for every node.
+    pub(crate) const NONE: Self = Self {
+        #[cfg(feature = "publication-options")]
+        stated: Ok(None),
+    };
+
+    /// What `zext_declare_publisher` admitted, or the code it was refused with.
+    #[cfg(feature = "publication-options")]
+    const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
+        Self { stated }
+    }
+
+    /// The node the publisher is declared for, or the code the door answers, before anything is
+    /// declared: none in a build without `publication-options`, whose doors state none.
+    pub(crate) const fn admitted(
+        self,
+    ) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
+        #[cfg(feature = "publication-options")]
+        {
+            self.stated
+        }
+        #[cfg(not(feature = "publication-options"))]
+        {
+            let _ = self;
+            Ok(None)
+        }
+    }
+}
+
+/// What a publisher's declaration states beside its upstream options, read from a struct the
+/// program sized (`crate::sized_in`), each member's zero its absent value: properties of the
+/// publisher fixed for its life, which no change of its settings moves.
+#[cfg(feature = "publication-options")]
+#[repr(C)]
+pub struct zext_publisher_declare_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// The one node every write of the publisher goes to, BORROWED for the call; null for every
+    /// node.
+    pub destination: *const z_id_t,
+}
+
+#[cfg(feature = "publication-options")]
+impl Default for zext_publisher_declare_options_t {
+    /// Nothing stated, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            destination: core::ptr::null(),
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: a null
+// destination.
+#[cfg(feature = "publication-options")]
+unsafe impl crate::sized_in::SizedIn for zext_publisher_declare_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The node `declaration` states, admitted by `policy`, the snapshot of the session the
+/// publisher is declared on: `None` for no destination, whatever the policy; `Z_ERR_INVALID` for
+/// an all-zero id, which names no node; `ZEXT_ERR_POLICY_OFF` while `targeted-publication` is off.
+///
+/// # Safety
+/// `declaration.destination` is null or a readable id.
+#[cfg(feature = "publication-options")]
+unsafe fn declared_node(
+    declaration: &zext_publisher_declare_options_t,
+    policy: &SessionPolicy,
+) -> Result<Option<SessionZid>, ZResult> {
+    // SAFETY: the caller's.
+    let Some(id) = (unsafe { declaration.destination.as_ref() }) else {
+        return Ok(None);
+    };
+    let node = node_of(id)?;
+    wz_session_core::peer_target::admit_publication_by(Some(node.as_slice()), policy)
+        .map_err(target_refusal)?;
+    Ok(Some(node))
+}
+
+/// What `declaration` states, read under the sized-struct rule and admitted on the session `zs`
+/// names, as the door hands it to the declaration body: no node for a null `declaration`;
+/// `Z_ERR_NULL` for a struct stating a node on no session.
+///
+/// # Safety
+/// `zs` is null or a live loaned session, and `declaration` null or as
+/// [`zext_declare_publisher`] requires.
+#[cfg(feature = "publication-options")]
+unsafe fn admitted_on(
+    zs: *const crate::session::z_loaned_session_t,
+    declaration: *const zext_publisher_declare_options_t,
+) -> DoorNode {
+    if declaration.is_null() {
+        return DoorNode::NONE;
+    }
+    // SAFETY: the caller's.
+    DoorNode::of(
+        unsafe { crate::sized_in::read_in(declaration) }.and_then(|declaration| {
+            if declaration.destination.is_null() {
+                return Ok(None);
+            }
+            // SAFETY: the caller's.
+            let Some(handle) = (unsafe { crate::session::session_handle(zs) }) else {
+                return Err(Z_ERR_NULL);
+            };
+            // SAFETY: the caller's: the destination is a readable id.
+            unsafe { declared_node(&declaration, &handle.ext.policy) }
+        }),
+    )
+}
+
+/// Fill in the default publisher declaration options, nothing stated, no further than the
+/// program's `struct_size` (`crate::sized_options::write_default`).
+///
+/// # Safety
+/// `options` is null or holds `struct_size` writable bytes.
+#[cfg(feature = "publication-options")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_publisher_declare_options_default(
+    options: *mut zext_publisher_declare_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        crate::sized_options::write_default(options, &zext_publisher_declare_options_t::default());
+    };
+}
+
+/// `z_declare_publisher` with `declaration` stated beside its options: a destination makes every
+/// put and delete of the publisher go to that node's link alone, to no group and to none of the
+/// session's own subscribers, and its write filter and matching listeners count that node's
+/// subscribers alone; its locality is then `Z_LOCALITY_REMOTE` (`Z_EINVAL` for options declaring
+/// it for the session's own subscribers alone). Admitted by the session's `targeted-publication`
+/// policy (`ZEXT_ERR_POLICY_OFF` while it is off); an engine that cannot address a publisher
+/// refuses it with `ZEXT_ERR_UNSUPPORTED`. NULL `declaration` is `z_declare_publisher`. The
+/// options' moved encoding is consumed on every path once `publisher` is a valid out-parameter,
+/// and a refused declaration leaves `publisher` null.
+///
+/// # Safety
+/// As `z_declare_publisher`'s; `declaration` null or a struct of `struct_size` readable bytes
+/// whose destination is null or a readable id.
+#[cfg(feature = "publication-options")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_publisher(
+    zs: *const crate::session::z_loaned_session_t,
+    publisher: *mut crate::pubsub::z_owned_publisher_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    options: *const crate::pubsub::z_publisher_options_t,
+    declaration: *const zext_publisher_declare_options_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        let node = unsafe { admitted_on(zs, declaration) };
+        // SAFETY: the caller's.
+        unsafe { crate::pubsub::declare_publisher_addressed(zs, publisher, keyexpr, options, node) }
+    })
+}
+
+#[cfg(test)]
+mod door_node {
+    use super::*;
+
+    /// An upstream door states no node. Turned red by a `NONE` that holds a node or a refusal.
+    #[test]
+    fn an_upstream_door_states_no_node() {
+        assert_eq!(DoorNode::NONE.admitted(), Ok(None));
+    }
+
+    /// A door's admitted node and its refusal are handed on as they were made. Turned red by an
+    /// `of` that drops either.
+    #[cfg(feature = "publication-options")]
+    #[test]
+    fn a_doors_node_and_its_refusal_are_handed_on() {
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        assert_eq!(DoorNode::of(Ok(Some(node))).admitted(), Ok(Some(node)));
+        assert_eq!(
+            DoorNode::of(Err(ZEXT_ERR_POLICY_OFF)).admitted(),
+            Err(ZEXT_ERR_POLICY_OFF)
+        );
+    }
+}
+
 #[cfg(all(test, feature = "publication-options"))]
 mod tests {
     use super::*;
-    use crate::result::Z_ERR_NULL;
-    use wz_session_core::policy::TargetedQuery;
+    use wz_session_core::policy::{TargetedPublication, TargetedQuery};
 
     /// Options of this build's size with `qos_stated` and the members set as given.
     fn stating(
@@ -798,9 +1004,10 @@ mod tests {
     }
 
     /// A destination names a node by its id without the trailing zero bytes; an all-zero id is
-    /// `Z_ERR_INVALID`; the session's `targeted-query` policy admits it (`ZEXT_ERR_POLICY_OFF`
-    /// while it is off) and a publisher's write, which reads no session's policy, is refused it.
-    /// Turned red by a destination admitted while the policy is off, or one a publisher sends.
+    /// `Z_ERR_INVALID`; the session's `targeted-publication` policy admits it
+    /// (`ZEXT_ERR_POLICY_OFF` while it is off, `targeted-query` on or not) and a publisher's
+    /// write, which reads no session's policy, is refused it. Turned red by a destination admitted
+    /// while the policy is off, one admitted by the query's policy, or one a publisher sends.
     #[test]
     fn a_destination_is_admitted_by_the_sessions_policy_alone() {
         let node = z_id_t {
@@ -811,15 +1018,26 @@ mod tests {
             ..zext_publication_options_t::default()
         };
         let off = SessionPolicy::defaults();
-        assert!(!off.targeted_query(), "the policy is off by default");
+        assert!(!off.targeted_publication(), "the policy is off by default");
         assert_eq!(answer(&options, Some(&off)), ZEXT_ERR_POLICY_OFF);
         assert_eq!(
             answer(&options, None),
             ZEXT_ERR_UNSUPPORTED,
             "a publisher's write"
         );
+        let mut queries = SessionPolicy::defaults();
+        if queries.select_targeted_query(TargetedQuery::On).is_ok() {
+            assert_eq!(
+                answer(&options, Some(&queries)),
+                ZEXT_ERR_POLICY_OFF,
+                "the query's policy admits no write"
+            );
+        }
         let mut on = SessionPolicy::defaults();
-        if on.select_targeted_query(TargetedQuery::On).is_ok() {
+        if on
+            .select_targeted_publication(TargetedPublication::On)
+            .is_ok()
+        {
             assert_eq!(answer(&options, Some(&on)), Z_OK);
         }
         // SAFETY: a live struct of its size whose destination is a live id.
@@ -994,11 +1212,136 @@ mod tests {
             offset_of!(zext_publication_options_t, qos_stated),
             size_of::<usize>()
         );
+        assert_eq!(
+            size_of::<zext_publisher_declare_options_t>(),
+            size_of::<usize>() + size_of::<*const u8>()
+        );
+        assert_eq!(
+            offset_of!(zext_publisher_declare_options_t, destination),
+            size_of::<usize>()
+        );
+    }
+
+    /// What reading a publisher's declaration at `at` answers on a session of `policy`.
+    fn declared(at: *const zext_publisher_declare_options_t, policy: &SessionPolicy) -> ZResult {
+        // SAFETY: the caller's: a struct of its `struct_size` readable bytes whose destination is
+        // null or a live id.
+        unsafe { crate::sized_in::read_in(at) }
+            .and_then(|declaration| {
+                // SAFETY: as above.
+                unsafe { declared_node(&declaration, policy) }
+            })
+            .map_or_else(|code| code, |_| Z_OK)
+    }
+
+    /// A publisher's declaration options are read under the sized-struct rule, and the default
+    /// door writes nothing stated no further than the program's size. Turned red by a reading that
+    /// skips `read_in`, or a default that states a destination.
+    #[test]
+    fn the_declare_options_are_read_under_the_size_rule() {
+        let policy = SessionPolicy::defaults();
+        crate::sized_in::the_size_rule_holds(
+            &zext_publisher_declare_options_t::default(),
+            Z_OK,
+            |at| declared(at, &policy),
+        );
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_publisher_declare_options_t::default(),
+            |a, b| a.struct_size == b.struct_size && a.destination == b.destination,
+            |at| {
+                // SAFETY: the check's buffers hold their `struct_size` bytes.
+                unsafe { zext_publisher_declare_options_default(at) }
+            },
+        );
+    }
+
+    /// A publisher's destination is the node its id names, without the trailing zero bytes; an
+    /// all-zero id is `Z_ERR_INVALID`; the session's `targeted-publication` policy admits it
+    /// (`ZEXT_ERR_POLICY_OFF` while it is off, `targeted-query` on or not), and no destination
+    /// is admitted whatever the policy. A null declaration is no node, and a destination stated on
+    /// no session is `Z_ERR_NULL`. Turned red by a destination admitted while the policy is off,
+    /// one admitted by the query's policy, or a node other than the one the id names.
+    #[test]
+    fn a_publishers_destination_is_admitted_by_targeted_publication() {
+        let node = z_id_t {
+            id: [0xc7, 0xd1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let addressed = zext_publisher_declare_options_t {
+            destination: &node,
+            ..zext_publisher_declare_options_t::default()
+        };
+        let off = SessionPolicy::defaults();
+        assert!(!off.targeted_publication());
+        assert_eq!(declared(&addressed, &off), ZEXT_ERR_POLICY_OFF);
+        assert_eq!(
+            declared(&zext_publisher_declare_options_t::default(), &off),
+            Z_OK,
+            "no destination needs no policy"
+        );
+        let mut queries = SessionPolicy::defaults();
+        if queries.select_targeted_query(TargetedQuery::On).is_ok() {
+            assert_eq!(declared(&addressed, &queries), ZEXT_ERR_POLICY_OFF);
+        }
+        let mut on = SessionPolicy::defaults();
+        if on
+            .select_targeted_publication(TargetedPublication::On)
+            .is_ok()
+        {
+            // SAFETY: a live struct whose destination is a live id.
+            let admitted = unsafe { declared_node(&addressed, &on) };
+            assert_eq!(
+                admitted,
+                Ok(Some(SessionZid::new(&[0xc7, 0xd1]).expect("a zid")))
+            );
+            let nobody = z_id_t { id: [0; 16] };
+            let nobody = zext_publisher_declare_options_t {
+                destination: &nobody,
+                ..zext_publisher_declare_options_t::default()
+            };
+            assert_eq!(declared(&nobody, &on), Z_ERR_INVALID);
+        }
+        // SAFETY: null pointers are the cases under test; the declaration is a live struct.
+        unsafe {
+            assert_eq!(
+                admitted_on(core::ptr::null(), core::ptr::null()),
+                DoorNode::NONE
+            );
+            assert_eq!(
+                admitted_on(core::ptr::null(), &addressed).admitted(),
+                Err(Z_ERR_NULL),
+                "a destination on no session"
+            );
+            assert_eq!(
+                admitted_on(
+                    core::ptr::null(),
+                    &zext_publisher_declare_options_t::default()
+                )
+                .admitted(),
+                Ok(None)
+            );
+        }
+    }
+
+    /// The declaring door refuses a null out-parameter. Turned red by a door that writes through
+    /// it.
+    #[test]
+    fn a_publisher_declared_into_nothing_is_refused() {
+        // SAFETY: the null out-parameter is the case under test.
+        let code = unsafe {
+            zext_declare_publisher(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                core::ptr::null(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(code, Z_ERR_NULL);
     }
 }
 
-/// The doors over two linked sessions: one that listens and hears, and one that dials it and
-/// writes, opened from configs that state each one's `targeted-query`.
+/// The doors over linked sessions: one that listens and those that dial it, opened from configs
+/// that state each one's `targeted-publication`.
 #[cfg(all(
     test,
     feature = "publication-options",
@@ -1051,9 +1394,9 @@ mod sessions {
         });
     }
 
-    /// A session opened from a config that names `locator` under `key`, its `targeted-query`
-    /// stated `targeted`, which the test build's domain holds both values of, with room for a
-    /// subscriber and two publishers.
+    /// A session opened from a config that names `locator` under `key`, its
+    /// `targeted-publication` stated `targeted`, which the test build's domain holds both values
+    /// of, with room for a subscriber and two publishers.
     unsafe fn open(key: u8, locator: &str, targeted: &CStr) -> z_owned_session_t {
         let locator = CString::new(locator).expect("a locator");
         let mut config: z_owned_config_t = core::mem::zeroed();
@@ -1073,11 +1416,11 @@ mod sessions {
         assert_eq!(
             zext_config_policy(
                 z_config_loan_mut(&mut config),
-                c"targeted-query".as_ptr(),
+                c"targeted-publication".as_ptr(),
                 targeted.as_ptr(),
             ),
             Z_OK,
-            "the test build's domain of targeted-query holds {targeted:?}"
+            "the test build's domain of targeted-publication holds {targeted:?}"
         );
         let mut session: z_owned_session_t = core::mem::zeroed();
         assert_eq!(
@@ -1470,6 +1813,252 @@ mod sessions {
             );
             assert!(bytes.handle.is_null(), "its payload spent");
             close(session);
+        }
+    }
+
+    /// A subscriber on `keyexpr` of `zs` that pushes what it hears into `heard`.
+    unsafe fn subscribe(
+        zs: *const crate::z_loaned_session_t,
+        keyexpr: &'static str,
+        heard: &Mutex<Vec<Heard>>,
+    ) -> z_owned_subscriber_t {
+        let ctx = core::ptr::from_ref(heard).cast_mut().cast::<c_void>();
+        let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+        assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+        let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                zs,
+                &mut subscriber,
+                &key(keyexpr),
+                z_closure_sample_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        subscriber
+    }
+
+    /// A publisher of `zs` on `keyexpr` declared for the node `node` names (none for null),
+    /// and what the door answered.
+    unsafe fn declare_for(
+        zs: *const crate::z_loaned_session_t,
+        keyexpr: &'static str,
+        node: *const crate::zid::z_id_t,
+    ) -> (z_owned_publisher_t, ZResult) {
+        let declaration = zext_publisher_declare_options_t {
+            destination: node,
+            ..zext_publisher_declare_options_t::default()
+        };
+        let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+        let code = zext_declare_publisher(
+            zs,
+            &mut publisher,
+            &key(keyexpr),
+            core::ptr::null(),
+            &declaration,
+        );
+        (publisher, code)
+    }
+
+    /// The matching status of `publisher`.
+    unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
+        let mut status = crate::matching::z_matching_status_t { matching: false };
+        assert_eq!(
+            crate::matching::z_publisher_get_matching_status(
+                z_publisher_loan(publisher),
+                &mut status
+            ),
+            Z_OK
+        );
+        status.matching
+    }
+
+    /// Whether every byte of `block` is zero: an owned block a refused declaration left null.
+    fn is_null<T>(block: &T) -> bool {
+        // SAFETY: `block` is a live value of `size_of::<T>()` bytes, read as bytes.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::from_ref(block).cast::<u8>(),
+                core::mem::size_of::<T>(),
+            )
+        };
+        bytes.iter().all(|byte| *byte == 0)
+    }
+
+    /// A session two nodes dialled declares a publisher for one of them: every put of it reaches
+    /// that node and not the other, which hears a plain put made after it on its own link (the
+    /// CONTROL); its matching status counts that node's subscribers alone, so a publisher for it
+    /// on a key only the other node subscribes to matches nothing and its put is held back, while
+    /// a plain publisher on that key matches (the CONTROL). A write of it that names a node of its
+    /// own is refused, and so is a change of its locality, which reads back as remote. A session
+    /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
+    /// cannot address one. Turned red by a declaration whose node does not reach the write filter
+    /// (`FilteredRequest::node`), a put that does not read it (`Reach::of_row`), or a matching
+    /// status that counts every face (`declares_at`).
+    #[test]
+    fn a_publisher_declared_for_one_node_writes_to_it_alone() {
+        let locator = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let (to_x, to_y) = (
+            Mutex::new(Vec::<Heard>::new()),
+            Mutex::new(Vec::<Heard>::new()),
+        );
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let hub = open(Z_CONFIG_LISTEN_KEY, &locator, c"on");
+            let x = open(Z_CONFIG_CONNECT_KEY, &locator, c"off");
+            let y = open(Z_CONFIG_CONNECT_KEY, &locator, c"off");
+            let mut subscribers = [
+                subscribe(z_session_loan(&x), "demo/addr/both/**", &to_x),
+                subscribe(z_session_loan(&y), "demo/addr/both/**", &to_y),
+                subscribe(z_session_loan(&y), "demo/addr/y/**", &to_y),
+            ];
+            let zs = z_session_loan(&hub);
+            let ready = key("demo/addr/both/ready");
+            until("both links", || {
+                let mut bytes = payload();
+                z_put(zs, &ready, z_bytes_move(&mut bytes), core::ptr::null());
+                !heard_on(&to_x, "demo/addr/both/ready").is_empty()
+                    && !heard_on(&to_y, "demo/addr/both/ready").is_empty()
+            });
+            let x_id = z_info_zid(z_session_loan(&x));
+            let hub_id = z_info_zid(zs);
+
+            // A session whose policy is off declares none, and leaves the block null.
+            let (refused, code) = declare_for(z_session_loan(&x), "demo/addr/both/off", &hub_id);
+            assert_eq!(code, ZEXT_ERR_POLICY_OFF);
+            assert!(is_null(&refused), "a refused publisher is left null");
+
+            let (mut publisher, code) = declare_for(zs, "demo/addr/both/one", &x_id);
+            if cfg!(feature = "engine-tokio") {
+                assert_eq!(
+                    code, ZEXT_ERR_UNSUPPORTED,
+                    "the tokio engine addresses none"
+                );
+                assert!(is_null(&publisher));
+            } else {
+                assert_eq!(code, Z_OK);
+                until("the publisher to match", || matching(&publisher));
+
+                // A write of it naming a node of its own is refused.
+                let mut report = fresh_report();
+                let stated = zext_publication_options_t {
+                    destination: &x_id,
+                    report: &mut report,
+                    ..zext_publication_options_t::default()
+                };
+                let mut bytes = payload();
+                assert_eq!(
+                    zext_publisher_put(
+                        z_publisher_loan(&publisher),
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &stated
+                    ),
+                    ZEXT_ERR_UNSUPPORTED
+                );
+                assert_eq!(report.outcome, ZEXT_SEND_REFUSED);
+
+                #[cfg(feature = "publisher-settings")]
+                {
+                    use crate::publisher_settings::{
+                        zext_publisher_set_settings, zext_publisher_settings,
+                        zext_publisher_settings_t, ZEXT_QOS_DESTINATION,
+                    };
+                    let mut read = zext_publisher_settings_t {
+                        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                        ..zext_publisher_settings_t::default()
+                    };
+                    assert_eq!(
+                        zext_publisher_settings(z_publisher_loan(&publisher), &mut read),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        read.allowed_destination,
+                        wz_session_core::locality::Locality::Remote as u8,
+                        "a publisher for one node reaches none of the session's own"
+                    );
+                    let any = zext_publisher_settings_t {
+                        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                        stated: ZEXT_QOS_DESTINATION,
+                        allowed_destination: wz_session_core::locality::Locality::Any as u8,
+                        ..zext_publisher_settings_t::default()
+                    };
+                    assert_eq!(
+                        zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
+                        ZEXT_ERR_UNSUPPORTED,
+                        "its reach is not changed"
+                    );
+                }
+
+                let mut bytes = payload();
+                assert_eq!(
+                    z_publisher_put(
+                        z_publisher_loan(&publisher),
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null()
+                    ),
+                    Z_OK
+                );
+                until("the addressed put", || {
+                    !heard_on(&to_x, "demo/addr/both/one").is_empty()
+                });
+                let after = key("demo/addr/both/after");
+                let mut bytes = payload();
+                assert_eq!(
+                    z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                    Z_OK
+                );
+                until("the CONTROL", || {
+                    !heard_on(&to_y, "demo/addr/both/after").is_empty()
+                });
+                assert!(
+                    heard_on(&to_y, "demo/addr/both/one").is_empty(),
+                    "the other node heard no put of a publisher for the first"
+                );
+                z_publisher_drop(z_publisher_move(&mut publisher));
+
+                // Its matching status counts the one node: nothing matches on a key only the
+                // other node subscribes to.
+                let (mut plain, code) = declare_for(zs, "demo/addr/y/only", core::ptr::null());
+                assert_eq!(code, Z_OK, "no destination is z_declare_publisher");
+                until("CONTROL: the plain publisher to match", || matching(&plain));
+                z_publisher_drop(z_publisher_move(&mut plain));
+                let (mut lonely, code) = declare_for(zs, "demo/addr/y/only", &x_id);
+                assert_eq!(code, Z_OK);
+                assert!(
+                    !matching(&lonely),
+                    "the node it is for subscribes to nothing there"
+                );
+                let mut report = fresh_report();
+                let stated = zext_publication_options_t {
+                    report: &mut report,
+                    ..zext_publication_options_t::default()
+                };
+                let mut bytes = payload();
+                assert_eq!(
+                    zext_publisher_put(
+                        z_publisher_loan(&lonely),
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &stated
+                    ),
+                    Z_OK
+                );
+                assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+                z_publisher_drop(z_publisher_move(&mut lonely));
+            }
+
+            for subscriber in &mut subscribers {
+                z_subscriber_drop(z_subscriber_move(subscriber));
+            }
+            close(y);
+            close(x);
+            close(hub);
         }
     }
 }
