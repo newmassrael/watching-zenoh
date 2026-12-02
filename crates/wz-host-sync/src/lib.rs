@@ -292,25 +292,6 @@ impl RawLock {
     fn wake_waiter(&self) {
         sys::wake_one(&self.state);
     }
-
-    /// [`Self::lock`] as a call of one body. A caller with many sites off the receive's path
-    /// (a door's shared set, taken at a declaration and never at a sample) pays a call at each
-    /// site in place of the exchange and its branch, which the receive's own takes keep in line.
-    #[inline(never)]
-    pub fn lock_called(&self) {
-        self.lock();
-    }
-
-    /// [`Self::unlock`] as a call of one body, the release of a take made by
-    /// [`Self::lock_called`].
-    ///
-    /// # Safety
-    /// The calling thread holds the lock.
-    #[inline(never)]
-    pub unsafe fn unlock_called(&self) {
-        // SAFETY: the caller holds the lock (this function's contract).
-        unsafe { self.unlock() }
-    }
 }
 
 impl Default for RawLock {
@@ -1720,13 +1701,6 @@ mod tests {
                 "a release clears it"
             );
             assert!(lock.try_lock(), "a free lock is taken by a try");
-            // SAFETY: this thread holds it.
-            unsafe { lock.unlock_called() };
-            lock.lock_called();
-            assert!(
-                !lock.try_lock(),
-                "a called take holds it as an inline one does"
-            );
             // SAFETY: this thread holds it.
             unsafe { lock.unlock() };
         }
