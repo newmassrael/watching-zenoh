@@ -140,6 +140,10 @@ _E2E_BLOCK_HEADER = (
 #: gained, written by one function of their own so that their cell is born at 35
 #: and not at 34 with `silence_ms`.
 _E2E_BLOCK_FACTS_HEADER = "the `previous_counter`, `counter_step`, `max_gap` and `timeout_ms` of an `e2e` block"
+#: Summary revision 12: what became of the SNs the gaps skipped, three of the four
+#: being sums of SNs as `missing` is.
+_SEQUENCE_PARTS_HEADER = "the `unfilled`, `pending` and `untracked` of the summary's `sequence` group"
+_SEQUENCE_PARTS_ROW = "`unfilled`, `pending` and `untracked` take the integer rule"
 
 #: (file, enclosing fn) -> the cells that function writes through a door, one per call.
 CELLS: dict[tuple[str, str], tuple[Cell, ...]] = {
@@ -259,6 +263,10 @@ CELLS: dict[tuple[str, str], tuple[Cell, ...]] = {
     ),
     ("crates/wz-capture/src/report.rs", "sequence_json"): (
         Cell("summary", "the sequence group's missing", "of the summary's `sequence` group", "the sequence group's `missing`"),
+        # Summary revision 12: the three parts of `missing` that are sums of SNs.
+        Cell("summary", "the sequence group's unfilled", _SEQUENCE_PARTS_HEADER, _SEQUENCE_PARTS_ROW, born=12),
+        Cell("summary", "the sequence group's pending", _SEQUENCE_PARTS_HEADER, _SEQUENCE_PARTS_ROW, born=12),
+        Cell("summary", "the sequence group's untracked", _SEQUENCE_PARTS_HEADER, _SEQUENCE_PARTS_ROW, born=12),
     ),
     ("crates/wz-capture/src/retention_json.rs", "retention_json"): (
         Cell("retention", "oldest_ts_ns", "`oldest_ts_ns` in the retention document", "`oldest_ts_ns`"),
@@ -285,6 +293,17 @@ CELLS: dict[tuple[str, str], tuple[Cell, ...]] = {
             "every integer of a `segment` block",
             "every integer of a `segment` block",
             born=59,
+        ),
+    ),
+    # Field document 90: the SN a late frame filled and what its hole still
+    # lacks, the two wire integers of a row's `sn` a hole gives it, one writer.
+    ("crates/wz-capture/src/fields_json.rs", "push_hole_integer"): (
+        Cell(
+            "fields",
+            "a row's sn.filled_sn and sn.hole_remaining",
+            "the `filled_sn` and `hole_remaining` of a row's `sn`",
+            "`filled_sn` and `hole_remaining` take the integer rule",
+            born=90,
         ),
     ),
     # Field document 62: the two sequence numbers of an aborted row's `chain`,

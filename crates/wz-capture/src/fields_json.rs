@@ -5000,6 +5000,8 @@ struct SnRow {
     verdict: SnVerdictWord,
     /// `Some` only for [`SnVerdictWord::Gap`].
     missing: Option<u64>,
+    /// The hole of a gap and of a late frame that fills one.
+    hole: SnHole,
     direction: Direction,
     priority: wz_session_core::qos::Priority,
     reliable: bool,
@@ -5030,6 +5032,16 @@ struct ChainRow {
     displaced: Option<DisplacedWord>,
 }
 
+/// What a row says about the hole a gap left: the hole a `gap` row opens,
+/// and the hole a `reordered` row fills with the SN it carries and what that
+/// hole still lacks after it. Every field `None` on every other row.
+#[derive(Clone, Copy, Default)]
+struct SnHole {
+    hole: Option<u64>,
+    filled_sn: Option<u64>,
+    remaining: Option<u64>,
+}
+
 /// The one word per `SnVerdict` variant this document writes under
 /// `sn.verdict`.
 ///
@@ -5043,21 +5055,43 @@ enum SnVerdictWord {
     Duplicate,
     Gap,
     OutOfWindow,
+    Reordered,
     WithoutResolution,
 }
 
 impl SnVerdictWord {
     /// Exhaustive over the session's enum, so a verdict added there fails to
     /// compile here rather than reaching a consumer under no word.
-    fn of(verdict: &wz_session_core::passive::SnVerdict) -> (Self, Option<u64>) {
+    fn of(verdict: &wz_session_core::passive::SnVerdict) -> (Self, Option<u64>, SnHole) {
         use wz_session_core::passive::SnVerdict;
+        let none = SnHole::default();
         match *verdict {
-            SnVerdict::WithoutResolution => (Self::WithoutResolution, None),
-            SnVerdict::Baseline => (Self::Baseline, None),
-            SnVerdict::Continuous => (Self::Continuous, None),
-            SnVerdict::Gap { missing } => (Self::Gap, Some(missing)),
-            SnVerdict::Duplicate => (Self::Duplicate, None),
-            SnVerdict::OutOfWindow => (Self::OutOfWindow, None),
+            SnVerdict::WithoutResolution => (Self::WithoutResolution, None, none),
+            SnVerdict::Baseline => (Self::Baseline, None, none),
+            SnVerdict::Continuous => (Self::Continuous, None, none),
+            SnVerdict::Gap { missing, hole } => (
+                Self::Gap,
+                Some(missing),
+                SnHole {
+                    hole: Some(hole),
+                    ..none
+                },
+            ),
+            SnVerdict::Duplicate => (Self::Duplicate, None, none),
+            SnVerdict::OutOfWindow => (Self::OutOfWindow, None, none),
+            SnVerdict::Reordered {
+                hole,
+                sn,
+                remaining,
+            } => (
+                Self::Reordered,
+                None,
+                SnHole {
+                    hole: Some(hole),
+                    filled_sn: Some(sn),
+                    remaining: Some(remaining),
+                },
+            ),
         }
     }
 
@@ -5068,6 +5102,7 @@ impl SnVerdictWord {
             Self::Duplicate => "duplicate",
             Self::Gap => "gap",
             Self::OutOfWindow => "out_of_window",
+            Self::Reordered => "reordered",
             Self::WithoutResolution => "without_resolution",
         }
     }
@@ -5079,7 +5114,8 @@ impl SnVerdictWord {
             Self::Continuous => Self::Duplicate,
             Self::Duplicate => Self::Gap,
             Self::Gap => Self::OutOfWindow,
-            Self::OutOfWindow => Self::WithoutResolution,
+            Self::OutOfWindow => Self::Reordered,
+            Self::Reordered => Self::WithoutResolution,
             Self::WithoutResolution => return None,
         })
     }
@@ -5400,10 +5436,11 @@ fn sn_row(frame: &PassiveFrame) -> Option<SnRow> {
         // absence rather than guessed.
         _ => return None,
     };
-    let (word, missing) = SnVerdictWord::of(verdict);
+    let (word, missing, hole) = SnVerdictWord::of(verdict);
     Some(SnRow {
         verdict: word,
         missing,
+        hole,
         direction: frame.direction,
         priority,
         reliable,
@@ -5428,6 +5465,15 @@ fn push_session_row<W: DocOut>(row: &SessionRow, out: &mut W) {
                 Some(n) => out.uint_exact(n),
                 None => out.null(),
             }
+            // Revision 90. The hole is a count of the direction's gaps and
+            // stays a bare number; the SN filled and what the hole still lacks
+            // are wire values as wide as the ring, and take the integer door.
+            out.key("hole");
+            out.opt_uint(sn.hole.hole);
+            out.key("filled_sn");
+            push_hole_integer(sn.hole.filled_sn, out);
+            out.key("hole_remaining");
+            push_hole_integer(sn.hole.remaining, out);
             out.key("conduit");
             out.open_map();
             out.key("direction");
@@ -5491,6 +5537,16 @@ fn push_session_row<W: DocOut>(row: &SessionRow, out: &mut W) {
 /// ring, which can pass 2^53.
 fn push_chain_sn<W: DocOut>(sn: u64, out: &mut W) {
     out.uint_exact(sn);
+}
+
+/// One of the two wire integers of a row's `sn` that a hole gives it (`filled_sn`
+/// and `hole_remaining`), `null` where the row fills no hole: through the integer
+/// door, one writer.
+fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
+    match value {
+        Some(n) => out.uint_exact(n),
+        None => out.null(),
+    }
 }
 
 /// The captured packet holding a row's FIRST BYTE, and the link
@@ -10520,6 +10576,18 @@ mod tests {
                 sn: Some(SnRow {
                     verdict: word,
                     missing: matches!(word, SnVerdictWord::Gap).then_some(1),
+                    hole: match word {
+                        SnVerdictWord::Gap => SnHole {
+                            hole: Some(1),
+                            ..SnHole::default()
+                        },
+                        SnVerdictWord::Reordered => SnHole {
+                            hole: Some(1),
+                            filled_sn: Some(2),
+                            remaining: Some(0),
+                        },
+                        _ => SnHole::default(),
+                    },
                     direction: Direction::A,
                     priority: Priority::from_wire(band),
                     reliable: true,
@@ -10535,6 +10603,7 @@ mod tests {
                 sn: Some(SnRow {
                     verdict: SnVerdictWord::Continuous,
                     missing: None,
+                    hole: SnHole::default(),
                     direction: Direction::B,
                     priority: Priority::from_wire(band),
                     reliable: false,
@@ -11007,6 +11076,47 @@ mod tests {
                 crate::doc_revision::envelope(crate::doc_revision::FIELDS)
             )),
             "and the document says the revision the table declares: {doc}"
+        );
+    }
+
+    /// A LATE FRAME INTO A GAP'S HOLE IS `reordered` AND NAMES THE GAP'S HOLE.
+    ///
+    /// The gap row names the hole its skipped SNs make, each late frame names
+    /// the same hole with the SN it filled and what the hole still lacks, a
+    /// second copy of a filled SN is `out_of_window`, and every other row
+    /// carries the three keys as `null`. The second hole is past the exact
+    /// integer line, so its SN and its remainder are strings. Asserted on the
+    /// raw text, so the key order and the integer door are both held.
+    #[test]
+    fn a_late_frame_into_a_gaps_hole_is_a_reordered_row_naming_the_hole() {
+        let wide = 1u64 << 60;
+        let (d, file) =
+            crate::datagram_tests::wide_sn_dissection_with_file(&[1, 4, 2, 3, 3, 1 + wide, wide]);
+        let doc = fields_json(&d, &file, None, None);
+        for row in [
+            r#""verdict":"baseline","missing":null,"hole":null,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"gap","missing":2,"hole":1,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"reordered","missing":null,"hole":1,"filled_sn":2,"hole_remaining":1"#,
+            r#""verdict":"reordered","missing":null,"hole":1,"filled_sn":3,"hole_remaining":0"#,
+            r#""verdict":"out_of_window","missing":null,"hole":null,"filled_sn":null,"hole_remaining":null"#,
+            r#""verdict":"reordered","missing":null,"hole":2,"filled_sn":"1152921504606846976","hole_remaining":"1152921504606846971""#,
+        ] {
+            assert!(doc.contains(row), "{row} in {doc}");
+        }
+        let health = d.framing_health();
+        assert_eq!(
+            (
+                health.sn_reordered,
+                health.sn_out_of_window,
+                health.sn_pending
+            ),
+            (3, 1, wide - 5),
+            "{health:?}"
+        );
+        assert_eq!(
+            health.sn_missing,
+            health.sn_reordered + health.sn_unfilled + health.sn_pending + health.sn_untracked,
+            "the parts of missing add up to it: {health:?}"
         );
     }
 

@@ -6812,7 +6812,9 @@ pub struct FramingHealth {
     pub resync_skipped_bytes: u64,
     /// Data frames observed, the denominator for everything below.
     pub sn_frames: u64,
-    /// Frames the sender numbered and this reader never saw.
+    /// Frames the sender numbered and this reader had not seen when the next
+    /// frame on their conduit arrived. A frame that arrived later into the hole
+    /// is counted here and in `sn_reordered`.
     pub sn_missing: u64,
     /// How many gaps that total is spread across.
     pub sn_gaps: u64,
@@ -6824,6 +6826,22 @@ pub struct FramingHealth {
     /// Frames no ring resolution was observed for, so no verdict was possible.
     /// Without it `sn_missing = 0` is unreadable.
     pub sn_without_resolution: u64,
+    /// Frames that arrived late into a hole a gap left: reorder, not loss.
+    /// The four counts from here split `sn_missing` by what became of each SN
+    /// a gap skipped, and sum to it
+    /// ([`wz_session_core::passive::SnAccounting::reordered`]).
+    pub sn_reordered: u64,
+    /// SNs a gap skipped whose hole closed for good without them: the
+    /// conduit moved more than the ring's backward window past them, the
+    /// sender started its SNs again, or the flow was retired.
+    pub sn_unfilled: u64,
+    /// SNs a gap skipped that a later frame can still fill, in the flows held
+    /// now. Once the capture is over, `sn_unfilled + sn_pending` is what the
+    /// gaps skipped and no frame ever filled.
+    pub sn_pending: u64,
+    /// SNs a gap skipped that left tracking because a direction held more open
+    /// holes than the reader keeps: whether they arrived later is not known.
+    pub sn_untracked: u64,
     /// R311y611 (§1.4b) — messages decoded whose header set a flag bit its own
     /// MID does not define.
     ///
@@ -6906,13 +6924,18 @@ fn add_sn(h: &mut FramingHealth, a: wz_session_core::passive::SnAccounting) {
     h.sn_duplicates += a.duplicates;
     h.sn_out_of_window += a.out_of_window;
     h.sn_without_resolution += a.without_resolution;
+    h.sn_reordered += a.reordered;
+    // Sums of SNs, saturating as `sn_missing` does.
+    h.sn_unfilled = h.sn_unfilled.saturating_add(a.unfilled);
+    h.sn_pending = h.sn_pending.saturating_add(a.pending);
+    h.sn_untracked = h.sn_untracked.saturating_add(a.untracked);
 }
 
 /// Fold one direction's sequence-number accounting into a running total of the
 /// same type.
 ///
-/// [`add_sn`] is this rule for [`FramingHealth`], which spreads the six counters
-/// over six prefixed fields; the datagram-only total keeps the type the
+/// [`add_sn`] is this rule for [`FramingHealth`], which spreads the ten counters
+/// over ten prefixed fields; the datagram-only total keeps the type the
 /// session reports, so it has no second spelling of them to drift from.
 fn add_sequence(
     total: &mut wz_session_core::passive::SnAccounting,
@@ -6925,6 +6948,10 @@ fn add_sequence(
     total.duplicates += a.duplicates;
     total.out_of_window += a.out_of_window;
     total.without_resolution += a.without_resolution;
+    total.reordered += a.reordered;
+    total.unfilled = total.unfilled.saturating_add(a.unfilled);
+    total.pending = total.pending.saturating_add(a.pending);
+    total.untracked = total.untracked.saturating_add(a.untracked);
 }
 
 /// A whole capture, dissected: every TCP connection in it, read as a zenoh
@@ -16931,9 +16958,9 @@ mod datagram_tests {
     ///
     /// `framing_health` adds the sequence counters of every link, so TCP frames
     /// sit in the `sn_frames` a datagram loss rate would divide by. The capture
-    /// below holds both kinds: eight numbered datagram frames with a gap of
-    /// four, two repeats and three stale numbers among them, and five numbered
-    /// stream frames
+    /// below holds both kinds: thirteen numbered datagram frames with a gap of
+    /// seven, two repeats, three late frames into the gap's hole and five
+    /// stale numbers among them, and five numbered stream frames
     /// the stream session cannot judge. Each counter of `datagram_sequence` is
     /// asserted on the datagram links alone, and the sum is asserted to be the
     /// two shares, so a total that quietly included the stream side fails here
@@ -16964,13 +16991,13 @@ mod datagram_tests {
         feed(&mut d, false, &init_datagram(true, &[]), &mut at);
         feed(&mut d, true, &open_datagram(false), &mut at);
         feed(&mut d, false, &open_datagram(true), &mut at);
-        // 0, 1, then a jump to 6 (frames 2 to 5 are missing: one gap of four),
-        // 6 twice more (two repeats) and 2, 3, 4 (behind the baseline, which
-        // a stale number does not move: reorder or stale datagrams, not loss).
-        // The five counters take five different values on purpose, so a
-        // transposed pair cannot pass: a symmetric capture reads the same
-        // either way round.
-        for sn in [0u8, 1, 6, 6, 6, 2, 3, 4] {
+        // 0, 1, then a jump to 9 (frames 2 to 8 are missing: one gap of seven),
+        // 9 twice more (two repeats), 2, 3, 4 (late into the gap's hole, which
+        // leaves 5 to 8 open) and 0 five times (behind the baseline and in no
+        // hole: stale). None of the late or stale numbers moves the baseline.
+        // The counters take different values on purpose, so a transposed pair
+        // cannot pass: a symmetric capture reads the same either way round.
+        for sn in [0u8, 1, 9, 9, 9, 2, 3, 4, 0, 0, 0, 0, 0] {
             feed(&mut d, true, &frame(sn), &mut at);
         }
         let datagram_only = d.datagram_sequence();
@@ -16983,12 +17010,22 @@ mod datagram_tests {
                 datagram_only.out_of_window,
                 datagram_only.without_resolution
             ),
-            (8, 4, 1, 2, 3, 0),
+            (13, 7, 1, 2, 5, 0),
             "the datagram links' own accounting: {datagram_only:?}"
         );
         assert_eq!(
+            (
+                datagram_only.reordered,
+                datagram_only.unfilled,
+                datagram_only.pending,
+                datagram_only.untracked
+            ),
+            (3, 0, 4, 0),
+            "what became of the gap's seven: {datagram_only:?}"
+        );
+        assert_eq!(
             d.framing_health().sn_frames,
-            8,
+            13,
             "with no stream flow the total and the datagram share agree"
         );
 
@@ -17001,7 +17038,7 @@ mod datagram_tests {
         let total = d.framing_health();
         assert_eq!(
             (total.sn_frames, total.sn_without_resolution),
-            (13, 5),
+            (18, 5),
             "the sum holds both links: {total:?}"
         );
         assert_eq!(
@@ -17009,6 +17046,68 @@ mod datagram_tests {
             datagram_only,
             "and the datagram share did not move when stream frames arrived"
         );
+    }
+
+    /// A RETIRED FLOW'S OPEN HOLES ARE NEVER FILLED: what a gap left open is
+    /// `pending` while the flow is held, and `unfilled` once the flow cap has
+    /// retired it, in the datagram share and in the all-links total alike.
+    #[test]
+    fn a_retired_flows_open_holes_are_counted_unfilled() {
+        let frame = |sn: u8| {
+            let mut wire = alloc::vec![
+                wz_session_core::wire_const::T_MID_FRAME
+                    | wz_session_core::wire_const::FLAG_T_FRAME_R,
+                sn,
+            ];
+            wire.extend_from_slice(&TWO_OAM_RECORDS);
+            wire
+        };
+        let mut d = Dissection::with_limits(DissectionLimits {
+            max_flows_per_table: Some(1),
+            ..DissectionLimits::default()
+        });
+        let mut at = 0usize;
+        let mut feed = |d: &mut Dissection, from_low: bool, message: &[u8]| {
+            let packet = if from_low {
+                udp_packet([10, 0, 0, 1], 43210, [10, 0, 0, 2], 7447, message)
+            } else {
+                udp_packet([10, 0, 0, 2], 7447, [10, 0, 0, 1], 43210, message)
+            };
+            d.push_packet(LINKTYPE_ETHERNET, at, &packet);
+            at += 1;
+        };
+        feed(&mut d, true, &init_datagram(false, &[]));
+        feed(&mut d, false, &init_datagram(true, &[]));
+        feed(&mut d, true, &open_datagram(false));
+        feed(&mut d, false, &open_datagram(true));
+        // A gap of three (1 to 3), and 2 late into it: 1 and 3 stay open.
+        for sn in [0u8, 4, 2] {
+            feed(&mut d, true, &frame(sn));
+        }
+        let held = d.datagram_sequence();
+        assert_eq!(
+            (held.missing, held.reordered, held.unfilled, held.pending),
+            (3, 1, 0, 2),
+            "while the flow is held its holes may still be filled: {held:?}"
+        );
+        assert_eq!(d.framing_health().sn_pending, 2);
+
+        // Another flow takes the only slot and retires this one.
+        let other = udp_packet([10, 0, 0, 3], 43211, [10, 0, 0, 4], 7447, &frame(0));
+        d.push_packet(LINKTYPE_ETHERNET, at, &other);
+        let retired = d.datagram_sequence();
+        assert_eq!(
+            (
+                retired.missing,
+                retired.reordered,
+                retired.unfilled,
+                retired.pending
+            ),
+            (3, 1, 2, 0),
+            "a retired flow's open SNs are never filled: {retired:?}"
+        );
+        let total = d.framing_health();
+        assert_eq!((total.sn_unfilled, total.sn_pending), (2, 0), "{total:?}");
     }
 
     /// THE DATAGRAM-ONLY TOTAL NEVER DECREASES: an evicted datagram flow's

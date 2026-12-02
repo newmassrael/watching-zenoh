@@ -1237,6 +1237,12 @@
  *
  * It applies to a `uint` (and a `bits`) field's `value` in every field tree;
  * to the `missing` of a row's `sn` and of the summary's `sequence` group; to
+ * the `filled_sn` and `hole_remaining` of a row's `sn` (keys that exist from
+ * field document 90 and take the rule from their first appearance: an SN and a
+ * count of a hole's SNs are as wide as the session's ring); to the
+ * `unfilled`, `pending` and `untracked` of the summary's `sequence` group
+ * (keys that exist from summary revision 12 and take the rule from their first
+ * appearance: each is a sum of SNs, as `missing` is); to
  * the `id` and `solicited_by` values the census and the summary write for a
  * declaration, an interest request and an unresolved alias; to the
  * `keyexpr_id` of a `carried` entry (a key that exists from field document 24
@@ -1332,6 +1338,7 @@
  * Per ROW:
  *
  *   "sn":{"verdict":..,"missing":N|null,
+ *         "hole":N|null,"filled_sn":N|null,"hole_remaining":N|null,
  *         "conduit":{"direction":"a"|"b","priority":..,"reliable":bool}}
  *
  *     The sequence-number verdict, judged against the previous frame on the
@@ -1345,7 +1352,29 @@
  *     `verdict` is one of `baseline` (first frame on the conduit),
  *     `continuous`, `gap`, `duplicate`, `out_of_window` (behind, or past the
  *     forward half-window -- a participant drops these, so they are not loss),
- *     or `without_resolution` (no InitAck seen, so the ring is unknown). That
+ *     `reordered` (field document 90: behind the previous frame, with an SN an
+ *     earlier `gap` on the same conduit skipped -- the frame was not lost, it
+ *     arrived late), or `without_resolution` (no InitAck seen, so the ring is
+ *     unknown).
+ *
+ *     `hole`, `filled_sn` and `hole_remaining` (field document 90) pair the
+ *     two. A `gap` row's `hole` names the hole its skipped SNs make: the gap's
+ *     place among its direction's gaps, from 1. A `reordered` row's `hole` names
+ *     the hole it fills, `filled_sn` is the SN it filled and `hole_remaining`
+ *     what that hole still lacks after it, so a row of `hole_remaining` 0 closes
+ *     its gap. Pair them by `conduit.direction` and `hole`. Every other word
+ *     carries the three as `null`, and `filled_sn` and `hole_remaining` are
+ *     `null` on a `gap` row. An SN is filled once: a second copy of it is
+ *     `out_of_window`. A row is never revised, so a `gap` row's `missing` still
+ *     counts the SNs that arrive later. A hole is followed while the conduit's
+ *     last frame is less than the ring's backward window past it and while a
+ *     direction has no more than eight runs of open SNs (a fill in the middle of
+ *     a hole makes two); past that its oldest SNs leave tracking, and a frame
+ *     carrying one reads `out_of_window`. The summary's `sequence` group counts
+ *     what became of every SN a gap skipped: `reordered` frames filled one,
+ *     `unfilled` SNs saw their hole close for good, `pending` ones may still
+ *     be filled and `untracked` ones left tracking past that bound; the four sum
+ *     to `missing`. That
  *     word stays on a Fragment whose chain IS followed without the ring (see
  *     the fragment chain paragraph above): following a chain is not a verdict.
  *     On a multicast group (field-document revision 48) the ring is the one
@@ -1857,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":89,"key":"kind","values":[...],
+ *     {"name":"fields","revision":90,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -7072,7 +7101,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":89,"key":"state",
+ *     "value_families":[{"name":"fields","revision":90,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -10075,7 +10104,9 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  *      "health":{...},
  *      "flows_seen":{"stream":S,"datagram":D},
  *      "datagram_sequence":{"frames":F,"missing":M,"gaps":G,"duplicates":U,
- *                           "out_of_window":W,"without_resolution":N}}
+ *                           "out_of_window":W,"without_resolution":N,
+ *                           "reordered":O,"unfilled":L,"pending":P,
+ *                           "untracked":T}}
  *
  * `health` is the summary's `health` object byte for byte, from the same
  * emitter, so the code that reads one reads the other and neither can report a
@@ -10096,7 +10127,7 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * flow -- on a capture with no TCP packet at all it is not zero.
  *
  * (health revision 2) `datagram_sequence` is the `sequence` group of `health`
- * over the datagram links alone: the same six counters with the same meaning,
+ * over the datagram links alone: the same counters with the same meaning,
  * so one reader reads both. `health.sequence` is the sum over every link, which
  * puts TCP frames in the denominator of any loss rate taken from it, and the
  * sum cannot be split afterwards. This is the datagram share. It is
@@ -10122,6 +10153,15 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * link type is not read, with that link type and how many of its packets were
  * skipped; see wz_dissect_pcap_summary, revision 8, which writes it from the
  * same emitter.
+ *
+ * (health revision 8) both sequence groups carry `reordered`, `unfilled`,
+ * `pending` and `untracked` after `without_resolution`: what became of the SNs
+ * the gaps skipped, which sum to `missing` (see the `sn` paragraph of the field
+ * document, revision 90). On a live handle `pending` is what a later frame may
+ * still fill; a flow the flow cap retires moves its `pending` into `unfilled`,
+ * so once the capture is over `unfilled + pending` is what no frame filled.
+ * `unfilled`, `pending` and `untracked` follow the integer rule, as
+ * `missing` does.
  *
  * A READ, and `h` is const to say so: the counters are read where they sit, no
  * record is handed out and no id is settled, so the next
