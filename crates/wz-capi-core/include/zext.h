@@ -4067,7 +4067,8 @@ z_result_t zext_declare_advanced_publisher_in(
  * and then it. Under ZEXT_HISTORY_REFUSE_NEW it is neither held nor
  * delivered and what is held stays: a sequenced source's sample is then a
  * hole its recovery asks for again, or tells the miss listeners of once
- * given up; a timestamped source's is lost.
+ * given up; a timestamped source's is lost, and counted
+ * (zext_advanced_subscriber_losses).
  *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_ERR_NULL for a NULL
  * storage or bytes; Z_EINVAL for a struct_size refused, an unknown overflow,
@@ -4080,6 +4081,27 @@ z_result_t zext_declare_advanced_subscriber_in(
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     ze_advanced_subscriber_options_t *options,
     const zext_history_storage_t *storage);
+
+/* What an advanced subscriber lost that no miss listener could be told of,
+ * as zext_advanced_subscriber_losses writes it. */
+typedef struct zext_advanced_subscriber_losses_t {
+  size_t struct_size;    /* sizeof this struct, set by the program */
+  uint64_t unattributed; /* samples of no source lost since the subscriber
+                            was declared; saturates */
+} zext_advanced_subscriber_losses_t;
+
+/* The samples sub lost that no miss listener could be told of: a sample of
+ * no source (a timestamped publisher's, or one with neither a sequence
+ * number nor a time) that it had no room to hold back or that could no
+ * longer be handed on. A miss listener is told a hole by its source, which
+ * these have none of; a sequenced source's loss is such a hole and is not
+ * counted here.
+ *
+ * Z_OK and the count; Z_ERR_NULL for a NULL out or sub; Z_EINVAL for a
+ * struct_size short of the struct. A refusal writes nothing. */
+z_result_t zext_advanced_subscriber_losses(
+    const ze_loaned_advanced_subscriber_t *sub,
+    zext_advanced_subscriber_losses_t *out);
 #endif
 
 /* Set the clock the advanced publishers of session stamp their samples'
