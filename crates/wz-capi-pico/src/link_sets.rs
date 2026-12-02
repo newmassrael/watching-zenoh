@@ -44,14 +44,7 @@ use crate::query::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_opt
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
 
-/// A set of the session's links, one bit per slot: bit `n` names slot `n`. Made by
-/// [`zext_link_set_from_slots`]; a value that names no slot is no set, and every door refuses it.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct zext_link_set_t {
-    /// The slots of the set, bit `n` for slot `n`.
-    pub slots: u64,
-}
+pub use crate::link_slots::zext_link_set_t;
 
 /// Write into `out` the set of the `count` slots `slots` names; a slot named twice is named
 /// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_ERR_INVALID`

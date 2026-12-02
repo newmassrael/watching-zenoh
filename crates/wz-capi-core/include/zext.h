@@ -1331,7 +1331,7 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
  * groups the session joins is slot 32 + k. A link no slot names (a port past
  * row 30, a group past row 31) is used by an entity that states no set only.
  * Part of the unstable surface, and present only in a build with the
- * switch-doors capability. The 64 slots are fixed: a set of more links is a
+ * switch-doors or the token-state capability. The 64 slots are fixed: a set of more links is a
  * new type with doors of its own, as a stream's slot rows are, and this one
  * keeps its size and meaning. */
 typedef struct {
@@ -1515,6 +1515,9 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows,
                                       size_t count);
 
+/* ---- A token's state (token-state) ------------------------------------- */
+
+#if defined(WZ_FEATURE_TOKEN_STATE) && WZ_FEATURE_TOKEN_STATE == 1
 /* Where a liveliness token stands with the peers of the links it may use (its
  * set, every link for a token declared with none). PENDING: no such link is
  * up. OPENING: one that is up still owes its peer the token. ACTIVE: every
@@ -1524,7 +1527,9 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
  * through. told names the links whose peer holds it, told_unnamed a link no
  * slot names; last_error is Z_ERR_TRANSPORT_TX_FAILED while a link that owes
  * it waits to send again a turn it refused, Z_OK otherwise. Sized: the whole
- * struct is its base. */
+ * struct is its base. Part of the unstable surface, and present only in a
+ * build with the token-state capability, apart from switch-doors: a program
+ * reads a token's state without stating any set. */
 typedef uint8_t zext_token_phase_t;
 #define ZEXT_TOKEN_PENDING 0
 #define ZEXT_TOKEN_OPENING 1
@@ -1542,10 +1547,9 @@ typedef struct zext_liveliness_token_state_t {
 /* Z_OK and the state (CLOSED included); Z_ERR_NULL for a NULL token or out;
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
  * engine that keeps no such record. A refusal writes nothing. */
-#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
                                          zext_liveliness_token_state_t *out);
-#endif
+#endif /* WZ_FEATURE_TOKEN_STATE */
 
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 

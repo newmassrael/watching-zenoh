@@ -1849,6 +1849,21 @@ implies = ["query", "queryable", "liveliness", "unstable-api"]
 help = "The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off)."
 
 [[capability]]
+id = "token-state"
+kconfig = "WZ_CAP_TOKEN_STATE"
+# Off by default: zenoh-pico sends a token's declaration once and keeps no state of it. The door
+# reads where a liveliness token stands with the peers of the links it may use, naming the links
+# by the slots of a zext_link_set_t; a capability of its own, apart from switch-doors, so a program
+# that reads a token's state states no set to have it. On the cooperative engine it selects
+# link-sets, which numbers the links.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["liveliness", "unstable-api"]
+help = "Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_state, wz-own door)."
+
+[[capability]]
 id = "config-policy"
 kconfig = "WZ_CAP_CONFIG_POLICY"
 # On in a build that names nothing, which has had these doors in every build, and off in the

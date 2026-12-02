@@ -558,6 +558,8 @@ mod link_properties;
 pub mod link_reads;
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
+#[cfg(any(feature = "switch-doors", feature = "token-state"))]
+mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
 #[cfg(feature = "switch-doors")]
 pub mod link_table;
@@ -664,6 +666,7 @@ mod sim_world;
     feature = "event-ring",
     feature = "segment-sender",
     feature = "switch-doors",
+    feature = "token-state",
     feature = "session-step",
     all(
         not(wz_additional_apart),
@@ -727,6 +730,10 @@ pub mod sync;
 // whichever engine the build has.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+// Where a liveliness token stands with the peers of its links: a wz door (`zext.h`) of the
+// unstable surface, a family of its own apart from the doors that state a set.
+#[cfg(feature = "token-state")]
+pub mod token_state;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

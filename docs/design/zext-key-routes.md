@@ -26,15 +26,15 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 | 2b. A set given by a table of the config | `zext_config_entity_links` | `switch-doors` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `switch-doors` |
 | 4. Local declarations against a closed key set | none: every engine's declaration asks the session's key gate | policy `key-set` |
-| 5. A token's state | `zext_liveliness_token_state` | `switch-doors` |
+| 5. A token's state | `zext_liveliness_token_state` | `token-state` |
 
 Items 1 to 3 are the same capability as the doors they extend: they are the questions and the
 statements of one policy, `entity-link-restriction`, and a program that has one has the others.
-Item 5 is under the same capability: its answer names the links that hold the token by slot,
-and only a build that numbers its links (the cooperative engine's `link-sets`, which
-`switch-doors` selects) can name them; a capability of its own would have to select the same
-numbering, and would add a name to every gate of the build's capabilities for no build that
-differs.
+Item 5 is a capability of its own, `token-state`: one capability per door family, as wz's other
+zext doors are, so a program that reads where a token stands states no set to have the door. Its
+answer names the links that hold the token by slot, so on the cooperative engine it selects the
+same numbering `switch-doors` does (`link-sets`); the value both families name links by,
+`zext_link_set_t`, is in a build of either.
 
 ## 1. A key expression declared on some links
 
@@ -339,7 +339,7 @@ not `ACTIVE`.
 
 1. This note.
 2. Item 3 (the per-link answer of a filter), then 2a (an entity's set read back), on both engines.
-3. Item 5 (a token's state), under `switch-doors`.
+3. Item 5 (a token's state), first under `switch-doors`, then moved to its own `token-state`.
 4. Item 1 (a key expression on some links), then 2b (the table), since the table's entities take
    a declared key's set into account through item 1's rule.
 5. Item 4 (the check of local declarations).
