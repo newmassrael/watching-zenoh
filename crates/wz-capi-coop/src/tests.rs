@@ -4849,7 +4849,10 @@ fn a_dial_of_a_host_name_connects_to_the_address_it_resolves_to() {
 }
 
 /// An open that fails once its engine is built ends what it began: the port it bound before its
-/// dial was refused is let go of, so a listener can bind it again at once.
+/// dial was refused is let go of, so a listener can bind it again at once. The open is told to
+/// fail on an endpoint it does not reach: a listening peer told nothing opens without it, as
+/// zenoh-pico's peer does (`a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail`).
+/// Turned red by an open that keeps its listener after the refusal.
 #[cfg(feature = "listen")]
 #[test]
 fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
@@ -4860,19 +4863,19 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
             .port()
     };
     let (bound, dead) = (free_port(), free_port());
-    let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            listen: vec![format!("tcp/127.0.0.1:{bound}")],
-            endpoints: vec![format!("tcp/127.0.0.1:{dead}")],
-            ..client_config()
+    let refused = open_with_result(CoopConfig {
+        whatami: WhatAmI::Peer,
+        listen: vec![format!("tcp/127.0.0.1:{bound}")],
+        endpoints: vec![format!("tcp/127.0.0.1:{dead}")],
+        persistence: crate::OpenPersistence {
+            connect_required: true,
+            ..crate::OpenPersistence::default()
         },
-    );
-    assert!(
-        refused.is_err(),
+        ..client_config()
+    });
+    assert_eq!(
+        refused,
+        Some(crate::OpenError::PartialConnectivity),
         "no node listens on the endpoint it dials, and it redials none"
     );
     std::net::TcpListener::bind(std::net::SocketAddr::from((LOOPBACK, bound)))
