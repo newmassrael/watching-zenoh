@@ -8497,7 +8497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // then finds it lost, so the dial role's face dials again and tells everything over the
         // next link, and any other face goes.
         // A build that reaches no pace told the peer everything when the link came up.
-        if up && self.replay_turn(at, now_ms, core::marker::PhantomData) == TurnEnd::EndsLink {
+        if up && self.transfer(at, now_ms, core::marker::PhantomData) == TurnEnd::EndsLink {
             self.transport.links.abort_link(&self.session.faces, at);
             self.run_tasks();
         }

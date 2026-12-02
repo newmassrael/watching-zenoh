@@ -521,7 +521,7 @@ fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, Eng
 /// A link that comes up to a peer the session meets as a peer is told the Final of the initial
 /// interest once, after every declaration the replay owed it, and a declaration the session makes
 /// later is followed by no second Final. Turned red by a Final sent before the replay
-/// (`end_initial_interest` called before the turn), not sent at all, or sent again by a later
+/// (the transfer's end told before its rows), not sent at all, or sent again by a later
 /// declaration.
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 #[test]
@@ -637,7 +637,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 /// Final of the initial interest: a peer meeting a peer with the switch on is told its subscriber
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
-/// `interest-answer` (`owe_link_initial_final` or `end_initial_interest` compiled into it).
+/// `interest-answer` (`owe_link_initial_final` or the transfer's `Delta::Final` compiled into it).
 #[cfg(not(any(wz_interest_answer, feature = "listen")))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
