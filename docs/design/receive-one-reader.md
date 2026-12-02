@@ -1,7 +1,8 @@
 # Receive and delivery: one reader, one dispatch, direct delivery (design D1)
 
-Status: design, 2026-12-02, on `2ba62534de` (origin/main). Nothing here is built or measured by this
-note. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
+Status: design, 2026-12-02, on `2ba62534de` (origin/main); ruled go the same day, and built one step
+at a time, each step's readings in section 8.1. Nothing in sections 1 to 7 is built or measured by
+this note. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
 textbook structure ignoring cost, then build it) for the receive and delivery path, the largest
 single gap of the whole-image breakdown
 (`claudedocs/size-whole-image-breakdown-2026-12-02.md`, cited below as "the breakdown"). It amends
@@ -241,6 +242,13 @@ row (receive order, lease mark). Whether a group stands beside unicast faces, an
 declarations are scoped per member, are the multicast design's switches (the breakdown's S2), not
 this one's; the reader reads whichever faces the session has.
 
+The seam with the multicast design is one trait, written once. The multicast design owns the
+group transport (its sockets, its member rows, its join and lease); this design owns the reader
+and the face trait a group plugs into (`FaceRx`: the bytes of one datagram or stream read, the
+face they came from, and the marks the reader sets). The trait is settled with the multicast
+design's owner in one exchange before step D1.5 and stated here then; neither design defines it
+a second time.
+
 ## 5. Contracts it changes, and the switch that keeps the stronger one
 
 | # | contract | zenoh-pico | wz today | pico preset after D1 | switch (ON in wz profiles) |
@@ -317,8 +325,7 @@ breakdown's addendum is this area's figure to meet at the end (section 7).
 
 ## 7. Acceptance criteria, fixed before code
 
-Read once on the base commit (M0, `2ba62534de` or the commit the first step lands on, whichever is
-later) and again after each step; the final step is accepted only if every row holds. No axis may be
+Read once on the base commit (M0: the commit of step D1.0, whose code is origin/main `0e84586930`) and again after each step; the final step is accepted only if every row holds. No axis may be
 worse than M0 at any step's end; a step that moves an axis up is not landed.
 
 | axis | measure | holds when |
@@ -333,6 +340,37 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
 | zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns absent from the pico preset's images and present in the `host-peer` case; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
 | behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with each switch OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
+
+### 7.1 The job's bodies, fixed at D1.0
+
+The "size, the job" row sums the bodies below and nothing else. The list is fixed here before any
+code; a step that moves work out of these bodies into one the list does not name has to name it in
+the row of replacement bodies, in the commit that adds it.
+
+How a body is read: the text symbols (`t`, `T`) of `nm -S -C` of the case's library, one per address
+(an alias is counted once), each named by its head, which is the demangled name with every generic
+argument list removed (a `<` that follows a name character opens one; a `<` that opens a qualified
+path such as `<A as B>::f` stays). A body is the job's when its head matches a row; the job's bytes
+are the sum of its sizes.
+
+| row | head matches |
+|---|---|
+| the engine's read and delivery methods | `^<wz_capi_coop::engine::CoopEngine>::(pump\|pump_turn\|drive_link\|look\|link_wait\|deliver\|hand_[a-z_]+\|read_matching)(::\|$)` |
+| the direct face read, its group and dial rows excepted | `^<?wz_capi_coop::engine::direct::(?!.*(?:[Gg]roup\|dial))` |
+| the delivery queues | `^<?wz_capi_coop::engine::deliveries::` |
+| the registry's dispatch and departures | `^<?wz_capi_coop::engine::registry::(Dispatch>\|Departed>\|let_go\|drain_pending_finals)` |
+| the slot observer | `^<?wz_session_core::slot_observer::` |
+| the drive, the driver loop, the face read | `^<?wz_session_core::(drive\|driver_loop\|face_read)::` |
+| the unicast receive and reassembly | `^<?wz_session_core::(unicast_rx\|reassembly_dispatch\|reassembly_slot)::` |
+| the transport timers and the due word | `^<?wz_session_core::(transport_timers\|due_word)::` |
+| the held pays | `^<?wz_runtime_coop::faces::pay_held` |
+| the replacement bodies | `^<?(wz_session_core::pins::\|wz_runtime_coop::reader::)` and `::on_message(::\|$)` |
+
+The group transport's bodies (`group_step`, `engine::group`, `multicast_dispatch`) and the open's
+(`PartsAt::init`, the dial rows) are not the job's: they are the multicast design's and step D1.7's
+rows. Read on the symbol tables the breakdown read (int-1202w2), the list gives 93,632 B for
+`pico-api-coop-nostd` and 28,177 B for `pico-client-coop-nostd`, against the breakdown's hand-made
+97,607 and 27,324; the acceptance reads M0 on this list, not those figures.
 
 ## 8. Migration steps, each landable alone
 
@@ -354,6 +392,19 @@ rows of section 7 before it lands.
 The expected bytes are estimates from the breakdown's bodies; they overlap (D1.2 and D1.3 both shrink
 `deliver`), so their sum is not the job's. The groups' read is the multicast design's step; until it
 lands a group face keeps its present read inside the one reader.
+
+### 8.1 Measured, per step
+
+Each step's readings of section 7, taken from that step's own run, go in this table before its
+commit is reported; the estimate it is read against is the row of the table above. A step that
+misses its estimate but keeps every axis at or under M0 lands; one that raises any axis does not.
+Area rows and the job are in bytes on the 12-02 ruler (api / client), Ir is the net count of a
+message (receive TCP, receive multicast, open, fragment), stack is the bound of each MCU image and
+the count of host frames of 1 KiB or more.
+
+| step | commit | areas (each against M0) | job api / client | receive Ir tcp / mcast | open Ir | fragment Ir | stack | zero overhead |
+|---|---|---|---|---|---|---|---|---|
+| D1.0 | (this commit) | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read |
 
 ## 9. Documents it amends, and why
 
