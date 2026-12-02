@@ -1762,52 +1762,9 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
 }
 
 impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, Lent, M> {
-    /// The description of an observer of the lent policy apart from its application tables, the
-    /// region's of the same lists: the lines [`Self::lent`] lends beside the tables and
-    /// [`Self::arena_bytes`] counts, from the observer's start.
-    const LINES: crate::bounded::RegionLines<SLOT_OBSERVER_LINES> = Self::places(0, 0);
-
-    /// An observer with nothing registered whose application tables are lent from `arena`, as
-    /// many rows each as `rows` states (the subscriptions' table reads its own of them,
-    /// [`LentTables::lend`]), their keys kept in `keys`, the session's key arena, and
-    /// held to `limits` as [`SlotObserverOf::with_limits`] holds one. The declaration watchers'
-    /// lists are lent after the tables through the observer's description
-    /// ([`SlotObserverOf::places`]), as many rows each list as `limits` admits watchers
-    /// ([`Self::decl_watcher_rows`]). Refused, the rows lent so far going back with the arena,
-    /// when the arena has not the room, or when `limits` admits more watchers than the build, or
-    /// `rows` more of a table's rows than the build.
-    pub fn lent(
-        arena: &mut Arena,
-        keys: KeySpace,
-        rows: <K::Tables<Lent> as LentTables>::Rows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Result<Self, LendRefused>
-    where
-        K::Tables<Lent>: LentTables,
-    {
-        let counts = Self::list_counts(limits)?;
-        let mut observer = Self::over(LentTables::lend(arena, keys, rows)?);
-        let mut lend = crate::bounded::TableLender::new(arena);
-        // SAFETY: the description is this type's: each line names a list of `observer`, which
-        // holds no value, and states the bytes of its rows (`SeqPlace::of`); `observer` is
-        // reached by nothing else during the call.
-        unsafe {
-            crate::bounded::lend_seqs(
-                core::ptr::NonNull::from(&mut observer).cast::<u8>(),
-                Self::LINES.seq_lines(),
-                &counts,
-                &mut lend,
-            );
-        }
-        lend.finish()?;
-        observer.limit_to(limits);
-        Ok(observer)
-    }
-
     /// An observer with nothing registered over `tables`, its declaration watchers' lists lent no
-    /// rows: what [`Self::lent`] lends those into, and what a walk of a description that holds
-    /// the observer's lines among others' lends them where it lies ([`SlotObserverOf::places`],
-    /// under [`Self::list_counts`]), the tables' lines with them.
+    /// rows: what a walk of a description that holds the observer's lines among others' lends them
+    /// where it lies ([`SlotObserverOf::places`]), the tables' lines with them.
     pub fn over(tables: K::Tables<Lent>) -> Self {
         Self {
             tables,
@@ -1826,41 +1783,9 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, Lent, M> {
         }
     }
 
-    /// The counts the lines of the observer's own lists are lent under `limits`: as many rows of
-    /// each declaration watcher list as `limits` admits watchers ([`Self::decl_watcher_rows`]).
-    /// Refused when `limits` admits more watchers than the build. A build that keeps no watcher
-    /// list describes none, and lends none a row.
-    pub fn list_counts(
-        limits: &crate::limits::SessionLimits,
-    ) -> Result<crate::bounded::RowCounts, LendRefused> {
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        ))]
-        let watchers = Self::decl_watcher_rows(limits)?;
-        #[cfg(not(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        )))]
-        let watchers = {
-            let _ = limits;
-            0
-        };
-        Ok(Self::counts(watchers))
-    }
-
-    /// The counts the lines of the observer's description are lent: `watchers` rows of each
-    /// watcher list.
-    const fn counts(watchers: usize) -> crate::bounded::RowCounts {
-        crate::bounded::RowCounts::NONE.with(crate::bounded::RowCount::DeclWatchers, watchers)
-    }
-
-    /// How many rows [`Self::lent`] lends each declaration watcher list under `limits`: the
-    /// session's `MAX_DECL_OBSERVERS`, under the build's, as the arena that holds them counts it.
-    /// Refused past the build's value. A build that states no value of it lends its lists no row,
-    /// as their type holds none.
+    /// How many rows each declaration watcher list is given under `limits`: the session's
+    /// `MAX_DECL_OBSERVERS`, under the build's. Refused past the build's value. A build that
+    /// states no value of it gives its lists no row, as their type holds none.
     pub fn decl_watcher_rows(limits: &crate::limits::SessionLimits) -> Result<usize, LendRefused> {
         Self::watcher_rows_under::<{ caps::MAX_DECL_OBSERVERS }>(limits.max_decl_observers())
     }
@@ -1877,12 +1802,6 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, Lent, M> {
             Err(UnlentRows::NoCeiling) => Ok(0),
         }
     }
-
-    /// The bytes of an arena [`Self::lent`] takes beside the application's tables for `watchers`
-    /// rows of each watcher list: its description's lines summed. `None` past the address space.
-    pub const fn arena_bytes(watchers: usize) -> Option<usize> {
-        crate::bounded::seq_bytes(Self::LINES.seq_lines(), &Self::counts(watchers))
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -1893,7 +1812,7 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUs
     /// session's key budget, and held to `limits` as [`SlotObserverOf::with_limits`] holds one.
     /// The declaration watchers' lists hold as many rows each as `limits` admits watchers, taken
     /// at each list's first watcher. Refused only when `limits` admits more watchers than the
-    /// build, as [`SlotObserverOf::lent`] refuses it: nothing is taken here.
+    /// build: nothing is taken here.
     pub fn counted(
         keys: crate::on_use::BudgetKeys,
         rows: <K::Tables<crate::bounded::OnUse> as CountedTables>::Rows,
@@ -3440,6 +3359,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     /// The callbacks of a table set whose queryables hold no callback.
@@ -3457,6 +3377,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     /// A delivery context that records the handle of each queryable row it is asked through and
@@ -3731,6 +3652,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     /// A delivery context that records the handle of each liveliness subscriber's row it is told
@@ -4568,19 +4490,29 @@ mod lent_tests {
         BoxedSink::new(|_sample: &dyn SampleView| {})
     }
 
+    /// An observer over application tables of the lent policy, lent `rows` from an arena of
+    /// their own, their keys kept in `keys`, held to the session's limits.
+    fn lent_over<K: ObserverSinks>(
+        keys: KeySpace,
+        rows: <K::Tables<Lent> as LentTables>::Rows,
+    ) -> SlotObserverOf<K, Lent>
+    where
+        K::Tables<Lent>: LentTables,
+    {
+        let tables =
+            LentTables::lend(&mut arena(1 << 16), keys, rows).expect("the arena has the rows");
+        let mut observer = SlotObserverOf::<K, Lent>::over(tables);
+        observer.limit_to(&SessionLimits::defaults());
+        observer
+    }
+
     /// An observer of `subscribers` lent rows whose patterns are kept in `keys`.
     fn lent_in(subscribers: usize, keys: KeySpace) -> SlotObserverOf<HeapSinks, Lent> {
         let rows = RegistryRows {
             subscribers,
             ..RegistryRows::default()
         };
-        SlotObserverOf::<HeapSinks, Lent>::lent(
-            &mut arena(1 << 16),
-            keys,
-            rows,
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows")
+        lent_over::<HeapSinks>(keys, rows)
     }
 
     fn lent_with(subscribers: usize) -> SlotObserverOf<HeapSinks, Lent> {
@@ -4601,6 +4533,7 @@ mod lent_tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     /// An observer whose subscriptions are kept in the session's one table set.
@@ -4625,13 +4558,7 @@ mod lent_tests {
             subscribers,
             ..TableRows::default()
         };
-        SlotObserverOf::<TableSinks, Lent>::lent(
-            &mut arena(1 << 16),
-            keys(4096),
-            rows,
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows")
+        lent_over::<TableSinks>(keys(4096), rows)
     }
 
     /// A table set holding the observer's subscriptions is lent the rows its `TableRows` state:
@@ -4741,13 +4668,7 @@ mod lent_tests {
             queryables: 1,
             ..RegistryRows::default()
         };
-        let mut observer = SlotObserverOf::<HeapSinks, Lent>::lent(
-            &mut arena(1 << 16),
-            keys(4096),
-            rows,
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows");
+        let mut observer = lent_over::<HeapSinks>(keys(4096), rows);
         observer
             .tables
             .queryables
@@ -4767,19 +4688,19 @@ mod lent_tests {
             .expect("the subscriber table's row is its own");
     }
 
-    /// An arena without the room refuses the observer: nothing past what it has is lent. (A build
-    /// whose ceiling is under one row refuses it past the ceiling instead; either is a refusal.)
+    /// An arena without the room refuses the observer's tables: nothing past what it has is lent.
+    /// (A build whose ceiling is under one row refuses them past the ceiling instead; either is a
+    /// refusal.)
     #[test]
     fn a_lent_observer_the_arena_cannot_hold_is_refused() {
         let rows = RegistryRows {
             subscribers: 1,
             ..RegistryRows::default()
         };
-        let refused = SlotObserverOf::<HeapSinks, Lent>::lent(
+        let refused = <<HeapSinks as ObserverSinks>::Tables<Lent> as LentTables>::lend(
             &mut arena(0),
             keys(64),
             rows,
-            &SessionLimits::defaults(),
         );
         assert!(refused.is_err());
     }
@@ -4795,13 +4716,7 @@ mod lent_tests {
             local_tokens: 1,
             ..RegistryRows::default()
         };
-        let mut observer = SlotObserverOf::<HeapSinks, Lent>::lent(
-            &mut arena(1 << 16),
-            keys(4096),
-            rows,
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows");
+        let mut observer = lent_over::<HeapSinks>(keys(4096), rows);
         assert_eq!(observer.tables.local_tokens.register(7, "live/a"), Ok(true));
         assert_eq!(
             observer.tables.local_tokens.register(8, "live/b"),
@@ -5124,14 +5039,11 @@ mod lent_tests {
         );
     }
 
-    /// The watchers' lists of the observer are lent from its arena, the session's
-    /// `MAX_DECL_OBSERVERS` rows each: a session that admits fewer watchers is lent fewer bytes, by
-    /// what `arena_bytes` states for the rows between, and a watcher past the rows is
-    /// refused on each plane. Turned red by lists of the build's profile, or lent other rows.
-    #[cfg(feature = "declare-subscriber")]
+    /// Each watcher list of the observer takes the session's `MAX_DECL_OBSERVERS` rows, under the
+    /// build's: a session that admits fewer watchers gives its lists fewer rows. Turned red by
+    /// lists that take the build's value whatever the session's.
     #[test]
-    fn lent_watcher_lists_take_the_sessions_rows_and_refuse_one_more() {
-        use crate::decl_sink::BoxedDeclSink;
+    fn a_watcher_lists_rows_are_the_sessions() {
         type App = SlotObserverOf<HeapSinks, Lent>;
         let mut lowered = SessionLimits::defaults();
         // A build whose value is one, or whose domain holds its value alone, has no lower one.
@@ -5147,109 +5059,6 @@ mod lent_tests {
             App::decl_watcher_rows(&SessionLimits::defaults()),
             Ok(caps::MAX_DECL_OBSERVERS)
         );
-        let mut one = arena(1 << 16);
-        let mut observer = App::lent(&mut one, keys(64), Default::default(), &lowered)
-            .expect("the arena has the rows");
-        let mut built = arena(1 << 16);
-        let _built = App::lent(
-            &mut built,
-            keys(64),
-            Default::default(),
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows");
-        let between = App::arena_bytes(caps::MAX_DECL_OBSERVERS)
-            .zip(App::arena_bytes(1))
-            .map(|(all, least)| all - least);
-        assert_eq!(
-            Some(built.high_water() - one.high_water()),
-            between,
-            "the lists are lent the session's rows, from the arena"
-        );
-
-        observer
-            .remote_subscribers
-            .on_subscriber_declared_sink(BoxedDeclSink::new(|_| {}))
-            .expect("within the row");
-        assert_eq!(
-            observer
-                .remote_subscribers
-                .on_subscriber_declared_sink(BoxedDeclSink::new(|_| {})),
-            Err(RegisterError::TableFull)
-        );
-        #[cfg(feature = "declare-queryable")]
-        {
-            observer
-                .remote_queryables
-                .on_queryable_declared_sink(BoxedDeclSink::new(|_| {}))
-                .expect("within the row");
-            assert_eq!(
-                observer
-                    .remote_queryables
-                    .on_queryable_declared_sink(BoxedDeclSink::new(|_| {})),
-                Err(RegisterError::TableFull)
-            );
-        }
-        #[cfg(feature = "liveliness-token")]
-        {
-            observer
-                .liveliness
-                .on_token_declared_sink(BoxedDeclSink::new(|_| {}))
-                .expect("within the row");
-            assert_eq!(
-                observer
-                    .liveliness
-                    .on_token_declared_sink(BoxedDeclSink::new(|_| {})),
-                Err(RegisterError::TableFull)
-            );
-        }
-    }
-
-    /// The observer's own lists, its watchers', are lent after its application tables through the
-    /// description a region places them by: each at the offset the plan's count of the lines before
-    /// it says, none meeting, each holding its count, and the lines summed are what `arena_bytes`
-    /// counts; the session's own tokens are its tables', so the observer keeps no key line, and a
-    /// count of them past the build's bound is refused by the tables. Turned red by a line of
-    /// another count (a watcher list lent the build's bound), or by `arena_bytes` counting what
-    /// the lend does not take.
-    #[test]
-    fn lent_observer_lists_lie_where_their_description_counts_them() {
-        type App = SlotObserverOf<HeapSinks, Lent>;
-        let limits = SessionLimits::defaults();
-        let watchers = App::decl_watcher_rows(&limits).expect("the build's value");
-        let rows = RegistryRows {
-            local_tokens: caps::MAX_LOCAL_TOKENS.min(2),
-            ..RegistryRows::default()
-        };
-        let mut lent_from = arena(1 << 16);
-        let observer =
-            App::lent(&mut lent_from, keys(256), rows, &limits).expect("the arena has the rows");
-        // SAFETY: the lines are the lent observer's own description, read and not written.
-        let laid = unsafe {
-            crate::bounded::assert_lent_as_described(
-                NonNull::from(&observer).cast::<u8>(),
-                core::mem::size_of::<App>(),
-                App::LINES.seq_lines(),
-                &App::counts(watchers),
-            )
-        };
-        assert_eq!(Some(laid), App::arena_bytes(watchers));
-        assert_eq!(
-            App::LINES.key_lines().len(),
-            0,
-            "the observer's lists keep no key: the session's own tokens are its tables'"
-        );
-        #[cfg(feature = "liveliness-token")]
-        {
-            let past = RegistryRows {
-                local_tokens: caps::MAX_LOCAL_TOKENS + 1,
-                ..RegistryRows::default()
-            };
-            assert!(
-                App::lent(&mut arena(1 << 16), keys(64), past, &limits).is_err(),
-                "a count of tokens past the build's bound"
-            );
-        }
     }
 }
 

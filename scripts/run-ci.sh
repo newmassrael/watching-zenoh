@@ -13791,6 +13791,13 @@ layer_c1nh_no_heap_after_open() {
     mapfile -t build_lines <<<"$resolved"
     read -r -a args <<<"${build_lines[0]}"
     limit_env=("${build_lines[@]:1}")
+    # The table holds the release's form, whose tables take their memory at the open: a profile
+    # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
+    # fails here by name, before its build is read against the wrong form's table.
+    if ! python3 scripts/lib/no_heap_ratchet_gate.py --release-form="${build_lines[0]}"; then
+        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
+        return 1
+    fi
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"

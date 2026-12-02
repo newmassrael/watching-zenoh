@@ -332,8 +332,9 @@ pub struct JoinBaseline {
     /// message (R311ks; zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456).
     pub lease_ms: u64,
-    /// The announcer's node role, from the JOIN's whatami wire field. `None` if
-    /// the wire code is unrecognized. Stored per slot, where the member view
+    /// The announcer's node role, from the JOIN's whatami wire field: one the
+    /// protocol defines, as the judge refuses a Join of any other
+    /// ([`crate::multicast_join::judge_join`]). Stored per slot, where the member view
     /// ([`MulticastDispatcher::members`]) reports it and the Designated-Router
     /// election (`router_member_zids`, §5.21 I3b) filters on it.
     ///
@@ -342,7 +343,7 @@ pub struct JoinBaseline {
     /// record carries the role in every build
     /// (`io/zenoh-transport/src/multicast/transport.rs` @ `whatami: p.whatami,`),
     /// and the admin `sessions[]` row it feeds is owed wherever a group is.
-    pub whatami: Option<WhatAmI>,
+    pub whatami: WhatAmI,
 }
 
 /// R2859 — one live member of the group, as [`MulticastDispatcher::members`]
@@ -353,9 +354,8 @@ pub struct JoinBaseline {
 pub struct MulticastMember {
     /// The zid the member's JOIN announced.
     pub peer: MulticastPeerId,
-    /// The role its latest JOIN announced, `None` for a wire code this node
-    /// does not recognize.
-    pub whatami: Option<WhatAmI>,
+    /// The role its latest JOIN announced.
+    pub whatami: WhatAmI,
     /// The address its datagrams come from, which is how the table keys it.
     /// Upstream records the same address as the member's locator and reports
     /// it as the `dst` of the member's one link.
@@ -762,7 +762,7 @@ impl<W: WordCell> PeerSlot<W> {
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
             peer: MulticastPeerId::from_wire(self.rx.zid()?),
-            whatami: self.rx.whatami(),
+            whatami: self.rx.whatami()?,
             locator: self.src?,
         })
     }
@@ -3014,7 +3014,7 @@ mod tests {
             next_sn_reliable: 0,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         }
     }
 
@@ -3109,12 +3109,12 @@ mod tests {
         assert!(d.members().eq([
             MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xA1]),
-                whatami: Some(WhatAmI::Client),
+                whatami: WhatAmI::Client,
                 locator: SRC_A,
             },
             MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xB2, 0xB3]),
-                whatami: Some(WhatAmI::Router),
+                whatami: WhatAmI::Router,
                 locator: SRC_B,
             },
         ]));
@@ -3129,7 +3129,7 @@ mod tests {
             .filter(|m| m.locator == SRC_A)
             .eq([MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xC4]),
-                whatami: Some(WhatAmI::Peer),
+                whatami: WhatAmI::Peer,
                 locator: SRC_A,
             }]));
 
@@ -4163,7 +4163,7 @@ mod tests {
             next_sn_reliable: 42,
             next_sn_best_effort: 7,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4194,7 +4194,7 @@ mod tests {
             next_sn_reliable: 10,
             next_sn_best_effort: 100,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
@@ -4259,7 +4259,7 @@ mod tests {
             next_sn_reliable: 0,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
@@ -4287,7 +4287,7 @@ mod tests {
             next_sn_reliable: 1,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, rejoin, 5),
@@ -4337,7 +4337,7 @@ mod tests {
             next_sn_reliable: 42,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4381,7 +4381,7 @@ mod tests {
             next_sn_reliable: 0x7F,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4448,7 +4448,7 @@ mod tests {
             next_sn_reliable: 10,
             next_sn_best_effort: 100,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert!(matches!(
@@ -4760,7 +4760,7 @@ mod tests {
                 next_sn_reliable: 5,
                 next_sn_best_effort: 0,
                 lease_ms: 5_000,
-                whatami: None,
+                whatami: WhatAmI::Peer,
             };
             d.ingest_join(ZID_A, SRC_A, baseline, 0);
             let mut r = reasm();
@@ -5488,7 +5488,7 @@ mod tests {
     /// member view reports the role in every build).
     fn sn0_whatami(w: WhatAmI) -> JoinBaseline {
         JoinBaseline {
-            whatami: Some(w),
+            whatami: w,
             ..sn0()
         }
     }

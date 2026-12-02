@@ -745,6 +745,10 @@ files::decl_watch_doors::"
     # engine with a Rust API hands the port and a C library never does (`shared-sinks`): the call
     # through each arm and the hold let go with the sink (`shared_sink_tests::`).
     "wz-capi-port|hook|shared-sinks|shared_sink_tests::"
+    # A side subscription's route (`column-sides`), which an engine hosting the advanced plane
+    # gives its subscribers' and liveliness subscribers' sinks and a C library's has beside its
+    # plain form alone: a sink takes no tag word beside its parts, and a raw sink is plain.
+    "wz-capi-port|hook|column-sides|tests::"
     # A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
     # advanced subscriber's host and the Rust API make and a build without them never does: the
     # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
@@ -1316,6 +1320,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
@@ -1354,6 +1359,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\

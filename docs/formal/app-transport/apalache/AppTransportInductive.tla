@@ -19,7 +19,7 @@ ConstInitWide ==
     /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
     /\ Listeners = {} /\ Accepts = {} /\ AcceptedOn = [a \in {} |-> "nolink"]
     /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
-    /\ ListenerCarriesNothing = TRUE
+    /\ ListenerCarriesNothing = TRUE /\ Coop = FALSE /\ OneLender = TRUE /\ KeepLentRow = TRUE
 
 \* A stream listener and a link accepted on it.
 ConstInitAccept ==
@@ -31,7 +31,19 @@ ConstInitAccept ==
     /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
     /\ Listeners = {"s1"} /\ Accepts = {"a1"} /\ AcceptedOn = [a \in {"a1"} |-> "s1"]
     /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
-    /\ ListenerCarriesNothing = TRUE
+    /\ ListenerCarriesNothing = TRUE /\ Coop = FALSE /\ OneLender = TRUE /\ KeepLentRow = TRUE
+
+\* The cooperative engine's remainder: one stream link, two writers.
+ConstInitCoop ==
+    /\ Links = {"l1"} /\ Datagram = {} /\ MaxOut = 3 /\ MaxIn = 2 /\ Queue = 2
+    /\ Writers = {"w1", "w2"} /\ MaxBlocks = 1 /\ MaxSpurious = 1
+    /\ WritableMark = "flag" /\ WrapAt = 4 /\ NoLink = "nolink"
+    /\ SeeWritables = TRUE /\ ResumeAtOffset = TRUE /\ OneCallPerLink = TRUE
+    /\ RefuseTakesNothing = TRUE /\ DrainedAtHalf = TRUE /\ NoCloseOnGone = TRUE
+    /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
+    /\ Listeners = {} /\ Accepts = {} /\ AcceptedOn = [a \in {} |-> "nolink"]
+    /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
+    /\ ListenerCarriesNothing = TRUE /\ Coop = TRUE /\ OneLender = TRUE /\ KeepLentRow = TRUE
 
 ConstInit ==
     /\ Links = {"l1"} /\ Datagram = {} /\ MaxOut = 3 /\ MaxIn = 3 /\ Queue = 2
@@ -42,7 +54,7 @@ ConstInit ==
     /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
     /\ Listeners = {} /\ Accepts = {} /\ AcceptedOn = [a \in {} |-> "nolink"]
     /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
-    /\ ListenerCarriesNothing = TRUE
+    /\ ListenerCarriesNothing = TRUE /\ Coop = FALSE /\ OneLender = TRUE /\ KeepLentRow = TRUE
 
 \* TypeOK with every count bounded, which the solver needs in place of Nat.
 TypeOKA ==
@@ -68,7 +80,7 @@ TypeOKA ==
     /\ handed \in [Links -> 0..MaxIn] /\ read \in [Links -> 0..MaxIn]
     /\ refusedFull \in [Links -> BOOLEAN] /\ waitsDrained \in [Links -> BOOLEAN]
     /\ given \in [Links -> 0..MaxIn]
-    /\ waiting \in [Links -> BOOLEAN]
+    /\ waiting \in [Links -> BOOLEAN] /\ lent \in [Links -> BOOLEAN]
 
 IndInvA == TypeOKA /\ IndRest
 
@@ -76,4 +88,5 @@ IndInvA == TypeOKA /\ IndRest
 IndInvRA == IndInvA /\ RefInv
 
 Safety == OffsetIsTaken /\ HandedIsGiven /\ OneCall /\ BlockedOwed /\ CloseOnce /\ NothingOnFreed
+          /\ OfferFromTaken /\ LentRowHeld
 ====

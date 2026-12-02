@@ -746,6 +746,25 @@
               "x-wz-binding-fixed": "open",
               "x-wz-wire": "none"
             },
+            "PLAN_SLOTS": {
+              "description": "The operations of a session of the C ABI's cooperative engine that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-wz-kind": "bound",
+              "x-wz-driven": "local",
+              "x-wz-storage": "both",
+              "x-wz-scope": "session",
+              "x-wz-binding-heap": "open",
+              "x-wz-binding-fixed": "open",
+              "x-wz-wire": "none"
+            },
             "MAX_TRANSPORT_EVENTS_LISTENERS": {
               "description": "The transport events listeners a session holds at once, each told when a transport to a peer opens or closes.",
               "oneOf": [

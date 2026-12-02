@@ -5805,6 +5805,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
+            type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         }
         let counter = Arc::new(AtomicUsize::new(0));
         let counted = counter.clone();

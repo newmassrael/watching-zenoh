@@ -3041,41 +3041,6 @@ impl<'a> TableLender<'a> {
         CellSpans::NONE
     }
 
-    /// A key arena of `bytes` bytes of blocks, as [`Arena::lend_keys`] lends one, as the tables
-    /// that keep their keys in it hold it; no arena, which keeps no key, once a table is refused,
-    /// this one among them. [`Self::finish_keys`] hands back the arena itself.
-    pub fn keys(
-        &mut self,
-        bytes: usize,
-        longest: crate::limits::MaxKeyexprBytesHeld,
-    ) -> crate::key_arena::LentKeys {
-        if self.refused.is_none() {
-            match self.arena.lend_keys(bytes, longest) {
-                Ok(keys) => return crate::key_arena::LentKeys::from(keys),
-                Err(why) => self.refused = Some(why),
-            }
-        }
-        crate::key_arena::LentKeys::default()
-    }
-
-    /// The first refusal, if a table was refused, else the key arena `keys` holds: the one
-    /// [`Self::keys`] lent, which a lend that refused nothing always holds. Refused as an arena
-    /// with no room left when `keys` holds none.
-    pub fn finish_keys(
-        self,
-        keys: crate::key_arena::LentKeys,
-    ) -> Result<crate::key_arena::KeySpace, LendRefused> {
-        match keys.space() {
-            Some(space) => self.finish().map(|()| space),
-            None => {
-                let left = self.arena.bytes().saturating_sub(self.arena.high_water());
-                Err(self
-                    .refused
-                    .unwrap_or(LendRefused::Exhausted { asked: None, left }))
-            }
-        }
-    }
-
     /// The first refusal, if a table was refused.
     pub fn finish(self) -> Result<(), LendRefused> {
         match self.refused {
@@ -3294,6 +3259,20 @@ impl Arena {
         // only grows.
         let at = unsafe { NonNull::new_unchecked(self.base.as_ptr().add(self.lent)) };
         self.lent = self.lent.wrapping_add(span);
+        Ok(at)
+    }
+
+    /// [`Self::lend_span`], every byte of the span zero: as the memory lies where this arena is
+    /// zeroed ([`Self::over_zeroed`]), so a page of it no row is written to stays unwritten, and
+    /// written zero otherwise. What a table whose empty rows are all zero bytes is laid out in.
+    /// Refused as `lend_span` refuses, taking nothing.
+    pub fn lend_zeroed_span(&mut self, bytes: Option<usize>) -> Result<NonNull<u8>, LendRefused> {
+        let span = bytes.and_then(Self::span).unwrap_or(0);
+        let at = self.lend_span(bytes)?;
+        if !self.zeroed {
+            // SAFETY: `lend_span` lent the `span` bytes from `at` to this call alone.
+            unsafe { at.as_ptr().write_bytes(0, span) };
+        }
         Ok(at)
     }
 
@@ -3976,21 +3955,16 @@ mod tests {
     }
 
     /// A lender keeps its first refusal for every kind of table it lends: after it a table of
-    /// rows, a table of buffers and a key arena are each lent nothing, the arena lends no byte
-    /// more, and `finish_keys` hands the first refusal back. The CONTROL is the same three lent
-    /// with nothing refused, which take their bytes and hand the key arena back.
+    /// rows and a table of buffers are each lent nothing, the arena lends no byte more, and
+    /// `finish` hands the first refusal back. The CONTROL is the same two lent with nothing
+    /// refused, which take their bytes.
     #[test]
     fn a_lender_lends_no_kind_of_table_after_its_first_refusal() {
-        let longest = crate::limits::SessionLimits::defaults().max_keyexpr_bytes_held();
         let mut whole = arena_of(1 << 12);
         let mut lend = TableLender::new(&mut whole);
         let rows: BoundedVec<u32, 4, Lent> = lend.table(4);
         let cells = lend.byte_cells(8, 2);
-        let keys = lend.keys(64, longest);
-        assert!(
-            lend.finish_keys(keys).is_ok(),
-            "CONTROL: nothing is refused"
-        );
+        assert!(lend.finish().is_ok(), "CONTROL: nothing is refused");
         assert_eq!(rows.free_slots(), 4);
         assert!(cells.claim().is_some());
         assert!(whole.high_water() > 0);
@@ -4000,9 +3974,8 @@ mod tests {
         let past: BoundedVec<u32, 4, Lent> = lend.table(5);
         let rows: BoundedVec<u32, 4, Lent> = lend.table(4);
         let cells = lend.byte_cells(8, 2);
-        let keys = lend.keys(64, longest);
         assert!(matches!(
-            lend.finish_keys(keys),
+            lend.finish(),
             Err(LendRefused::OverCeiling {
                 rows: 5,
                 ceiling: 4
@@ -4011,7 +3984,6 @@ mod tests {
         assert_eq!(short.high_water(), 0);
         assert_eq!((past.free_slots(), rows.free_slots()), (0, 0));
         assert!(cells.claim().is_none());
-        assert!(keys.space().is_none());
     }
 
     /// A table of byte buffers lent over memory that held other bytes, for each form of flag: its
@@ -4193,6 +4165,50 @@ mod tests {
         assert!(
             written[flags..flags + 30].iter().all(|byte| *byte == 0),
             "CONTROL: bytes zero"
+        );
+    }
+
+    /// A zeroed span is lent as the memory lies where the arena is zeroed, written by nothing, and
+    /// written zero where it is not. Turned red by a lend that writes a zeroed arena's span, or
+    /// by one that leaves another arena's span as it lay.
+    #[test]
+    fn a_zeroed_span_is_written_only_where_the_arena_is_not_zeroed() {
+        const MARK: u8 = 0x5a;
+        let asked = 3 * ARENA_ALIGN;
+        let lent_over = |zeroed: bool| {
+            let region: &'static mut [Block] = std::vec![
+                Block {
+                    _bytes: [MARK; ARENA_ALIGN]
+                };
+                3
+            ]
+            .leak();
+            let base = NonNull::from(region).cast::<u8>();
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds `asked` bytes and is leaked;
+            // the zeroed arena is told it is to show what its lend writes.
+            let mut arena = unsafe {
+                if zeroed {
+                    Arena::over_zeroed(base, asked)
+                } else {
+                    Arena::over(base, asked)
+                }
+            };
+            let at = arena
+                .lend_zeroed_span(Some(2 * ARENA_ALIGN))
+                .expect("the arena holds the span");
+            assert_eq!(at, base, "the first span starts the arena");
+            // SAFETY: the region's `asked` bytes, leaked, read after the lend.
+            unsafe { core::slice::from_raw_parts(base.as_ptr(), asked) }.to_vec()
+        };
+        assert!(
+            lent_over(true).iter().all(|byte| *byte == MARK),
+            "the zeroed arena's span was written"
+        );
+        let written = lent_over(false);
+        assert!(written[..2 * ARENA_ALIGN].iter().all(|byte| *byte == 0));
+        assert!(
+            written[2 * ARENA_ALIGN..].iter().all(|byte| *byte == MARK),
+            "CONTROL: past the span nothing is written"
         );
     }
 

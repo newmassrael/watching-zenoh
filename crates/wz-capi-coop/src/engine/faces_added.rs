@@ -29,7 +29,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         // The face's record first, with its tables: the link's task dispatches to them from its
         // first step. A link past the places the open counted is closed unread, as one past
         // `max_faces` is.
@@ -40,19 +40,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         let at = held.at();
-        let Ok(wire) = self.open_wire(held, opened, SessionRole::Acceptor, endpoint.as_ref())
-        else {
-            self.remove_face(at);
+        let Ok(wire) = self.engine.open_wire(
+            &mut self.session,
+            &mut self.registry_lend,
+            held,
+            opened,
+            SessionRole::Acceptor,
+            endpoint.as_ref(),
+        ) else {
+            self.engine.remove_face(&mut self.session, at);
             return;
         };
-        self.transport.links.advance_face_id();
-        self.transport
+        self.engine.transport.links.advance_face_id();
+        self.engine
+            .transport
             .links
             .put_link(&mut self.session.faces, at, Link::Wire(wire));
         // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
-        let now_us = self.clock.now_us();
+        let now_us = self.engine.clock.now_us();
         if let Some(place) = self.session.faces.get_mut(at) {
             // A taken link's handshake asks for nothing of the session.
             let _ = place.row.life.input(LinkInput::Taken, now_us);
@@ -76,14 +83,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return None;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         let held = self.place_for(id)?;
         // The read's row of the place is made before the place takes a face: one the allocator has
         // no room for refuses the link.
         if !make_row(self, held.at()) {
             return None;
         }
-        self.transport.links.advance_face_id();
+        self.engine.transport.links.advance_face_id();
         let at = held.at();
         self.push_face(held, Link::Idle, 0, super::link_sets::taken(port))
             .then_some(at)
@@ -101,7 +108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
-        pending < self.config.accept_pending && !self.faces_full()
+        pending < self.engine.config.accept_pending && !self.faces_full()
     }
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
@@ -115,7 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.full_for_untold() {
             self.session.note_refused_for_untold();
         }
-        self.session.faces.faces().count() > self.config.max_faces
+        self.session.faces.faces().count() > self.engine.config.max_faces
     }
 
     /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
@@ -146,7 +153,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> bool {
         let times = self.link_times();
         let Self {
-            transport, session, ..
+            engine: EngineHalf { transport, .. },
+            session,
+            ..
         } = self;
         let at = held.at();
         // The face's row first, its life and its tables where they lie in the session's table of
@@ -221,7 +230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if core.faces_full() {
             return Err(refused(Refusal::FacesFull));
         }
-        let id = core.transport.links.next_face_id();
+        let id = core.engine.transport.links.next_face_id();
         let Some(held) = core.place_for(id) else {
             return Err(refused(Refusal::FacesFull));
         };
@@ -234,16 +243,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = match core.transport.begin_dial(endpoint) {
+        let begun = match core.engine.transport.begin_dial(endpoint) {
             Ok(begun) => begun,
             Err(why) => return Err(refused(why)),
         };
-        core.transport.links.advance_face_id();
+        core.engine.transport.links.advance_face_id();
         let at = held.at();
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
         if core.push_face(held, Link::Idle, 1, super::link_sets::attached()) {
-            core.transport.links.put_dial(
+            core.engine.transport.links.put_dial(
                 &mut core.session.faces,
                 at,
                 Dial::named(DialNamed::apart(named), begun),

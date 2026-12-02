@@ -23,7 +23,9 @@ use wz_codecs::whatami::WhatAmI;
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 
 use super::SessionLinkActions;
-use crate::link::{BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues};
+use crate::link::{
+    BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues, WrapsActions,
+};
 use crate::owned_row::OwnedRow;
 use crate::reliability::Reliability;
 use crate::row_link::RowHold;
@@ -192,13 +194,6 @@ impl SessionRuntime for PlainRuntime {
 
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
-    fn wrap_actions<T: TimeSource>(
-        actions: SessionLinkActions<Self, T>,
-    ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
-        take_room()?;
-        Ok(Arc::new(actions))
-    }
-
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
     // row's counted hold, so a test retires or replaces its link as a reconnect does.
     type LinkPlace = OwnedRow<PlainSink, AtomicU64>;
@@ -211,6 +206,15 @@ impl SessionRuntime for PlainRuntime {
 
     fn hold_link(place: &Self::LinkPlace) -> Option<PlainHold<'_>> {
         place.hold().map(PlainHold)
+    }
+}
+
+impl WrapsActions for PlainRuntime {
+    fn wrap_actions<T: TimeSource>(
+        actions: SessionLinkActions<Self, T>,
+    ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
+        take_room()?;
+        Ok(Arc::new(actions))
     }
 }
 

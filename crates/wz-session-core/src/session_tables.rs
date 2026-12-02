@@ -93,7 +93,7 @@ use crate::sink::RowAccess;
 use crate::slot_map::{
     Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
 };
-use crate::wire_id::{EntityId, ExprId, RequestId};
+use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
 
 /// The markers that keep one table's handles from being taken by another.
@@ -396,6 +396,10 @@ pub trait RowCallbacks {
     type FilterPresence: Presence;
     /// Whether the tables keep pending gets at all.
     type GetPresence: Presence;
+    /// The column of a pending get's row naming the faces its legs are owed a Final by
+    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
+    /// word for tables that hold no get's legs.
+    type GetLegs: crate::get_legs::LegColumn;
 }
 
 /// Whether a kind of row has a table in a session's tables. A build that keeps none of a kind
@@ -1683,13 +1687,16 @@ impl<Cb> MatchingRow<Cb> {
 /// over every leg, how many legs still owe their Final, when it ends unanswered, and whether it
 /// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
 #[derive(Debug)]
-pub struct PendingGetRow<Key, Cb> {
+pub struct PendingGetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (pico's `_anyke`).
     gate: Option<Key>,
     /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
     /// the query's state.
     mode: crate::query_mode::ConsolidationMode,
+    /// The legs that owe a Final, a group's member each, and the asker's own while it issues them.
     legs: u16,
+    /// The faces those legs are owed by.
+    owed: L,
     /// `u64::MAX` for a get that waits with no deadline.
     deadline: u64,
     end: GetEnd,
@@ -1715,7 +1722,7 @@ pub enum GetEnd {
     TimedOut,
 }
 
-impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
+impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
@@ -1754,6 +1761,11 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// How many legs still owe their Final.
     pub fn legs(&self) -> u16 {
         self.legs
+    }
+
+    /// The faces its legs are owed a Final by.
+    pub fn owed(&self) -> &L {
+        &self.owed
     }
 
     /// When it ends unanswered, in the driver's clock; `u64::MAX` for never.
@@ -1950,7 +1962,8 @@ pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
 pub type MatchingListeners<F, P> =
     SlotMap<kind::MatchingListener, Matching<F>, { caps::MAX_MATCHING_LISTENERS }, P>;
 /// A pending get's row of a build's tables.
-pub type PendingGet<F, P> = PendingGetRow<<P as Storage>::Key, <F as RowCallbacks>::Reply>;
+pub type PendingGet<F, P> =
+    PendingGetRow<<P as Storage>::Key, <F as RowCallbacks>::Reply, <F as RowCallbacks>::GetLegs>;
 /// The pending gets' table.
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
@@ -2581,6 +2594,51 @@ pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
 
+/// The low bits of a liveliness snapshot's Interest id that carry its get's slot, counted from one
+/// as a handle counts it: as many as the gets' table's bound needs ([`PENDING_GET_ROWS`]).
+pub const SNAPSHOT_SLOT_BITS: u32 = usize::BITS - PENDING_GET_ROWS.leading_zeros();
+
+/// The bits above [`SNAPSHOT_SLOT_BITS`] that carry the low bits of the get's generation: the
+/// whole of a handle's sixteen where they fit below the snapshots' bit, as many as do where not.
+pub const SNAPSHOT_GENERATION_BITS: u32 = {
+    let room = InterestId::BITS - 1 - SNAPSHOT_SLOT_BITS;
+    if room < u16::BITS {
+        room
+    } else {
+        u16::BITS
+    }
+};
+
+const SNAPSHOT_SLOT_MASK: InterestId = (1 << SNAPSHOT_SLOT_BITS) - 1;
+const SNAPSHOT_GENERATION_MASK: InterestId = (1 << SNAPSHOT_GENERATION_BITS) - 1;
+
+// A slot the table holds, and at least one generation bit, fit below the snapshots' bit.
+const _: () = assert!(SNAPSHOT_SLOT_BITS <= u16::BITS && SNAPSHOT_GENERATION_BITS > 0);
+
+/// The generation bits of `handle` a snapshot's id carries.
+fn snapshot_generation_bits(handle: PendingGetHandle) -> InterestId {
+    (handle.to_bits().get() >> u16::BITS) & SNAPSHOT_GENERATION_MASK
+}
+
+/// The Interest id the liveliness snapshot of the get `handle` names is asked under: the
+/// snapshots' bit, the generation's low bits, the slot. One id for each slot and generation, so
+/// no two pending gets share one; [`SessionTables::snapshot_get`] reads it back.
+pub fn snapshot_interest_of(handle: PendingGetHandle) -> InterestId {
+    let slot = handle.to_bits().get() & InterestId::from(u16::MAX);
+    crate::wire_id::snapshot_interest_id(
+        (snapshot_generation_bits(handle) << SNAPSHOT_SLOT_BITS) | (slot & SNAPSHOT_SLOT_MASK),
+    )
+}
+
+/// Why an Interest id names no pending snapshot ([`SessionTables::snapshot_get`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPending {
+    /// An id of the snapshots' range whose get is no longer pending: a late answer, dropped.
+    Stale,
+    /// An id below that range, which names no snapshot.
+    NotOurs,
+}
+
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
 /// begins, read off the get by its caller. The callback is handed apart, since a refused get hands
 /// it back.
@@ -2647,6 +2705,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// How many gets their answer or their deadline ended and that are not retired yet: what a
     /// delivery that hands out their ends reads with no walk ([`Self::owes_ended_get`]).
     ended_gets: u16,
+    /// How many snapshot answers named a get no longer pending ([`Self::snapshot_get`]).
+    stale_answers: u16,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<PendingGetHandle, P>,
@@ -3376,6 +3436,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             get_bounds: GetBounds::UNBOUND,
             get_due: 0,
             ended_gets: 0,
+            stale_answers: 0,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
         }
@@ -4932,6 +4993,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             gate,
             mode,
             legs,
+            owed: Default::default(),
             deadline,
             end: GetEnd::Standing,
             told,
@@ -5122,11 +5184,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+        self.end_legs(handle, 1)
+    }
+
+    /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
+    fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
         let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
         if row.end != GetEnd::Standing {
             return None;
         }
-        row.legs = row.legs.saturating_sub(1);
+        row.legs = row.legs.saturating_sub(legs);
         if row.legs > 0 {
             return Some(LegEnded::Owed(row.legs));
         }
@@ -5135,6 +5202,141 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.ended_gets = self.ended_gets.saturating_add(1);
         self.raise_get_due(deadline);
         Some(LegEnded::Over)
+    }
+
+    /// A leg of the standing get `handle` names is asked of the face at place `at` of the
+    /// engine's face table, owing what `leg` says: its bit set in the get's row and its Finals
+    /// counted, less the asker's own leg where `takes_asker` (the get's last leg takes the
+    /// asker's count, so the asker ends nothing once it is held). Whether it was held: an ended or
+    /// retired get, a face asked already, a place past the row's column, or a count past
+    /// `u16::MAX` holds none and changes nothing.
+    pub fn owe_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+        takes_asker: bool,
+    ) -> bool {
+        use crate::get_legs::LegColumn;
+        let Some(row) = self
+            .kept_pending_gets_mut()
+            .and_then(|gets| gets.get_mut(handle))
+        else {
+            return false;
+        };
+        if row.end != GetEnd::Standing {
+            return false;
+        }
+        let mut owed = row.owed;
+        let Some(finals) = owed.owe(at, leg) else {
+            return false;
+        };
+        let Some(legs) = row
+            .legs
+            .checked_add(finals.saturating_sub(u16::from(takes_asker)))
+        else {
+            return false;
+        };
+        row.legs = legs;
+        row.owed = owed;
+        true
+    }
+
+    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
+    /// went out to nobody: what it owed is taken back, which may end the get answered, as a leg
+    /// whose Final came would. What is left of the get, `None` for one that no longer stands or
+    /// holds no leg on that face.
+    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
+        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
+        if row.end != GetEnd::Standing {
+            return None;
+        }
+        match row.owed.take(at) {
+            0 => None,
+            owed => self.end_legs(handle, owed),
+        }
+    }
+
+    /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
+    /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
+    /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
+    /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
+        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
+        if row.end != GetEnd::Standing || !row.owed.answer(at) {
+            return None;
+        }
+        self.end_legs(handle, 1)
+    }
+
+    /// The face at place `at` lost its link and sends no Final now: each standing get it owes
+    /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    pub fn lose_face_legs(&mut self, at: usize) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, _)) = self
+            .kept_pending_gets()
+            .and_then(|gets| gets.next_from(&mut cursor))
+        {
+            let Some(row) = self
+                .kept_pending_gets_mut()
+                .and_then(|gets| gets.get_mut(handle))
+            else {
+                continue;
+            };
+            let owed = row.owed.take(at);
+            if owed > 0 && row.end == GetEnd::Standing {
+                let _ = self.end_legs(handle, owed);
+            }
+        }
+    }
+
+    /// The face at place `at` left the session, its loss having ended its legs: no get keeps its
+    /// bit, so the face that takes the place next is owed nothing of them.
+    pub fn forget_face_legs(&mut self, at: usize) {
+        use crate::get_legs::LegColumn;
+        if let Some(gets) = self.kept_pending_gets_mut() {
+            for (_, row) in gets.iter_mut() {
+                let _ = row.owed.take(at);
+            }
+        }
+    }
+
+    /// The pending liveliness snapshot the Interest id `id` names ([`snapshot_interest_of`]):
+    /// its slot read from the low bits, and the generation bits above them compared with the
+    /// generation of the get that slot holds. [`NotPending::Stale`] for an id of the snapshots'
+    /// range that names no snapshot pending now (its get retired, or its slot held by a later get
+    /// or a query), [`NotPending::NotOurs`] for an id below that range, which no snapshot of the
+    /// session is asked under.
+    pub fn snapshot_get(&self, id: InterestId) -> Result<PendingGetHandle, NotPending> {
+        if id & SNAPSHOT_INTERESTS == 0 {
+            return Err(NotPending::NotOurs);
+        }
+        let slot = (id & SNAPSHOT_SLOT_MASK) as usize;
+        let generation = (id >> SNAPSHOT_SLOT_BITS) & SNAPSHOT_GENERATION_MASK;
+        let place = slot.checked_sub(1).ok_or(NotPending::Stale)?;
+        let mut cursor = place;
+        let (handle, row) = self
+            .kept_pending_gets()
+            .and_then(|gets| gets.next_from(&mut cursor))
+            .ok_or(NotPending::Stale)?;
+        let named = handle.place() == place
+            && snapshot_generation_bits(handle) == generation
+            && row.is_of(GetKind::Snapshot);
+        named.then_some(handle).ok_or(NotPending::Stale)
+    }
+
+    /// An answer named a snapshot no longer pending ([`NotPending::Stale`]) and was dropped.
+    pub fn count_stale_answer(&mut self) {
+        self.stale_answers = self.stale_answers.saturating_add(1);
+    }
+
+    /// How many answers named a snapshot no longer pending, and were dropped.
+    pub fn stale_answers(&self) -> u16 {
+        self.stale_answers
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
@@ -5839,6 +6041,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             get_bounds: GetBounds::of(rows),
             get_due: 0,
             ended_gets: 0,
+            stale_answers: 0,
             held: crate::reply_hold::HeldReplies::counted(rows.held_replies),
         }
     }

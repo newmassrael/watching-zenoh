@@ -265,7 +265,6 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             #[cfg(not(wz_on_use))]
             runtime,
             engine: wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().size(),
-            planes: crate::engine::SessionPlanes::OF_BUILD,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<crate::engine::Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
@@ -274,7 +273,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
             group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
-            #[cfg(wz_lent)]
+            #[cfg(wz_face_spans)]
             face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
         },
     )?;
@@ -305,7 +304,7 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
             SimEngine::STATE_BYTES
         };
-        #[cfg(not(any(wz_lent, wz_on_use)))]
+        #[cfg(not(wz_on_use))]
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::STATE_BYTES)
                 .expect("a region within the address space");
@@ -366,47 +365,6 @@ fn a_limit_lowered_at_open_lowers_its_row() {
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     assert_eq!(at_two.tables().subscribers, 2);
     assert_eq!(built.tables().subscribers, caps::MAX_SUBSCRIPTIONS);
-    // A build of the region's form keeps the table's rows in its region at the build's bound, and
-    // holds it to the limit by its count alone: its arena lends none of them.
-    #[cfg(wz_lent)]
-    assert!(at_two.reserved_bytes() < built.reserved_bytes());
-}
-
-/// The watchers' lists of the application's observer take the row the plan lays out for them: the
-/// registry's lines of the lists, lent the session's `MAX_DECL_OBSERVERS` rows each, as the
-/// registry's walk lends them under the same limits, so a lowered value lowers the row. Turned red
-/// by a plan that leaves the lists out or counts them at another limit's rows. That the lines are
-/// the engine's own observer's is the registry's test
-/// (`the_plans_parts_of_the_registry_are_the_lines_of_their_counts`). A build of the region's form
-/// lends no list from its arena (`crate::region::StateRegion`).
-#[cfg(wz_lent)]
-#[test]
-fn the_plan_lays_out_the_watcher_lists_the_limits_state() {
-    use wz_session_core::bounded::{RowCount, RowCounts};
-    use wz_session_core::slot_observer::{HeapSinks, SlotObserverOf};
-    type App = SlotObserverOf<HeapSinks, Lent>;
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    let watchers = row(&built, "declaration watchers");
-    let rows = App::decl_watcher_rows(&SessionLimits::defaults()).expect("the build's value");
-    assert_eq!(rows, caps::MAX_DECL_OBSERVERS);
-    assert_eq!(watchers.count, 1, "one row of the lists' spans");
-    let lists =
-        |rows| crate::engine::registry_bytes(&RowCounts::NONE.with(RowCount::DeclWatchers, rows));
-    assert_eq!(Some(watchers.entry_bytes), lists(rows));
-    assert!(
-        watchers.entry_bytes > 0,
-        "a build that reads what a peer declares has watchers"
-    );
-    if caps::MAX_DECL_OBSERVERS > 1 {
-        let one = lowered(|l| l.select_max_decl_observers(Quota::at_most(1)));
-        let plan = ArenaPlan::of(&client_config(), &one).expect("lays an arena out");
-        assert_eq!(
-            Some(row(&plan, "declaration watchers").entry_bytes),
-            lists(1)
-        );
-        assert!(plan.reserved_bytes() < built.reserved_bytes());
-    }
 }
 
 /// The limits of the engine's record of its declarations are the snapshot's, under the build's
@@ -588,9 +546,6 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         // Each face's set is a column of its record in the face table: no row of sets is laid out
         // apart, whatever the form.
         assert!(plan.rows().all(|laid| laid.part() != "face tables"));
-        #[cfg(wz_lent)]
-        assert_eq!(row(&plan, "room places").count, plan.peers().sets());
-        #[cfg(not(wz_lent))]
         assert!(plan.rows().all(|laid| laid.part() != "room places"));
         // Which face holds each place is the face table's own record of it: no row of marks is
         // laid out apart.
@@ -943,7 +898,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 /// the table's row, and none for a config that joins no group. Turned red by member rows the plan
 /// does not lay out (the open that lends them is then refused), a count other than the groups'
 /// members (`ArenaPlan::face_peer_rows`), or a row's bytes other than the table's.
-#[cfg(all(feature = "group", wz_lent))]
+#[cfg(all(feature = "group", wz_face_spans))]
 #[test]
 fn a_plan_lays_out_a_row_of_the_face_tables_peers_for_each_member_of_each_group() {
     let groups = vec![group_join(1_024), group_join(2_048)];
@@ -1025,44 +980,6 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
     );
 }
 
-/// The tokens of faces that went before each was retracted are owed apart from the sets those
-/// faces gave back, a table of them lent at the open with a row for each row of the session's token
-/// pool: a face owes apart only while its tokens hold a row of the pool, so the faces owing at
-/// once are never more. A session of one face, whose one face never goes, is lent none.
-#[cfg(all(
-    wz_lent,
-    feature = "liveliness",
-    any(feature = "listen", feature = "group")
-))]
-#[test]
-fn the_tokens_owed_apart_are_bounded_by_the_sessions_token_pool() {
-    let many = ArenaPlan::of(
-        &CoopConfig {
-            max_faces: 3,
-            ..client_config()
-        },
-        &SessionLimits::defaults(),
-    )
-    .expect("lays an arena out");
-    let pools = many.peers().pools;
-    assert_eq!(many.peers().owed_tokens(), pools.remote_decls);
-    assert_eq!(row(&many, "owed tokens").count, pools.remote_decls);
-    let one = ArenaPlan::of(
-        &CoopConfig {
-            max_faces: 0,
-            ..client_config()
-        },
-        &SessionLimits::defaults(),
-    )
-    .expect("lays an arena out");
-    assert_eq!(one.peers().sets(), 1, "CONTROL: the dial role's face alone");
-    assert_eq!(one.peers().owed_tokens(), 0);
-    assert!(
-        one.rows().all(|row| row.part() != "owed tokens"),
-        "a session of one face is lent no table of tokens owed"
-    );
-}
-
 /// The round's tables are as many rows as the session's `DELIVERY_LANE_EVENTS` and
 /// `DELIVERY_LANE_CALLBACKS` state and its longest key, two of it for a round of threads and one for
 /// a round of one thread, each lowered with its limit, and are laid out right after the lane's area,
@@ -1091,38 +1008,10 @@ fn the_plan_lays_out_the_rounds_tables_the_limits_state() {
     assert_eq!(plan.round().longest_key, 32);
     // A build of the region's form keeps the round's tables in its region over these counts
     // (`StatePlaces::round`): its arena lays out no row of them.
-    #[cfg(not(wz_lent))]
     assert!(plan
         .rows()
         .chain(built.rows())
         .all(|laid| !laid.part().starts_with("delivery")));
-    #[cfg(wz_lent)]
-    {
-        let records = |plan: &ArenaPlan| {
-            plan.rows()
-                .find(|row| row.part() == "delivery records")
-                .map(|row| row.count)
-        };
-        let lent = |count: usize| (crate::round::RECORD_BYTES != 0).then_some(count);
-        assert_eq!(records(&built), lent(caps::DELIVERY_LANE_EVENTS));
-        assert_eq!(
-            row(&built, "delivery callbacks").count,
-            caps::DELIVERY_LANE_CALLBACKS
-        );
-        assert_eq!(records(&plan), lent(4));
-        assert_eq!(row(&plan, "delivery keys").count, 1);
-        let keys =
-            if <crate::form::CoopForm as wz_session_core::row_callback::ThreadForm>::OTHER_THREADS {
-                2
-            } else {
-                1
-            };
-        assert_eq!(row(&plan, "delivery keys").entry_bytes, 32 * keys);
-        assert!(
-            plan.reserved_bytes() < built.reserved_bytes(),
-            "the lowered limits lower the arena"
-        );
-    }
 }
 
 /// The plan lays out no delivery area: every record is read where it lies, so the plan has no lane
@@ -1143,90 +1032,7 @@ fn the_plan_lays_out_no_delivery_lane() {
     // the region holds is laid out no place either.
     // A build of the region's form keeps the round and its tables in its region
     // (`StatePlaces::round`), and its arena lays out none of them.
-    #[cfg(not(wz_lent))]
     assert!(parts.iter().all(|part| !part.starts_with("delivery")));
-    #[cfg(wz_lent)]
-    {
-        let tables: Vec<&str> = [
-            "delivery records",
-            "delivery callbacks",
-            "delivery keys",
-            "delivery round",
-        ]
-        .into_iter()
-        .filter(|part| crate::round::RECORD_BYTES != 0 || *part != "delivery records")
-        .collect();
-        let first = parts
-            .iter()
-            .position(|part| *part == tables[0])
-            .expect("CONTROL: the round's tables are laid out");
-        assert_eq!(parts[first..first + tables.len()], tables[..]);
-        let round = row(&built, "delivery round");
-        assert_eq!(
-            (round.count, round.entry_bytes),
-            (1, core::mem::size_of::<crate::round::Round>())
-        );
-    }
-}
-
-/// A build that puts nothing in the round (`wz_round`) lays out none of it: no records, no
-/// callbacks, no keys and no round, however many the limits state. The CONTROL is the router's
-/// lend, which every plan of a build that lays its session out at the open lays out; a build that
-/// does not keeps what it has in its region, and its arena holds no part of a round to look for,
-/// nor does one whose tables take their memory on use, whose places lie in its own state.
-/// Turned red by a plan that still lays out a part of the round where the open places none.
-#[cfg(all(not(wz_round), wz_lent))]
-#[test]
-fn a_build_that_puts_nothing_in_the_round_lays_out_none_of_it() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    let parts: Vec<&str> = built.rows().map(|row| row.part()).collect();
-    assert!(
-        parts.contains(&"router lend"),
-        "CONTROL: the plan lays its parts out"
-    );
-    for part in [
-        "delivery records",
-        "delivery callbacks",
-        "delivery keys",
-        "delivery round",
-    ] {
-        assert!(!parts.contains(&part), "{part}");
-    }
-}
-
-/// The plan lays out one place for each step lend the open places in the arena
-/// (`crate::engine::StepPlaces`): the registry's and the reassembly Router's, a cell each, and no
-/// registry's where the read steps its one link itself and dispatches under the session's lock;
-/// none where the build fixes the session's shape and the places lie in its region
-/// (`StatePlaces::steps`). Turned red by a plan that leaves a lend out, whose open would place it
-/// past what the arena has, or that reserves one the open never places, which lending every row
-/// would leave empty.
-#[test]
-fn the_plan_lays_out_the_places_the_session_lends_in_for_a_step() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    #[cfg(any(not(wz_lent), not(wz_round)))]
-    assert!(
-        built.rows().all(|row| row.part() != "registry lend"),
-        "a read that steps its one link, or a region, lends no registry from the arena"
-    );
-    #[cfg(not(wz_lent))]
-    assert!(
-        built.rows().all(|row| row.part() != "router lend"),
-        "the region holds the Router's place"
-    );
-    #[cfg(wz_lent)]
-    let lends: &[(&str, usize)] = &[
-        #[cfg(wz_round)]
-        ("registry lend", crate::engine::REGISTRY_LEND_BYTES),
-        ("router lend", crate::engine::ROUTER_LEND_BYTES),
-    ];
-    #[cfg(wz_lent)]
-    for &(part, bytes) in lends {
-        let laid = row(&built, part);
-        assert_eq!((laid.count, laid.entry_bytes), (1, bytes), "{part}");
-    }
 }
 
 /// The faces' rooms lie in the arena: their places, a place for each set of face tables, are rows
@@ -1242,16 +1048,6 @@ fn the_plan_lays_out_the_faces_rooms_and_their_places() {
         ..client_config()
     };
     let limits = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    // A build of the region's form keeps its one set's place in its region (`StatePlaces::rooms`).
-    #[cfg(wz_lent)]
-    {
-        let places = row(&limits, "room places");
-        assert_eq!(
-            (places.count, places.entry_bytes),
-            (limits.peers().sets(), crate::engine::ROOM_PLACE_BYTES)
-        );
-    }
-    #[cfg(not(wz_lent))]
     assert!(limits.rows().all(|laid| laid.part() != "room places"));
     assert!(
         limits.rows().all(|laid| laid.part() != "link rooms"),
@@ -1283,24 +1079,6 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
     let lowered = lowered(|l| l.select_key_arena_bytes(512));
     let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
     assert_eq!(plan.key_bytes(), 512);
-    // The key arena of a build of the region's form lies in its region, held to the limit by the
-    // bytes it is opened with (`StateRegion::place`): its arena lays out no row of it.
-    #[cfg(wz_lent)]
-    {
-        use wz_session_core::key_arena::KeySpace;
-
-        assert_eq!(row(&built, "key arena").count, 1);
-        assert_eq!(
-            Some(row(&built, "key arena").entry_bytes),
-            KeySpace::span_bytes(built.key_bytes())
-        );
-        assert_eq!(
-            Some(row(&plan, "key arena").entry_bytes),
-            KeySpace::span_bytes(512)
-        );
-        assert!(plan.reserved_bytes() < built.reserved_bytes());
-    }
-    #[cfg(not(wz_lent))]
     assert!(built.rows().all(|laid| laid.part() != "key arena"));
     let over = caps::KEY_ARENA_BYTES + 1;
     let mut raised = SessionLimits::defaults();
@@ -1314,49 +1092,6 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
                     ceiling: caps::KEY_ARENA_BYTES,
                 },
             })
-        );
-    }
-}
-
-/// The plan lends each keyed row of the session at the lent policy's size, which keeps the place
-/// of its key and not its text: a subscription's row and a face's peer tables are shorter than the
-/// static policy's, whose rows keep a key of `MAX_KEYEXPR_BYTES` inline, and the text of every key
-/// lies in the plan's one key arena row. A build of the region's form lends none of those rows
-/// from its arena (`crate::region::StateRegion`).
-#[cfg(wz_lent)]
-#[test]
-fn the_plans_keyed_rows_keep_a_keys_place_and_not_its_text() {
-    use wz_session_core::bounded::Static;
-    use wz_session_core::id_map::{PeerAliases, PeerDeclarations};
-    use wz_session_core::key_arena::KeyRef;
-    use wz_session_core::pubsub::SubscriberTable;
-    use wz_session_core::sink::BoxedSink;
-
-    let plan =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    assert_eq!(
-        row(&plan, "session tables").entry_bytes,
-        crate::engine::CoopTables::arena_bytes(&plan.tables()).expect("within the address space"),
-        "the subscribers are rows of the session's one table set"
-    );
-    assert_eq!(row(&plan, "key arena").count, 1, "one area for every key");
-    // A key of the static policy is its text and its length; a place is a few words.
-    if caps::MAX_KEYEXPR_BYTES >= 2 * core::mem::size_of::<KeyRef>()
-        && caps::MAX_PEER_KEYEXPR_ALIASES > 0
-        && caps::MAX_REMOTE_DECLS > 0
-    {
-        const {
-            assert!(
-                SubscriberTable::<BoxedSink, Lent>::ROW_BYTES
-                    < SubscriberTable::<BoxedSink, Static>::ROW_BYTES
-            );
-        }
-        assert!(
-            core::mem::size_of::<PeerAliases<Lent>>() < core::mem::size_of::<PeerAliases<Static>>()
-        );
-        assert!(
-            core::mem::size_of::<PeerDeclarations<Lent>>()
-                < core::mem::size_of::<PeerDeclarations<Static>>()
         );
     }
 }
@@ -1390,7 +1125,7 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
     .expect("lays an arena out");
     // The gets pending on the session's own queryables are held apart from every face's, and what a
     // face's peer writes is held once for each face, never for the session's own gets: counted
-    // in every form, and laid out as rows where the arena lends them (`wz_lent`).
+    // in every form.
     let own = usize::from(cfg!(feature = "local-queryable"));
     if cfg!(feature = "query") {
         assert_eq!(listening.gets().tables, 3 + own);
@@ -1408,41 +1143,6 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
         },
         "a build that asks no query lends its gets no row"
     );
-    #[cfg(wz_lent)]
-    {
-        // A build that asks no query lays out no table of them.
-        if cfg!(feature = "query") {
-            assert_eq!(row(&dial, "pending gets").count, 1 + own);
-            assert_eq!(row(&listening, "pending gets").count, 3 + own);
-            assert_eq!(
-                row(&listening, "pending gets").entry_bytes,
-                row(&dial, "pending gets").entry_bytes,
-                "every face's table is the same"
-            );
-        } else {
-            assert!(
-                dial.rows().all(|row| row.part() != "pending gets"),
-                "a build that asks no query lays out no table of gets"
-            );
-        }
-        assert_eq!(row(&dial, "peer tables").count, 1);
-        assert_eq!(row(&listening, "peer tables").count, 3);
-        assert_eq!(
-            row(&listening, "peer tables").entry_bytes,
-            row(&dial, "peer tables").entry_bytes,
-            "every face's peer tables are the same"
-        );
-        assert_eq!(
-            row(&listening, "link receive buffers").count,
-            pooled(caps::RX_POOL_BUFFERS, 3 + handshakes),
-            "the links share a pool of receive buffers"
-        );
-        assert_eq!(
-            row(&listening, "session tables"),
-            row(&dial, "session tables"),
-            "the application's tables are held once"
-        );
-    }
 }
 
 /// The dial role's face is lent a link's buffers and a face's tables only when the session dials:
@@ -1532,9 +1232,9 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let lowered = lowered(|l| l.select_max_pending_declares(Quota::at_most(1)));
     let at_one = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
     assert_eq!(at_one.peers().rows.pending_declares, 1);
-    // A build of the region's form lends no peer tables from its arena: its one face's lie in the
-    // region (`crate::region::StateRegion`), held to the limit by the tables themselves.
-    #[cfg(wz_lent)]
+    // A region of the dial role's face alone lends no peer tables from its arena: its one face's
+    // lie in the region (`crate::region::StateRegion`), held to the limit by the tables themselves.
+    #[cfg(wz_face_spans)]
     {
         use wz_session_core::peer_tables::PeerTables;
 
@@ -1555,69 +1255,8 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
             "the staging lent fewer rows"
         );
     }
-    #[cfg(not(wz_lent))]
+    #[cfg(not(wz_face_spans))]
     assert!(at_one.rows().all(|laid| laid.part() != "peer tables"));
-}
-
-/// A plan lays out the pool of its peers' interests only where the build keeps their rows
-/// (`KEEPS_INTEREST_ROWS`): one area of what lending them takes in a build that keeps a peer's
-/// Interest (`interest-future`), and no row in one that keeps none, as the zenoh-pico preset
-/// builds a peer, whose pools lend the interests nothing. For a client's one face and for faces
-/// that share the pools. Turned red by a row laid out for interests the pools do not keep (the
-/// `KEEPS_INTEREST_ROWS` of `ArenaPlan::lay_out`), or by none laid out where they keep them.
-#[cfg(wz_lent)]
-#[test]
-fn the_peers_interest_pool_is_laid_out_only_where_the_build_keeps_their_rows() {
-    interest_pool_laid_as_kept(&client_config());
-    #[cfg(any(feature = "listen", feature = "group"))]
-    interest_pool_laid_as_kept(&CoopConfig {
-        max_faces: 3,
-        ..client_config()
-    });
-    #[cfg(wz_interest_future)]
-    {
-        let plan =
-            ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-        assert!(
-            row(&plan, "peer interest pool")
-                .bytes()
-                .is_some_and(|bytes| bytes > 0),
-            "a build that keeps a peer's Interest keeps its rows"
-        );
-    }
-}
-
-/// The rows the plan of `config` lays out for its peers' interests: one area of the bytes lending
-/// them takes where the build keeps them, and none, of a pool that lends nothing, where it does
-/// not.
-#[cfg(wz_lent)]
-fn interest_pool_laid_as_kept(config: &CoopConfig) {
-    use wz_session_core::peer_tables::KEEPS_INTEREST_ROWS;
-
-    let plan = ArenaPlan::of(config, &SessionLimits::defaults()).expect("lays an arena out");
-    let lent = plan
-        .peers()
-        .pools
-        .interest_bytes()
-        .expect("within the address space");
-    let laid: Vec<(usize, usize)> = plan
-        .rows()
-        .filter(|row| row.part() == "peer interest pool")
-        .map(|row| (row.count, row.entry_bytes))
-        .collect();
-    if KEEPS_INTEREST_ROWS {
-        assert_eq!(
-            laid,
-            [(1, lent)],
-            "one area of what lending the interests takes"
-        );
-    } else {
-        assert_eq!(
-            lent, 0,
-            "a build that keeps no interest of a peer lends them nothing"
-        );
-        assert!(laid.is_empty(), "and lays out no row of them: {laid:?}");
-    }
 }
 
 /// The pools of what the faces' peers write hold the fewer of the session's limit and what the
@@ -1684,12 +1323,6 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
         (at_one.peers().pools.aliases, at_one.peers().rows),
         (four.peers().pools.aliases, four.peers().rows),
         "the other pools and the faces' tables are untouched"
-    );
-    #[cfg(wz_lent)]
-    assert!(
-        row(&at_one, "peer declaration pools").entry_bytes
-            < row(&four, "peer declaration pools").entry_bytes,
-        "the declarations' pools lent fewer rows"
     );
     #[cfg(wz_on_use)]
     assert!(
@@ -2116,24 +1749,7 @@ fn the_plan_lends_a_row_of_held_and_refused_finals_for_each_query_held() {
         .filter(|row| row.part().ends_with(" finals"))
         .map(|row| (row.part(), row.count, row.entry_bytes))
         .collect();
-    #[cfg(not(wz_lent))]
     assert!(finals.is_empty(), "{finals:?}");
-    #[cfg(wz_lent)]
-    assert_eq!(
-        finals,
-        [
-            (
-                "held finals",
-                3,
-                core::mem::size_of::<crate::engine::FinalHold>()
-            ),
-            (
-                "refused finals",
-                3,
-                core::mem::size_of::<crate::engine::RefusedFinal>()
-            ),
-        ]
-    );
 }
 
 /// A build without queryables holds no query, so its plan lays out no row of Finals.
@@ -2731,40 +2347,21 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
             .try_fold(0usize, |sum, row| sum.checked_add(row.span()?)),
         "the arena is the sum of its rows' spans"
     );
-    // The open lends the rows of the faces the build takes beside its dial role's, which the
-    // preset's client takes none of, so its arena is under the build's there and no larger where
-    // the build takes no such face. A build of the region's form holds its rows in its region at
-    // the build's bound, which a session's preset does not lower: each row its arena still lends
-    // is no larger than the build's, and so is the arena.
-    #[cfg(wz_lent)]
-    {
-        if crate::arena::TAKES_FACES {
-            assert!(
-                Some(reserved) < built.reserved_bytes(),
-                "the preset's arena is under the build's"
-            );
-        } else {
-            assert!(
-                Some(reserved) <= built.reserved_bytes(),
-                "the preset's arena is not over the build's"
-            );
-        }
-    }
-    #[cfg(not(wz_lent))]
-    {
-        for laid in plan.rows() {
-            let of_build = built.rows().find(|row| row.name == laid.name);
-            assert!(
-                of_build.is_some_and(|row| laid.span() <= row.span()),
-                "the preset's {} is no larger than the build's",
-                laid.part()
-            );
-        }
+    // The region holds the rows the preset lowers at the build's bound, which a session's preset
+    // does not lower: each row the arena still lends is no larger than the build's, and so is
+    // the arena.
+    for laid in plan.rows() {
+        let of_build = built.rows().find(|row| row.name == laid.name);
         assert!(
-            Some(reserved) <= built.reserved_bytes(),
-            "the preset's arena is not over the build's"
+            of_build.is_some_and(|row| laid.span() <= row.span()),
+            "the preset's {} is no larger than the build's",
+            laid.part()
         );
     }
+    assert!(
+        Some(reserved) <= built.reserved_bytes(),
+        "the preset's arena is not over the build's"
+    );
 }
 
 /// A pico preset holds the build's relations between its limits: the staging of a peer's interest
@@ -2845,84 +2442,6 @@ const POOL_PARTS: [&str; 3] = [
     "peer declaration pools",
     "peer interest pool",
 ];
-
-/// The part of an arena that names where the pools' rows lie, one span whatever the faces.
-#[cfg(wz_lent)]
-const DIRECTORY_PART: &str = "peer row directory";
-
-/// The rows a plan lays out for what the faces' peers write are the bytes lending those pools
-/// takes, the directory of where their rows lie among them, so an arena of exactly those rows lends
-/// the pools with nothing over: for a client's one face and for a listener's faces, which take rows
-/// of the same pools alike. Turned red by a plan that leaves out a span the lend
-/// takes: the open's arena is then short by that span at the last place it lends, and the pico C
-/// ABI answers the open with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
-#[cfg(wz_lent)]
-#[test]
-fn the_pool_rows_of_a_plan_are_what_lending_the_pools_takes() {
-    let limits = pico_preset_limits();
-    pools_lent_as_planned(&one_face_client(), &limits);
-    #[cfg(feature = "listen")]
-    {
-        let faces = crate::arena::admitted_faces(&limits).expect("the preset is under the build");
-        let handshakes =
-            crate::arena::admitted_handshakes(&limits).expect("the preset is under the build");
-        pools_lent_as_planned(
-            &CoopConfig {
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                max_faces: faces,
-                accept_pending: handshakes,
-                ..client_config()
-            },
-            &limits,
-        );
-    }
-}
-
-/// Lend the pools the plan of `config` under `limits` counts from an arena of exactly the plan's
-/// rows of them: those rows are what the pools take, the session's key arena names them where the
-/// build keeps pools, and the lend fills the arena.
-#[cfg(wz_lent)]
-fn pools_lent_as_planned(config: &CoopConfig, limits: &SessionLimits) {
-    use wz_session_core::peer_tables::{lend_peer_pools, peer_pool_counts, SHARES_ROWS};
-
-    let plan = ArenaPlan::of(config, limits).expect("the preset is under the build");
-    let pools = plan.peers().pools;
-    assert_eq!(
-        row(&plan, DIRECTORY_PART).count,
-        1,
-        "the directory is one span"
-    );
-    let planned: usize = plan
-        .rows()
-        .filter(|row| POOL_PARTS.contains(&row.part()) || row.part() == DIRECTORY_PART)
-        .map(|row| row.span().expect("within the address space"))
-        .sum();
-    assert_eq!(
-        Some(planned),
-        pools.arena_bytes(),
-        "the plan's rows of the pools are what lending them takes"
-    );
-    let mut keys_arena =
-        SessionArena::of_bytes(1 << 16, &AllocatorMemory).expect("the host has the memory");
-    let keys = keys_arena
-        .arena_mut()
-        .lend_keys(256, limits.max_keyexpr_bytes_held())
-        .expect("the arena holds the key arena");
-    let mut arena =
-        SessionArena::of_bytes(planned, &AllocatorMemory).expect("the host has the memory");
-    lend_peer_pools(arena.arena_mut(), keys, pools)
-        .expect("an arena of the plan's rows lends the pools");
-    assert_eq!(
-        peer_pool_counts(keys).is_some(),
-        SHARES_ROWS,
-        "the key arena names the pools lent where the build keeps them"
-    );
-    assert_eq!(
-        arena.arena_mut().high_water(),
-        planned,
-        "the pools take the plan's rows and no more"
-    );
-}
 
 /// The parts of an arena held once for each link: its place among the session's links.
 #[cfg(feature = "listen")]
@@ -3063,7 +2582,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         .filter(|row| row.part() == "owed tokens")
         .collect();
     let owes = cfg!(all(
-        wz_lent,
+        wz_face_spans,
         feature = "liveliness",
         any(feature = "listen", feature = "group")
     ));
@@ -3449,7 +2968,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the runtime's span out");
     plan.holding_engine(64)
         .expect("the build's limits lay the engine's place out");
-    plan.lay_planes(crate::engine::SessionPlanes::OF_BUILD);
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
@@ -3458,10 +2976,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_group_rows(64);
     #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
     plan.lay_group_replies(64);
-    #[cfg(wz_lent)]
+    #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
     plan.settled()
-        .expect("the build's limits lay the planes' and the admission's places out");
+        .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
     let mut parts: Vec<&str> = plan.rows().map(|row| row.part()).collect();
     parts.sort_unstable();
@@ -3882,9 +3400,11 @@ fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
-/// dials more, listens, advertises another batch, admits another face or holds other limits is
-/// refused under what differs, and is laid out no row. Turned red by a region that lays its rows
-/// out for a config it was not laid out for, or refuses one it was.
+/// dials more or admits more faces than the region holds is refused by the number it asked and the
+/// region's; one that listens, advertises another batch or holds other limits is refused under what
+/// differs, and is laid out no row. Turned red by a region that lays its rows out for a config it
+/// was not laid out for, refuses one it was, or takes more faces than it holds without naming both
+/// numbers.
 #[test]
 fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     let lay_out = |config: &CoopConfig| {
@@ -3930,7 +3450,13 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
             max_faces: 1,
             ..dialer_client(1)
         }),
-        other_shape
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::MaxFaces,
+            why: UnlentRows::OverCeiling {
+                value: 1,
+                ceiling: 0,
+            },
+        })
     );
     assert_eq!(
         lay_out(&CoopConfig {
@@ -4388,9 +3914,6 @@ fn a_sessions_planes_lie_in_its_own_arena() {
         let places = engine.plane_places();
         assert!(!places.is_empty(), "the build has a plane");
         for at in places {
-            #[cfg(wz_lent)]
-            assert!(engine.arena_holds(at), "the plane lies in the arena");
-            #[cfg(not(wz_lent))]
             assert!(engine.state_holds(at), "the plane lies in the state");
         }
     });
@@ -4515,7 +4038,7 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
 /// the session (`wz_round`) no table of read slots is laid out beside it. Turned red by a plan
 /// that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
 /// another count than the places or of other bytes than the engine's place.
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 #[test]
 fn the_face_table_is_lent_the_engines_place_for_each_place() {
     let config = CoopConfig {
