@@ -1818,7 +1818,18 @@ fn acl_admits_reply_egress<R: SessionRuntime, T: TimeSource>(
 /// under the chain's own rules means a rule scoped by either never applies, and a rule scoped by
 /// `link_protocols` or `interfaces` applies when the link matches. A key that does not resolve to
 /// a literal is denied, as everywhere in the chain.
-#[cfg(feature = "access-acl-multicast")]
+///
+/// Built where the group's reply gate (`new_multicast`) is, its one caller: a build that sends a
+/// group an answer.
+#[cfg(all(
+    feature = "access-acl-multicast",
+    feature = "codec-push",
+    any(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        all(feature = "query-queryable", feature = "codec-response-final")
+    )
+))]
 fn acl_admits_group<R: SessionRuntime>(
     chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
     link: &wz_session_core::link::LinkSubject,
