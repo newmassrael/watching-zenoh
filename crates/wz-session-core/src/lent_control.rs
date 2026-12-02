@@ -68,10 +68,12 @@ use wz_codecs::lent::{
     ExtEntry, ExtEntryVariant, Interest, InterestBody, Wireexpr, WireexprLocal, WireexprVariant,
 };
 
+#[cfg(feature = "declare-final")]
+use wz_codecs::lent::DeclFinal;
 #[cfg(feature = "codec-declare")]
 use wz_codecs::lent::{
-    DeclFinal, DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Declare, DeclareVariant,
-    ExtZbuf, UndeclKexpr, UndeclQueryable, UndeclSubscriber, UndeclToken, WireexprNonlocal,
+    DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Declare, DeclareVariant, ExtZbuf,
+    UndeclKexpr, UndeclQueryable, UndeclSubscriber, UndeclToken, WireexprNonlocal,
 };
 #[cfg(feature = "codec-declare")]
 use wz_codecs::wire_const;
