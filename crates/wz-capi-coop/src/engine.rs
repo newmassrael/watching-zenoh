@@ -2210,6 +2210,11 @@ pub(crate) struct Takes {
     pub(crate) handed: core::sync::atomic::AtomicUsize,
     /// The turns a droppable publish spun on a held session before it tried the session again.
     pub(crate) spins: core::sync::atomic::AtomicUsize,
+    /// The next reads that count a reach of the faces as they gather their wait, which changes
+    /// nothing: a test stands it for a change of the links a read's own hold makes between the
+    /// look the read is bounded by and its wait (`direct`).
+    #[cfg(not(wz_round))]
+    pub(crate) moves_at_waits: core::sync::atomic::AtomicUsize,
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
     pub(crate) polls: core::sync::atomic::AtomicUsize,

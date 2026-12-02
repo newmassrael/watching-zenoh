@@ -5600,6 +5600,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let _ = looks;
+        #[cfg(test)]
+        if self
+            .takes
+            .moves_at_waits
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            let core = &mut held.0;
+            core.transport.links.places_mut(&mut core.session.faces);
+        }
         let wait = held.0.idle_wait(due_us, most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());

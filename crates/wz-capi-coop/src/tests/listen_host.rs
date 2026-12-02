@@ -798,6 +798,62 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     );
 }
 
+/// A dialler whose read counts a reach of its faces as it gathers its wait, which changes
+/// nothing, still has every get it asks answered: a move of the links a read's own hold makes
+/// after the look that bounds its wait is served by a later look. CONTROL: a get asked before any
+/// such move is answered. Turned red by a read that waits out a move made under its own hold,
+/// whose look the session then owes and no read makes.
+#[test]
+fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
+    const GETS: usize = 8;
+    let (listener, endpoint) = listening(|_| {});
+    listener
+        .declare_entity_on_wire(
+            "demo/mv/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(
+                    |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                        out.reply_keyed(query.keyexpr(), b"a")
+                            .expect("a reply on the query's key");
+                    },
+                ),
+            },
+        )
+        .expect("the engine has queryables in this build");
+    let peer = Stepped::new(open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        endpoints: vec![endpoint.clone()],
+        zid: config_zid(0xc3),
+        ..client_config()
+    }));
+    until("the dialler's face", || listener.faces_up() == 1);
+    let answered = |n: usize| {
+        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None, None);
+        assert!(issued.is_ok(), "get {n} is asked: {issued:?}");
+        until_reporting("the get to end", &[("dialler", &peer)], || {
+            leg.lock().unwrap().ended
+        });
+        let replies = leg.lock().unwrap().replies.len();
+        replies
+    };
+    // The listener's queryable reaches the dialler at a time of its own: the first get that is
+    // answered is the CONTROL.
+    until("the CONTROL get to be answered", || answered(0) == 1);
+    for n in 1..=GETS {
+        peer.takes.moves_at_waits.store(1, Ordering::SeqCst);
+        assert_eq!(
+            answered(n),
+            1,
+            "get {n}, asked after a read counted a move, is answered"
+        );
+    }
+}
+
 /// The key a round trip's ask is put on, which the answering side's subscriber hears.
 const PING: &str = "demo/rtt/ping";
 
