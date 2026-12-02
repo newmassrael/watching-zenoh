@@ -2857,8 +2857,8 @@ impl<C> fmt::Debug for Refused<C> {
     }
 }
 
-/// An entity undeclared. `R` is what its retraction names beside its id, for a kind whose
-/// undeclaration reads it off the row it removes ([`Retracting`]); nothing for the others.
+/// An entity undeclared. `R` is the facts its retraction is told by, for a kind whose
+/// undeclaration reads them off the row it removes ([`Retracting`]); nothing for the others.
 pub struct Undeclared<T, R = ()> {
     /// The id its retraction names.
     pub id: EntityId,
@@ -2872,13 +2872,14 @@ pub struct Undeclared<T, R = ()> {
     /// The declaration of its own key ([`KeyForm::own`]), when that was another and the entity
     /// held it last: retracted as [`Self::keyexpr`] is, after it.
     pub named: Option<ExprId>,
-    /// What its retraction names beside the id, read off its row while the declarations the row
-    /// held still stood.
+    /// The facts its retraction is told by, read off its row while the declarations the row held
+    /// still stood.
     pub retraction: R,
 }
 
 /// An entity undeclared whose retraction is read off the row it removes ([`Retracting`]), with
-/// the key `K` the retraction holds past the row.
+/// the key `K` the retraction holds past the row: handed for every kind, whether its retraction
+/// names its key or its id alone; `None` only where the place its slot names held no row.
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
 
 impl<T, R> Undeclared<T, R> {
@@ -3107,23 +3108,54 @@ pub struct EntityDeclaration<'a, Key> {
     pub what: crate::declare_form::GroupDeclaration,
 }
 
-/// What an entity's retraction names beside its id, read off its row as the row went: the
-/// declaration and the rest of the key past it ([`RetractionKey`]), with the key that rest is read
-/// against, so the retraction is told once the row and the declarations it held went. The key is
-/// the row's own, moved out of the row the undeclaration took; a row a call of which runs stays in
-/// its slot until that call ends, and this holds its key once more. It is one of the session's
-/// keys, let go of where the tables are held.
+/// The facts of an entity its retraction is told by, read off its row as the row went and handed
+/// by value, so the retraction is told once the row and the declarations it held went: its kind,
+/// the origin of what it took, its key, the declaration that key was named by on the wire, and
+/// what its retraction names beside its id ([`RetractionKey`]), none for an entity retracted by its
+/// id alone. The key is the row's own, moved out of the row the undeclaration took; a row a call
+/// of which runs stays in its slot until that call ends, and this holds its key once more. It is
+/// one of the session's keys, let go of where the tables are held.
 #[derive(Debug)]
 pub struct Retracting<Key> {
-    names: RetractionKey,
+    kind: ListenerKind,
+    origin: Locality,
+    alias: ExprId,
+    names: Option<RetractionKey>,
     key: Key,
 }
 
 impl<Key: KeyBacking> Retracting<Key> {
+    /// The entity's kind.
+    pub fn kind(&self) -> ListenerKind {
+        self.kind
+    }
+
+    /// The origin of the traffic it took, or answered.
+    pub fn origin(&self) -> Locality {
+        self.origin
+    }
+
+    /// Its key, whole, whatever its retraction names.
+    pub fn key(&self) -> &str {
+        text(&self.key)
+    }
+
+    /// The declaration its key was named by on the wire as its row went, `0` for a key sent
+    /// whole.
+    pub fn alias(&self) -> ExprId {
+        self.alias
+    }
+
+    /// What its retraction names beside its id, `None` for an entity retracted by its id alone (a
+    /// liveliness subscriber's retraction is its Interest's Final).
+    pub fn retraction_key(&self) -> Option<RetractionKey> {
+        self.names
+    }
+
     /// The declaration's id and the rest of the key past it, or `0` and the whole key
-    /// ([`RetractionKey::names`]).
-    pub fn names(&self) -> (ExprId, &str) {
-        self.names.names(text(&self.key))
+    /// ([`RetractionKey::names`]); `None` for an entity retracted by its id alone.
+    pub fn names(&self) -> Option<(ExprId, &str)> {
+        Some(self.names?.names(text(&self.key)))
     }
 }
 
@@ -3425,14 +3457,18 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: &Keyexprs<P>, id: ExprId) -> FoundKey
 }
 
 /// What the undeclaration of an entity reads off its row before the row goes, apart from the
-/// row's type: its id, the declarations it holds, whether it leaves its slot now, and what its
-/// retraction names, with the row's key held once more for a row a call keeps in its slot.
+/// row's type: its id, the declarations it holds, whether it leaves its slot now, and the facts
+/// its retraction is told by ([`Retracting`]), with the row's key held once more for a row a call
+/// keeps in its slot.
 struct RowRead<Key> {
     id: EntityId,
     holds: HeldKeyexprs,
     /// No call of the row runs, retired now: it leaves its slot at once.
     idle: bool,
-    retraction: Option<(RetractionKey, Option<Key>)>,
+    origin: Locality,
+    alias: ExprId,
+    names: Option<RetractionKey>,
+    kept: Option<Key>,
 }
 
 /// Read off `head` what its row's undeclaration needs once the row went ([`RowRead`]), `idle` when
@@ -3446,16 +3482,15 @@ fn read_head<P: Storage>(
     by_key: bool,
 ) -> RowRead<P::Key> {
     let key = &head.key;
-    let names = if by_key {
-        retraction_names(keyexprs, key)
-    } else {
-        None
-    };
+    let (alias, names) = retraction_names(keyexprs, key);
     RowRead {
         id: head.id,
         holds: key.holds(),
         idle,
-        retraction: names.map(|names| (names, (!idle).then(|| key.key.clone()))),
+        origin: head.origin,
+        alias,
+        names: names.filter(|_| by_key),
+        kept: (!idle).then(|| key.key.clone()),
     }
 }
 
@@ -3478,18 +3513,17 @@ fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>)
     }
 }
 
-/// What the retraction of the entity whose key is `key` names beside its id, by the declarations
-/// of `keyexprs` ([`SessionTables::retraction_of`]).
+/// The declaration the key of the entity whose key is `key` is named by on the wire (`0` for
+/// none), and what its retraction names beside its id, by the declarations of `keyexprs`
+/// ([`SessionTables::retraction_of`]).
 fn retraction_names<P: Storage>(
     keyexprs: &Keyexprs<P>,
     key: &EntityKey<P::Key>,
-) -> Option<RetractionKey> {
-    match key.retraction {
+) -> (ExprId, Option<RetractionKey>) {
+    let form = wire_form(keyexprs, key);
+    let names = match key.retraction {
         Retraction::ById => None,
-        Retraction::AsAnnounced => {
-            let form = wire_form(keyexprs, key);
-            Some(RetractionKey::declared(form.mapping, form.suffix))
-        }
+        Retraction::AsAnnounced => Some(RetractionKey::declared(form.mapping, form.suffix)),
         // The declaration as the row holds it: its id while it stands, the whole key once it was
         // retracted whatever held it.
         Retraction::Named(named) => {
@@ -3499,7 +3533,8 @@ fn retraction_names<P: Storage>(
                 _ => RetractionKey::literal(),
             })
         }
-    }
+    };
+    (form.mapping, names)
 }
 
 /// Take out of `table` the next row at or after `cursor` that was removed while a call of it ran
@@ -4279,7 +4314,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// that key ([`RetractionKey::names`]): `None` for the id alone, and for a key retracted as
     /// it is announced, the declaration its row holds while that stands, the whole key otherwise.
     pub fn retraction_of(&self, key: &EntityKey<P::Key>) -> Option<RetractionKey> {
-        retraction_names(&self.keyexprs, key)
+        retraction_names(&self.keyexprs, key).1
     }
 
     /// The key `key` names as the session sends it: its whole text, named on the wire by the
@@ -4642,10 +4677,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// begins. When a call of its callback runs nothing is handed back here: the call that ends
     /// last lets the row go (`release_*`), so the undeclaring caller returns only once the row's
     /// slot is given back, after the last call has returned and the row, with its callback, was
-    /// dropped (P11). What its retraction names is read off the row it removes ([`Retracting`]),
-    /// with the row's key, which the retraction holds past the row whether the row left its slot
-    /// or a call keeps it there; a liveliness subscriber's retraction is its Interest's Final,
-    /// which names no key. `None`, nothing removed, for a handle of no live row of `kind` and
+    /// dropped (P11). The facts its retraction is told by are read off the row it removes
+    /// ([`Retracting`]), with the row's key, which the retraction holds past the row whether the
+    /// row left its slot or a call keeps it there, for every kind: a liveliness subscriber's
+    /// retraction is its Interest's Final, which names no key, and its facts are handed all the
+    /// same. `None`, nothing removed, for a handle of no live row of `kind` and
     /// for a row a call of which runs whose pins are at their count's end.
     // Of no row type: the one undeclaration of every kind, each kind's column reached by the kind
     // as data.
@@ -4672,11 +4708,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
         let named = named.and_then(|named| release_keyexpr(keyexprs, named));
         let (taken, key) = row.map(|row| (row.callback, row.head.key.key)).unzip();
-        let retraction = read.retraction.and_then(|(names, kept)| {
-            Some(Retracting {
-                names,
-                key: kept.or(key)?,
-            })
+        let retraction = read.kept.or(key).map(|key| Retracting {
+            kind,
+            origin: read.origin,
+            alias: read.alias,
+            names: read.names,
+            key,
         });
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         Some(Undeclared {

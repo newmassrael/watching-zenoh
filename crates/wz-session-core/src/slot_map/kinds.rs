@@ -87,7 +87,7 @@ impl<T, const SERVES: u16, const N: usize, P: Storage> KindColumn<T, SERVES, N, 
         Column::heads(&self.places)
     }
 
-    /// Free the place `at` and hand back the row it held, if it held one.
+    /// Free the place `at` and hand back the row it held, whole and by value, if it held one.
     pub fn give(&mut self, at: u16) -> Option<T> {
         self.places.get_mut(usize::from(at))?.take()
     }
