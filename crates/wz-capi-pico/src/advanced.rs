@@ -46,6 +46,7 @@
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
@@ -1039,6 +1040,10 @@ pub(crate) struct AdvSubKept {
     /// (`zext_declare_advanced_subscriber_in`), run as the part's place goes back, before its hold
     /// ([`give_back_core`]); none for a part that holds them in its own span.
     storage: Option<crate::history_storage::GiveBack>,
+    /// The samples the subscriber lost that no miss listener could be told of, which its part
+    /// counts here and `zext_advanced_subscriber_losses` reads: kept with the place, so it is read
+    /// through the loaned subscriber whatever the engine does with the part.
+    losses: AtomicU64,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
     core: SubscriberCore<EngineHold>,
@@ -1063,6 +1068,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*at).storage).write(None);
+            core::ptr::addr_of_mut!((*at).losses).write(AtomicU64::new(0));
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1073,6 +1079,7 @@ impl AdvSubKept {
                 core: _,
                 core_hold: _,
                 storage: _,
+                losses: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1561,6 +1568,13 @@ unsafe fn declare_subscriber_state(
         Some(hold_back) => core.holding_back_in(hold_back),
         None => core,
     };
+    // SAFETY: the count lies in the place beside the part, which stands until after the part and
+    // every holder of it are gone, as the core does.
+    let core = unsafe {
+        core.counting_losses_in(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+            (*kept).losses
+        )))
+    };
     // The set its session's config gives the subscriber's key, which every entity of it takes.
     #[cfg(feature = "switch-doors")]
     let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
@@ -1964,6 +1978,69 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
     listener: *mut ze_moved_sample_miss_listener_t,
 ) {
     let _ = ze_undeclare_sample_miss_listener(listener);
+}
+
+// --- losses no listener is told of -------------------------------------------
+
+/// What an advanced subscriber lost that no miss listener could be told of, as
+/// `zext_advanced_subscriber_losses` writes it. Sized by the program (`struct_size` first); the
+/// whole struct is its base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_advanced_subscriber_losses_t {
+    /// The bytes of the struct the program was compiled with; the bytes written, once written.
+    pub struct_size: usize,
+    /// The samples of no source lost since the subscriber was declared: a hole is told to the
+    /// miss listeners by its source, which these have none of. Saturates.
+    pub unattributed: u64,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The samples an advanced subscriber lost that no miss listener could be told of: a sample of no
+/// source (a timestamped source's, or one with neither) that it had no room to hold back or that
+/// the engine could no longer hand on. A sequenced source's loss is a hole told to the miss
+/// listeners, and is not counted here. wz's own door, declared in `zext.h`.
+///
+/// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
+/// `struct_size` short of the struct. A refusal writes nothing.
+///
+/// # Safety
+/// `subscriber` must be null or a live loaned advanced subscriber; `out` null or a struct of
+/// `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_advanced_subscriber_losses(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: *mut zext_advanced_subscriber_losses_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let out = match unsafe { crate::sized::Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        // SAFETY: the caller's: a live loan, whose place stands while it is loaned.
+        let Some(state) = (unsafe {
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
+        }) else {
+            return Z_ERR_NULL;
+        };
+        // SAFETY: the state was filled with what its place keeps, read through a shared borrow of
+        // the count alone.
+        let unattributed = unsafe {
+            (*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state))
+                .losses
+                .load(Ordering::Acquire)
+        };
+        out.put(&zext_advanced_subscriber_losses_t {
+            struct_size: 0,
+            unattributed,
+        });
+        Z_OK
+    })
 }
 
 // --- publisher detection ----------------------------------------------------
@@ -3239,6 +3316,27 @@ mod tests {
             ze_undeclare_advanced_subscriber(&mut moved);
         }
         assert_eq!(dropped.load(Ordering::SeqCst), bound.saturating_add(3));
+    }
+
+    /// The losses door refuses a struct short of the struct `Z_EINVAL` and one of no subscriber
+    /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the subscriber first.
+    #[test]
+    fn the_losses_door_refuses_a_short_struct_or_no_subscriber() {
+        let door = |at: *mut zext_advanced_subscriber_losses_t| {
+            // SAFETY: a null subscriber is the case under test; `at` is null or the test's struct.
+            unsafe { zext_advanced_subscriber_losses(core::ptr::null(), at) }
+        };
+        crate::sized::a_short_struct_is_refused_untouched::<zext_advanced_subscriber_losses_t, _>(
+            door, Z_EINVAL,
+        );
+        let mut out = zext_advanced_subscriber_losses_t {
+            struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+            unattributed: 7,
+        };
+        let before = out;
+        assert_eq!(door(&mut out), Z_ERR_NULL, "no subscriber");
+        assert_eq!(out, before, "a refusal writes nothing");
+        assert_eq!(door(core::ptr::null_mut()), Z_ERR_NULL, "no struct");
     }
 
     /// R2815 — `subscriber_detection` and its metadata REACH the wz options.
@@ -4852,6 +4950,23 @@ mod tests {
             unsafe { (*kept).storage.is_some() },
             "the give-back is kept"
         );
+        // The losses door reads the count the place keeps for the part, from none.
+        let losses = || {
+            let mut out = zext_advanced_subscriber_losses_t {
+                struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+                unattributed: u64::MAX,
+            };
+            // SAFETY: the subscriber is live, loaned for the call; `out` is the frame's.
+            let code = unsafe {
+                zext_advanced_subscriber_losses(ze_advanced_subscriber_loan(&subscriber), &mut out)
+            };
+            assert_eq!(code, Z_OK);
+            out.unattributed
+        };
+        assert_eq!(losses(), 0, "nothing lost yet");
+        // SAFETY: as above; the count is an atomic the part may write beside this.
+        unsafe { (*kept).losses.fetch_add(3, Ordering::AcqRel) };
+        assert_eq!(losses(), 3, "the count the place keeps");
         assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
         // SAFETY: the subscriber is live and owned here, and given up by this call.
         let code = unsafe {

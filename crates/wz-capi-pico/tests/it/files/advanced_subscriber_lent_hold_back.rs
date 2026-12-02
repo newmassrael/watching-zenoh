@@ -13,6 +13,9 @@
 //! - Bytes sized for one sample under `ZEXT_HISTORY_REFUSE_NEW` hold the first history sample and
 //!   refuse the rest: the get's end delivers that one alone, and a put after it is delivered live
 //!   past the hole the refused ones left.
+//! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
+//!   a time and no sequence number, hold the first and count the three refused in the
+//!   subscriber's losses (`zext_advanced_subscriber_losses`), which no miss listener is told of.
 //! - The bytes are released once per declaration, at its undeclare, and not before.
 //!
 //! ## What keeps it non-vacuous
@@ -30,10 +33,12 @@ use std::time::{Duration, Instant};
 
 use wz_capi_pico::advanced::{
     ze_advanced_publisher_loan, ze_advanced_publisher_move, ze_advanced_publisher_options_default,
-    ze_advanced_publisher_options_t, ze_advanced_publisher_put, ze_advanced_subscriber_move,
-    ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
-    ze_declare_advanced_publisher, ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
-    ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+    ze_advanced_publisher_options_t, ze_advanced_publisher_put, ze_advanced_subscriber_loan,
+    ze_advanced_subscriber_move, ze_advanced_subscriber_options_default,
+    ze_advanced_subscriber_options_t, ze_declare_advanced_publisher, ze_owned_advanced_publisher_t,
+    ze_owned_advanced_subscriber_t, ze_undeclare_advanced_publisher,
+    ze_undeclare_advanced_subscriber, zext_advanced_subscriber_losses,
+    zext_advanced_subscriber_losses_t,
 };
 use wz_capi_pico::history_storage::{
     zext_advanced_subscriber_storage_size, zext_declare_advanced_subscriber_in,
@@ -115,17 +120,19 @@ unsafe fn close(mut session: z_owned_session_t) {
     z_session_drop(z_session_move(&mut session));
 }
 
-/// An advanced publisher on `key` of `session` with a cache of eight samples and sequence
-/// numbers, which has put [`HISTORY`].
+/// An advanced publisher on `key` of `session` with a cache of eight samples, which has put
+/// [`HISTORY`]: with sequence numbers when `sequenced`, else stamped with a time alone, as a cache
+/// with no miss detection is.
 unsafe fn publisher_with_history(
     session: &z_owned_session_t,
     key: &z_view_keyexpr_t,
+    sequenced: bool,
 ) -> ze_owned_advanced_publisher_t {
     let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
     options.cache.max_samples = 8;
-    options.sample_miss_detection.is_enabled = true;
+    options.sample_miss_detection.is_enabled = sequenced;
     let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
     assert_eq!(
         ze_declare_advanced_publisher(
@@ -250,7 +257,7 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
             z_view_keyexpr_from_str(&mut key, c"demo/lent/whole".as_ptr()),
             Z_OK
         );
-        let mut publisher = publisher_with_history(&listener, &key);
+        let mut publisher = publisher_with_history(&listener, &key, true);
         let released = AtomicUsize::new(0);
         let mut words = lent_words(HISTORY.len());
         let (mut subscriber, delivered, declarations) = subscribed_with_history(
@@ -294,7 +301,7 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             z_view_keyexpr_from_str(&mut key, c"demo/lent/refuse".as_ptr()),
             Z_OK
         );
-        let mut publisher = publisher_with_history(&listener, &key);
+        let mut publisher = publisher_with_history(&listener, &key, true);
         let released = AtomicUsize::new(0);
         let mut words = lent_words(1);
         let (mut subscriber, delivered, declarations) = subscribed_with_history(
@@ -321,6 +328,64 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             *delivered.lock().unwrap(),
             ["one", "five"],
             "a live sample goes on past the hole the refused ones left"
+        );
+        assert_eq!(
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+            Z_OK
+        );
+        assert_eq!(released.load(Ordering::SeqCst), declarations);
+        assert_eq!(
+            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+            Z_OK
+        );
+        close(dialler);
+        close(listener);
+    }
+}
+
+#[test]
+fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let (listener, dialler) = connected_pair();
+        let mut key: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"demo/lent/stamped".as_ptr()),
+            Z_OK
+        );
+        let mut publisher = publisher_with_history(&listener, &key, false);
+        let released = AtomicUsize::new(0);
+        let mut words = lent_words(1);
+        let (mut subscriber, delivered, declarations) = subscribed_with_history(
+            &dialler,
+            &key,
+            &mut words,
+            ZEXT_HISTORY_REFUSE_NEW,
+            &released,
+            1,
+        );
+        // Whatever else the get's end would deliver has arrived by now.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            ["one"],
+            "the bytes held the first sample and refused the rest"
+        );
+        let mut losses = zext_advanced_subscriber_losses_t {
+            struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+            unattributed: u64::MAX,
+        };
+        assert_eq!(
+            zext_advanced_subscriber_losses(ze_advanced_subscriber_loan(&subscriber), &mut losses),
+            Z_OK
+        );
+        assert_eq!(
+            losses.unattributed, 3,
+            "each refused sample of no sequence number is counted"
+        );
+        assert_eq!(
+            losses.struct_size,
+            std::mem::size_of::<zext_advanced_subscriber_losses_t>()
         );
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
