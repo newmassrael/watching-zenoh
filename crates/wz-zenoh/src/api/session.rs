@@ -12810,6 +12810,7 @@ mod tests {
                 cert_common_name: Some("alice".to_owned()),
                 priorities: None,
                 reliable: None,
+                cause: wz_session_core::link::LinkCause::UNSTATED,
             }
         }
 

@@ -112,7 +112,7 @@ async fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_
         matches!(
             event,
             Ok(LinkEvent::Lost {
-                cause: LostCause::OsError
+                cause: LostCause::OsError(0)
             })
         ),
         "a group link whose write failed must be lost; got {event:?}"
@@ -162,7 +162,7 @@ async fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write
         matches!(
             event,
             Ok(LinkEvent::Lost {
-                cause: LostCause::OsError
+                cause: LostCause::OsError(0)
             })
         ),
         "a dial link whose write failed must be lost; got {event:?}"

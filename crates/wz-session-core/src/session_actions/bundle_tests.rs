@@ -5651,6 +5651,43 @@ mod unicast_transport {
         turn.lose(&mut engine, LostCause::PeerClosed, &mut seen);
         assert_eq!(lost, [true], "one loss, with the peer's close as its cause");
     }
+
+    /// The first cause the session is told its link ended for is the one kept, a loss's host
+    /// number with it, and a reopen clears it: what a face's departure tells a program. Turned red
+    /// by a cause a later end writes over, or one a reopen leaves for the next link.
+    #[test]
+    fn the_first_end_cause_is_kept_until_a_reopen() {
+        use crate::link::{LinkCause, LinkCauseKind, LostCause};
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "CONTROL: none told"
+        );
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let mut ignore = |_: IterationEvent<'_, '_>| {};
+        let turn = transport.begin_input(&*actions, 0, &mut ignore);
+        turn.lose(&mut engine, LostCause::OsError(104), &mut ignore);
+        let lost = LostCause::OsError(104).link_cause();
+        assert_eq!(actions.end_cause(), lost);
+        assert_eq!(actions.end_cause().native, 104);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        assert_eq!(actions.end_cause(), lost, "the first cause is kept");
+        actions.reset_for_reopen();
+        #[cfg(feature = "session-reconnect")]
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "a reopen clears it"
+        );
+    }
 }
 
 // A group's transmit state over a runtime of this crate's own: what its one link is handed, and

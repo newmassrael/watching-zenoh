@@ -1109,7 +1109,7 @@ impl LinkDriver for SerialReadDriver {
                 }
                 Err(_) => {
                     return LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                        cause: LostCause::OsError(0),
                     }
                 }
             }

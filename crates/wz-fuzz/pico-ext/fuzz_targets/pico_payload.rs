@@ -122,6 +122,7 @@ fuzz_target!(|data: &[u8]| {
     // The program's storage, which outlives the payload: it is dropped after the payload is.
     let mut storage = vec![0u8; zext_message_payload_storage_size(FIELDS, BYTES)];
     let options = zext_message_payload_options_t {
+        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: storage.as_mut_ptr(),
         storage_len: storage.len(),
         fields: FIELDS,

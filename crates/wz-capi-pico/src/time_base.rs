@@ -45,12 +45,22 @@ pub type zext_time_base_now_fn = wz_capi_port::time_base::NowFn;
 /// The program's `drop(context)`, run once when the time base is gone.
 pub type zext_time_base_drop_fn = wz_capi_port::time_base::DropFn;
 
-/// The calls the program supplies. `now_ns` is required; `drop` may be NULL.
+/// The calls the program supplies. `now_ns` is required; `drop` may be NULL. `struct_size` is the
+/// program's `sizeof` of the struct (`crate::sized`): a call added later lies past the base, and a
+/// program's table that ends before it has it as NULL.
 #[repr(C)]
 pub struct zext_time_base_t {
+    pub struct_size: usize,
     pub context: *mut c_void,
     pub now_ns: Option<zext_time_base_now_fn>,
     pub drop: Option<zext_time_base_drop_fn>,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
+// context, a NULL call).
+unsafe impl crate::sized_in::SizedIn for zext_time_base_t {
+    /// The table up to its required call, `now_ns`: `drop` may be absent.
+    const BASE: usize = core::mem::offset_of!(zext_time_base_t, drop);
 }
 
 /// An owned time base: the handle in its one word, null for the gravestone.
@@ -90,13 +100,15 @@ unsafe fn hold_of<'a>(this_: *const zext_loaned_time_base_t) -> Option<&'a TimeB
     Some(&*((*this_).handle as *const TimeBaseHold))
 }
 
-/// A time base over the program's calls in `time_base`, which are copied. `this_` holds the
-/// gravestone on every error.
+/// A time base over the program's calls in `time_base`, which are copied no further than its
+/// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `this_` or `time_base`, or a NULL `now_ns`.
+/// Z_OK; Z_ERR_NULL for a NULL `this_` or `time_base`, or a NULL `now_ns`; Z_EINVAL for a
+/// `struct_size` short of `now_ns`; ZEXT_ERR_UNSUPPORTED for one past this build's table with a
+/// call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `time_base` is null or readable.
+/// `this_` is writable; `time_base` is null or holds `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_time_base_new(
     this_: *mut zext_owned_time_base_t,
@@ -107,10 +119,10 @@ pub unsafe extern "C" fn zext_time_base_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_time_base_t::null_value();
-        if time_base.is_null() {
-            return Z_ERR_NULL;
-        }
-        let calls = &*time_base;
+        let calls = match crate::sized_in::read_in(time_base) {
+            Ok(calls) => calls,
+            Err(code) => return code,
+        };
         let Some(now_ns) = calls.now_ns else {
             return Z_ERR_NULL;
         };
@@ -408,6 +420,7 @@ mod tests {
 
     fn calls(program: &Program) -> zext_time_base_t {
         zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: program as *const Program as *mut c_void,
             now_ns: Some(read),
             drop: Some(dropped),
@@ -416,6 +429,38 @@ mod tests {
 
     fn null_time_base() -> zext_owned_time_base_t {
         zext_owned_time_base_t::null_value()
+    }
+
+    /// The program's table is read no further than its `struct_size`: this build's table whole, a
+    /// table that ends after `now_ns` in a buffer exactly that long (its `drop` then absent, so
+    /// not run), a table longer than this build's with its tail zero, each made a time base; a
+    /// size short of `now_ns` and 0 refused with `Z_EINVAL`, a longer table with a byte set past
+    /// this build's refused with `ZEXT_ERR_UNSUPPORTED`, each leaving the gravestone. Turned red
+    /// by a door that reads the whole table whatever its size, or skips the tail's check.
+    #[test]
+    fn the_table_is_read_no_further_than_its_size() {
+        let program = Program::default();
+        let mut made = 0;
+        crate::sized_in::the_size_rule_holds(&calls(&program), Z_OK, |at| {
+            let mut time_base = null_time_base();
+            // SAFETY: `time_base` is writable and `at` holds its `struct_size` bytes.
+            let code = unsafe { zext_time_base_new(&mut time_base, at) };
+            // SAFETY: `time_base` is a live slot.
+            let live = unsafe { zext_internal_time_base_check(&time_base) };
+            assert_eq!(live, code == Z_OK);
+            if live {
+                made += 1;
+                // SAFETY: a live time base, dropped once.
+                unsafe { zext_time_base_drop(zext_time_base_move(&mut time_base)) };
+            }
+            code
+        });
+        assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
+        assert_eq!(
+            program.drops.load(Ordering::SeqCst),
+            2,
+            "a table of the base has no drop to run"
+        );
     }
 
     #[test]
@@ -436,6 +481,7 @@ mod tests {
             );
             assert!(!zext_internal_time_base_check(&time_base));
             let no_read = zext_time_base_t {
+                struct_size: core::mem::size_of::<zext_time_base_t>(),
                 now_ns: None,
                 ..calls(&program)
             };

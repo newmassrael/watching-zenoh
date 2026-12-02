@@ -5009,7 +5009,7 @@ mod place_tests {
         place.build(seed(&refused, &shared));
         assert_eq!(
             shell.step(&mut place),
-            Some(MulticastOutcome::LinkLost(LostCause::OsError))
+            Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert!(
             taken(&refused).is_empty(),
@@ -5022,7 +5022,7 @@ mod place_tests {
         gone.borrow_mut().carrier_down = true;
         assert_eq!(
             shell.step(&mut place),
-            Some(MulticastOutcome::LinkLost(LostCause::OsError))
+            Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
     }

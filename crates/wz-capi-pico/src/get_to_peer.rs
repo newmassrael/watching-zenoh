@@ -19,22 +19,46 @@
 //! refusal the callback's `drop(context)` runs before the door returns, which is the get reported
 //! over with no reply.
 
+#[cfg(feature = "get-to-peer")]
 use core::ffi::c_char;
 
+#[cfg(feature = "get-to-peer")]
 use wz_session_core::peer_target::{self, PeerTargetError};
-use wz_session_core::policy::{SessionPolicy, TargetedQuery};
+#[cfg(any(
+    feature = "get-to-peer",
+    all(
+        feature = "query",
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "e2e-supervision",
+            feature = "instance-key",
+            feature = "message-catalog",
+            feature = "replay-cache"
+        )
+    )
+))]
+use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::TargetedQuery;
 use wz_session_core::policy_binding::PolicyValue;
 
+#[cfg(feature = "get-to-peer")]
 use crate::abi::z_loaned_keyexpr_t;
+#[cfg(feature = "get-to-peer")]
 use crate::get::{get_door, z_get_options_t, z_moved_closure_reply_t, GetFrom};
+#[cfg(feature = "get-to-peer")]
 use crate::prelude::Vec;
+#[cfg(feature = "get-to-peer")]
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL};
+#[cfg(feature = "get-to-peer")]
 use crate::session::z_loaned_session_t;
+#[cfg(feature = "get-to-peer")]
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 /// The bytes a link names its node by: the id with its trailing zero bytes cut, as the wire
 /// carries it and a face records it, so a padded `z_id_t` and a short wire id match. An id of no
 /// non-zero byte has none.
+#[cfg(feature = "get-to-peer")]
 fn wire_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
     let mut bytes = id.as_slice();
     while let [kept @ .., 0] = bytes {
@@ -50,6 +74,20 @@ pub(crate) const TARGETED_IN_DOMAIN: bool =
     <TargetedQuery as PolicyValue>::DOMAIN.contains_index(TargetedQuery::On as usize);
 
 /// Whether `policy`, the snapshot of the session a get is asked on, admits a target.
+#[cfg(any(
+    feature = "get-to-peer",
+    all(
+        feature = "query",
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "e2e-supervision",
+            feature = "instance-key",
+            feature = "message-catalog",
+            feature = "replay-cache"
+        )
+    )
+))]
 pub(crate) fn targeted_by(policy: &SessionPolicy) -> bool {
     TARGETED_IN_DOMAIN && policy.targeted_query()
 }
@@ -57,6 +95,7 @@ pub(crate) fn targeted_by(policy: &SessionPolicy) -> bool {
 /// The node `peer` names, admitted by a session whose `targeted-query` policy is `enabled`, or
 /// the code the door answers: `Z_ERR_NULL` for no id, `ZEXT_ERR_POLICY_OFF` with the policy
 /// off, `Z_ERR_INVALID` for an id that names no node.
+#[cfg(feature = "get-to-peer")]
 fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZResult> {
     let Some(peer) = peer else {
         return Err(Z_ERR_NULL);
@@ -76,6 +115,7 @@ fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZR
 ///
 /// # Safety
 /// As `z_get`; `peer` must be null or point to a readable `z_id_t`.
+#[cfg(feature = "get-to-peer")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_get_to_peer(
     zs: *const z_loaned_session_t,
@@ -108,7 +148,7 @@ pub unsafe extern "C" fn zext_get_to_peer(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "get-to-peer"))]
 mod tests {
     use super::*;
 
