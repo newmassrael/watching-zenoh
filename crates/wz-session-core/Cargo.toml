@@ -1462,8 +1462,8 @@ transport-tx-lend = []
 # It must be turned on by an MCU final binary only, never by a library crate's
 # dependency line: workspace feature unification would hand the AP a session
 # that refuses a send when its pool is dry where it should fall back to the
-# heap. `wz-runtime-tokio` asserts at build time that it is off
-# (`tx_buf::TX_LEND_ONLY`).
+# heap. `wz-runtime-tokio` refuses it while its macros expand
+# (`heap_fallback_profile!`, src/tx_buf.rs).
 #
 # Two AP-class features copy a frame and have no slot form: with
 # `transport-compression` a compressed copy of the frame is built in a vector,

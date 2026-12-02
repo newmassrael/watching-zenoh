@@ -47,44 +47,17 @@ const _: () = assert!(
      `wz-session-core/bounded-heapless` (the MCU fixed backing) was unified into an AP build"
 );
 
-// And the same for the send side. The AP's links lend a slot when their pool has
-// one and otherwise the session builds the frame on the heap and sends it, so a
-// pool that runs dry costs a copy and never a message. `wz-session-core/
-// tx-lend-only` (fixed-memory step S4, the MCU profile) turns that fallback into
-// a counted refusal; a build graph that unified it into this crate would make a
-// busy AP link drop messages where it should have copied them, and nothing in
-// the AP's own configuration would show it.
-const _: () = assert!(
-    !wz_session_core::tx_buf::TX_LEND_ONLY,
-    "wz-runtime-tokio needs the heap fallback for a send the link lends no slot for; \
-     `wz-session-core/tx-lend-only` (the MCU lend-only profile, and the cooperative C \
-     library's: wz-capi-pico's `os-host`, `os-zephyr`) was \
-     unified into an AP build; a C library names one engine"
-);
-
-// And the receive side's twin. A record the AP reads where its frame lies and the lent form cannot
-// carry (a shared-memory sample, an instrumented message) is delivered through its owned
-// projection; `wz-session-core/rx-lent-only` (the cooperative C library's selector) refuses it
-// instead, which would drop those samples here.
-const _: () = assert!(
-    !wz_session_core::driver_loop::RX_LENT_ONLY,
-    "wz-runtime-tokio delivers through the owned projection what the lent form cannot carry; \
-     `wz-session-core/rx-lent-only` (the lent-only receive of the cooperative C library: \
-     wz-capi-pico's `os-host`, `os-zephyr`) was unified into an \
-     AP build; a C library names one engine"
-);
-
-// And for the key expressions this node declares. The AP declares through its one link and reads
-// its own aliases back from that link's table; `wz-session-core/session-keeps-keyexprs` (the
-// cooperative C library's selector) compiles that table out, which would leave every aliased
-// publish and every `M=0` key of ours unresolved here.
-const _: () = assert!(
-    !wz_session_core::declared_keyexprs::SESSION_KEEPS_KEYEXPRS,
-    "wz-runtime-tokio reads the key expressions this node declared from the link it declared them \
-     through; `wz-session-core/session-keeps-keyexprs` (the cooperative C library's: \
-     wz-capi-pico's `os-host`, `os-zephyr`) was unified into an \
-     AP build; a C library names one engine"
-);
+// And the cooperative C library's lend-only selectors. The AP's links lend a slot when their pool
+// has one and otherwise the session builds the frame on the heap, so a dry pool costs a copy and
+// never a message (`tx-lend-only` would make it a counted refusal); a record the lent form cannot
+// carry (a shared-memory sample, an instrumented message) is delivered through its owned projection
+// (`rx-lent-only` would refuse it); and this node's own aliases are read back from the link they
+// were declared through (`session-keeps-keyexprs` compiles that table out). A build graph that
+// unified one of them into this crate would drop messages or leave keys unresolved where nothing in
+// the AP's own configuration shows it. Refused while the macros expand and not by a constant: a
+// selector compiles out names this crate reads, and a constant's assertion is evaluated only once
+// they resolve, so the build would stop on an unresolved import that names no selector.
+wz_session_core::heap_fallback_profile!("wz-runtime-tokio");
 
 // And for the session itself (fixed-memory step S5). A `session-slot` build holds a
 // session in a slot of a static table: its handle is a counted reference to the
