@@ -11554,6 +11554,24 @@
       "carry_forward_bullets": [
         "the Final-owed test takes 7 to 8 s when it passes: not read"
       ]
+    },
+    "Round 4843": {
+      "decision_summary": "Move the session slot record of both admin node images by the 8 bytes that 6d6226ac96 added. That commit keeps the first end cause of a session's link on the session (end_cause, an AtomicU64 in session_actions.rs) to repay debt-app-transport-error-cause-not-carried, and the field is the contract the item meant to add, so the record follows the measurement rather than the field going away. The record was left at 39024 and 39016 bytes, so session_slot_bytes.py --check (run-ci Q.0s) failed on main from a770e5724a on.",
+      "changes_bullets": [
+        "deploy/session_slot_bytes.json: mcu-admin-node slot_bytes 39024 to 39032, zephyr-admin-node 39016 to 39024"
+      ],
+      "verification_bullets": [
+        "session_slot_bytes.py --check at a770e5724a: FAIL, recorded 39024/39016, measured 39032/39024",
+        "session_slot_bytes.py --write on origin/main a7f32f5648: rc 0, the two slot_bytes above and nothing else moved",
+        "the 8 bytes read in the source: session_actions.rs end_cause: AtomicU64, added by 6d6226ac96"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
