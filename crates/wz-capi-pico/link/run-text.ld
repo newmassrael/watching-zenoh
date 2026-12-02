@@ -3,23 +3,29 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * The code a traced run of the perf matrix executed, laid out together ahead of the rest of the
- * library's text (`crates/.cargo/capi-run-text.toml`, docs/win-budget/rss.md section 5.4). A read
- * fault on the text maps every page of the 64 KiB window around it that the page cache holds, so a
- * run whose functions are spread over the text holds it resident whole however few bytes it runs;
- * with them together, the windows of the rest are never faulted.
+ * library's text (`crates/.cargo/capi-run-text.toml`, docs/win-budget/rss.md section 5.4,
+ * docs/design/rss-parity.md section 6). A read fault on the text maps every page of the 64 KiB
+ * window around it that the page cache holds, so a run whose functions are spread over the text
+ * holds it resident whole however few bytes it runs; with them together, the windows of the rest
+ * are never faulted.
  *
  * Everything below this comment is written by `bash scripts/pico-compare.sh run-text`, which runs
  * every tcp, udp and multicast cell of the perf matrix once under callgrind and hands the profiles to
- * `scripts/host-bench/perf_matrix.py run-text`: one line a function, its own section and the one the
- * compiler gives a function it judged cold, what a Rust name holds of the build rather than of the
- * function matched by any characters (a legacy name's hash; a v0 name's crate and impl
+ * `scripts/host-bench/perf_matrix.py run-text`. First the code every process runs when the loader
+ * maps the library (crtbegin's constructor), beside the segment's head, which the loader's call of
+ * `.init` faults anyway. Then the run's functions, one line a function, its own section and the
+ * one the compiler gives a function it judged cold, what a Rust name holds of the build rather than
+ * of the function matched by any characters (a legacy name's hash; a v0 name's crate and impl
  * disambiguators, generic arguments, instantiating crate and back-references), so a line holds
- * while the function's path does and places every instantiation of it. A function no line names
- * keeps the linker's own order, and with no line the output section is empty and is not written,
- * so the order changes where the code lies and never what it is. A stale list is caught twice: the size gate refuses a library linked
- * by a list that names functions and holding no `.text.run` (no line matched this build), and
- * `perf_matrix.py resident-text` exits 1 when a run held code of the library past it (a function
- * no line places ran).
+ * while the function's path does and places every instantiation of it. The lines every transport
+ * and role ran come first, then each transport and role's own, the one that adds the fewest bytes
+ * first, so each process holds the windows from the head to its own last function and not the whole
+ * run. A function no line names keeps the linker's own order, and with no line the run's output
+ * section is empty and is not written, so the order changes where the code lies and never what it
+ * is. A stale list is caught twice: the size gate refuses a library linked by a list that names
+ * functions and holding no `.text.run` (no line matched this build), and `perf_matrix.py
+ * resident-text` exits 1 when a run held code of the library past it (a function no line places
+ * ran: a function the compiler kept out of line since the trace, or one renamed).
  *
  * INSERT keeps the linker's own script and puts this statement before `.text`, so these input
  * sections are matched here first and land in the same executable segment. GNU ld and lld take it;
@@ -28,6 +34,10 @@
  */
 SECTIONS
 {
+  .text.load :
+  {
+    *crtbegin*.o(.text)
+  }
   .text.run :
   {
     *(.text._RINvCs*_12wz_host_sync8run_body*E* .text.unlikely._RINvCs*_12wz_host_sync8run_body*E*)

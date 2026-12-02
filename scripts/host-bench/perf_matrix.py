@@ -790,6 +790,15 @@ V0_ANY_CRATE = "*"
 SECTION_NAME = re.compile(r"[A-Za-z0-9_.$]+")
 #: The output section the script lays the run's code in, ahead of `.text` in the same executable segment.
 RUN_TEXT_SECTION = ".text.run"
+#: The output section the script lays the code every process runs at the library's load in, ahead of the run's
+#: code: the C runtime's constructor and what it calls (`frame_dummy`, `register_tm_clones`, in crtbegin's
+#: `.text`), which the linker's own order puts in `.text` past the run, so every process held a window past the
+#: run for a few hundred bytes. Its own section, written whatever the list, so RUN_TEXT_SECTION is the list's alone
+#: and a list that placed nothing still leaves none.
+LOAD_TEXT_SECTION = ".text.load"
+#: What the load section takes: crtbegin's code, by its file as the linkers' own scripts name it for its
+#: constructors (GCC's `crtbeginS.o`, compiler-rt's `clang_rt.crtbegin.o`).
+LOAD_TEXT_INPUT = "*crtbegin*.o(.text)"
 #: The script the library's link reads (crates/.cargo/capi-run-text.toml): its head comment is written by hand and
 #: kept, its SECTIONS statement written by `run-text`.
 RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
@@ -1045,12 +1054,13 @@ def section_patterns(name: str) -> str | None:
 
 
 def run_text_body(patterns: list[str]) -> str:
-    """The script's SECTIONS statement: one output section, RUN_TEXT_SECTION, of the functions `patterns` name (a
-    line each, in the order given), inserted before `.text`, so the run's code lies together ahead of the rest and
-    every function no line names keeps the linker's own order. With no line the section is empty, and the linker
-    writes none."""
+    """The script's SECTIONS statement: the code run at the library's load (LOAD_TEXT_SECTION), then one output
+    section, RUN_TEXT_SECTION, of the functions `patterns` name (a line each, in the order given), both inserted
+    before `.text`, so the run's code lies together right after the executable segment's head and every function no
+    line names keeps the linker's own order. With no line the run's section is empty, and the linker writes none."""
     lines = "".join(f"    *({pattern})\n" for pattern in patterns)
-    return f"SECTIONS\n{{\n  {RUN_TEXT_SECTION} :\n  {{\n{lines}  }}\n}}\nINSERT BEFORE .text;\n"
+    return (f"SECTIONS\n{{\n  {LOAD_TEXT_SECTION} :\n  {{\n    {LOAD_TEXT_INPUT}\n  }}\n"
+            f"  {RUN_TEXT_SECTION} :\n  {{\n{lines}  }}\n}}\nINSERT BEFORE .text;\n")
 
 
 def run_text_parts(script: str) -> tuple[str, list[str]]:
@@ -3501,15 +3511,20 @@ def cmd_selftest() -> int:
            and v0_stem("_RNvCs1a_3foo3barX") is None and v0_stem("z_open") is None
            and section_patterns("_RNvCs1a_3foo3ba") == ".text._RNvCs1a_3foo3ba .text.unlikely._RNvCs1a_3foo3ba")
     body = run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])
-    expect("the script's statement is one section inserted before .text with a line a function, and reads back",
-           body == ("SECTIONS\n{\n  .text.run :\n  {\n    *(.text.a .text.unlikely.a)\n"
+    expect("the script's statement is the load code's section and the run's, with a line a function, inserted "
+           "before .text, and reads back",
+           body == ("SECTIONS\n{\n  .text.load :\n  {\n    *crtbegin*.o(.text)\n  }\n"
+                    "  .text.run :\n  {\n    *(.text.a .text.unlikely.a)\n"
                     "    *(.text.b .text.unlikely.b)\n  }\n}\nINSERT BEFORE .text;\n")
+           and run_text_body([]) == ("SECTIONS\n{\n  .text.load :\n  {\n    *crtbegin*.o(.text)\n  }\n"
+                                     "  .text.run :\n  {\n  }\n}\nINSERT BEFORE .text;\n")
            and run_text_parts("/* head */\n" + body) == ("/* head */\n", [".text.a .text.unlikely.a",
                                                                          ".text.b .text.unlikely.b"])
            and run_text_parts(run_text_body([])) == ("", []))
     expect("a script with no statement, or with a statement run-text does not write, is refused",
            refused_call(lambda: run_text_parts("/* SECTIONS\n */\n"))
            and refused_call(lambda: run_text_parts(body.replace("BEFORE", "AFTER")))
+           and refused_call(lambda: run_text_parts(body.replace("    *crtbegin*.o(.text)\n", "")))
            and refused_call(lambda: run_text_parts(body + "/* more */\n")))
     committed = RUN_TEXT_SCRIPT.read_text(encoding="utf-8")
     try:
