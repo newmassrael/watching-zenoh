@@ -40,7 +40,7 @@ use wz_session_core::wire_id::EntityId;
 use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
 use crate::declare_request::{
-    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilteredRequest,
+    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
@@ -1035,6 +1035,39 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         let _ = filter;
         LinksNotHonoured::unless_unrestricted(links)?;
         Ok(())
+    }
+
+    /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
+    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
+    /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
+    /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
+    /// set is declared to them ([`Self::declare_entity_on_link_set`]). A set the engine cannot
+    /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
+    /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        let FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
+    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
+    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
+    /// that asks every link, the declaration told to every link, keeps the set after the filter is
+    /// declared ([`Self::limit_write_filter_links`]).
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        false
     }
 
     /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links

@@ -618,21 +618,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
-    /// with `interest`, the Interest it held last: tell each face whose peer was asked it its
-    /// Final, and move every face's replay past the place ([`Self::retract_at`]), which a
-    /// filter that asked nothing held too. Nothing when `rank` is `None`.
+    /// with `interest`, the Interest it held last, told through the faces `links` (its set, read
+    /// while it stood) admits: tell each face whose peer was asked it its Final, and move every
+    /// face's replay past the place ([`Self::retract_at`]), which a filter that asked nothing held
+    /// too. Nothing when `rank` is `None`.
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.
     #[inline(never)]
     pub(super) fn end_interest(
         &mut self,
         interest: Option<EntityId>,
         rank: Option<usize>,
+        links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
         if let Some(at) = rank {
             let place = self.place(DeclaredTable::Interests, at);
             let retract = interest.map(|interest| Retract::Interest(u64::from(interest)));
-            self.retract_at(place, retract, RowLinks::ANY, tx);
+            self.retract_at(place, retract, links, tx);
         }
     }
 

@@ -14822,16 +14822,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn unwatch(&self, what: WatchedRow) -> bool {
         let gone = self
             .live_on_link(|core, tx| {
-                // The place is read while the filter stands.
-                let place = {
+                // The place and the set its Interest was told through are read while the filter
+                // stands.
+                let (place, links) = {
                     let tables = tables(&core.session.app);
-                    tables
-                        .ending_filter(what)
-                        .and_then(|filter| filter_rank(tables, filter))
+                    let filter = tables.ending_filter(what);
+                    let links = filter.map_or(RowLinks::ANY, |filter| {
+                        tables.links_of(DeclaredRow::of(filter))
+                    });
+                    (filter.and_then(|filter| filter_rank(tables, filter)), links)
                 };
                 let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
                 // The row went before the links are told: a send never finds the tables borrowed.
-                core.end_interest(unwatched.interest_final, place, tx);
+                core.end_interest(unwatched.interest_final, place, links, tx);
                 // The key expressions come first in the replay's order, so the Interest's end
                 // moved no place of theirs.
                 if let Some(held) = unwatched.held {
@@ -14842,7 +14845,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // the links were asked an Interest by it.
                 #[cfg(feature = "group")]
                 if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
-                    for group in core.transport.groups() {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| {
                             group.end_filter(push, u64::from(spent));
                         });
@@ -15031,9 +15036,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .groups()
                         .any(|group| group.declarations().asks_for_filters())
                 });
+            // A filter on a set asks the groups its links reach alone.
             #[cfg(feature = "group")]
             if let Some(((plane, wire), _)) = asked {
-                for group in core.transport.groups() {
+                let groups = core.transport.groups();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                     through_group::<L, C>(group, tx, |push| {
                         group.ask_filter(push, u64::from(declared.id), plane, keyexpr, wire);
                     });
@@ -15073,6 +15080,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.deliver();
         }
         Ok(declared)
+    }
+
+    /// Declare a write filter on `filter`'s key, its entity limited to `links`: one row of the
+    /// tables, which keeps the set from the declaration, so its Interest is told to the faces and
+    /// the groups the set admits alone, and its writes go by it. Its Interest's end names no key:
+    /// its id alone does.
+    fn declare_filter_on(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        let wz_capi_port::FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        let declared = self.declare_row(
+            keyexpr,
+            Retraction::ById,
+            links,
+            Some(RowOrder::WriteFilter {
+                wire,
+                plane,
+                ask,
+                count_local,
+                schema,
+            }),
+        )?;
+        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
+        Ok(Declared {
+            id: row_id_of(declared.id),
+            key: declared.key,
+        })
     }
 
     /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
@@ -17811,28 +17857,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         count_local: bool,
         schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Declined> {
-        if !counts(plane) {
-            return Err(Declined::NotBuilt);
-        }
-        // Its Interest's end names no key: its id alone does. A filter counts every face, so its
-        // Interest is asked on every link.
-        let declared = self.declare_row(
-            keyexpr,
-            Retraction::ById,
-            LinkRestriction::Any,
-            Some(RowOrder::WriteFilter {
-                wire,
+        self.declare_filter_on(
+            wz_capi_port::FilterOrder {
                 plane,
+                keyexpr,
+                wire,
                 ask,
                 count_local,
                 schema,
-            }),
-        )?;
-        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
-        Ok(Declared {
-            id: row_id_of(declared.id),
-            key: declared.key,
-        })
+            },
+            LinkRestriction::Any,
+        )
+    }
+
+    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
+    // set from its declaration, before its Interest is told to the faces the set admits.
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_filter_on(filter, links)
+    }
+
+    // Every build: one without sets refuses a set at the key's declaration, before anything is
+    // declared or told.
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        true
     }
 
     fn write_filter_active(&self, id: FilterId) -> bool {

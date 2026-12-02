@@ -8536,3 +8536,54 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
         "a filter that went keeps nothing"
     );
 }
+
+/// A write filter declared on a set keeps it from its declaration, before anything is told of it,
+/// and its row answers it as the links its Interest is told through; one declared on none answers
+/// every link, and so does a filter that went. Turned red by a declaration that drops the set
+/// (`SessionTables::declare_entity_on`, `put_filter`) or a `links_of` that answers every link
+/// for a filter's row.
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
+    use crate::link_restriction::{LinkRestriction, RowLinks};
+    let mut tables = Tables::new();
+    let filter = |key| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask: Some(InterestName::whole(key)),
+        schema: None,
+    };
+    let one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+    let limited = tables
+        .declare_entity_on("demo/set", KeyForm::default(), filter("demo/set"), one)
+        .unwrap();
+    let every = tables
+        .declare_entity_on(
+            "demo/every",
+            KeyForm::default(),
+            filter("demo/every"),
+            RowLinks::ANY,
+        )
+        .unwrap();
+    assert_eq!(limited.row.table, DeclaredTable::Interests);
+    assert_eq!(
+        tables.links_of(limited.row),
+        one,
+        "the set, from the declaration"
+    );
+    let handle: WriteFilterHandle = limited.row.handle().unwrap();
+    assert_eq!(
+        tables.write_filters().get(handle).map(|row| row.links()),
+        Some(one),
+        "its writes go by the same set"
+    );
+    assert_eq!(tables.links_of(every.row), RowLinks::ANY, "CONTROL: no set");
+    tables
+        .undeclare_write_filter(handle, |_, _| unreachable!("no listener on it"))
+        .unwrap();
+    assert_eq!(
+        tables.links_of(limited.row),
+        RowLinks::ANY,
+        "a filter that went answers every link"
+    );
+}

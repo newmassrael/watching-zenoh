@@ -3934,8 +3934,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::declare_entity`] of an entity limited to `links`: its row hears, answers and is
-    /// told only through the faces whose link `links` admits. A write filter counts every face
-    /// whatever `links` says.
+    /// told only through the faces whose link `links` admits. A write filter's row keeps `links`
+    /// as the set its entity writes on ([`Self::limit_write_filter_links`]) and its Interest is
+    /// told through those faces alone ([`Self::links_of`]); it counts every face whatever
+    /// `links` says.
     pub fn declare_entity_on(
         &mut self,
         key: &str,
@@ -4003,6 +4005,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                             handed: form.handed() == Some(prefix),
                         }),
                         FilterOwner::Entity,
+                        links,
                     )
                     .map(Declared::entity)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
@@ -4174,16 +4177,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The links the entity `row` names is limited to, which it is told through and retracted
-    /// from: a key expression's declaration's own (`Self::declare_keyexpr_on`); every link for a
-    /// write filter's row, which is told to every face, and for a row that stands no more.
+    /// from: a key expression's declaration's own (`Self::declare_keyexpr_on`); a write filter's
+    /// set (`Self::limit_write_filter_links`), which its Interest is told through; every link for
+    /// a row that stands no more.
     pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
-        if row.table == DeclaredTable::Keyexprs {
-            return KeyexprHandle::from_bits(row.row)
+        match row.table {
+            DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
                 .and_then(|handle| self.keyexprs.get(handle))
-                .map_or(RowLinks::ANY, |found| found.links);
+                .map_or(RowLinks::ANY, |found| found.links),
+            DeclaredTable::Interests => row
+                .handle::<kind::WriteFilter>()
+                .and_then(|handle| self.kept_write_filters()?.get(handle))
+                .map_or(RowLinks::ANY, WriteFilterRow::links),
+            _ => self
+                .entity_row(row)
+                .map_or(RowLinks::ANY, |found| found.links),
         }
-        self.entity_row(row)
-            .map_or(RowLinks::ANY, |found| found.links)
     }
 
     /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
@@ -4414,7 +4423,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             schema: None,
         };
-        self.put_filter(ask, number, own, owner)
+        self.put_filter(ask, number, own, owner, RowLinks::ANY)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(OpenedInterest {
@@ -4440,6 +4449,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         number: FilterNumber<'_>,
         own: Option<OwnDeclaration>,
         owner: FilterOwner,
+        links: RowLinks,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
         let FilterAsk {
             plane,
@@ -4508,7 +4518,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             schema,
             matching: Cell::new(false),
             verdict: Cell::new(None),
-            links: Cell::new(RowLinks::ANY),
+            links: Cell::new(links),
             #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]

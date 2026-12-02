@@ -256,6 +256,26 @@ impl InterestRule {
     }
 }
 
+/// The write filter [`SessionEngine::declare_write_filter_on_link_set`] declares, as
+/// [`SessionEngine::declare_write_filter`]'s arguments name it: what it counts, its key, the
+/// declaration the key is named by, its Interest, whether the session's own entities count, and
+/// the schema its record keeps.
+#[derive(Clone, Copy)]
+pub struct FilterOrder<'a> {
+    /// What the filter counts.
+    pub plane: FilterPlane,
+    /// The entity's key.
+    pub keyexpr: &'a str,
+    /// The key as the wire names it, with the declaration the record holds.
+    pub wire: &'a WireKey,
+    /// The Interest the filter asks, `None` for one it does not ask.
+    pub ask: Option<InterestAsk<'a>>,
+    /// Whether the session's own entities count too.
+    pub count_local: bool,
+    /// The schema of the encoding the entity is declared with.
+    pub schema: Option<&'a [u8]>,
+}
+
 /// What a door declaring an entity that writes through a write filter asks of the engine
 /// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
 /// `_z_declare_querier`, whose entity's own declaration covers the whole key.
@@ -274,8 +294,9 @@ pub struct FilteredRequest<'a> {
     /// ([`SessionEngine::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
     /// The links every write of the entity is limited to (policy `entity-link-restriction`),
-    /// which the door admitted by the session's policy and the filter's record keeps
-    /// ([`SessionEngine::limit_write_filter_links`]): `Any` for a door that states none.
+    /// which the door admitted by the session's policy and the filter's record keeps from its
+    /// declaration ([`SessionEngine::declare_write_filter_on_link_set`]): `Any` for a door that
+    /// states none.
     pub links: LinkRestriction,
 }
 
@@ -461,14 +482,16 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     admitted(CLOSED_BUILT, Some(writer_kind(plane)), |kind| {
         engine.admit_declared(keyexpr, kind)
     })?;
-    // The filter's Interest is asked of every link, naming the key by this declaration, so the
-    // declaration is told to every link whatever set the entity's writes are limited to.
+    // The filter's Interest names the key by this declaration, so the declaration is told to the
+    // links the Interest is asked of: the entity's set where the engine asks only those, every
+    // link where it asks every link and keeps the set after the declaration.
+    let on_set = links.is_restricted() && engine.asks_write_filters_on_link_set();
     let own = OwnDeclaration::take(
         engine,
         keyexpr,
         OwnPrefix::Whole,
         held,
-        LinkRestriction::Any,
+        if on_set { links } else { LinkRestriction::Any },
     )
     .map_err(DeclareRefusal::Key)?;
     // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
@@ -477,9 +500,27 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     let declared = match engine.next_entity_id() {
         Some(entity) => {
             let owning = own.owning_in(own.wire());
-            let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
-            engine
-                .declare_write_filter(plane, keyexpr, &owning, ask, count_local, schema)
+            let filter = FilterOrder {
+                plane,
+                keyexpr,
+                wire: &owning,
+                ask: interest.ask(|| engine.has_router_peer(), keyexpr, &owning),
+                count_local,
+                schema,
+            };
+            let declared = if on_set {
+                engine.declare_write_filter_on_link_set(filter, links)
+            } else {
+                engine.declare_write_filter(
+                    plane,
+                    keyexpr,
+                    &owning,
+                    filter.ask,
+                    count_local,
+                    schema,
+                )
+            };
+            declared
                 .map(|declared| DeclaredFiltered {
                     filter: declared.id,
                     entity,
@@ -492,9 +533,9 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     };
     own.settle(engine, declared.is_ok());
     let declared = declared?;
-    // A set the engine cannot honour refuses the entity, its filter, which took over the key's
-    // hold, undeclared: nothing is left declared.
-    if links.is_restricted() {
+    // A set the engine keeps after the declaration and cannot honour refuses the entity, its
+    // filter, which took over the key's hold, undeclared: nothing is left declared.
+    if links.is_restricted() && !on_set {
         if let Err(refused) = engine.limit_write_filter_links(declared.filter, links) {
             engine.undeclare_write_filter(declared.filter);
             return Err(DeclareRefusal::Entity(refused));
