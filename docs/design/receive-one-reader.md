@@ -259,6 +259,37 @@ Each switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCU
 (`configs/profiles/host-peer.conf` and the others that state a wz contract). The census, the
 no-allocator gate and the prose-name gate learn the two names in the step that adds them.
 
+### 5.1 You don't pay for what you don't use: where each generality is cut
+
+The coordinator's cross-cutting rule for every D-design (Stroustrup's zero-overhead principle,
+*The Design and Evolution of C++*, 1994, section 4.5): a generality is cut at compile time or by a
+switch, so the pico preset's image holds only the paths the preset uses. For this area:
+
+| generality | kept where | cut by | in the pico preset image |
+|---|---|---|---|
+| reads from several threads (Leader/Followers: the promotion, the handle claim word, the followers' wait) | profiles that state `concurrent-reads` | cargo feature `concurrent-reads` from `CONFIG_WZ_CAP_CONCURRENT_READS`; the reader's follower body and the claim column are `cfg`ed out, and the reader's columns are its plain fields | absent |
+| an undeclare that joins its row's calls in flight (P11's latch wait, the waiter's wake on the last unpin) | profiles that state `undeclare-joins-calls` | cargo feature `undeclare-joins-calls` from `CONFIG_WZ_CAP_UNDECLARE_JOINS_CALLS`; without it the unpin drops the callback and wakes nobody | absent |
+| a face read by any thread (the per-face read slot, its try and `held_elsewhere`) | nowhere | deleted by D1.5 in every build: `concurrent-reads` claims a handle, not a slot | absent |
+| the owed lists and their hand-out passes (`hand_out_entered`, `Deliveries`' queues) | nowhere | deleted by D1.3 in every build | absent |
+| the life looked at from the read, the pump's due gathered per step (`FaceDue`, `keepalive_deadlines`) | nowhere | deleted by D1.4 in every build | absent |
+| a second link kind or engine on the receive (a trait object between the walk and the dispatch) | where a build selects two (P5) | one generic instance chosen by the build's `L`, `C`; the pico preset has one | one instance, no vtable on the receive |
+| kinds of message the build has no plane for (Request without `queryable`, Declare of tokens without `liveliness`) | builds with the plane | the arm of `on_message` is `cfg`ed with its plane's feature; an absent plane's kind is the one drop arm | only the planes the preset has |
+| the group read beside unicast faces, per-member declaration scope | the multicast design's switches (S2) | that design's switch; this design reads whichever faces the session has | per the multicast design |
+| a tighter lease bound | wz profiles | not code: `lease_check_period`, a configured value | the same code, the pico value |
+
+**Check, not a promise.** The capability cost gate already holds each case to patterns of
+demangled symbols a build must not carry (`scripts/lib/capability_cost_gate.py`: `Case(forbid=...)`,
+the module-level patterns such as `THREADED` and `COOP_LISTEN`) and the same patterns required
+of a build that has the capability. D1.1 adds two patterns, each naming what only its switch
+compiles: `CONCURRENT_READS` (the follower body, `wz_runtime_coop::reader::Followers`) and
+`UNDECLARE_JOINS` (the latch wait, `wz_session_core::pins::JoinWait`). Both are forbidden in
+`pico-client-coop-nostd` and `pico-api-coop-nostd` and required in the case of a wz profile
+(`host-peer`). The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
+gate (`capability_cost_gate.py` @ `LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),`),
+so a source that brings one back is refused: `hand_out_entered`, `held_elsewhere`,
+`fn try_read_slot`, `struct FaceDue`, `fn keepalive_deadlines`. The unreached-bytes reading of the
+breakdown's addendum is this area's figure to meet at the end (section 7).
+
 ## 6. Alternatives and why they are rejected
 
 - **Keep section 8's read and trim it** (the path of 8.13, 8.14, `one-drive.md` 16 to 23, U1 S1):
@@ -300,6 +331,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | at or under M0 |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
+| zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns absent from the pico preset's images and present in the `host-peer` case; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
 | behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with each switch OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
 
 ## 8. Migration steps, each landable alone
@@ -310,12 +342,12 @@ rows of section 7 before it lands.
 | step | change | deletes | tests it adds (red when) | expected |
 |---|---|---|---|---|
 | D1.0 | M0: the readings of section 7 at the base; the job's body list committed in this note | nothing | none | the baseline |
-| D1.1 | the two capability rows and their cargo features, every build ON (no change of behaviour) | nothing | the census rows | 0 |
+| D1.1 | the two capability rows and their cargo features, every build ON (no change of behaviour); the gate's `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns, required where ON | nothing | the census rows; the gate's patterns | 0 |
 | D1.2 | one dispatch: `SessionState::on_message` and `Pins`, called by the walk's hand; phase two by the reader | `DirectSink`'s per-kind hand, `RecordsLent`, `Registry::lend_record`'s kind match, `planes_of_record`, `hand_lent_push(_held)`, `hand_pinned`, `let_go_of_drained` | `a_record_kind_is_matched_once` (counts the matches a record takes); `a_callback_runs_with_no_lock_and_sees_the_records_before_it` restated | api -15 to -25 KB; receive Ir down (the four matches and the lock per arm) |
 | D1.3 | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -10 to -15 KB |
 | D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | receive Ir -1,000 or more; api -8 to -12 KB |
-| D1.5 | one reader: the receive columns owned by the reader; `concurrent-reads` OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch | api -10 to -20 KB; client -3 to -6 KB |
-| D1.6 | `undeclare-joins-calls` OFF in the pico preset: retire at once, the last unpin drops | the latch wait in the pico preset | `an_undeclare_returns_while_its_call_runs_and_the_drop_follows_the_call` (OFF); `an_undeclare_waits_for_its_call_on_another_thread` (ON) | api -1 to -3 KB |
+| D1.5 | one reader: the receive columns owned by the reader; `concurrent-reads` OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | api -10 to -20 KB; client -3 to -6 KB |
+| D1.6 | `undeclare-joins-calls` OFF in the pico preset: retire at once, the last unpin drops | the latch wait in the pico preset | `an_undeclare_returns_while_its_call_runs_and_the_drop_follows_the_call` (OFF); `an_undeclare_waits_for_its_call_on_another_thread` (ON); `UNDECLARE_JOINS` forbidden in the pico preset's cases | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
 
