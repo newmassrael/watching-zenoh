@@ -946,7 +946,8 @@ ROOTLESS_TOTAL_BUDGET = 461
 #: 311 -> 309: two line citations of pico sources went with the code they annotated.
 #: 309 -> 308: the write-filter citations of the peer tables written as anchors.
 #: 308 -> 307: integration wave int-1202 left one pico line citation fewer.
-PICO_LINE_BUDGET = 307
+#: 307 -> 306: lane U6c (query rows own their Final) left one fewer.
+PICO_LINE_BUDGET = 306
 #: 126 -> 125: a bare pico path went with the door bodies the merged lanes deleted.
 PICO_BARE_BUDGET = 125
 #: The basename axis, held both ways. MEASURED with the same grep: 2079

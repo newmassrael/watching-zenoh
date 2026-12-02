@@ -2772,6 +2772,12 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         "the words' address names their row"
     );
     assert_eq!(
+        tables.key_of_loan(at),
+        tables.entity_key(a),
+        "the words' address lends their row's key"
+    );
+    assert!(tables.key_of_loan(at).is_some(), "CONTROL: a key is lent");
+    assert_eq!(
         tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
         Some(b),
         "each row by its own words"
@@ -2795,6 +2801,7 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         None,
         "words of a row undeclared name nothing"
     );
+    assert_eq!(tables.key_of_loan(at), None, "and lend no key");
     let again = tables
         .declare_subscriber("k/c", Locality::Any, KeyForm::default(), 3)
         .expect("the freed slot takes it")
@@ -7694,11 +7701,17 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
         "loan"
     );
     assert_eq!(
+        tables.key_of_loan(with_row.key_loan()),
+        Some(with_row.lent_key()),
+        "loan"
+    );
+    assert_eq!(
         tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
         Some(none)
     );
     let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
+    assert_eq!(tables.key_of_loan(facts_at), None, "loan");
 }
 
 /// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where

@@ -51,7 +51,7 @@ use super::QueryPlane;
 #[cfg(wz_round)]
 use super::Registered;
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
-use super::{FinalHold, RefusedFinal};
+use super::{FinalHold, KeptRow};
 #[cfg(not(wz_on_use))]
 use super::{RoomPlace, RoomPlaces};
 use super::{SessionReassembly, StepPlaces};
@@ -79,7 +79,7 @@ pub(super) struct PlacedTables {
     #[cfg(feature = "queryable")]
     pub(super) held_finals: query::HeldFinals<StatePolicy>,
     #[cfg(feature = "queryable")]
-    pub(super) refused_finals: query::RefusedFinals<StatePolicy>,
+    pub(super) kept_answers: query::KeptRows<StatePolicy>,
 }
 
 #[cfg(all(feature = "queryable", wz_on_use))]
@@ -92,7 +92,7 @@ impl PlacedTables {
             #[cfg(feature = "queryable")]
             held_finals: BoundedVec::counted(rows.held_queries()),
             #[cfg(feature = "queryable")]
-            refused_finals: BoundedVec::counted(rows.held_queries()),
+            kept_answers: BoundedVec::counted(rows.held_queries()),
         }
     }
 }
@@ -125,12 +125,12 @@ pub(crate) struct StatePlaces<Rec: 'static> {
     /// first hold of a wait instead, none in the state (`crate::engine::RoomPlaces`).
     #[cfg(not(wz_on_use))]
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
-    /// The rows of the session's plain tables, each table's at the build's bound: the Finals the
-    /// queryables' plane holds and the requests it refused.
+    /// The rows of the session's plain tables, each table's at the build's bound: the queries the
+    /// queryables' plane answers, and what a reply to each one a program keeps is built from.
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
-    refused_finals: [MaybeUninit<RefusedFinal>; caps::MAX_PENDING_FINALS],
+    kept_answers: [MaybeUninit<KeptRow>; caps::MAX_PENDING_FINALS],
 }
 
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
@@ -218,8 +218,8 @@ impl<Rec: 'static> StatePlaces<Rec> {
                     rows.held_queries(),
                 ),
                 #[cfg(feature = "queryable")]
-                refused_finals: BoundedVec::placed_over(
-                    NonNull::new_unchecked(addr_of_mut!((*at).refused_finals)),
+                kept_answers: BoundedVec::placed_over(
+                    NonNull::new_unchecked(addr_of_mut!((*at).kept_answers)),
                     rows.held_queries(),
                 ),
             }
@@ -252,7 +252,7 @@ impl<Rec: 'static> StatePlaces<Rec> {
     #[cfg(feature = "queryable")]
     pub(super) unsafe fn queries(
         at: NonNull<Self>,
-        holds: query::FinalHolds<StatePolicy>,
+        holds: query::PlaneHolds,
     ) -> Placed<QueryPlane> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
@@ -628,9 +628,9 @@ mod tests {
             let held = rows.held_queries();
             assert!(held <= caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
-            assert_eq!(tables.refused_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
-            assert!(within.contains(&(tables.refused_finals.as_ptr() as usize)));
+            assert_eq!(tables.kept_answers.free_slots(), held);
+            assert!(within.contains(&(tables.kept_answers.as_ptr() as usize)));
         }
         drop(tables);
     }
@@ -650,10 +650,11 @@ mod tests {
         {
             let held = rows.held_queries();
             assert_eq!(tables.held_finals.free_slots(), held);
-            assert_eq!(tables.refused_finals.free_slots(), held);
+            assert!(!tables.held_finals.holds_rows(), "no row before the first");
+            assert_eq!(tables.kept_answers.free_slots(), held);
             assert!(
-                !tables.held_finals.holds_rows() && !tables.refused_finals.holds_rows(),
-                "no row before the first"
+                !tables.kept_answers.holds_rows(),
+                "no kept answer before the first"
             );
         }
         drop(tables);

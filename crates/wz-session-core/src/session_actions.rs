@@ -3127,7 +3127,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
@@ -12210,7 +12213,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
-    /// caller: a caller that held it would carry its size in its own frame.
+    /// caller: a caller that held it would carry its size in its own frame. Out of line for the
+    /// same reason: each caller is a call to the one dispatch, not a copy of it.
+    #[inline(never)]
     #[cfg(all(
         any(not(feature = "alloc"), feature = "tx-lend-only"),
         any(
@@ -15367,6 +15372,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,

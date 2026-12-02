@@ -1,0 +1,20 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+Land lane U6c (branch u6c-1201): a query's Final and route are held in the query row from arrival, the one model of a Final in every engine (the separate Final stage and its plane are dropped, a query row is sixteen bytes and counts its refusals in two u16s); a peer's queries are held in the session's rows; get legs, link replies and Finals, lent declarations and the three pico reply doors each go through one body; a kept query is one counted object copied into one block. A request its dispatch leaves unanswered is caught. Gated pico .text closes U6-3 at -2,592 B.
+'''
+changes = '''
+crates/wz-session-core: query rows own their Final and route; FinalStage removed; one-body get legs, link reply/Final, lent declaration dispatch; unanswered-request catch; quiet drop of an arrival while a panic unwinds.
+crates/wz-capi-coop: answer a query at the place its row kept; a face's tables lend no Final rows; departed-face token set kept until its tokens go; on-use test helpers gated by listen.
+crates/wz-capi-pico: kept query cloned as one counted object in one block; three reply doors through one body; accepted keys read only where asked.
+crates/wz-runtime-tokio, crates/wz-admin: each query's Final held in the session's rows.
+docs/design: query row as the one model of a Final, its commit order, U6-3 closed.
+'''
+verification = '''
+Lane, through bx on 8211031f0f and on the merge 0c417bfc7f before it, all rc 0: clippy --all-targets -D warnings on wz-session-core, wz-capi-port, wz-capi-coop, wz-capi-pico, wz-session-mcu, wz-runtime-tokio, wz-admin, wz-session-lwip by default, wz-capi-coop in five feature sets, wz-session-core with storage-profile,peer-row-pools.
+Tests: wz-session-core 2081 lib and all targets; wz-capi-coop 389 default, 528 tables-on-use+listen set, 533 group set; wz-capi-pico lib 633; wz-runtime-tokio lib session 423; wz-capi-port 119; wz-session-mcu 29 and admin 5+4; wz-admin admin_reply_fits 3; wz-session-lwip session_peer_tables 5.
+Coordinator: git merge-tree of origin/main and the tip is clean (9 commits behind); no submodule pointer moves.
+'''
+carry = '''
+wz-capi-pico tests/it and crates above the ones listed were not run by the lane; the integrator's hook and hosted CI judge them.
+D3-7 (wz-platform L0 crate, wz-node-time, process_limits) continues on a branch from origin/main.
+'''
