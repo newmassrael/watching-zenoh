@@ -348,6 +348,42 @@ config WZ_POLICY_TARGETED_QUERY_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_TARGETED_PUBLICATION
+	bool "targeted-publication"
+	default n
+	help
+	  Whether a put or a delete may be addressed to one node by its node identity,
+	  by the write itself or by the publisher it is made through, which names the
+	  node when it is declared and keeps it for as long as it stands. Off, the call
+	  that names a node is refused and a write goes out as upstream's does, to every
+	  link that wants it. On, a write addressed to a node goes out on the one link
+	  that reaches that node and on no other; the session's own subscribers and any
+	  multicast group are left out, a node that has no link is sent nothing, and the
+	  write is never widened to the others. A publisher declared for one node counts
+	  only that node's subscribers when it decides whether to send and when it
+	  reports whether anything matches. The identity names a node, not a link or a
+	  subscriber. The tokio engine addresses a write but refuses a publisher declared
+	  for one node; the cooperative engine does both.
+	  Upstream: Sends a put or a delete to every link whose peers declared a
+	  subscriber it matches, and a caller cannot name the node a write or a
+	  publisher is for.
+
+config WZ_POLICY_TARGETED_PUBLICATION_ALLOWS_OFF
+	bool "targeted-publication allows off" if WZ_POLICY_TARGETED_PUBLICATION
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TARGETED_PUBLICATION_ALLOWS_ON
+	bool "targeted-publication allows on" if !WZ_POLICY_TARGETED_PUBLICATION
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_PUBLISHER_ADMISSION_RETRY
 	bool "publisher-admission-retry"
 	default n

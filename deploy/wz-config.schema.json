@@ -133,6 +133,18 @@
               "x-wz-mutability": "hot",
               "x-wz-wire": "visible"
             },
+            "targeted-publication": {
+              "description": "Whether a put or a delete may be addressed to one node by its node identity, by the write itself or by the publisher it is made through, which names the node when it is declared and keeps it for as long as it stands.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "message",
+              "x-wz-binding": "live",
+              "x-wz-mutability": "hot",
+              "x-wz-wire": "visible"
+            },
             "publisher-admission-retry": {
               "description": "Whether a publish may state a bounded retry for the case where no link took it.",
               "enum": [
@@ -1757,6 +1769,34 @@
             }
           },
           "additionalProperties": false
+        },
+        "entity-links": {
+          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the switch-doors capability of the pico ABI).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "key",
+              "links"
+            ],
+            "additionalProperties": false
+          }
         },
         "owned-address": {
           "description": "The node's own IPv4 address, dotted, which heads the zid zid-derivation = address-ports derives in place of the address of a listener, so that a node that only dials derives one.",
