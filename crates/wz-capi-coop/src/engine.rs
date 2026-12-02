@@ -6631,11 +6631,6 @@ fn face_ended(stands: bool, established: bool) -> bool {
 /// but took nothing within the deadline fails it, and anything else is a message no link could
 /// have carried.
 fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> {
-    // The policy kept the session through the expiry and the message is dropped: read as a link
-    // that is down, the put would be answered as sent and never reach the peer.
-    if let Err(SendWireError::Expired) = result {
-        return Err(FanoutError::Expired);
-    }
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
@@ -6650,6 +6645,9 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
         // The link's queue profile dropped the put behind a held conduit and says so: the other
         // links are still sent it, and the publish is answered as dropped.
         Err(PublishError::HeldConduit) => Err(FanoutError::HeldConduit),
+        // The policy kept the session through the expiry and the message is dropped: read as a
+        // link that is down, the put would be answered as sent and never reach the peer.
+        Err(PublishError::Expired) => Err(FanoutError::Expired),
         Err(_) => Err(FanoutError::ExceedsCapacity),
     }
 }

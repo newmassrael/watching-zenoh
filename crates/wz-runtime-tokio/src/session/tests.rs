@@ -3086,6 +3086,17 @@ fn a_publish_refused_for_want_of_the_push_codec_projects_as_itself() {
     assert!(projected.to_string().contains("codec-push"), "{projected}");
 }
 
+/// A blocking publish that expired on a kept session keeps that reason through the aliased
+/// surface's projection, apart from a link that is down. Turned red by a projection that folds it
+/// into `TransportUnavailable`.
+#[test]
+fn a_publish_expired_on_a_kept_session_projects_as_itself() {
+    let projected = PublishAliasError::from(PublishError::Expired);
+    assert_eq!(projected, PublishAliasError::Expired);
+    assert_ne!(projected, PublishAliasError::TransportUnavailable);
+    assert!(projected.to_string().contains("deadline"), "{projected}");
+}
+
 #[test]
 fn publish_aliased_auto_error_display_names_the_violating_id() {
     // Display impl must surface the id so a logged error line is
