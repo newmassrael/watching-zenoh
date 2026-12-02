@@ -1,0 +1,22 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Take the session's lock out of the batch doors of a session whose one transport is a group, as zenoh-pico's batch on a multicast transport takes none of its session's, and read the Windows multicast round trip again on the zenoh-pico preset package built at that change. Each of zp_batch_start and zp_batch_stop took the session twice before it touched the group (has_transport through live, and batch_all through live to read faces where none is up), eight takes and releases a batched round trip more than an unbatched one. has_transport now answers a group-joined session from joins_groups and the closed word, and batch_all takes the session only where a face is up. A batched put on a group-only session takes the session once, for the put; on Linux a multicast put costs 2,388 Ir against 2,526 before. On Windows x64 (3 repetitions) the multicast rtt p50 loses in one row of six (on 1024 B, 1.008) where the reading before it lost in four, but the minimum with batching on is still 2.3 to 5.0 us above zenoh-pico's, so the fixed cost of a batched round trip on Windows is not this; debt-pico-multicast-round-trip-and-receive-cost stays open with the reading and the next step (count the batched round trip's system calls and context switches in each arm).
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: has_transport answers a group-joined session with no take of its lock
+- crates/wz-capi-coop/src/engine.rs: batch_all takes the session only where a face is up
+- crates/wz-capi-coop/src/tests/group.rs: a batch window around a group put takes the session once
+- docs/design/multicast-rtt-windows-2.md: second reading of the Windows round trip and the reading after B1
+- inventory debt-pico-multicast-round-trip-and-receive-cost: reason carries the reading after B1
+'''
+verification = '''
+- cargo test -p wz-capi-coop group-host,query,queryable,app-transport,listen,liveliness lib tests::group: 58 passed
+- cargo clippy -p wz-capi-coop --all-targets group-host,query,queryable,app-transport,listen,threads -D warnings: clean
+- cargo test -p wz-capi-pico: 624 passed
+- Windows x64 perf matrix, preset package at the change, multicast rtt 3 reps: 36 measured, 0 lost
+- mnemosyne-cli validate-workspace: T1 orphans 14 (delta 0), T3 warn 4, entries 4830, sections 266
+'''
+carry = '''
+- the batching-on fixed cost of a Windows multicast round trip: count system calls and context switches per batched round trip in both arms
+- the group test of a Final owed while the place is held fails about 1 in 10 at origin/main: its own lane is open
+'''
