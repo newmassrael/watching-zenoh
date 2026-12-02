@@ -356,6 +356,67 @@ fn every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same
     }
 }
 
+/// The replay to a new peer tells a key expression declaration before a subscriber that names it,
+/// though the session made another subscriber before that declaration: what a kind depends on is
+/// told first (`engine/replay.rs`'s order), as zenoh-pico's push to a new peer sends its resources
+/// before its subscribers. Turned red by a replay that tells the entities before the key
+/// expressions, which names the subscriber by an id its new peer does not hold yet.
+#[test]
+fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let literal = subscribe(&engine, "k/before");
+    let hold = engine
+        .acquire_keyexpr("k/named")
+        .expect("room for a key expression declaration");
+    let id = hold.mapping_id();
+    let named = engine
+        .declare_entity_on_wire(
+            "k/named/a",
+            WireKey::aliased_tail(id, "/a".len()),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("a session with ids left declares")
+        .id;
+    until(
+        &engine,
+        "the router to be told the three declarations",
+        || told(&first) == 3,
+    );
+    assert_eq!(
+        first.seen(|seen| seen.declared_kinds.clone()),
+        ["subscriber", "keyexpr", "subscriber"],
+        "CONTROL: the live link is told each as the session makes it"
+    );
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the replay to finish", || {
+        engine.declarations_synced() && told(&second) == 3
+    });
+    assert_eq!(
+        second.seen(|seen| seen.declared_kinds.clone()),
+        ["keyexpr", "subscriber", "subscriber"],
+        "the key expression is told before every subscriber"
+    );
+    engine.undeclare_entity(named);
+    engine.undeclare_entity(literal);
+    hold.release(&*engine);
+    SessionDrive::close(&*engine);
+}
+
 /// A pace the build cannot reach is refused as a snapshot that selects the policy's `on` is
 /// refused there, and the session keeps the pace it had; a build that reaches one takes it, and
 /// no pace is taken by every build. The CONTROL is the build's own selection of the policy: the

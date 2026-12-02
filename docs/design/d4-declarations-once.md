@@ -1,6 +1,7 @@
 # D4: a session's declarations, sent once and transferred whole
 
-Status: design, 2026-12-02, for the main session's ruling. Nothing here is built. Lane D4 of the
+Status: design, accepted by the main session on 2026-12-02 with its ruling on R1 (section 4);
+step D4.0 (section 7) is this document's model and pins, the rest is not built. Lane D4 of the
 whole-image structural lanes (D1 to D9). The structure is chosen as the owner asked on 2026-12-02:
 the most correct long-term form, as the textbooks build it, whatever it costs to reach; the
 measurement then decides each step against criteria written here before any code (section 8).
@@ -146,13 +147,17 @@ session asks and to the retractions. `replay::Declared`, `Retract` and the group
 
 **One admit predicate** says whether a delta of a row goes to a destination:
 
-    admits(row, dest) = dest.up && dest.synced
+    admits(row, dest) = dest.up && dest.synced && !dest.excluded
                         && row.links.admits(dest.slot)        // link-sets
                         && dest.asked(row)                    // interest-future
 
 Each factor is the build's: without `link-sets` the row's links are zero-sized and `admits` is
 `true` by type; without `interest-future` `asked` is `true`; where the transfer runs inline
-under the session's lock (one send place, `wz_one_send_place`) `synced` is `true` by type.
+under the session's lock (one send place, `wz_one_send_place`) `synced` is `true` by type;
+without the capability `declaration-refusal-excludes` (section 4) no refusal sets `excluded`,
+which is then no field and `false` by type. `excluded` is a factor of its own, not `up`, because
+the end of a link is carried out after the session's lock (`wire.abort`): from the refusal to
+that end, no later delta may reach the destination.
 
 ### 3.3 The three operations
 
@@ -169,12 +174,15 @@ under the session's lock (one send place, `wz_one_send_place`) `synced` is `true
   replaces `tell_lap`, `emit`, `declared_at`, `redeclare_on` and the group stage's answer to
   a CURRENT Interest. Under a reachable `declaration-sync-pacing` the transfer runs in turns, its
   place kept by the destination's `ReplayCursor` (as now, and only there).
-- **The failure rule**, in `fan_out` alone: a destination that refuses a delta is excluded
-  (its link ends; the transfer at its return repairs it). A delta that cannot be made at all
-  (a key past the codec's bound) is refused before the walk, to the caller. In a build of one
-  destination (a client: no `listen`, no `group`) the destination's refusal is the caller's
-  error and the row is removed, as zenoh-pico's client does. `OnRefusal` and the key
-  expression's `Undo` go (contract K6, ruling R1).
+- **The failure rule**, in `fan_out` alone, one path in every build (contract K6, the ruling on
+  R1): a destination's refusal sets its `excluded` factor where the capability
+  `declaration-refusal-excludes` is on, and the destination's link is ended; its return is a
+  join, which its transfer repairs. Where the capability is off (the zenoh-pico preset) the
+  refusal sets nothing and the destination misses the delta, as zenoh-pico's peer ignores one
+  peer's refusal. In both forms a refused declaration is undone, and in a build of one
+  destination (a client: no `listen`, no `group`) the refusal is the caller's error and the row is
+  removed, as zenoh-pico's client does (`primitives.c:242-245`). A delta that cannot be made at
+  all (a key past the codec's bound) is refused before the walk, to the caller.
 
 The engine's `declare_row` and `undeclare_row` become: the tables' operation, one
 `fan_out`, and what is let go of after the lock. The per-kind ask they build stays until D9's
@@ -205,7 +213,7 @@ it.
 | K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`interest.c:550`) | yes (group stage) | yes (`transfer`, filtered) | none |
 | K4 | a linked peer's Interest is answered | no (`interest.c:535`) | under `interest-answer` | the same, the filter of `transfer` and the `asked` factor | `interest-answer` (exists), off in the preset |
 | K5 | a FUTURE Interest filters later deltas | no | under `interest-future` | the `asked` factor | `interest-future` (exists), off |
-| K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | client: error, row removed; otherwise the refusing destination is excluded | ruling R1 |
+| K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | a refused declaration undone in every build (the client: error, row removed); the refusing destination excluded where the switch is on, missed where it is off | `declaration-refusal-excludes`, off in the preset, on in wz's release profiles |
 | K7 | the transfer paced in turns | no | `declaration-sync-pacing` | the same | the policy (exists), its domain off in the preset |
 | K8 | per-entity link sets | no | `link-sets` | one factor | `link-sets` + `entity-link-restriction` (exist), off |
 | K9 | a declaration made while a destination's transfer is owed is told once, by the transfer | n/a (the push runs at once) | `lap_owed` | `synced`, only where the transfer is deferred | none (a correctness rule) |
@@ -213,17 +221,29 @@ it.
 | K11 | `zext_redeclare` | no | `redeclare` | `transfer` to every destination | `redeclare` (exists), off |
 | K12 | an undeclaration joins the calls in flight (P11) | yes | yes | unchanged; not this lane's | none |
 
-**Ruling R1 (asked).** Two choices for a destination's refusal on a session of more than one
-destination. (a) Exclude the destination in every build, as section 3.3 says: zenoh-pico's peer
-ignores the refusal and keeps a peer that now lacks a declaration until its lease ends, a replica
-divergence the ruling of 12-02 on self-undeclaration treats as a defect not copied. (b) Copy it:
-ignore the refusal in the preset, exclude under a switch. This design recommends (a): one path,
-and the only one whose replicas are provably equal to the state (section 8.1, the model). Either
-way `Undo` goes: a retraction sent after a peer may have routed by the declaration does not
-make the declaration unseen, so it gives no atomicity a caller can rely on (the compensation of
-H. Garcia-Molina, K. Salem, "Sagas", SIGMOD 1987, restores semantic consistency only where a step's
-effect is not observed in between). The client's contract changes to zenoh-pico's: today a refused
-declaration of an entity is kept and reported made.
+**Ruling R1 (2026-12-02).** The standing rule decides it: a preset matches what it replaces, and
+a stronger guarantee is a switch. The structure stays one predicate: "excluded on refusal" is the
+`excluded` factor of section 3.2, and the switch decides only whether a refusal sets it; there is
+no second path. The zenoh-pico preset leaves it off and diverges as zenoh-pico's peer does
+(`tx.c:139-152`, the model's run without `Exclusion`, section 8.1); wz's release profiles turn it
+on. The undo of a refused declaration runs in both forms. The client takes zenoh-pico's form in
+that preset: the error, and the row removed. Today a refused declaration of an entity is kept and
+reported made, so the client's contract changes to zenoh-pico's with D4.4.
+
+The switch is recorded as wz's switches are (`docs/c-abi-migration/contract-switches.md`,
+section 1), and lands with D4.4:
+
+- the capability `declaration-refusal-excludes` of `deploy/wz-config.toml` (`[[capability]]`,
+  `upstream_off = ["zenoh-pico"]`, on in a build that names nothing), whose Kconfig symbol
+  `scripts/lib/wz_config.py` generates into `deploy/Kconfig.capabilities`:
+  `CONFIG_WZ_CAP_DECLARATION_REFUSAL_EXCLUDES` (`kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"`),
+  the cargo feature of the same name in `wz-capi-coop` and `wz-capi-pico`;
+- its census row, C75 of `docs/c-abi-migration/contract-switches.md` (the next free row after
+  C74), with the zenoh-pico evidence (`src/transport/common/tx.c` @
+  `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`, the result dropped), the
+  value in each preset (zp n; the release profiles y), what breaks off (a peer that refused a
+  delta keeps a stale or missing row until its lease ends) and the tests of each form;
+- the gate rows of section 8.4.
 
 ## 5. Alternatives rejected
 
@@ -242,7 +262,8 @@ declaration of an entity is kept and reported made.
   transport does not share; wz frames each face with its own. Writing the delta per destination
   through the one lent writer costs instructions per extra face, not bytes; the opprofile cells
   of section 8 decide whether a later step tries it.
-- **Keeping `Undo` as a switch.** It is offered only if R1 asks for it (section 4).
+- **A second path for the excluding form.** The ruling keeps one predicate: the switch sets a
+  factor and adds no walk.
 
 ## 6. The zero-overhead principle
 
@@ -258,7 +279,8 @@ the build's type or a constant, so that the pico preset's image holds none of it
 | a linked peer's Interest | `transfer`'s filter on a face | `interest-answer` (`wz_interest_answer` and the crate's feature) | absent; a group's answer present |
 | a paced transfer | the destination's cursor | `ReplayPacing::REACHABLE`, a constant | absent |
 | a deferred transfer | `synced` | `wz_one_send_place`: true by type | as its send places say |
-| exclusion | `fan_out`'s refusal arm | a build of one destination compiles the caller's error alone | the arm of its destinations |
+| exclusion | the `excluded` factor and its setter | `declaration-refusal-excludes`: no field, the factor `false` by type | absent |
+| the undo and the caller's error | `fan_out`'s refusal arm | none: every build | present |
 | redeclare | a call of `transfer` | `redeclare` | absent |
 
 The check that the preset image lacks what it does not use is part of the acceptance (section 8,
@@ -271,11 +293,11 @@ base. The main session reads each with its readings helper.
 
 | step | what | deletes | waits on |
 |---|---|---|---|
-| D4.0 | the baseline readings of section 8 on the base; the model `docs/formal/DeclarationReplicas.tla` with its configurations (8.1); the behaviour pins of 8.2 that do not exist yet | nothing | none |
+| D4.0 | the main session's baseline readings of section 8 on the base; the model `docs/formal/DeclarationReplicas.tla` with its configurations (8.1); the pin of 8.2 that did not exist; the gate rows of 8.4 that hold on the base | nothing | none |
 | D4.1 | `Delta` and `fan_out` over the unicast faces | `announce_on`, `retract_at`'s face loop, `Declared`/`Retract` as two types | D4.0 |
 | D4.2 | `transfer`; the redeclare and the paced turns call its per-row body | `tell_lap`, `emit`, `declared_at`, `redeclare_on`'s own walk | D4.1 |
 | D4.3 | groups as destinations: `GroupFace`'s dialect behind the destination's send; a member's CURRENT Interest answered by `transfer` | the group loops of section 3.3, `announce_keyexpr`/`retract_keyexpr`/`ask_filter`/`end_filter`/`ask_liveliness`/`end_liveliness_ask` as separate bodies, the stage's CURRENT answer | D4.2; built on D2's one transport where D2 has landed |
-| D4.4 | the failure rule of R1 | `OnRefusal`, `announce_or_undo`, the keyexpr's undo | R1, D4.1 |
+| D4.4 | the failure rule of R1: the `excluded` factor behind `declaration-refusal-excludes`, the undo of a refused declaration in every form, the client's error; the capability, its census row C75 and its gate row | `OnRefusal::Forget` | D4.1 |
 | D4.5 | a linked peer's Interest and FUTURE as the filter and the `asked` factor | `settle_links` and the kept Interests' own reconcile walk | D4.2; judged on a wz profile with the switches on and on the preset (no change) |
 
 ## 8. Acceptance (fixed before any code of D4)
@@ -285,8 +307,9 @@ A step is accepted when, measured as ADR 0168 (`vendor/sce/docs/adr/0168-...`, s
 of each harness, the base being the step's merge base and nothing else. No axis may be worse, and
 criterion 1 must fall on the api image, with two stated exceptions: D4.0 changes no byte of either
 image (byte-identical to its base), and D4.5, which the preset does not build, leaves both
-preset images byte-identical and must fall on a wz profile's image built with `interest-answer`. "Not higher" keeps no tolerance; a figure that differs
-between two runs of one build is a defect of the measure, reported as such, not a verdict.
+preset images byte-identical and must fall on a wz profile's image built with `interest-answer`.
+"Not higher" keeps no tolerance; a figure that differs between two runs of one build is a defect
+of the measure, reported as such, not a verdict.
 
 1. **Loaded bytes.** On `pico-api-coop-nostd` and `pico-client-coop-nostd`, the stripped
    library's bytes of every `SHF_ALLOC` section that holds contents (the 12-02 ruler) are lower in
@@ -304,35 +327,66 @@ between two runs of one build is a defect of the measure, reported as such, not 
 5. **MCU.** Every bare-metal image the size ledger holds: text + rodata + data not higher, and its
    static RAM not higher.
 6. **Behaviour (a precondition, not a criterion).** The pins of 8.2 and the model of 8.1 pass.
-7. **What the preset does not use is not linked.** On both pico-preset images: the explain report
-   attributes 0 bytes to the source lines of `replay_cursor.rs`, `replay_pacing.rs` and
-   `link_restriction.rs` (as on the base); no symbol named `settle_links`,
-   `tell_turn`, `announce_or_undo` or `OnRefusal` exists (after D4.4, none in any build); and
-   `fan_out` and `transfer` are each exactly one out-of-line symbol per destination enum (`nm`
-   of the unstripped library). After D4.3 no body named for a group's declaration
-   (`announce_keyexpr`, `retract_keyexpr`, `ask_filter`, `end_filter`) is in the source.
+7. **What the preset does not use is not linked.** The rows of section 8.4 pass in the
+   capability-cost gate (`scripts/lib/capability_cost_gate.py`), each from the step it names on,
+   and the explain report attributes 0 bytes to the source lines of `replay_cursor.rs`,
+   `replay_pacing.rs` and `link_restriction.rs` on both pico-preset images, as on the base.
 
 ### 8.1 The model
 
-`docs/formal/DeclarationReplicas.tla`, written in D4.0 and checked as the models beside it are:
-one writer, N destinations (unicast and group), deltas, a transfer that may be deferred, refusal,
-exclusion and return, link sets as a per-row mask. Invariant: every destination that is up and
-synced holds exactly the rows its link factor admits, each once, a key expression before what
-names it. Each `_without_` configuration must give a counterexample: `_without_synced` (a
-delta to a destination whose transfer is owed: a row told twice), `_without_exclusion` (a
-refusal ignored: a replica lacks a row), `_without_order` (an entity before its key
-expression).
+`docs/formal/DeclarationReplicaService.tla` (the promise) and `DeclarationReplicas.tla` (the
+protocol, which `Refines` the promise), written in D4.0 and declared in `docs/formal/models.json`:
+one writer, two destinations, one key expression and two entities, one of them limited to one
+destination; deltas, a transfer that may be deferred, refusal, exclusion and return, a reliable
+ordered link per destination. Invariants: `AtMostOnce` (no peer told a row it holds), `InOrder`
+(no entity before its key expression), `Exact` (a synced destination whose link is read to its end
+holds exactly the state it admits). Run by hand with TLC 1.7.4: the base holds (1,482 distinct
+states, `Refines` with it); `_without_synced` breaks `AtMostOnce`, `_without_order` breaks
+`InOrder`, and `_without_exclusion`, the zenoh-pico preset's form, breaks `Exact` and still refines
+the promise, which without the switch does not hold `Exact`. The undo of a refused declaration
+is not modelled yet; D4.4 adds it with its configuration.
 
 ### 8.2 The behaviour pins
 
-Kept passing at every step (most exist; D4.0 adds the missing ones, each failing on a mutation
-named in its comment): the transfer's order and its one Final(0) (`engine/replay.rs`'s tests);
-a declaration made while a transfer is owed told once; a retraction not sent where the
-declaration was not; the link sets' declare, retract and transfer cases
-(`crates/wz-capi-coop/src/tests/link_sets.rs`); a member's CURRENT Interest answered with the
-matching rows and Final(id); a client's refused declaration returned as an error with its row
-gone (after D4.4); a refusing destination's link ended and its return transferred (after D4.4);
-the groups' regions tests.
+Kept passing at every step, in `crates/wz-capi-coop/src/tests/`:
+
+- the transfer's order: `replay.rs` `every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same_order`,
+  and, added by D4.0, `the_replay_tells_a_key_expression_before_the_subscriber_that_names_it`
+  (red under a transfer that tells the entities first, the model's run without `KeysFirst`);
+- one Final(0): `replay.rs` `a_peer_face_is_sent_the_initial_final_once_after_its_replay`,
+  `a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay`;
+- a declaration made while a transfer is owed told once: `replay.rs`
+  `a_declaration_made_before_the_first_lap_is_told_once`,
+  `a_declaration_made_during_the_replay_is_told_once_in_its_turn`;
+- a retraction not sent where the declaration was not: `replay.rs`
+  `a_retraction_during_the_replay_is_sent_only_if_the_peer_was_told`;
+- the link sets' declare, retract and transfer: `link_sets.rs`
+  `a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set`;
+- the redeclare: `tests.rs`
+  `a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses`;
+- added with their steps: a member's CURRENT Interest answered with the matching rows and
+  Final(id) (D4.3); a client's refused declaration returned as an error with its row gone, and a
+  refusing destination excluded only under the capability (D4.4).
+
+### 8.4 The gate rows
+
+The absence and presence the acceptance reads are rows of the capability-cost gate
+(`scripts/lib/capability_cost_gate.py`: `forbid`, `require` and `REMOVED` of its cases), each
+landing with the step that makes it true. `scripts/lib` is the main session's: the lane hands
+each row with its step's commit.
+
+| row | pattern | how | cases | from |
+|---|---|---|---|---|
+| `LINK_INTEREST_ANSWER` (exists) | `wz_capi_coop::engine::Core\b.*::settle_links\b` | forbid | pico-api-coop-nostd | the base |
+| `KEPT_INTEREST_RECONCILE` (exists) | `wz_capi_coop::engine::registry::reconcile_face\b` | forbid | pico-api-coop-nostd | the base |
+| `PACED_TRANSFER` | `wz_session_core::replay_cursor::\|wz_capi_coop::engine::.*::(tell_turn\|replay_turn)\b` | forbid; `CONTROL_PENDING` until a case builds a reachable pace | pico-api-coop-nostd, pico-client-coop-nostd | D4.0 |
+| `FAN_OUT` | `wz_capi_coop::engine::.*::fan_out\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.1 |
+| `ANNOUNCE_ON`, `RETRACT_AT` | `wz_capi_coop::engine::replay::(announce_on\|retract_at)\b`; definition `\bfn\s+(announce_on\|retract_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.1 |
+| `TRANSFER` | `wz_capi_coop::engine::.*::transfer\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.2 |
+| `TELL_LAP` | `wz_capi_coop::engine::.*::(tell_lap\|tell_in_one_lap\|declared_at)\b`; definition `\bfn\s+(tell_lap\|tell_in_one_lap\|declared_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.2 |
+| `GROUP_DECLARATION_ARMS` | definition `\bfn\s+(announce_keyexpr\|retract_keyexpr\|ask_filter\|end_filter\|ask_liveliness\|end_liveliness_ask\|retract_from_group)\b` | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.3 |
+| `REFUSAL_EXCLUDES` | `wz_capi_coop::engine::.*::exclude_refusing\b` (`#[inline(never)]`) | forbid; require in pico-default, whose defaults turn the capability on | forbid: pico-api-coop-nostd, pico-client-coop-nostd | D4.4 |
+| `SETTLE_LINKS` | `LINK_INTEREST_ANSWER` and `KEPT_INTEREST_RECONCILE` move to `REMOVED` (definitions `\bfn\s+settle_links\b`, `\bfn\s+reconcile_face\b`) | `REMOVED` | every case of the engine | D4.5 |
 
 ### 8.3 Prediction (accepts nothing, rejects nothing)
 
@@ -356,6 +410,7 @@ is the criteria's.
 - `docs/design/u1-one-session-core.md` section 3.4: the row "`turn_replay`, `engine/replay.rs`,
   `engine/told.rs` go to the core's tell" splits: `told.rs` is the faces' watch, not the
   declarations', and `replay.rs` becomes this note's fan-out and transfer.
+- `docs/formal/README.md` and `models.json`: the two modules and their runs (D4.0).
 - The module notes of `crates/wz-capi-coop/src/engine/replay.rs` and the `interest-answer` /
   `interest-future` comments of `crates/wz-capi-coop/Cargo.toml`, in the step that changes them.
 

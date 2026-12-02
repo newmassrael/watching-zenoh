@@ -296,6 +296,9 @@ struct Seen {
     declares: usize,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
+    /// The kind of each key expression and subscriber declaration the router was told, in the
+    /// order they arrived: what the replay's order of kinds is read by.
+    declared_kinds: Vec<&'static str>,
     /// The place among the declarations of each `DeclareFinal` of the initial interest the router
     /// was told: the count of declarations that had arrived with it, itself included.
     initial_finals: Vec<usize>,
@@ -778,6 +781,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.declared_kinds.push("subscriber");
+                            }
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_) => {
+                                seen.declared_kinds.push("keyexpr");
                             }
                             #[cfg(not(wz_round))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
