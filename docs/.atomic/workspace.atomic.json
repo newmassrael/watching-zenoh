@@ -11836,6 +11836,11 @@
       "source": "open-debt register",
       "reason": "OPEN (M): the four y653 assertions PIN A POLICY. Rewriting them to \"a live viewer wants the first frame of a flow\" reds by design, which is the signal to spend a round on it. A marker more than a debt."
     },
+    "debt-c11-lane-bc-unjudged-at-pin": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: Layer Bc (scripts/c11-lane.sh, CI job `codegen verify (Layers B + B2 + Bc)`) failed in the last three finished CI runs of main (46609730668 at b1377b6227, 46636710805 at 3131944149, 46700106111 at 38d57dad6c), each at an SCE pin older than 11214628035: the C11 generation of the set exits 7 because sources/codecs/query.scxml imports codec_zenoh_query_ext_entry, whose `<sce:variant tag=\"header\" tag-except=\"header.Z\">` (6675e4b89d, 2026-11-30) the C11 backend refused. The pin main moved to in e57c8e2f20 (11214628035) carries SCE 1c887ecae2, which prints a C11 masked tag, and no finished run has judged Bc on it yet. That pin also carries SCE 12beccdad58, which refuses a statechart its deployment does not place, while deploy/codec_node.yaml on main places none; 0cd7c5010a on branch formal-lane places the ten machines the lane generates. Paid when that topology is on main and a finished hosted run reads Layer Bc green at the pin, with the C11 footprint recorded."
+    },
     "debt-c1ay-router-forward-count-drift": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -12296,6 +12301,11 @@
       "status": "deprecated",
       "reason": "PAID 2026-12-01: docs/link-policy-effects.md carries the table of rows R0-R5 against S0-S5 in client and peer mode, three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls, at commit b1377b6227, with the command that reproduced it. What it could not measure is owed elsewhere: held-publish-drop on two faces (S4 on wz) by debt-pico-connect-keeps-one-endpoint, publisher-admission-retry and reliable-gap-reconnect on the release library by debt-coop-reads-no-retry-or-gap-reconnect, and the departure the table found by debt-tx-expiry-loses-answered-samples."
     },
+    "debt-conn-events-wider-inductive-unanswered": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: docs/formal/conn-events/models.json on main declares the inductive run of IndInv at ConnEvents_wider.cfg (a pool of 3 places and the dial's, 3 listeners, 3 threads, 6 changes) as holding, but only its base has answered: Apalache's step had not answered after two hours on 2026-11-29 and implies was not reached. Once Layer Fm judges every manifest on each landing (debt-formal-models-not-judged-in-ci), that run holds the layer without end. ca71fb29e3 on branch formal-lane takes the run out of models.json and says in the README that it is run by hand; SCE's formal judge refuses a .cfg beside a manifest that no run declares, so before that commit lands ConnEvents_wider.cfg also moves to docs/formal/conn-events/apalache/. Paid when step and implies at that size are answered and recorded, the run back in models.json with its time, or when the owner rules that size a by-hand run only."
+    },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
       "source": "open-debt register",
@@ -12428,6 +12438,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (c7 integration round): the port trait takes the stated set (and the other three statements: admission retry, all-or-none, target peer) and every engine decides; the tokio registry honours them, the router engine, the cooperative engine and a C router-node session refuse each by name (StatementNotHonoured / LinksNotHonoured, Z_EUNAVAILABLE in C); none ignores a stated value."
+    },
+    "debt-machine-properties-branch-unjudged": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: branch props-1129 (56194b61c9 to 9e350f18ad, 2026-11-29, not on main) states what twelve machines promise their hosts as SCE property and exploration documents under sources/properties/ (app_link, clock_quality, multicast_peer, peer_connection, reassembly_slot, replay_round, replay_serving, session_fsm_multicast, session_fsm_unicast, stream_activation, supervision, unicast_link) and lists each machine's documents, variant and verdict, read at an SCE pin before the settled arrival (SCE fbbb1fdcc4f) and the feature variant its guarantees need; scouting has none because its guards read _event.data. The pin on main (11214628035) carries the settled arrival. Paid when the branch is judged again on a pin that carries both, its verdicts recorded, and it lands, or when it is abandoned on the record (bx-wt abandon)."
     },
     "debt-main-tip-red-pico-coop-builds-271f": {
       "status": "active",
