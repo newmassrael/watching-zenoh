@@ -1437,7 +1437,8 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// due with nothing arriving on it, as its last step said, the JOIN the session asks of the
     /// group between two beacons ([`Self::ask_join`]), the spacing of the transport messages it
     /// received (`resource-snapshot`, retired into the session's reading when the join's end is
-    /// read or the session closes, `Core::retired_groups`), and the face's own ([`FaceCells`]).
+    /// read or the session closes, `EngineHalf::retired_groups`), and the face's own
+    /// ([`FaceCells`]).
     shared: JoinShared,
     /// Whether this join is still to ask the group for its members' keyexprs
     /// ([`Self::owes_keyexpr_ask`]).

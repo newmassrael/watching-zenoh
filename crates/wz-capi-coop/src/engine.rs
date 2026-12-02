@@ -176,9 +176,10 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-// The cell a link's actions are placed in with their two halves, laid out where the arena holds
-// the links' cells and the links run as tasks.
-#[cfg(all(wz_round, not(wz_on_use)))]
+// The cell a link's actions are placed in with their two halves, which the end of a link that runs
+// as a task owns (`RoundOwners`) whatever the tables' policy, and which the arena lays out where
+// it holds the links' cells.
+#[cfg(wz_round)]
 use wz_runtime_coop::transport::ActionsCell;
 #[cfg(wz_round)]
 use wz_runtime_coop::transport::OpenedAs;
@@ -12918,10 +12919,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// What the receive paths of the session's links and groups counted (`resource-snapshot`),
-    /// those up and those let go of (`LinkSupervisor::message_reading`, `Core::retired_groups`),
-    /// as one reading that only grows. Read under the session's lock, the one a link or a join is
-    /// let go of under, so one that goes meanwhile is counted once; a closed session reads what
-    /// its links and groups had counted when they ended.
+    /// those up and those let go of (`LinkSupervisor::message_reading`,
+    /// `EngineHalf::retired_groups`), as one reading that only grows. Read under the session's
+    /// lock, the one a link or a join is let go of under, so one that goes meanwhile is counted
+    /// once; a closed session reads what its links and groups had counted when they ended.
     #[cfg(feature = "resource-snapshot")]
     pub fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         let held = self.core.lock();
@@ -12930,6 +12931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let groups = held.0.engine.groups.joins();
             let mut total = held
                 .0
+                .engine
                 .retired_groups
                 .total(groups.map(|group| group.message_reading()));
             total.merge(
