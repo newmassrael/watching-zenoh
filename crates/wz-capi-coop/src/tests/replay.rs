@@ -779,6 +779,50 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     assert_eq!(ids.len(), 2, "two subscribers, neither told twice");
 }
 
+/// A declaration and a retraction made while the session's link is lost fail nothing, and the next
+/// link's lap tells what stands: the declaration once, and not the retraction, whose peer was never
+/// told what it retracts. The CONTROL is the first router, told the first subscriber while its link
+/// was up, through a hold that says a link is lent. Turned red by a change with nothing to send
+/// that answers a refusal (the declaration then fails whole: `fan_out`), or by a hold that says no
+/// link is lent while one is (`FaceTx::lends_no_link`).
+#[test]
+fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let retracted = subscribe(&engine, "g/1");
+    until(&engine, "the router to be told the subscriber", || {
+        told(&first) == 1
+    });
+    let first_told = told_subscribers(&first);
+    assert_eq!(
+        engine.hold_lends_no_link(),
+        Some(false),
+        "CONTROL: a link is lent"
+    );
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    subscribe(&engine, "g/2");
+    engine.undeclare_entity(retracted);
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the lap of the new link", || told(&second) >= 1);
+    step_for(&engine, Duration::from_millis(300));
+    assert_eq!(told(&second), 1, "g/2 alone, once");
+    let second_told = told_subscribers(&second);
+    assert_eq!(second_told.len(), 1, "one subscriber stands");
+    assert!(
+        !first_told.contains(&second_told[0]),
+        "the retracted subscriber is not told to the new peer"
+    );
+}
+
 /// A query a callback keeps on one link, whose link is lost and dialled again, is answered on no
 /// link: its request id lives in the lost link's session, so its late reply and its Final are
 /// dropped and counted, where a put follows its face onto the new link. Turned red by an answer

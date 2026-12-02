@@ -2166,6 +2166,23 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         Some(self.wire)
     }
 
+    /// Whether the hold says, before any send, that no send through it reaches a link: where it
+    /// holds the dial role's place alone, while that place holds no wire, which a try of it would
+    /// not find either.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    pub(super) fn lends_no_link(&self) -> bool {
+        self.wire.is_none()
+    }
+
+    /// Whether the hold says, before any send, that no send through it reaches a link: never,
+    /// where the face's place a send goes through is found by the send alone (`Self::held_wire`).
+    #[cfg(any(wz_face_places, wz_one_send_place))]
+    #[inline(always)]
+    pub(super) fn lends_no_link(&self) -> bool {
+        false
+    }
+
     /// No face's place is held where the faces share the session's lock as their one place: every
     /// send reaches its face by a try of the face's place.
     #[cfg(wz_one_send_place)]
@@ -7598,5 +7615,25 @@ mod parts_size_tests {
             handle < by_value,
             "the handle ({handle} B) is smaller than the state it reaches ({by_value} B)"
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    not(any(feature = "listen", feature = "group"))
+))]
+mod hold_tests {
+    /// A hold of the dial role's place alone that holds no wire says before any send that no send
+    /// through it reaches a link, so a transfer's turn stops at its first place and a change walks
+    /// no face where no pace is kept (`super::super::lends_no_link`); a hold with a wire says one is
+    /// lent (`tests::replay`, the CONTROL of a change made while the link is lost). Turned red by
+    /// an answer that does not read the held wire.
+    #[test]
+    fn a_hold_of_the_dial_place_that_holds_no_wire_lends_no_link() {
+        type Sink = crate::engine::SinkOf<crate::tests::PosixLinks>;
+        let hold = super::FaceTx::<wz_runtime_posix::PosixClock, Sink> { wire: None };
+        assert!(hold.lends_no_link(), "a place with no wire lends no link");
     }
 }

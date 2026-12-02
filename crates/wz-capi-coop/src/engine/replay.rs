@@ -942,9 +942,11 @@ enum Place {
 /// ([`Scan`]), with one send for every change it tells. A place with nothing to send, and a
 /// declaration whose links do not admit the face's `link`, count as taken: the latter's
 /// retraction is not told to the face either (`fan_out`). One stop rule: the transfer ends at
-/// the first change the link does not take, refused or with no wire to go through (at once while
-/// the face holds no link); the places end at the last declaration the tables hold, so a lap
-/// names no length.
+/// the first change the link does not take, refused or with no wire to go through; the places end
+/// at the last declaration the tables hold, so a lap names no length. A turn the hold already says
+/// reaches no link ([`super::lends_no_link`]), or whose face holds none, stops at its first
+/// place, where a stop at its first declaration would resume too: the places before it hold
+/// nothing to send.
 fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
     tables: &super::CoopTables,
     wire: Option<&super::FaceLink<C, L>>,
@@ -953,7 +955,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
     mut end: Option<Delta<'static>>,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> Transferred {
-    let Some(wire) = wire else {
+    let Some(wire) = wire.filter(|_| !super::lends_no_link(tx)) else {
         return Transferred {
             told: false,
             stopped: Some(Stopped {
@@ -1028,6 +1030,12 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
     links: RowLinks,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
+    // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
+    // the replays' cursors, of which a build that reaches no pace keeps none.
+    let delta = delta.filter(|_| !super::lends_no_link(tx));
+    if delta.is_none() && !ReplayPacing::REACHABLE {
+        return false;
+    }
     let mut refused = false;
     for (_, held) in faces.placed_mut() {
         if held.row.life.phase() != LinkPhase::Up {

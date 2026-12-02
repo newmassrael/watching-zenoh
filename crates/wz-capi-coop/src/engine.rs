@@ -6101,6 +6101,24 @@ fn send_through<C: ClockSource + 'static, D: ?Sized + DynSink>(
     send_on(wire, send)
 }
 
+/// Whether the hold `tx` says, before any send, that no send through it reaches a link
+/// ([`direct::FaceTx::lends_no_link`]): a transfer's turn reads it once and then sends nothing.
+/// Where only the send itself finds it out, `false`, and each send answers `None`
+/// ([`send_through`]).
+#[cfg(not(wz_round))]
+#[inline(always)]
+fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C, D>) -> bool {
+    tx.lends_no_link()
+}
+
+/// A send where each record holds its link is lent the link by a try of the record, which
+/// alone finds out whether it holds one ([`send_on`]).
+#[cfg(wz_round)]
+#[inline(always)]
+fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(_tx: LinkTx<'_, C, D>) -> bool {
+    false
+}
+
 /// `f` on the actions of the face whose record holds `wire`, reached as [`send_through`]
 /// reaches it: what a send reads of the link before it is made (an id the link allocates).
 /// `None` while the face's place holds no wire, or is not lent.
@@ -15143,6 +15161,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if counted_locally(row.table) {
             self.deliver();
         }
+    }
+
+    /// Whether an operation's hold says now, before any send, that no send through it reaches a
+    /// link ([`lends_no_link`]); `None` once the session is closed.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn hold_lends_no_link(&self) -> Option<bool> {
+        self.live_on_link(|_, tx| lends_no_link(tx))
     }
 
     /// The row of the liveliness subscriber the wire numbers `id`, for a test whose callback

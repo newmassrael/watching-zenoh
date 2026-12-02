@@ -427,6 +427,15 @@ two steps together: -27 B of text; the loaded bytes of the image equal D4.1's be
 step of D4.2 (one reach of the face per turn), which a second host reads as -80 B more. What
 remains of the bands is D4.3's.
 
+Correction on pico-client-coop-nostd, which the main session read +481 B over D4.1 after D4.2
+and D4.4: the loop of a turn's places in `transfer` and the walk of `fan_out` were each made more
+than once, one copy for each answer of the hold that a test inside the loop read, though the
+hold of the dial role's face alone gives one answer for the whole call. The hold now says before
+any send whether it lends a link (`lends_no_link`, never in a build whose sends find the face's
+place themselves): a turn it lends none stops at its first place, and a change with nothing to
+send walks no face where no pace is kept. Text of the lane's twins: `transfer` 962 to 601 B and
+`fan_out` 464 to 256 B on the client (-569 B), `fan_out` 510 to 409 B on the api (-101 B).
+
 ## 9. Documents this amends, and why
 
 - `docs/c-abi-architecture.md`: the L3 row of section 3 (line 212, "what a face that comes up
