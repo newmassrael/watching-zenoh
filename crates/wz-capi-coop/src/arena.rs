@@ -544,8 +544,9 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 const PEER_ROWS: usize =
     cfg!(wz_face_spans) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
-/// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
-const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
+/// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
+/// faces come and go each place lies in one block with its set's peer tables.
+const FACE_TABLE_ROWS: usize = cfg!(any(wz_lent, wz_face_spans)) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -2668,6 +2669,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.session.peers.sets(),
             ROOM_PLACE_BYTES,
         );
+        // Where faces come and go the arena lends each place's peer tables in one block with the
+        // place itself (`Self::lay_face_rows`, `engine::registry::Sets::face_table`).
         #[cfg(wz_face_spans)]
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
@@ -3242,8 +3245,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
     /// dial role's first (`engine::registry::FaceTable`): a place holds the face's row, its told
     /// column and the engine's record of the face, whose bytes the engine names, so the open lays
-    /// the places out with its holds. Laid out once, at the open, the plan not settled.
-    #[cfg(wz_lent)]
+    /// the places out with its holds. Where faces come and go the open lends the places and their
+    /// sets' peer tables (`ArenaPart::PeerTables`) as one run, each place beside its set's span.
+    /// Laid out once, at the open, the plan not settled.
+    #[cfg(any(wz_lent, wz_face_spans))]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
         self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);

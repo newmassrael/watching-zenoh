@@ -1608,8 +1608,9 @@ fn lend_session<Rec: 'static>(
     // their sets' rows are reached by the table alone, and the block is held after the table
     // (`SessionLent`, then `Core`); `keys` is the region's key arena's.
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
-    // which each face's tables find through the key arena's directory, and the span each place's
-    // set is lent its rows from, written by nothing until a face first takes the place.
+    // which each face's tables find through the key arena's directory, and a block for each place
+    // of the face table, the place then the span its set is lent its rows from, so a face's bytes
+    // lie in one run; written by nothing until a face first takes the place.
     #[cfg(all(wz_face_spans, not(wz_lent)))]
     let sets = {
         wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)
@@ -1619,6 +1620,7 @@ fn lend_session<Rec: 'static>(
             keys,
             &plan.peers(),
             *resolve_limits(config),
+            core::mem::size_of::<registry::FacePlace<Rec>>(),
         )
         .map_err(ArenaRefused::Lend)?
     };
@@ -1636,8 +1638,10 @@ fn lend_session<Rec: 'static>(
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
     // reached by the table alone, and the block is held after the table (`SessionLent`, then
     // `Core`).
-    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[cfg(not(any(wz_lent, wz_on_use, wz_face_spans)))]
     let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr()), sets) };
+    #[cfg(all(wz_face_spans, not(wz_lent)))]
+    let faces = sets.face_table::<Rec>();
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
@@ -6709,9 +6713,9 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) group_reply: usize,
     /// The place of one face of the session's table of faces, the face's row, its told column and
     /// the engine's record of it, a row of the table where the arena lends it
-    /// (`ArenaPlan::lay_face_rows`): a session of the region's form lays its places out in its
-    /// region, and one whose tables take their memory on use takes each of the allocator.
-    #[cfg(wz_lent)]
+    /// (`ArenaPlan::lay_face_rows`): a session of its dial role's face alone keeps its one place in
+    /// its region, and one whose tables take their memory on use takes each of the allocator.
+    #[cfg(any(wz_lent, wz_face_spans))]
     pub(crate) face_row: usize,
 }
 
@@ -6815,7 +6819,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
     plan.lay_group_replies(holds.group_reply);
-    #[cfg(wz_lent)]
+    #[cfg(any(wz_lent, wz_face_spans))]
     plan.lay_face_rows(holds.face_row);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
@@ -9986,7 +9990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
             group_reply: Self::GROUP_REPLY_BYTES,
-            #[cfg(wz_lent)]
+            #[cfg(any(wz_lent, wz_face_spans))]
             face_row: Self::FACE_ROW_BYTES,
         }
     }

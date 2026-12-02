@@ -13,7 +13,9 @@
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
 //! order, before the round the session delivers to, as values it held by value would go.
 
-use core::mem::{offset_of, size_of, MaybeUninit};
+#[cfg(not(wz_face_spans))]
+use core::mem::size_of;
+use core::mem::{offset_of, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::bounded::{RegionLines, ZeroEmpty};
@@ -26,7 +28,9 @@ use super::described::FaceRowRows;
 use super::described::{AppRowsAt, APP_LINES};
 #[cfg(test)]
 use super::FaceRow;
-use super::{AppHold, CoopSinks, FacePlace, FaceTable, FACE_SETS};
+use super::{AppHold, CoopSinks};
+#[cfg(not(wz_face_spans))]
+use super::{FacePlace, FaceTable, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
 #[cfg(not(wz_face_spans))]
@@ -36,21 +40,24 @@ use wz_session_core::key_arena::KeySpace;
 #[cfg(not(wz_face_spans))]
 unsafe impl ZeroEmpty for FaceRowRows {}
 
-/// The rows of the registry: the application's watchers' and tables', the places of the table of
-/// faces, each holding the engine's record `Rec` of its face beside the face's row, and the one
-/// set's tables' rows.
+/// The rows of the registry: the application's watchers' and tables', and, for a session of its
+/// dial role's face alone, the place of the table of faces, holding the engine's record `Rec` of
+/// its face beside the face's row, and the one set's tables' rows. Where faces come and go a
+/// face's place and its set's rows lie together in a block of the arena after the head
+/// (`wz_face_spans`, `super::Sets::face_table`), so the head keeps none of either.
 struct RegistryRows<Rec> {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
     /// The places of the session's table of faces, each row's set columns written where it lies
     /// before the region is placed; the table writes the rest as a face takes the place
     /// (`Self::faces`).
+    #[cfg(not(wz_face_spans))]
     sets: [MaybeUninit<FacePlace<Rec>>; FACE_SETS],
-    /// The rows of each place's set, where they lie in the region: a session of its dial role's
-    /// face alone. Where faces come and go each set's rows are lent from a span of the arena after
-    /// the head (`wz_face_spans`), and the head holds the places and the sets' headers alone.
+    /// The rows of each place's set, where they lie in the region.
     #[cfg(not(wz_face_spans))]
     set_rows: [FaceRowRows; FACE_SETS],
+    #[cfg(wz_face_spans)]
+    _records: core::marker::PhantomData<fn() -> Rec>,
 }
 
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
@@ -121,6 +128,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
     /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`), whose
     /// places are reached by nothing else and neither move nor are given back before the table is
     /// dropped.
+    #[cfg(not(wz_face_spans))]
     pub(in crate::engine) unsafe fn faces(at: NonNull<Self>, sets: super::Sets) -> FaceTable<Rec> {
         // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
         // aligned for one and a place's size apart, inside the region.
@@ -180,6 +188,7 @@ mod tests {
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use crate::region::StateRegion;
+    use core::mem::size_of;
     use core::ptr::addr_of;
     use wz_session_core::reply_stage::FinalStaging;
 
@@ -302,10 +311,9 @@ mod tests {
     }
 
     /// The region's description names no line of a set: a set's tables are placed over its
-    /// place's rows, or lent them from its place's span, as its face is made, so the open's walk
-    /// reaches neither the places nor their rows. Where faces come and go the head keeps a place
-    /// and a set's header for every face the build admits and no row of any. Turned red by a
-    /// description that still walks the sets, or by rows of the sets laid out in the head.
+    /// place's rows as its face is made, so the open's walk reaches neither the places nor their
+    /// rows. Turned red by a description that still walks the sets.
+    #[cfg(not(wz_face_spans))]
     #[test]
     fn the_regions_description_names_no_set() {
         let block = Block::zeroed();
@@ -315,17 +323,13 @@ mod tests {
         let rows = registry + core::mem::offset_of!(RegistryRegion<[usize; 3]>, rows);
         let sets = rows + core::mem::offset_of!(RegistryRows<[usize; 3]>, sets);
         let places = sets..sets + size_of::<[MaybeUninit<FacePlace<[usize; 3]>>; FACE_SETS]>();
-        #[cfg(not(wz_face_spans))]
-        let kept = {
-            let set_rows = rows + core::mem::offset_of!(RegistryRows<[usize; 3]>, set_rows);
-            set_rows..set_rows + size_of::<[FaceRowRows; FACE_SETS]>()
-        };
+        let set_rows = rows + core::mem::offset_of!(RegistryRows<[usize; 3]>, set_rows);
+        let kept = set_rows..set_rows + size_of::<[FaceRowRows; FACE_SETS]>();
         for line in Region::DESCRIPTION.seq_lines() {
             assert!(
                 !places.contains(&(line.seq as usize)),
                 "no set's table is walked"
             );
-            #[cfg(not(wz_face_spans))]
             assert!(
                 line.room == 0 || !kept.contains(&(line.rows as usize)),
                 "no set's rows are walked"
@@ -334,10 +338,19 @@ mod tests {
         for key in Region::DESCRIPTION.key_lines() {
             assert!(!places.contains(key), "no set's table is handed the keys");
         }
-        // Where faces come and go the registry's rows are the application's and the places'
-        // alone: a place is its record and its set's header.
-        #[cfg(wz_face_spans)]
-        assert_eq!(FACE_SETS, crate::arena::MAX_FACE_SETS);
+    }
+
+    /// Where faces come and go the head keeps no place of a face: its registry is the same bytes
+    /// whatever the engine's record of a face is, a face's place lying with its set's rows in the
+    /// arena. Turned red by a head that lays the places of the table of faces out again.
+    #[cfg(wz_face_spans)]
+    #[test]
+    fn a_head_whose_faces_come_and_go_keeps_no_place_of_a_face() {
+        assert_eq!(
+            size_of::<RegistryRegion<[usize; 3]>>(),
+            size_of::<RegistryRegion<[u8; 4096]>>(),
+            "no record of a face lies in the head"
+        );
     }
 
     #[cfg(not(wz_face_spans))]

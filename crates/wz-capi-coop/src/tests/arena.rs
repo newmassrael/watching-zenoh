@@ -274,7 +274,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
             group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
-            #[cfg(wz_lent)]
+            #[cfg(any(wz_lent, wz_face_spans))]
             face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
         },
     )?;
@@ -3405,7 +3405,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_group_rows(64);
     #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
     plan.lay_group_replies(64);
-    #[cfg(wz_lent)]
+    #[cfg(any(wz_lent, wz_face_spans))]
     plan.lay_face_rows(64);
     plan.settled()
         .expect("the build's limits lay the planes' and the admission's places out");
@@ -4471,7 +4471,7 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
 /// the session (`wz_round`) no table of read slots is laid out beside it. Turned red by a plan
 /// that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
 /// another count than the places or of other bytes than the engine's place.
-#[cfg(wz_lent)]
+#[cfg(any(wz_lent, wz_face_spans))]
 #[test]
 fn the_face_table_is_lent_the_engines_place_for_each_place() {
     let config = CoopConfig {

@@ -44,9 +44,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// The bytes of one place of the session's table of faces: the face's row, its told column and
-    /// this engine's record of the face beside them, as the open lays the places out where the
-    /// arena lends them (`crate::arena::ArenaPlan::lay_face_rows`).
-    #[cfg(wz_lent)]
+    /// this engine's record of the face beside them, as the open lays the places out in the
+    /// arena (`crate::arena::ArenaPlan::lay_face_rows`), each before its set's span.
+    #[cfg(wz_face_spans)]
     pub(crate) const FACE_ROW_BYTES: usize =
         core::mem::size_of::<registry::FacePlace<FaceRec<C, L>>>();
 
