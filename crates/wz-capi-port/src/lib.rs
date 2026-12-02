@@ -322,6 +322,7 @@ impl<M> Drop for PlainCallback<M> {
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
+#[inline(never)]
 unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.

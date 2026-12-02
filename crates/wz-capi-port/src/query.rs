@@ -357,6 +357,8 @@ impl ReplyCallback {
 }
 
 impl Drop for ReplyCallback {
+    // Out of line, as a plain closure's letting go is: each get's end carried the match.
+    #[inline(never)]
     fn drop(&mut self) {
         match *self {
             Self::Raw(RawReplyCallback {
