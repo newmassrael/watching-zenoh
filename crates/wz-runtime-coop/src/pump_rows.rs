@@ -353,9 +353,12 @@ where
             .filter(|(_, row)| row.marks().kind() == RowKind::Group)
     }
 
-    /// Whether any row walked holds a face that does not rest.
+    /// Whether any row a whole read reaches holds a face that does not rest: a row let go of
+    /// holds none, whatever its face's last rest was, and a group's row rests for its life. Out of
+    /// line: the one walk of every caller that asks.
+    #[inline(never)]
     pub fn any_awake(&self) -> bool {
-        self.walked().any(|row| !row.marks().rests())
+        self.read_rows().any(|row| !row.marks().rests())
     }
 
     /// Mark whether the row of the place `at`, past the dial role's, holds a face, and move the
@@ -405,7 +408,8 @@ where
     /// Mark whether `row`'s face rests, counting the change where it is one: a face that comes to
     /// rest or wakes leaves a wait set kept before it naming the wrong links. Made by the holder of
     /// the row's read slot.
-    #[inline]
+    // Out of line: one body for the look, the open and a link's place.
+    #[inline(never)]
     pub fn set_rests(&self, row: &S::Row, rests: bool) {
         let marks = row.marks();
         if marks.rests() != rests {
@@ -524,6 +528,31 @@ mod tests {
             "the dial role's row holds its face"
         );
         assert_eq!(table.get(6).map(|row| row.at), None, "past the rows");
+    }
+
+    /// A row let go of holds no face, so it is not awake whatever its face's last rest was, and
+    /// the walk that asks reaches it all the same. CONTROL: with every face held at rest, nothing
+    /// is awake. Turned red by `any_awake` over every row walked, not those a read reaches.
+    #[test]
+    fn a_row_let_go_of_is_not_awake() {
+        // SAFETY: the first row is made, and stays.
+        let table = unsafe { PumpRows::new(lent(6)) };
+        table.set_rests(table.dial(), true);
+        assert!(!table.any_awake(), "CONTROL: the dial role's face rests");
+        table.hold_face(4, true);
+        table.hold_face(2, true);
+        table.hold_face(2, false);
+        assert_eq!(
+            places(table.walked()),
+            [0, 1, 2, 3, 4],
+            "the walk reaches row 2"
+        );
+        assert!(table.any_awake(), "the face of row 4 is awake");
+        table.set_rests(table.get(4).expect("the row is made"), true);
+        assert!(
+            !table.any_awake(),
+            "row 2 holds no face, though its face was awake as it went"
+        );
     }
 
     /// A table of rows made on use walks only the rows made, each at its place: a row not made

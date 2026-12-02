@@ -11594,8 +11594,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 any(feature = "listen", feature = "group"),
                 not(feature = "concurrent-reads")
             ))]
-            addr_of_mut!((*at).kept_waits)
-                .write(direct::ClaimedCell::new(direct::KeptWaits::new(0)));
+            direct::KeptWaits::init_at(direct::ClaimedCell::value_at(NonNull::new_unchecked(
+                addr_of_mut!((*at).kept_waits),
+            )));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]

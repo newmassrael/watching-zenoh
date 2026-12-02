@@ -1979,7 +1979,8 @@ pub(super) struct KeptWaits {
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 impl KeptWaits {
     /// No buffer held, for the passes of the read task's run `run`.
-    pub(super) fn new(run: usize) -> Self {
+    #[cfg(feature = "concurrent-reads")]
+    fn new(run: usize) -> Self {
         Self {
             set: None,
             owns: BoundedVec::new_static(),
@@ -3073,9 +3074,37 @@ pub(super) struct ClaimedCell<T>(core::cell::UnsafeCell<T>);
     not(feature = "concurrent-reads")
 ))]
 impl<T> ClaimedCell<T> {
-    /// `value`, reached from here on only under the claim.
-    pub(super) const fn new(value: T) -> Self {
-        Self(core::cell::UnsafeCell::new(value))
+    /// The place of the value of the cell at `at`, for a value made where it stays.
+    pub(super) const fn value_at(at: NonNull<Self>) -> NonNull<T> {
+        // The cell is its value's `UnsafeCell`, both transparent: one place.
+        at.cast()
+    }
+}
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "listen", feature = "group"),
+    not(feature = "concurrent-reads")
+))]
+impl KeptWaits {
+    /// No buffer held, written field by field at `at`: a whole value made first would be a copy
+    /// of its rows of `owns`, none of which is read before it is written.
+    ///
+    /// # Safety
+    /// `at` is valid for writes and nothing reaches it yet.
+    pub(super) unsafe fn init_at(at: NonNull<Self>) {
+        let at = at.as_ptr();
+        // SAFETY: valid for writes, reached by nothing else (the contract).
+        unsafe {
+            addr_of_mut!((*at).set).write(None);
+            addr_of_mut!((*at).owns).write(BoundedVec::new_static());
+            addr_of_mut!((*at).turned_whole).write(false);
+            addr_of_mut!((*at).moves).write(0);
+            addr_of_mut!((*at).now_us).write(0);
+            addr_of_mut!((*at).resumed).write(false);
+            addr_of_mut!((*at).passes).write(0);
+            addr_of_mut!((*at).run).write(0);
+        }
     }
 }
 
@@ -4073,8 +4102,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         most_ms: u32,
     ) -> Result<(), SessionClosed> {
         // Whether the first face the read turns is turned whole for the session's bookkeeping,
-        // every face it turns resting (`Self::turn_rows`): read where a pass first meets a face at
-        // rest (`Self::face_pass`), so a pass that meets none walks no row for it.
+        // every face it turns resting (`Self::turn_rows`): read as the read's first whole pass
+        // begins, so a read the kept set serves walks no row for it.
         #[cfg(any(feature = "listen", feature = "group"))]
         let mut look_owed = None::<bool>;
         // Whether the next pass waits before its turn; not where it turns at once, as the open's
@@ -4417,6 +4446,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if opening {
             *look_owed = Some(true);
         }
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let look_owed = look_owed.get_or_insert_with(|| !self.direct.any_awake());
         let dial = self.direct.dial();
         for face in self
             .direct
@@ -4610,7 +4641,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn face_pass(
         &self,
         face: &DirectFace<L, C>,
-        #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut Option<bool>,
+        #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
         kept_slot: &mut Option<SlotHeld<'_, L, C>>,
         wait: &mut Option<IdleWait>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
@@ -4628,14 +4659,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // whose look serves the session's own bookkeeping (the ledger, the gets, the jobs,
         // the ports). Where every face the read turns rests, the first is turned all the
         // same, in its place, for that bookkeeping, so a group's row past it is stepped at
-        // its reading. Whether every face rests is read at the first face at rest the pass meets.
+        // its reading.
         #[cfg(any(feature = "listen", feature = "group"))]
-        if face.read.marks.rests() {
-            let owed = look_owed
-                .get_or_insert_with(|| self.direct.read_rows().all(|face| face.read.marks.rests()));
-            if !core::mem::take(owed) {
-                return FacePass::Passed;
-            }
+        if face.read.marks.rests() && !core::mem::take(look_owed) {
+            return FacePass::Passed;
         }
         // The slot kept across the wait is the dial role's, the one face such a read turns.
         let mut taken = None;
