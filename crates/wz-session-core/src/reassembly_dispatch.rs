@@ -1817,6 +1817,8 @@ where
     /// One walk of the slots for a fragment of `peer_key` on (`reliable`, `priority`): the slot
     /// of the channel's open chain, the first free slot and the peer's open chains. Under
     /// [`OnePeer`] every open chain is the peer's, so the count is of the open slots.
+    // Out of line: each admission and abort of a chain inlined the walk of every slot.
+    #[inline(never)]
     fn census(&self, peer_key: &[u8], reliable: bool, priority: Priority) -> SlotCensus {
         const { assert!(SLOTS <= u16::MAX as usize, "a census names a slot in a u16") };
         let mut census = SlotCensus {
