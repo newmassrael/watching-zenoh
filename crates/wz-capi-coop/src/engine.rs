@@ -15864,7 +15864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
-    /// by the one walk ([`Self::ask_legs`]); then the asker's own leg, where the walk left it
+    /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
     /// standing (its fan was cancelled meanwhile, or no leg was held), ended in a hold of its own,
     /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
     /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
@@ -18922,8 +18922,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
 }
 
 /// A cancelled fan names the one get it was attached for by its row
-/// ([`CoopEngine::attach_after_issue`]), which is ended as the issue would end it
-/// ([`CoopEngine::cancel_get`]): no walk of the gets, and no get names its fan.
+/// (`CoopEngine::attach_after_issue`), which is ended as the issue would end it
+/// (`CoopEngine::cancel_get`): no walk of the gets, and no get names its fan.
 #[cfg(feature = "query")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FanCanceller for CoopEngine<L, C> {
     fn cancel_fan(&self, key: FanKey) {

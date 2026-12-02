@@ -2468,7 +2468,7 @@ impl<
     /// `run_session` owns its loop and so takes the pass itself, while
     /// `session_task` runs INSIDE the executor — pumping from there would
     /// have the session drive the pool that is currently polling it, which
-    /// is precisely the inversion [`CoopLocalSet`] exists to remove.
+    /// is precisely the inversion `CoopLocalSet` exists to remove.
     ///
     /// One iteration is [`Self::service_due`]'s work around [`Self::take_input_now`]'s, in the
     /// order a task that is polled once a pass needs, which the transport's turn keeps
@@ -2724,7 +2724,7 @@ enum Opened {
 /// Awaits [`yield_now`] between iterations rather than spinning, so every
 /// other task in the pool — and the local set's own runtime pass — gets a
 /// turn each time round. The returned value is the same [`DriverOutcome`]
-/// `run_session` returns; reach it through the [`CoopLocalJoinHandle`] the
+/// `run_session` returns; reach it through the `CoopLocalJoinHandle` the
 /// spawn of it hands back. Its caller keeps what owns the link for as long as the task runs; a
 /// session whose task owns its link is `crate::owned_session::spawn_owned_session`'s.
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]

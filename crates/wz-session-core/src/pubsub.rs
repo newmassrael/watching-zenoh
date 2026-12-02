@@ -715,7 +715,7 @@ pub const ANSWERS_INTERESTS: bool = cfg!(feature = "interest-answer");
 /// Reachable where the tables are held to a count: on the fixed backing
 /// ([`crate::bounded::ENFORCES_CAPACITY`]) by their storage, and on every backing
 /// by the quotas the creator of the subscriber table states
-/// ([`SubscriberPeer::limit_interests_to`],
+/// (`SubscriberPeer::limit_interests_to`,
 /// [`SubscriberPeer::limit_interest_replies_to`]). The interest table then holds
 /// at most [`caps::MAX_INBOUND_SUB_INTERESTS`] rows and the staging buffer at most
 /// [`caps::MAX_PENDING_DECLARES`] items between two drains, and one frame of
@@ -4895,7 +4895,7 @@ pub trait LocalSubscribers {
     /// The id the table gives a subscription's row, which a delivery names it by.
     type RowId: Copy;
     /// The storage policy of the table of the key expressions the session declared, which
-    /// [`Self::own_space`] is read under.
+    /// `Self::own_space` is read under.
     type OwnPolicy: Storage;
 
     /// Our own id space, when the subscriptions are kept in the session's one table set, which

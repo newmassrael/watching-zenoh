@@ -10,7 +10,7 @@
 //! `commons/zenoh-protocol/src/common/extension.rs` @ `pub mod iext`),
 //! feature-INDEPENDENT, so they live in an UNCONDITIONAL module rather
 //! than under a codec gate. Previously the vocabulary lived only in
-//! [`crate::ext_nodeid`] (gated on `codec-push` / `-declare` / `-request`),
+//! `crate::ext_nodeid` (gated on `codec-push` / `-declare` / `-request`),
 //! which forced every gated-out consumer (the `session-extauth` auth dispatch +
 //! codec) to re-derive `0x20` / `0x40` / `header & 0x0F` locally — three copies
 //! of one frozen fact. This module is that single home; `ext_nodeid` re-exports

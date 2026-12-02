@@ -171,7 +171,7 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
 }
 
 /// Declare a liveliness token (pico `z_liveliness_declare_token`). A row of the one declaration
-/// body ([`crate::door::declare`]); the options carry nothing.
+/// body (`crate::door::declare`); the options carry nothing.
 ///
 /// Subscribers on an intersecting keyexpr see a PUT when the token appears and
 /// a DELETE when it goes away; the DELETE half is [`z_liveliness_token_drop`].
@@ -273,7 +273,7 @@ pub unsafe extern "C" fn z_liveliness_token_take(
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
 /// `z_liveliness_declare_subscriber`). Consumes the moved closure. A row of the one declaration
-/// body ([`crate::door::declare`]).
+/// body (`crate::door::declare`).
 ///
 /// The callback receives an ordinary `z_loaned_sample_t`, as pico's does: a
 /// token appearing is a PUT and one going away is a DELETE, both with an EMPTY

@@ -6802,7 +6802,7 @@ impl SharedSession {
     /// nothing when the filter holds it back ([`Self::write_filter_holds_back`]) or is one the
     /// registry holds no more, whose entity is gone; else published on the key the filter's row
     /// keeps, named on the wire as the row names it, to the faces and groups the session's
-    /// `write-filter-scope` sends it to ([`Self::filter_match`]).
+    /// `write-filter-scope` sends it to (`Self::filter_match`).
     pub fn publish_through_filter(
         &self,
         filter: FilterId,

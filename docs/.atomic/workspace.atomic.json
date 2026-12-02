@@ -11823,6 +11823,39 @@
       "carry_forward_bullets": [
         "Layer C1cn's census still leaves the wz-capi-coop, wz-capi-core and wz-capi-pico tests unclaimed until their rows land. Hosted reds still open: C1bnl wz-runtime-tokio tests/reassembly_lend_allocations, C1bnl wz-ap-demo group rejoin test, C1bz broken doc links in eleven crates."
       ]
+    },
+    "Round 4856": {
+      "decision_summary": "The rest of main's hosted reds are paid at their causes: the capi half of the C1cn census by rows derived from the feature that opens each module, two pico tests whose premise was wrong, a pooled chain's slot read from its table, a test's expected link cause, and the doc links C1bz counts.",
+      "changes_bullets": [
+        "scripts/lib/nondefault-tests-gate.sh: leg and SKIPS rows for wz-capi-coop, wz-capi-core and wz-capi-pico. crates/wz-capi-pico: session_check steps its listener on a thread of its own; device_requires' TLS-order test under the builds that read TLS.",
+        "crates/wz-runtime-tokio/src/zero_copy.rs: slot_of finds a chain by the pool table. crates/wz-ap-demo/src/sessions_run.rs: the rejoin test expects OsError(0). wz-runtime-tokio end_own_query under its caller's cfg.",
+        "Doc links written as code where their target is private or gated: wz-capi-c, -core, -port, -coop, -pico, wz-session-core, wz-session-mcu, wz-runtime-coop, wz-runtime-tokio, wz-mcu-multicast-e2e."
+      ],
+      "verification_bullets": [
+        "On 2307de168e and after, through bx: Layer C1cn passed (census and clippy). Each new leg ran its tests and passed. cargo doc of every declared set of wz-session-core and wz-capi-pico reports no error; Layer C1bz's other crates counted zero on the same tree. reassembly_lend_allocations 2 of 2 and zero_copy 17 of 17 at the 90-feature leg; group_rejoin_tests 5 of 5 at the 44-feature leg."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1bzr (docs in reduced configurations) was not judged here; a peer's read of the hosted run names compile errors in reduced sets of wz-session-core, wz-runtime-tokio and wz-session-mcu. wz-capi-core GroupLinkSpec trips clippy large_enum_variant under tokio with TLS; no lane is known to build that set."
+      ]
+    },
+    "Round 4857": {
+      "decision_summary": "Main's static gate reds are paid at their causes, each by the gate's own sentence: a read of the build moved to the snapshot or named as the storage size it is, two self-counted lists compared to the sets they name, a citation that read as this tree's path, a reader gate taught the two read forms it missed, the feature model given the feature it lacked, lane C1bnl declared class E for the machine it asks, and the nondefault legs table brought to what the legs run.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/faces.rs: read_node judges an untold node's link by the zid number order, which no order of an empty zid moves; a test holds both orders alike. crates/wz-runtime-tokio: query_finals no longer cuts by the build limit that BoundedVec::counted already applies. crates/wz-capi-coop/src/engine/group.rs and crates/wz-cdylib-build/src/pico.rs compare their lists to sets. crates/wz-capi-c/src/sync.rs names zenoh-c's ping example by its waits.",
+        "scripts/lib: limit_read_gate.py (MulticastReplyQueue::ENTRIES as storage, the removed owed.rs rows out), pico_option_field_reader_gate.py (a viewed reply tail and read_in's struct_size, each with a fixture and a control), lanes.toml (C1bnl class E), nondefault-tests-gate.sh and nondefault_feature_legs_gate.py (a process-runtime leg, the covered connectivity exemption dropped). docs/deterministic-tests/python-system-layer.tsv: two system rows. sources/features/wz-session-core.scxml: process-runtime."
+      ],
+      "verification_bullets": [
+        "On 66004bcdb0 (base 7e1cd6bf3e): every round-fed gate of .githooks/pre-push and the citation gate ran; all pass except silent_skip, whose one site (wz-capi-core faces.rs, the fixed-keys test) is red on main too and is paid where the fixed-keys profile lands. The selftests of every gate file this changes pass. Through bx, one crate a command: wz-runtime-tokio lib 859 passed, wz-capi-coop --features group lib 438 passed, wz-runtime-coop --features alloc,session-unicast,listen lib 421 passed, wz-session-core --features process-runtime process_limits::snapshot:: 4 passed, wz-capi-c check, wz-cdylib-build tests 10 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "silent_skip stays red until the fixed-keys profile and its test's expect land (branch reds-1202, taken over from a session that is gone). The session_check row is kind system: its listener is stepped on a thread because pico's single-threaded accept runs only while stepped; a simulated world for the C doors would make it pending instead."
+      ]
     }
   },
   "inventory_entries": {

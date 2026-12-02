@@ -2587,7 +2587,7 @@ pub fn request_of(handle: PendingGetHandle) -> RequestId {
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
-/// row's to say ([`SessionTables::admit_reply`], [`SessionTables::pending_get`]).
+/// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
@@ -6649,7 +6649,7 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
 }
 
 /// The queryables are asked as a view of the one table of entities, apart from the key expressions
-/// a peer's query is resolved through ([`SessionTables::queries_mut`]).
+/// a peer's query is resolved through (`SessionTables::queries_mut`).
 impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryables<F, P> {
     type Sink = F::Queryable;
     type RowId = QueryableHandle;

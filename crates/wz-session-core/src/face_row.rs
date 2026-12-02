@@ -12,7 +12,7 @@
 //! A row is written where it lies, in two parts, and never moved: the peer's tables and the life's
 //! machine make it many kilobytes. Its set columns come first, written by whichever form the
 //! session's tables take their rows in ([`FaceRow::write_set_over_zero`] over zero bytes, then
-//! [`FaceRow::lend_set_at`] where an arena lends the rows; [`FaceRow::count_set_at`] where they
+//! [`FaceRow::lend_set_at`] where an arena lends the rows; `FaceRow::count_set_at` where they
 //! are taken on use), and its number and life after, by the record that holds the row as the face
 //! is made ([`FaceRow::write_face`]). A row is whole, and may be referenced, only once both are
 //! written; before that only its peer's tables are reached, through the row's place

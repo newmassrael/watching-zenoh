@@ -176,7 +176,7 @@ impl Holder {
     }
 
     /// What a droppable publish behind this holder is told where no face is asked for room
-    /// ([`Self::asks_room`] false): on the face a send holds it is dropped at once
+    /// (`Self::asks_room` false): on the face a send holds it is dropped at once
     /// ([`Room::Held`]), as pico's try of a held transmit lock fails; behind a publish between
     /// its sends, or a read working out its wait, it tries the session again ([`Room::Free`]);
     /// and behind what is not a publish it waits for the session ([`Room::Stepping`]).

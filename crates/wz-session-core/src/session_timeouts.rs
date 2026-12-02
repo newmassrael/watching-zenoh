@@ -71,7 +71,7 @@ impl SessionTimeouts {
     ///
     /// A named constructor rather than a `Default` impl so a caller
     /// cannot zero-fill the deadlines silently (mirrors
-    /// [`crate::session_init_params::SessionInitParams`]'s deliberate
+    /// `crate::session_init_params::SessionInitParams`'s deliberate
     /// no-`Default` policy — a zero deadline would fire every timeout
     /// immediately). Production callers source per-deploy overrides from
     /// `deploy.yaml`; this is the spec baseline.

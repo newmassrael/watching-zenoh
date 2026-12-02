@@ -149,6 +149,7 @@ crates/wz-capi-pico/tests/it/files/reply_err_options_roundtrip.rs	pending	clock	
 crates/wz-capi-pico/tests/it/files/reply_options_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/segment_sender_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/serial_link_roundtrip.rs	system	clock,thread	two sessions over the two ends of a host tty pair: the host serial device is its subject; waits on or reads the wall clock; runs threads of its own
+crates/wz-capi-pico/tests/it/files/session_check.rs	system	clock,thread	a closed session's answers read across a real accept on the host loopback in pico's single-threaded arm, whose accept runs only while the listener is stepped: the stepped host accept is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/session_step_door.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/teardown_drain.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own

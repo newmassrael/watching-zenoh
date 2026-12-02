@@ -5,7 +5,7 @@
 //!
 //! Section 9.1 says the codec "writes directly into a pool slot" and the link
 //! then sends that slot, with no intermediate copy. The encoders in
-//! [`crate::frame_encode`] were written against `VecSink` over a growable
+//! `crate::frame_encode` were written against `VecSink` over a growable
 //! `Vec<u8>`, so every outgoing frame (or every batch, on the batching path)
 //! allocated a vector of its own and nothing could hand them a slot. This
 //! module is the place the destination is chosen from:

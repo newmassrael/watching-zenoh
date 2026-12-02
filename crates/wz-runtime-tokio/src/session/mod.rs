@@ -1509,11 +1509,11 @@ pub(crate) type QueryFinals =
     std::sync::Mutex<wz_session_core::query_plane::FinalHolds<wz_session_core::bounded::OnUse>>;
 
 /// The rows of a session's queries, held to `most`, the session's `MAX_PENDING_FINALS` its
-/// observer was stated, under the build's bound; taken at the first query.
+/// observer was stated; taken at the first query. The table's storage holds a count past the
+/// build's bound, or none stated, to that bound (`BoundedVec::counted`).
 #[cfg(feature = "query-queryable")]
 pub(crate) fn query_finals(most: wz_session_core::limit_binding::Quota) -> Arc<QueryFinals> {
-    let bound = wz_session_core::caps::MAX_PENDING_FINALS;
-    let rows = most.most().map_or(bound, |most| most.min(bound));
+    let rows = most.most().unwrap_or(usize::MAX);
     Arc::new(std::sync::Mutex::new(
         wz_session_core::query_plane::FinalHolds::over(
             wz_session_core::bounded::BoundedVec::counted(rows),
@@ -1524,7 +1524,12 @@ pub(crate) fn query_finals(most: wz_session_core::limit_binding::Quota) -> Arc<Q
 /// The session's own get `rid` lets go of its row of the session's Finals: whether its Final goes
 /// now, nothing else holding the query. A get that holds no row (one its egress refused before
 /// anything was asked) ends at once.
-#[cfg(feature = "query-queryable")]
+// Built with its one caller, `deliver_own_final`, or a build without it holds dead code.
+#[cfg(all(
+    feature = "query-queryable",
+    feature = "transport-unicast",
+    feature = "query-get"
+))]
 pub(crate) fn end_own_query(holds: &QueryFinals, rid: wz_session_core::wire_id::RequestId) -> bool {
     holds.lock().map_or(true, |mut holds| {
         holds
@@ -9470,13 +9475,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// The id is the caller's and not this session's counter: the node that owns the half issues
     /// each token id once, so that every link is told a token under the one id the half answers
     /// interests with. It is not `0`, the id a router propagates a token under. Holding an id
-    /// held already changes nothing, as [`LocalTokenRegistry::register`] says, so the caller
+    /// held already changes nothing, as `LocalTokenRegistry::register` says, so the caller
     /// issues each id once.
     ///
     /// The one refusal is the held-token registry's ([`LivelinessAliasError::Refused`]); a build
     /// without `liveliness-token` refuses with [`LivelinessAliasError::FeatureDisabled`].
-    ///
-    /// [`LocalTokenRegistry::register`]: wz_session_core::declare::local_token::LocalTokenRegistry::register
     pub fn register_token_row(
         &self,
         token_id: wz_session_core::wire_id::EntityId,

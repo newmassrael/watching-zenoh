@@ -8,7 +8,7 @@
 //! This is a DIFFERENT id space from the establishment (Init / Open) one
 //! that `crate::extlowlatency` / `crate::extcompression` live in. On a
 //! Fragment the ids are: `0x1` QoS (z64, the priority — projected by
-//! [`crate::inbound`]), `0x2` First (unit), `0x3` Drop (unit). zenoh
+//! `crate::inbound`), `0x2` First (unit), `0x3` Drop (unit). zenoh
 //! declares the pair as
 //!
 //! ```text
@@ -55,7 +55,7 @@
 //! interop regression.
 //!
 //! The wz TX side has emitted the `First` marker since R311y206
-//! ([`crate::frame_encode`]); this module is the SSOT the emit and the
+//! (`crate::frame_encode`); this module is the SSOT the emit and the
 //! interpretation now share, plus the `Drop` half neither side had.
 
 use crate::transport_profile::ExtEntryOwned;
