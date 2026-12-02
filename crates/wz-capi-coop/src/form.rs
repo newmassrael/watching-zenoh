@@ -94,9 +94,15 @@ pub(crate) trait LockForm: ThreadForm {
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
+    // Its callers are the session's lock where every call runs on one thread, the faces of the
+    // read that steps each face itself (`engine::direct`, a build without the round) and the
+    // form's own tests: the round takes the session through its turns and no face's slot.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
 
     /// The value, held until the guard drops; `None`, without waiting, while it is held.
+    // Its callers are those of `Self::lock`.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
     /// The value, through the only reference there is.
@@ -127,11 +133,13 @@ impl LockForm for Threads {
         unsafe { wz_capi_port::os::mutex_place_in(place) }
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
         lock.try_lock()
@@ -155,11 +163,13 @@ impl LockForm for OneThread {
         unsafe { OneThreadLock::init_lock_at(place) }
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> OneThreadGuard<'a, T> {
         lock.lock()
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> Option<OneThreadGuard<'a, T>> {
         lock.try_lock()
