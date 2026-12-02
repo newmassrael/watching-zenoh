@@ -2287,7 +2287,7 @@ impl State {
         }
     }
 
-    /// R311y83 — the periodic trigger: collect a `_sn=last+1..` recovery
+    /// R311y83 — the periodic trigger: hand `each` a `_sn=last+1..` recovery
     /// request for every sequenced source with no GET in flight. Re-asking past
     /// `last_delivered` catches a lost LAST sample that no later live sample
     /// would trigger sample-driven recovery for (zenoh `PeriodicQuery::run`,
@@ -2305,12 +2305,14 @@ impl State {
     /// upstream issues overlapping GETs while wz issues at most one. wz is the
     /// more conservative of the two and no leg in the cross-impl corpus witnesses
     /// the difference; removing this gate reds nothing today.
-    pub fn periodic_requests(&mut self) -> Vec<RecoveryRequest> {
-        let mut requests = Vec::new();
+    ///
+    /// The requests are handed one at a time, so the machine holds no list of
+    /// them: a caller that issues them outside its lock of the state keeps them
+    /// itself until it lets the lock go.
+    pub fn periodic_requests(&mut self, each: impl FnMut(RecoveryRequest)) {
         if self.retransmission {
-            each_periodic(&mut self.sources, |request| requests.push(request));
+            each_periodic(&mut self.sources, each);
         }
-        requests
     }
 
     /// Stage, as [`Self::periodic_requests`] asks them, each source's periodic get, made into the
