@@ -45,6 +45,15 @@ is a property of the innermost line or of the inlined function's name:
 The breakdown's "drop" figure was a net against zenoh-pico; the drop rows here are gross, because
 the structure below removes bytes, not a difference.
 
+The rules of this table are one committed tool, `scripts/lib/rust_residue_census.py`, so M0 and
+every step are read the same way. `--image` reads an unstripped library (its line tables kept, as
+`debug = "line-tables-only"` keeps them; a shipped, stripped library has none, and the tool
+refuses a reading with no standard-library line), `--json` keeps the reading, `--compare M0 NOW
+--case api|client` judges a step and `--final` adds the floors of A2. Its selftest holds each
+class and both verdicts on an inline disassembly (Layer C0). The figures above were read by hand
+before the tool existed. D8.0 reads M0 again with it, and from then on its figures are the ones
+compared.
+
 Three readings change what this lane should do:
 
 1. **The bounds class is lookups, not panics.** Of the api's 5,114 bytes, 3,076 are inlined
@@ -220,8 +229,10 @@ D5.0 adds them.
 
 When the 12-02 ruler (loaded bytes) is read on M0, A1 is held on it as well.
 
-**A2 The classes.** Read by the rules of 1.2 on the case's unstripped image. The amounts are from
-M0's reading, and the figures of 1.2 (`int-1202w2`) are expected within a few percent of it:
+**A2 The classes.** Read by `scripts/lib/rust_residue_census.py` (the rules of 1.2) on the case's
+unstripped image. Each step: `--compare` of M0's reading and the step's, every row at or under M0.
+The last step adds `--final`, which holds the amounts below. The amounts are from M0's reading, and
+the figures of 1.2 (`int-1202w2`) are expected within a few percent of it:
 
 | row | api | client |
 |---|---|---|
@@ -241,7 +252,8 @@ change of 2.1, and not counted in this lane's floor.
 (callgrind, toggle-collect): `subprofile 8` over TCP and multicast (receive Ir per message),
 `subprofile 4000` (fragment rejoin), `opprofile open`, and the query reading. Each step: every
 count at or under M0. A total accessor and a scan that hands back its row take instructions off
-the receive and declare paths, so a rise is a finding and stops the step.
+the receive and declare paths, so a rise is a finding and stops the step. M0's counts are read
+again before D8.1: the first reading lost three of its jobs to host faults.
 
 **A4 Unsafe.**
 - No `unsafe` is added outside `wz_session_core::bounded::slot`. That module denies
@@ -267,7 +279,7 @@ Each step lands alone, keeps every row of section 3 at or under M0, and names it
 
 | step | change | removes | tests | expected (api / client) |
 |---|---|---|---|---|
-| D8.0 | M0: the class census of 1.2 on `0e84586930`, both cells, recorded in this note | nothing | none | the baseline |
+| D8.0 | the class census of 1.2 as `scripts/lib/rust_residue_census.py`, and M0 read by it on `0e84586930`, both cells, recorded in this note | nothing | the tool's selftest (Layer C0) | the baseline |
 | D8.1 | `bounded::slot`: `Slot<N>` and the total accessor; `bounded`'s own tables take it | the `Option` arm of every caller of a bounded row | `a_full_table_admits_no_slot`, `a_slot_reads_the_row_it_was_admitted_to`, the `compile_fail` doc test | bounds -600 / -120 |
 | D8.2 | scans hand back their row: `Sources`, `ExtListenerRows` (`retract`, `retract_owner`, `row_at`), `reply_stage`, `face_table` | the second lookup after a find | the tables' existing suites; `a_retracted_row_is_not_found` per table | bounds -800 / -150 |
 | D8.3 | chains linked by `Option<Slot<N>>`: `get_legs`, the reassembly slots, the registry's faces | the per-hop `get(at as usize)` and its sentinel | `a_chain_walks_every_leg_once`, the reassembly suites | bounds -1,000 / -180 |
@@ -292,7 +304,39 @@ are counted to that lane.
 | D4 (declarations) | `session_tables` rows, the registry (D8.3, D8.4) | the row layout D8.4 makes `Copy` is the one D4's rows keep |
 | D5 (the open, the image) | the session structure's drop, the allocator path's panic sites, the lent tables of 2.1 (4) | D5's image makes the lent tables' room a constant. D8.1 lands first, and D5 moves its tables onto `Slot<N>` |
 | D7 (language support) | `text_out`'s `fmt::Write` bodies, `heapless::Vec::get` | D7's. D8.7 touches only the slicing of texts |
-| SCE | the generated key walks' `proven::at` (2.1) | a change of SCE's generator, reviewed by an SCE session, then a pin move |
+| SCE | the generated key walks' `proven::at` (2.1) | a change of SCE's generator, reviewed by an SCE session, then a pin move (5.1) |
+
+### 5.1 The request to SCE
+
+The change is SCE's generator's, made and reviewed in an SCE session; wz takes it by a pin move
+and regenerates `out/`. Nothing under `out/` is edited by hand.
+
+**What the generated code does.** The algorithm units of the key walks
+(`sources/algorithms/keyexpr_*.scxml`) take their bytes as `&[u8]` and their positions as `u32`.
+The generator narrows the slice's length to the positions' type and compares there: either
+`let n: u32 = k.len() as u32;` and `while i < n && ...` (`keyexpr_chunk_end`, `keyexpr_shape`,
+`keyexpr_walk`, `keyexpr_relation_dp`), or a guard `if e > k.len() as u32 { return ...; }`
+before a loop to `e` (`keyexpr_chunk_kind`, `keyexpr_range_equal`, `keyexpr_chunk_intersects`,
+`keyexpr_chunk_includes`, `keyexpr_chunk_matches`, `keyexpr_dsl_matches`, `keyexpr_has_dsl`). Each
+read is `proven::at(&k, i)`, which converts the index and calls `get`
+(`forge-runtime/src/algorithm.rs`, `at_ref`). The optimizer does not carry `i < k.len() as u32`
+back to `(i as usize) < k.len()`, so every read tests the bound again and keeps its `None` arm.
+
+**What it costs.** 538 bytes of the api image and 538 of the client's (the reading of 1.2):
+`keyexpr_chunk_kind` 152, `keyexpr_chunk_end` 121, `keyexpr_chunk_intersects` 96,
+`keyexpr_range_equal` 91, `keyexpr_dsl_matches` 78.
+
+**What is asked.** The generator emits the bound in the slice's own width: the length guard and
+the loop bound compare `usize` (`(e as usize) > k.len()`, `(i as usize) < k.len()`), or the walk
+iterates the slice (`k[i as usize..e as usize].iter()`) where the body reads positions in order.
+Either way the read after it is one the optimizer can prove in range. The positions' type in the
+document stays `u32`. No `get_unchecked` in the generated code.
+
+**How it is accepted.** In wz, after the pin move, on both cells:
+- the census's `bounds_generated_bytes` at most 100;
+- the keyexpr area of A1 and every Ir count of A3 at or under M0;
+- the key-expression suites of `wz-session-core` and the generated units' own tests unchanged and
+  passing.
 
 ## 6. References
 
