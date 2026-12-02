@@ -912,6 +912,22 @@ impl<P: Storage> PeerTokens<P> {
         self.peer.refusals(TOKEN)
     }
 
+    /// Count a `DeclToken` refused before it reached the token rows (one a group member made past
+    /// the ids it may hold), with their refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self) {
+        self.tokens_mut().count_refused();
+    }
+
     /// The peer tokens this session currently knows, as `(decl id, keyexpr)`: the liveliness
     /// twin of `RemoteSubscriberRegistry::iter_declared`, and what the pure-Session admin host's
     /// `token/**` leg folds (§5.23). The insert runs before the callback fan and is not

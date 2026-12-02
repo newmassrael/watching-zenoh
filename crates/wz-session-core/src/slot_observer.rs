@@ -2246,6 +2246,22 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: Taken,
     ) {
+        // A declaration its group member made past the ids it may hold of the kind reaches no
+        // plane: it is counted with the refusals of the peer's table of that kind.
+        #[cfg(all(
+            wz_lent_records,
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        if let Some(kind) = record.refused_declaration() {
+            peers.count_refused(kind);
+            return;
+        }
         #[cfg(feature = "liveliness-subscriber")]
         {
             #[cfg(feature = "liveliness-get")]
@@ -3223,6 +3239,94 @@ mod tests {
             *f.declared.lock().unwrap(),
             vec!["home/sub".to_string()],
             "the peer's subscriber is told once"
+        );
+    }
+
+    /// A declaration its group member made past the ids it may hold of the kind reaches no
+    /// listener and is counted with the refusals of the peer's table of that kind; CONTROL the
+    /// same declaration not refused is told. Turned red by a fan that hands the refused record to
+    /// the planes (`declarations_of_record`'s refusal arm) or counts it in no table
+    /// (`PeerTables::count_refused`).
+    #[cfg(all(
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_declaration_past_its_members_rows_is_counted_with_its_tables_refusals() {
+        use crate::multicast_member_scope::{MemberTags, PastBound};
+        use sce_forge_runtime::codec::SceCursor;
+        let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
+        let wire = |id: u64| {
+            crate::declare_build::build_declare_subscriber(id, 0, Some("home/sub"))
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec()
+        };
+        let mut member = MemberTags::new().admit();
+        for id in 1..=rows {
+            let held = wire(id);
+            let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&held))
+                .expect("it decodes");
+            assert!(
+                member.scope_lent(&declare).is_ok(),
+                "id {id} within the rows"
+            );
+        }
+        let past = wire(rows + 1);
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&past))
+            .expect("it decodes");
+        let Err(PastBound::Entity(kind)) = member.scope_lent(&declare) else {
+            panic!("one more new id than the member's rows is refused");
+        };
+        let mut f = fixture(false);
+        let refused = f.peers.remote_subscribers.refusals();
+        let record = |refused: bool| {
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            if refused {
+                record.refused_past_sender_bound(kind)
+            } else {
+                record
+            }
+        };
+        f.observer.dispatch_record_among(
+            &mut (),
+            &mut f.peers,
+            &mut f.requesters,
+            &record(true),
+            &NoOtherPeers,
+            TakenAhead::default(),
+        );
+        assert_eq!(
+            f.peers.remote_subscribers.refusals(),
+            refused + 1,
+            "the refused declaration is counted with the subscribers' table's refusals"
+        );
+        assert!(
+            f.declared.lock().unwrap().is_empty(),
+            "the refused declaration is told to no listener"
+        );
+        f.observer.dispatch_record_among(
+            &mut (),
+            &mut f.peers,
+            &mut f.requesters,
+            &record(false),
+            &NoOtherPeers,
+            TakenAhead::default(),
+        );
+        assert_eq!(
+            *f.declared.lock().unwrap(),
+            vec!["home/sub".to_string()],
+            "CONTROL: the declaration not refused is told"
         );
     }
 

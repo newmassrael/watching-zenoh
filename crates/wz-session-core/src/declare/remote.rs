@@ -615,6 +615,22 @@ impl<P: Storage> RemoteDeclPeer<P> {
         Self::declared_mut(&mut self.declared, &self.keys, kind)
     }
 
+    /// Count a declaration of `kind` refused before it reached the rows (one a group member made
+    /// past the ids it may hold of the kind), with the table's refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self, kind: DeclKind) {
+        Self::declared_mut(&mut self.declared, &self.keys, kind).count_refused();
+    }
+
     /// Count a declaration whose keyexpr was longer than a composed key holds, with the refusals.
     #[cfg(feature = "codec-declare")]
     pub(super) fn count_oversize(&mut self) {

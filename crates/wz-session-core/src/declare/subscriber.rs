@@ -368,6 +368,22 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
         self.0.refusals(KIND)
     }
 
+    /// Count a `DeclSubscriber` refused before it reached this table (one a group member made past the
+    /// ids it may hold), with the table's refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self) {
+        self.0.count_refused(KIND);
+    }
+
     /// How many `UndeclSubscriber` named an id this peer's table does not hold: one the peer
     /// never declared, one it already withdrew, or one the table refused when it was declared.
     /// Each changed nothing and was told to no observer. Kept when the table is forgotten.

@@ -102,6 +102,28 @@ impl<P: Storage> Default for PeerTables<P> {
 }
 
 impl<P: Storage> PeerTables<P> {
+    /// Count a declaration of `kind` refused before it reached the table of its kind (one a
+    /// group member made past the ids it may hold of the kind), with that table's refusals, as
+    /// one past the table's own room is counted.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self, kind: crate::declare::remote::DeclKind) {
+        use crate::declare::remote::DeclKind;
+        match kind {
+            DeclKind::Subscriber => self.remote_subscribers.count_refused(),
+            DeclKind::Queryable => self.remote_queryables.count_refused(),
+            DeclKind::Token => self.tokens.count_refused(),
+        }
+    }
+
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,
     /// which is overwritten without dropping what it held: the single list of fields, which
     /// [`Default`] shares. Of the lent policy the tables have no rows until

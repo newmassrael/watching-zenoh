@@ -923,6 +923,18 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "codec-declare",
     ))]
     past_sender_bound: bool,
+    // A subscriber, queryable or token the member declared past the ids it may hold of the kind,
+    // by the kind of the table the observer counts it in: the record then hands no declaration on.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    refused: Option<crate::declare::remote::DeclKind>,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
     // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
     #[cfg(feature = "alloc")]
@@ -1098,6 +1110,16 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-declare",
             ))]
             past_sender_bound: false,
+            #[cfg(all(
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
+            refused: None,
             #[cfg(feature = "alloc")]
             effective_qos: None,
             #[cfg(feature = "multicast-declarations")]
@@ -1237,6 +1259,43 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self
     }
 
+    /// This record, a subscriber, queryable or token declaration its member made past the ids it
+    /// may hold of the kind (`MAX_REMOTE_DECLS`), `kind` the kind of the observer's table: it
+    /// hands no declaration on ([`Self::declare`] answers `None`), and the observer counts it
+    /// with that table's refusals ([`Self::refused_declaration`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn refused_past_sender_bound(
+        mut self,
+        kind: crate::declare::remote::DeclKind,
+    ) -> Self {
+        self.refused = Some(kind);
+        self
+    }
+
+    /// The kind of the table a declaration refused past its member's bound is counted in
+    /// ([`Self::refused_past_sender_bound`]); `None` for every other record.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn refused_declaration(&self) -> Option<crate::declare::remote::DeclKind> {
+        self.refused
+    }
+
     /// Whether the record's member had declared as many keyexprs as it may hold
     /// ([`Self::past_sender_bound`]).
     #[cfg(all(
@@ -1347,6 +1406,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// build with the codec, so a consumer reads both forms whatever the build lends.
     #[cfg(feature = "codec-declare")]
     pub fn declare(&self) -> Option<&'a wz_codecs::declare::DeclareView<'f>> {
+        // A declaration refused past its member's bound is no table's.
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        if self.refused.is_some() {
+            return None;
+        }
         #[cfg(feature = "rx-control")]
         if let RecordView::Declare(declare) = self.record {
             return Some(declare);
@@ -1898,11 +1970,9 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        let Some(record) = (match member {
+        let record = match member {
             Some(member) => scope_lent_record(record, member, &mut scoped),
-            None => Some(record),
-        }) else {
-            return;
+            None => record,
         };
         // A key the sending member named through an alias of its own travels as its literal, which
         // the router's forwarding and the host's ingress read: they hold no member's aliases.
@@ -2440,9 +2510,8 @@ impl<'a> LentWalk<'a> {
 
 /// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
 /// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
-/// borrow, a keyexpr past the ids it may hold marked so, and every record under the member's tag;
-/// `None` for a subscriber, queryable or token past the ids it may hold of the kind, which is not
-/// handed on.
+/// borrow, a declaration past the ids it may hold of its kind marked so, and every record under
+/// the member's tag.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
@@ -2456,25 +2525,23 @@ fn scope_lent_record<'a, 'f>(
     record: InPlaceRecord<'a, 'f>,
     member: &mut crate::multicast_member_scope::MemberDeclarations,
     scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
-) -> Option<InPlaceRecord<'a, 'f>> {
+) -> InPlaceRecord<'a, 'f> {
     use crate::multicast_member_scope::PastBound;
     let tag = member.tag();
     match record.declare().map(|declare| member.scope_lent(declare)) {
         Some(Ok(Some(declare))) => {
             let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
-            Some(
-                InPlaceRecord::of_frame(
-                    crate::driver_loop::RecordView::Declare(declare),
-                    record.reliable(),
-                    record.sn(),
-                    record.priority(),
-                )
-                .sent_by(tag),
+            InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(declare),
+                record.reliable(),
+                record.sn(),
+                record.priority(),
             )
+            .sent_by(tag)
         }
-        Some(Err(PastBound::Keyexpr)) => Some(record.past_sender_bound().sent_by(tag)),
-        Some(Err(PastBound::Entity)) => None,
-        Some(Ok(None)) | None => Some(record.sent_by(tag)),
+        Some(Err(PastBound::Keyexpr)) => record.past_sender_bound().sent_by(tag),
+        Some(Err(PastBound::Entity(kind))) => record.refused_past_sender_bound(kind).sent_by(tag),
+        Some(Ok(None)) | None => record.sent_by(tag),
     }
 }
 

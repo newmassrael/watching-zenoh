@@ -37,8 +37,9 @@
 //! `zn->_remote_declares = _z_declare_data_slist_push_empty(zn->_remote_declares);`), and zenoh in a
 //! map that grows (`zenoh/src/api/session.rs` @
 //! `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`). A declaration of
-//! one more new id of a kind is refused and not handed on, so no declaration reaches the observer
-//! that the member's departure would not retract.
+//! one more new id of a kind is refused: its record reaches the observer with no declaration, so
+//! no table holds one the member's departure would not retract, and the observer counts it with
+//! the refusals of that kind's table, as one past the table's own room.
 
 /// The tags a dispatcher hands its members, from 1, so no member's scoped id is a raw one.
 #[derive(Debug)]
@@ -213,9 +214,11 @@ pub(crate) enum PastBound {
     /// A keyexpr past `MAX_MEMBER_KEYEXPRS`: no alias is bound for it, and the record is handed
     /// on marked so for the alias table to count.
     Keyexpr,
-    /// A subscriber, queryable or token past `MAX_REMOTE_DECLS`: the record is not handed on,
-    /// since the member's departure could not retract it.
-    Entity,
+    /// A subscriber, queryable or token past `MAX_REMOTE_DECLS`, by the kind of the observer's
+    /// table: the record is handed on refused, with no declaration for any table to take, since
+    /// the member's departure could not retract it, and the observer counts it with that table's
+    /// refusals.
+    Entity(crate::declare::remote::DeclKind),
 }
 
 impl MemberDeclarations {
@@ -256,14 +259,16 @@ impl MemberDeclarations {
         };
         // A keyexpr is held in the member's own table (`MemberKeyexprs`), by its own id under the
         // member's tag, and is not an entity id this scopes.
-        let column = kind.column().and_then(|column| self.held.get_mut(column));
-        let Some(column) = column.filter(|_| id != 0) else {
+        let Some((at, table)) = kind.column().filter(|_| id != 0) else {
+            return Ok(None);
+        };
+        let Some(column) = self.held.get_mut(at) else {
             return Ok(None);
         };
         if !declared {
             column.undeclare(id);
         } else if !column.declare(id) {
-            return Err(PastBound::Entity);
+            return Err(PastBound::Entity(table));
         }
         Ok(Some((self.tag << 32) | raw))
     }
@@ -375,18 +380,20 @@ impl DeclKind {
     const HELD: [Self; 3] = [Self::Subscriber, Self::Queryable, Self::Token];
 
     /// The column of `MemberDeclarations::held` an id of this kind is held in, its index of
-    /// [`Self::HELD`]; `None` for a keyexpr, which the member's own rows hold.
+    /// [`Self::HELD`], and the kind of the observer's table it is counted in when it is refused;
+    /// `None` for a keyexpr, which the member's own rows hold.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    const fn column(self) -> Option<usize> {
+    const fn column(self) -> Option<(usize, crate::declare::remote::DeclKind)> {
+        use crate::declare::remote::DeclKind as Table;
         match self {
-            Self::Subscriber => Some(0),
-            Self::Queryable => Some(1),
-            Self::Token => Some(2),
+            Self::Subscriber => Some((0, Table::Subscriber)),
+            Self::Queryable => Some((1, Table::Queryable)),
+            Self::Token => Some((2, Table::Token)),
             Self::Keyexpr => None,
         }
     }
@@ -651,7 +658,7 @@ mod tests {
             Ok(None) => "as sent",
             Ok(Some(_)) => "scoped",
             Err(PastBound::Keyexpr) => "past bound",
-            Err(PastBound::Entity) => "an entity past bound",
+            Err(PastBound::Entity(_)) => "an entity past bound",
         }
     }
 
@@ -696,7 +703,7 @@ mod tests {
     /// kind is held in that kind's rows; a retraction frees a row for the next, and the member's
     /// departure retracts what it holds of the full kind and no refused id. Turned red by a column
     /// that takes an id past its rows (`HeldIds::declare`'s `get_mut(at..=self.held)`), a
-    /// refusal that is not one (`note`'s `Err(PastBound::Entity)`), or a retraction that frees
+    /// refusal that is not one (`note`'s `Err(PastBound::Entity(table))`), or a retraction that frees
     /// no row (`HeldIds::undeclare`).
     #[cfg(all(
         feature = "codec-frame",
@@ -719,7 +726,7 @@ mod tests {
             match member.scope_lent(&view) {
                 Ok(Some(_)) => "scoped",
                 Ok(None) => "as sent",
-                Err(PastBound::Entity) => "refused",
+                Err(PastBound::Entity(_)) => "refused",
                 Err(PastBound::Keyexpr) => "a keyexpr past bound",
             }
         };
@@ -860,10 +867,11 @@ mod tests {
             "the member's record scoped and tagged, the record with no column as it lies"
         );
     }
-    /// A walk handed a member's column hands on no subscriber declaration of a new id past the
-    /// member's rows, while the same member's declaration of an id it holds is handed on scoped.
-    /// Turned red by a walk that hands on a record `scope_lent_record` refused (its
-    /// `Some(Err(PastBound::Entity)) => None` arm, or `report_lent_record`'s `else { return; }`).
+    /// A walk handed a member's column hands a subscriber declaration of a new id past the
+    /// member's rows on refused, with no declaration and the kind its table counts it under, while
+    /// the same member's declaration of an id it holds is handed on scoped. Turned red by a walk
+    /// that hands the refused record's declaration on (`InPlaceRecord::declare`'s refusal test),
+    /// or marks it with no kind (`scope_lent_record`'s `PastBound::Entity` arm).
     #[cfg(all(
         feature = "storage-profile",
         feature = "codec-frame",
@@ -872,7 +880,7 @@ mod tests {
         feature = "rx-control",
     ))]
     #[test]
-    fn a_walk_hands_on_no_declaration_past_the_members_rows() {
+    fn a_walk_hands_a_declaration_past_the_members_rows_on_refused() {
         use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
         let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
         let mut member = MemberTags::new().admit();
@@ -885,16 +893,17 @@ mod tests {
             assert!(member.scope_lent(&view).is_ok(), "id {id} within the rows");
         }
         let tag = member.tag();
-        let mut seen: Vec<Option<u64>> = Vec::new();
+        let mut seen: Vec<(Option<u64>, Option<crate::declare::remote::DeclKind>)> = Vec::new();
         {
             let mut sink = |event: IterationEvent<'_, '_>| {
                 if let IterationEvent::InPlace(record) = event {
-                    seen.push(record.declare().and_then(|declare| match &declare.body {
+                    let declared = record.declare().and_then(|declare| match &declare.body {
                         wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => {
                             Some(d.id)
                         }
                         _ => None,
-                    }));
+                    });
+                    seen.push((declared, record.refused_declaration()));
                 }
             };
             for id in [rows + 1, rows] {
@@ -916,8 +925,11 @@ mod tests {
         }
         assert_eq!(
             seen,
-            [Some((tag << 32) | rows)],
-            "the new id past the rows is not handed on; CONTROL: a held id is, scoped"
+            [
+                (None, Some(crate::declare::remote::DeclKind::Subscriber)),
+                (Some((tag << 32) | rows), None)
+            ],
+            "the new id past the rows is handed on refused; CONTROL: a held id is, scoped"
         );
     }
 
