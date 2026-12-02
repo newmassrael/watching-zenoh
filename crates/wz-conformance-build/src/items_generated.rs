@@ -68,6 +68,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
+    ("tls-mbedtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
     ("transport_quic_datagram", &["core", "c"]),

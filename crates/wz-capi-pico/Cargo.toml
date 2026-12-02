@@ -1010,8 +1010,10 @@ config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
 # `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
 # `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
-# target and the `targeted-query` policy still refuses one by name.
-get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
+# target and the `targeted-query` policy still refuses one by name. Both engines ask it of the one
+# node's link: the cooperative engine with its `get-to-peer`, selected here where that engine is
+# the build's.
+get-to-peer = ["query", "wz-capi-core?/get-to-peer", "wz-capi-coop?/get-to-peer"]
 # `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = ["wz-capi-core?/callbacks-refused"]
@@ -1112,8 +1114,10 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # the library has. The default features name the cooperative engine, so a default build takes it
 # with `--features tls-mbedtls`; beside the tokio engine it is refused.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
-# them) and resolved by `wz-tls-pem` without `std`, so the library links none.
-tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
+# (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
+# to the core is the one every capability carries and turns nothing on.
+tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio

@@ -643,6 +643,10 @@ locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
 publisher-settings = ["unstable-api", "encoding-parts"]
+# The tls/ link of the cooperative engine and the doors that place its TLS library's memory
+# (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
+# forwards it weakly and this feature turns nothing on.
+tls-mbedtls = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

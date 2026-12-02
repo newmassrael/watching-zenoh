@@ -1316,8 +1316,7 @@ void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
  * returns. ZEXT_ERR_POLICY_OFF when the targeted-query policy is off;
  * Z_ERR_INVALID for an all-zero peer; Z_ERR_NULL for a NULL peer;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot address a get to
- * one node (the cooperative engine); each sends nothing. Otherwise what z_get
- * answers.
+ * one node; each sends nothing. Otherwise what z_get answers.
  *
  * Declared where the drop-in header declares z_get: its types are the query
  * plane's, which a header without Z_FEATURE_QUERY does not have. */
@@ -3270,12 +3269,15 @@ z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
 
 /* ================================================ the TLS library's memory
  *
- * In a library built with the TLS channel of tls/ links, the first tls/
- * link of the process starts the TLS library on an arena: by default a
- * block of the heap the library sizes (4 MiB on a host), or the memory the
- * program placed before then. Once the library has started on placed
- * memory, the memory is the library's for the process: its allocator is
- * process-wide and what it made from it is lent for the program's life. */
+ * In a library built with the tls-mbedtls capability (WZ_FEATURE_TLS_MBEDTLS
+ * of the build's config: the tls/ link of the cooperative engine over Mbed
+ * TLS), the first tls/ link of the process starts the TLS library on an
+ * arena: by default a block of the heap the library sizes (4 MiB on a host),
+ * or the memory the program placed before then. Once the library has started
+ * on placed memory, the memory is the library's for the process: its
+ * allocator is process-wide and what it made from it is lent for the
+ * program's life. A build without the capability declares neither door. */
+#if defined(WZ_FEATURE_TLS_MBEDTLS) && WZ_FEATURE_TLS_MBEDTLS == 1
 
 /* Hand the TLS library the len bytes at base for its arena, which the
  * program must not touch until zext_tls_memory_release gives them back and,
@@ -3290,6 +3292,7 @@ z_result_t zext_tls_memory_place(void *base, size_t len);
  * placed or when the library started without it; Z_EINVAL once the library
  * has started on the placed memory, which it keeps. */
 z_result_t zext_tls_memory_release(void);
+#endif /* WZ_FEATURE_TLS_MBEDTLS */
 
 /* ================================================ the message catalog
  *

@@ -179,9 +179,8 @@ pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = -95;
 pub const ZEXT_ERR_POLICY_OFF: ZResult = -2;
 
 /// The engine the session runs on does not do what a wz door asked: the
-/// cooperative engine watches no peer's declarations and addresses no get to one
-/// node, and a build without a plane hears no declaration of it. Nothing was
-/// declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+/// cooperative engine watches no peer's declarations, and a build without a plane
+/// hears no declaration of it. Nothing was declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_UNSUPPORTED: ZResult = -3;
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport

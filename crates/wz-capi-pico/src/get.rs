@@ -241,6 +241,11 @@ pub(crate) struct ReplyMarshal {
     /// The Err blob, meaningful iff `!is_ok`.
     err_payload: crate::bytes::ByteBuf,
     loaned_err_payload: z_loaned_bytes_t,
+    /// The node and entity the Response names in its responder extension, all zero for a
+    /// Response that names none: what `z_reply_replier_id` answers. Not the sample's source,
+    /// which a router or a queryable stating its own source info makes another node's.
+    #[cfg(feature = "unstable-api")]
+    replier: crate::entity::z_entity_global_id_t,
 }
 
 impl ReplyMarshal {
@@ -305,6 +310,8 @@ impl ReplyMarshal {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
             },
+            #[cfg(feature = "unstable-api")]
+            replier: replier_of(view.responder()),
         }
     }
 
@@ -350,8 +357,28 @@ impl ReplyMarshal {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
             });
+            #[cfg(feature = "unstable-api")]
+            core::ptr::addr_of_mut!((*at).replier).write(self.replier);
         }
         Ok(())
+    }
+}
+
+/// The replier a Response's responder extension names, as zenoh-pico reads it into the reply
+/// (`vendor/zenoh-pico/src/session/rx.c` @ `_z_entity_global_id_t replier_id = {.zid =
+/// resp->_ext_responder._zid, .eid = resp->_ext_responder._eid};`): the zid zero-padded to its
+/// sixteen bytes, and all zero for a Response with no such extension, as pico's decoder leaves it.
+#[cfg(feature = "unstable-api")]
+fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global_id_t {
+    match responder {
+        Some((zid, eid)) => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t::from_wire(zid),
+            eid,
+        },
+        None => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t::empty(),
+            eid: 0,
+        },
     }
 }
 
@@ -2141,11 +2168,14 @@ pub unsafe extern "C" fn z_reply_clone(
 /// The global id of the entity that sent a reply (pico
 /// `z_reply_replier_id`), `false` when the reply carried none.
 ///
-/// The BOOLEAN return is upstream's shape and it is load-bearing: a reply's
-/// replier id rides the response's source_info, which is optional, so "absent"
-/// has to be distinguishable from "the zero id". A program that ignored the
-/// return and printed `out_id` would print zeros for an anonymous replier,
-/// which is why upstream does not fold the two.
+/// The id is the one the Response names in its responder extension, for an Ok
+/// reply and an Err alike, and not the source of the reply's sample: a reply
+/// routed through a node, or one whose queryable stated a source info of its own,
+/// names a source other than its replier. `false`, with `out_id` left as it
+/// was, where the id names neither a node nor an entity, as pico's
+/// `_z_entity_global_id_check` judges it (`vendor/zenoh-pico/src/api/api.c` @
+/// `if (_z_entity_global_id_check(&reply->data.replier_id)) {`): a Response with
+/// no responder extension, whose id pico leaves all zero.
 ///
 /// # Safety
 /// `reply` must be null or a live loaned reply; `out_id` must be null or valid
@@ -2160,21 +2190,14 @@ pub unsafe extern "C" fn z_reply_replier_id(
         if out_id.is_null() {
             return false;
         }
-        *out_id = crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t::empty(),
-            eid: 0,
-        };
         let Some(marshal) = reply_marshal(reply) else {
             return false;
         };
-        // The sample half carries the source triple; an Err reply's inert
-        // sample has none, which reads as absent — the honest answer.
-        let sample = marshal.sample.as_loaned();
-        let info = crate::pubsub::z_sample_source_info(sample);
-        if info.is_null() {
+        let replier = marshal.replier;
+        if replier.zid.id == crate::zid::z_id_t::empty().id && replier.eid == 0 {
             return false;
         }
-        *out_id = crate::pubsub::z_source_info_id(info);
+        *out_id = replier;
         true
     })
 }
@@ -2287,6 +2310,158 @@ mod tests {
                 "a refused clone leaves its destination null"
             );
         }
+    }
+
+    /// A reply whose Response names `responder` in its responder extension and whose sample
+    /// names `source` as its source: two nodes once a router forwards the reply, or once the
+    /// queryable states a source info of its own.
+    #[cfg(feature = "unstable-api")]
+    struct Answered {
+        kind: ReplyKind,
+        responder: Option<(&'static [u8], u32)>,
+        source: Option<wz_session_core::sample::SourceInfo>,
+    }
+
+    #[cfg(feature = "unstable-api")]
+    impl ReplyView for Answered {
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            1
+        }
+        fn keyexpr(&self) -> &str {
+            "demo/answered"
+        }
+        fn kind(&self) -> ReplyKind {
+            self.kind
+        }
+        fn payload(&self) -> &[u8] {
+            b"v"
+        }
+        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            None
+        }
+        fn source_info(&self) -> Option<&wz_session_core::sample::SourceInfo> {
+            self.source.as_ref()
+        }
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            self.responder
+        }
+    }
+
+    /// What `z_reply_replier_id` answers for a reply `marshal` holds: whether it named one, and
+    /// the id it left, which starts as a pattern no reply names.
+    #[cfg(feature = "unstable-api")]
+    fn replier_answer(marshal: &ReplyMarshal) -> (bool, [u8; 16], u32) {
+        let mut out = crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t { id: [0xa5; 16] },
+            eid: 0xa5a5,
+        };
+        let at = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        // SAFETY: a bound marshal, as a callback is lent it, and a writable id.
+        let named = unsafe { z_reply_replier_id(at, &mut out) };
+        (named, out.zid.id, out.eid)
+    }
+
+    /// The replier of a reply as its marshal is built for the callback.
+    #[cfg(feature = "unstable-api")]
+    fn replier_of_view(view: &Answered) -> (bool, [u8; 16], u32) {
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(view) };
+        marshal.bind();
+        replier_answer(&marshal)
+    }
+
+    #[cfg(feature = "unstable-api")]
+    fn padded(zid: &[u8]) -> [u8; 16] {
+        let mut id = [0u8; 16];
+        for (to, from) in id.iter_mut().zip(zid) {
+            *to = *from;
+        }
+        id
+    }
+
+    /// The replier is the node and entity the Response's responder extension names, not the
+    /// source of the reply's sample, for an Ok reply and an Err alike, and a reply kept past its
+    /// callback names the same one. Turned red by a door that answers the sample's source info
+    /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
+    /// (`ReplyMarshal::new`), or by a kept copy that does not carry it (`deep_copy_into`).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
+        let routed = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x11, 0x22][..], 7)),
+            source: Some(wz_session_core::sample::SourceInfo::new(
+                &[0x99, 0x88],
+                3,
+                1,
+            )),
+        };
+        assert_eq!(
+            replier_of_view(&routed),
+            (true, padded(&[0x11, 0x22]), 7),
+            "the responder, zero-padded, not the source"
+        );
+        let err = Answered {
+            kind: ReplyKind::Err,
+            ..routed
+        };
+        assert_eq!(
+            replier_of_view(&err),
+            (true, padded(&[0x11, 0x22]), 7),
+            "an Err reply names its replier too"
+        );
+
+        let full = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x33; 16][..], u32::MAX)),
+            source: None,
+        };
+        // SAFETY: the marshal is dropped before `full`; the copy owns what it holds.
+        let mut marshal = unsafe { ReplyMarshal::new(&full) };
+        marshal.bind();
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        assert_eq!(
+            replier_answer(&kept),
+            (true, [0x33; 16], u32::MAX),
+            "a kept reply names the replier its Response named"
+        );
+    }
+
+    /// A Response that names no responder has no replier, whatever source its sample names, and
+    /// the id is left as it was; one whose responder is the all-zero id with entity 0 has none
+    /// either, as pico judges it, while one with a zero zid and an entity names that entity.
+    /// Turned red by a door that answers the sample's source info for a reply with no
+    /// responder, or one that answers `true` for an id that names nothing.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_reply_with_no_responder_names_no_replier() {
+        let anonymous = Answered {
+            kind: ReplyKind::Put,
+            responder: None,
+            source: Some(wz_session_core::sample::SourceInfo::new(&[0x99], 3, 1)),
+        };
+        assert_eq!(
+            replier_of_view(&anonymous),
+            (false, [0xa5; 16], 0xa5a5),
+            "no replier, and the id left as it was"
+        );
+        let zero = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x00][..], 0)),
+            source: None,
+        };
+        assert_eq!(replier_of_view(&zero), (false, [0xa5; 16], 0xa5a5));
+        let entity_only = Answered {
+            kind: ReplyKind::Del,
+            responder: Some((&[0x00][..], 5)),
+            source: None,
+        };
+        assert_eq!(replier_of_view(&entity_only), (true, [0u8; 16], 5));
+        // SAFETY: a null reply is refused before anything is read.
+        let named = unsafe { z_reply_replier_id(core::ptr::null(), core::ptr::null_mut()) };
+        assert!(!named);
     }
 
     /// The time word the reply's sample answers `z_sample_timestamp` with.

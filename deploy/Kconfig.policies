@@ -327,8 +327,10 @@ config WZ_POLICY_TARGETED_QUERY
 	  the one link that reaches that node and on no other, and its session-local leg
 	  and any multicast group are left out; a peer that has no link is not asked and
 	  the query is never widened to the others, so it ends with no replies from
-	  anyone. The identity names a node, not a link or a queryable. Only the tokio
-	  engine reads this policy.
+	  anyone. The identity names a node, not a link or a queryable. The tokio engine
+	  carries such a query out in every build. The cooperative engine carries it out
+	  in a build with its get-to-peer, which the get-to-peer capability selects, and
+	  refuses a query that names a peer in any other build.
 	  Upstream: Sends a query to every link whose peers declared a queryable it
 	  matches, and a caller cannot name the peer a query is for.
 
@@ -398,11 +400,17 @@ config WZ_POLICY_PUBLISHER_ADMISSION_RETRY
 	  offers the frame again to those links only, up to the stated number of passes.
 	  A publish that still found no room ends having delivered to no link: it does
 	  not close the session, and it waits no longer than the passes and delays it
-	  stated. A payload too long to be offered without waiting is sent as a
-	  publish that states no retry sends it, and a publish from shared memory, which
-	  is never offered without waiting, is refused when it states a retry. The number
-	  of passes and the delay are never zero. Only the tokio engine reads this
-	  policy; the others refuse a publish that states a retry.
+	  stated. The number of passes and the delay are never zero. The passes are the
+	  faces': a multicast group is sent the publish once, as a publish that states no
+	  retry sends it. The tokio engine reads this policy in every build; there a
+	  payload too long to be offered without waiting is sent as a publish that states
+	  no retry sends it, and a publish from shared memory, which is never offered
+	  without waiting, is refused when it states a retry. The cooperative engine
+	  reads it in a build with its admission-retry, which the switch-doors
+	  capability selects, that takes faces on its ports and sends each face's leg
+	  apart; there a chain of fragments longer than a link's queue is refused on that
+	  link, since only a send that waits for room can begin it. Every other
+	  cooperative build refuses a publish that states a retry, whatever the policy.
 	  Upstream: Sends a put to every link at once and waits on each link for room in
 	  its queue; a put that finds none on a link is dropped there (or closes the
 	  session) and still reports success, and a caller cannot ask for it to be tried

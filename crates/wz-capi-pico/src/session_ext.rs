@@ -147,6 +147,7 @@ impl PicoSessionExt {
             feature = "advanced",
             feature = "clock-source",
             feature = "get-to-peer",
+            feature = "publication-options",
             all(
                 feature = "query",
                 any(
@@ -206,6 +207,7 @@ impl PicoSessionExt {
             admin_space: crate::admin_space::AdminSpaceSlot::new(None),
             #[cfg(any(
                 feature = "get-to-peer",
+                feature = "publication-options",
                 all(
                     feature = "query",
                     any(

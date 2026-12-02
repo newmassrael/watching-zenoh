@@ -57,6 +57,7 @@ mod remote_only_queryable;
 mod replay_cache_doors;
 mod reply_err_options_roundtrip;
 mod reply_options_roundtrip;
+mod reply_replier_roundtrip;
 mod segment_sender_doors;
 mod serial_link_refused;
 mod serial_link_roundtrip;

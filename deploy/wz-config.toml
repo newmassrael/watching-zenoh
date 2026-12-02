@@ -1517,6 +1517,24 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
 help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors)."
 
+# The tls/ link on the cooperative engine, over the Mbed TLS channel its stack is given, with the
+# doors that place the memory the TLS library starts on before its first tls/ link and take it
+# back while it has not started (zext_tls_memory_place, zext_tls_memory_release). Off by default,
+# as zenoh-pico's own tls/ link is off in its default build and as the tokio engine's tls/ link
+# of the pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio
+# engine has its own tls/ link, and a library built with both engines is refused by name. The
+# certificate material is read from the files the config names, and the library reads the wall
+# clock.
+[[capability]]
+id = "tls-mbedtls"
+kconfig = "WZ_CAP_TLS_MBEDTLS"
+default = "off"
+os_needs = ["filesystem", "wall-clock"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
+
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
 # is; the pico ABI forwards its links under names of its own and has none of these. The switches
@@ -6258,8 +6276,10 @@ link that has a matching queryable. On, a query that names a peer goes out on
 the one link that reaches that node and on no other, and its session-local leg
 and any multicast group are left out; a peer that has no link is not asked and
 the query is never widened to the others, so it ends with no replies from
-anyone. The identity names a node, not a link or a queryable. Only the tokio
-engine reads this policy.
+anyone. The identity names a node, not a link or a queryable. The tokio engine
+carries such a query out in every build. The cooperative engine carries it out
+in a build with its get-to-peer, which the get-to-peer capability selects, and
+refuses a query that names a peer in any other build.
 '''
 
 [[policy]]
@@ -6310,11 +6330,17 @@ link queued it and at least one had no room, the call waits the delay and
 offers the frame again to those links only, up to the stated number of passes.
 A publish that still found no room ends having delivered to no link: it does
 not close the session, and it waits no longer than the passes and delays it
-stated. A payload too long to be offered without waiting is sent as a
-publish that states no retry sends it, and a publish from shared memory, which
-is never offered without waiting, is refused when it states a retry. The number
-of passes and the delay are never zero. Only the tokio engine reads this
-policy; the others refuse a publish that states a retry.
+stated. The number of passes and the delay are never zero. The passes are the
+faces': a multicast group is sent the publish once, as a publish that states no
+retry sends it. The tokio engine reads this policy in every build; there a
+payload too long to be offered without waiting is sent as a publish that states
+no retry sends it, and a publish from shared memory, which is never offered
+without waiting, is refused when it states a retry. The cooperative engine
+reads it in a build with its admission-retry, which the switch-doors
+capability selects, that takes faces on its ports and sends each face's leg
+apart; there a chain of fragments longer than a link's queue is refused on that
+link, since only a send that waits for room can begin it. Every other
+cooperative build refuses a publish that states a retry, whatever the policy.
 '''
 
 [[policy]]
