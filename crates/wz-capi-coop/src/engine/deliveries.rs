@@ -376,6 +376,8 @@ impl<'a> Active<'a> {
 
 #[cfg(feature = "threads")]
 impl Drop for Active<'_> {
+    // Out of line: each delivery site inlined the count and the deferred run.
+    #[inline(never)]
     fn drop(&mut self) {
         if self.0.active.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;
