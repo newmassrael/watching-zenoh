@@ -672,3 +672,71 @@ fn an_owner_retracted_inside_a_call_leaves_the_running_row_to_it() {
     );
     assert_eq!(rows.declared(8), 0);
 }
+
+/// A callback whose drop, run as its row's last call leaves and the lock is let go of, retracts
+/// the row again by its name and declares another of `owner` in the row that frees: what a
+/// retraction and a declaration on other threads may do in that moment.
+#[cfg(feature = "ext-listeners-reentrant")]
+struct Reenter {
+    rows: *const ExtListenerRows,
+    owner: usize,
+    name: AtomicUsize,
+    again: AtomicUsize,
+}
+
+#[cfg(feature = "ext-listeners-reentrant")]
+unsafe extern "C" fn reenter_drop(context: *mut c_void) {
+    // SAFETY: the context is a leaked `Reenter`, whose table outlives the callback's drop.
+    let reenter = unsafe { &*context.cast::<Reenter>() };
+    // SAFETY: as above.
+    let rows = unsafe { &*reenter.rows };
+    rows.retract(
+        ExtRow::from_word(reenter.name.load(Ordering::SeqCst)),
+        false,
+    );
+    let (listener, _) = counted();
+    if let Ok(row) = rows.insert(reenter.owner, listener, 4) {
+        reenter.again.store(row.word(), Ordering::SeqCst);
+    }
+}
+
+/// A row freed again and taken by another declaration while its last call lets its callback go
+/// stays that declaration's: the call frees the row only while it still holds the declaration
+/// that left.
+///
+/// # Control
+///
+/// A `vacate` that frees the row whatever declaration holds it now frees the one taken in the
+/// callback's drop, so its owner holds no row and its name names nothing.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_row_taken_again_as_its_last_call_leaves_stays_taken() {
+    let rows = table(false);
+    let reenter: &'static Reenter = Box::leak(Box::new(Reenter {
+        rows: core::ptr::from_ref(&*rows),
+        owner: 8,
+        name: AtomicUsize::new(0),
+        again: AtomicUsize::new(0),
+    }));
+    let context = core::ptr::from_ref(reenter).cast_mut().cast::<c_void>();
+    // SAFETY: the context is leaked, and the drop runs while the table stands.
+    let listener = unsafe { ExtListener::raw(count_call, context, Some(reenter_drop)) };
+    let Ok(row) = rows.insert(8, listener, 4) else {
+        panic!("a free row");
+    };
+    reenter.name.store(row.word(), Ordering::SeqCst);
+    rows.each(8, &mut |_| rows.retract(row, false));
+    let again = ExtRow::from_word(reenter.again.load(Ordering::SeqCst));
+    assert_eq!(
+        again.index(),
+        row.index(),
+        "CONTROL: the row freed was taken again"
+    );
+    assert_ne!(again, row, "CONTROL: by another declaration");
+    assert_eq!(
+        rows.declared(8),
+        1,
+        "the declaration taken in the drop stays"
+    );
+    assert!(rows.named(&rows.book.lock(), again).is_some());
+}

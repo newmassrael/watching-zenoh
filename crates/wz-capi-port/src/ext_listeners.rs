@@ -506,7 +506,7 @@ impl ExtListenerRows {
             drop(book);
             // The callback's drop runs unlocked, as it may reach the session.
             drop(listener);
-            self.vacate(at);
+            self.vacate(at, seq);
             return;
         }
         if !wait {
@@ -620,23 +620,28 @@ impl ExtListenerRows {
         if !(state.leaving && state.calls == 0) {
             return;
         }
+        let seq = state.seq;
         // SAFETY: the row is leaving and this was the last call reading it.
         let listener = unsafe { (*(*at).listener.get()).take() };
         drop(book);
         drop(listener);
-        self.vacate(at);
+        self.vacate(at, seq);
     }
 
-    /// The row at `at` is gone, its callback let go of: it is free, and a retraction waiting for it
-    /// returns.
+    /// The declaration of `seq` in the row at `at` is gone, its callback let go of: the row is
+    /// free, and a retraction waiting for it returns. The lock is let go of before, so a second
+    /// retraction of the leaving row may have freed it and a declaration taken it since: that one
+    /// stays.
     #[cfg(feature = "ext-listeners-reentrant")]
-    fn vacate(&self, at: *const Row) {
+    fn vacate(&self, at: *const Row, seq: u64) {
         {
             let _book = self.book.lock();
             // SAFETY: the row stays while the table does; its state is written under the lock.
             unsafe {
                 let state = &mut *(*at).state.get();
-                *state = RowState::vacant(state.taken);
+                if state.seq == seq {
+                    *state = RowState::vacant(state.taken);
+                }
             }
         }
         self.vacated.notify_all();
