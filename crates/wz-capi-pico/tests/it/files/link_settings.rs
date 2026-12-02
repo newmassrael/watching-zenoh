@@ -499,6 +499,7 @@ mod cooperative {
     #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
     #[test]
     fn a_group_joins_with_the_width_and_origin_its_endpoint_states() {
+        let _program = crate::programs::admit();
         use wz_capi_pico::app_transport::{
             zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
@@ -562,7 +563,6 @@ mod cooperative {
             drop(Arc::from_raw(context as *const Sent));
         }
 
-        let _program = crate::programs::admit();
         let origin = 0x2A;
         let sent: Arc<Sent> = Arc::default();
         unsafe {
