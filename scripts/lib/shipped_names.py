@@ -32,6 +32,7 @@ Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import pathlib
 import re
@@ -103,6 +104,14 @@ def _inside(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
     return any(lo <= span[0] and span[1] <= hi for lo, hi in spans)
 
 
+@functools.lru_cache(maxsize=None)
+def _name_pattern(name: str) -> re.Pattern[str]:
+    """`name` standing as a name: no letter or digit on either side, so a crate's name inside a
+    longer word (`ring` in `string`) is not that name, while one joined by `_`, `-` or `.`
+    (`__IMPORT_DESCRIPTOR_wz_capi_pico`, `ring_core_0_17`) still is."""
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])")
+
+
 def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     """(rule, what matched) of one run, the mapped paths of the build apart (`findings`)."""
     out: list[tuple[str, str]] = []
@@ -117,12 +126,10 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     for name in rule.internal:
         if name in rule.own:
             continue
-        start = run.find(name)
-        while start >= 0:
-            if not _inside((start, start + len(name)), own):
+        for match in _name_pattern(name).finditer(run):
+            if not _inside(match.span(), own):
                 out.append(("an internal name", name))
                 break
-            start = run.find(name, start + 1)
     for pattern in rule.patterns:
         for match in re.finditer(pattern, run):
             if not _inside(match.span(), own):
@@ -238,6 +245,10 @@ def selftest() -> int:
     expect("a machine's name standing alone is internal, inside a keyword it is not",
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
            and findings(b"\x00x-wz-refusals\x00", rule, "f") == [])
+    crate = Rule(internal=("ring",))
+    expect("a crate's name inside a longer word is not that name, joined by a separator it is",
+           findings(b"\x00the string during spring\x00", crate, "f") == []
+           and findings(b"\x00ring_core_0_17_8_x\x00", crate, "f") == ["f: an internal name: 'ring'"])
     other = Rule(internal=("wz_capi_pico",), own=("pinned_pico",))
     expect("the default library's name in another library is an internal name",
            findings(b"\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00", other, "f")
