@@ -28,10 +28,10 @@ use super::window::HelloRecord;
 
 /// The bytes a variable-length integer takes for `value`: seven bits a byte.
 const fn vle_bytes(mut value: usize) -> usize {
-    let mut bytes = 1;
+    let mut bytes: usize = 1;
     while value >= 0x80 {
         value >>= 7;
-        bytes += 1;
+        bytes = bytes.saturating_add(1);
     }
     bytes
 }

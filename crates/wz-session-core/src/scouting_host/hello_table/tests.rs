@@ -146,7 +146,8 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
         "CONTROL: the bytes bind before the count"
     );
     let mut table = alloc::boxed::Box::new(HelloTable::new());
-    for zid in 0..=fit {
+    // Zids from 1: the all-zero zid names no node and is not taken.
+    for zid in 1..=fit + 1 {
         assert!(take(
             &mut table,
             &large(u8::try_from(zid).expect("a few Hellos"))
@@ -158,7 +159,7 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
         assert!(take(&mut table, &small));
         assert_eq!((table.len(), table.refused()), (fit + 1, 1));
     }
-    assert_eq!(zids(table.iter()).first(), Some(&0));
+    assert_eq!(zids(table.iter()).first(), Some(&1));
 }
 
 /// What a window does not take stages nothing: a Hello that does not decode, one naming a zero
