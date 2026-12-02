@@ -28,7 +28,7 @@ allocates the public type allocates it too. A pointer freezes only its pointee's
 ## What may change (design section 4)
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
-open; a member appended to a sized struct (first member 'size_t struct_size').
+open; a member appended to a sized struct (its first member, at offset 0, is struct_size).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline

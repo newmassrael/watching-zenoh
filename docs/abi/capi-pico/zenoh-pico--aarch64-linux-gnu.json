@@ -1,10 +1,19 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 1,
- "revision": 6,
+ "revision": 7,
  "frozen": false,
  "open_enums": [],
- "changes": [],
+ "changes": [
+  {
+   "revision": 7,
+   "reason": "zext_session_step_report_t, zext_decl_event_t and zext_stream_loss_t are headed by size_t struct_size so a later field can grow them (debt-capi-surface-not-frozen)",
+   "breaks": [
+    "type struct zext_decl_event_t: struct zext_decl_event_t size=48 {kind@0:uint8_t; entity@1:uint8_t; zid_len@2:uint8_t; reserved@3:uint8_t; struct_size@4:uint32_t; id@8:uint64_t; keyexpr@16:const char *; keyexpr_len@24:size_t; zid@32:uint8_t[]} -> struct zext_decl_event_t size=56 {struct_size@0:size_t; kind@8:uint8_t; entity@9:uint8_t; zid_len@10:uint8_t; reserved@11:uint8_t; id@16:uint64_t; keyexpr@24:const char *; keyexpr_len@32:size_t; zid@40:uint8_t[]}",
+    "type struct zext_stream_loss_t: struct zext_stream_loss_t size=32 {stream@0:uint32_t; sender@4:uint32_t; errors@8:uint8_t; node_errors@9:uint8_t; reserved@10:uint16_t; struct_size@12:uint32_t; value@16:const uint8_t *; value_len@24:size_t} -> struct zext_stream_loss_t size=40 {struct_size@0:size_t; stream@8:uint32_t; sender@12:uint32_t; errors@16:uint8_t; node_errors@17:uint8_t; reserved@18:uint16_t; value@24:const uint8_t *; value_len@32:size_t}"
+   ]
+  }
+ ],
  "functions": {
   "z_bytes_clone": "z_result_t z_bytes_clone(z_owned_bytes_t *, const z_loaned_bytes_t *)",
   "z_bytes_copy_from_buf": "z_result_t z_bytes_copy_from_buf(z_owned_bytes_t *, const uint8_t *, size_t)",
@@ -1027,7 +1036,7 @@
   "struct z_liveliness_token_options_t": "struct z_liveliness_token_options_t size=1 {__dummy@0:uint8_t}",
   "struct z_querier_get_options_t": "struct z_querier_get_options_t size=24 {payload@0:z_moved_bytes_t *; encoding@8:z_moved_encoding_t *; attachment@16:z_moved_bytes_t *}",
   "struct z_querier_options_t": "struct z_querier_options_t size=48 {encoding@0:z_moved_encoding_t *; target@8:z_query_target_t; consolidation@12:z_query_consolidation_t; congestion_control@16:z_congestion_control_t; is_express@20:_Bool; priority@24:z_priority_t; timeout_ms@32:uint64_t; accept_replies@40:z_reply_keyexpr_t}",
-  "struct zext_decl_event_t": "struct zext_decl_event_t size=48 {kind@0:uint8_t; entity@1:uint8_t; zid_len@2:uint8_t; reserved@3:uint8_t; struct_size@4:uint32_t; id@8:uint64_t; keyexpr@16:const char *; keyexpr_len@24:size_t; zid@32:uint8_t[]}",
+  "struct zext_decl_event_t": "struct zext_decl_event_t size=56 {struct_size@0:size_t; kind@8:uint8_t; entity@9:uint8_t; zid_len@10:uint8_t; reserved@11:uint8_t; id@16:uint64_t; keyexpr@24:const char *; keyexpr_len@32:size_t; zid@40:uint8_t[]}",
   "struct zext_e2e_receiver_options_t": "struct zext_e2e_receiver_options_t size=48 {struct_size@0:size_t; max_gap@8:uint64_t; senders@16:const uint64_t *; senders_len@24:size_t; streams@32:size_t; keying@40:uint8_t}",
   "struct zext_e2e_sender_options_t": "struct zext_e2e_sender_options_t size=32 {struct_size@0:size_t; first_counter@8:uint64_t; streams@16:size_t; rollover@24:zext_e2e_rollover_t; crc_cache@25:_Bool}",
   "struct zext_e2e_verdict_t": "struct zext_e2e_verdict_t size=88 {struct_size@0:size_t; status@8:uint8_t; failed@9:uint8_t; has@10:uint8_t; timeout@11:uint8_t; unslotted@12:uint8_t; reserved@13:uint8_t[]; counter@16:uint64_t; step@24:uint64_t; kind@32:uint64_t; result@40:uint64_t; sender@48:uint64_t; silence_ms@56:uint64_t; stream@64:size_t; payload_offset@72:size_t; payload_len@80:size_t}",
@@ -1091,7 +1100,7 @@
   "struct zext_session_facts_t": "struct zext_session_facts_t size=32 {struct_size@0:uint32_t; closed@4:uint8_t; replay_reply_shape@5:uint8_t; replay_serve_holds_sends@6:uint8_t; replay_live_before_answer@7:uint8_t; targeted_query@8:uint8_t; reserved@9:uint8_t[]; querier_max_pending_queries@16:size_t; replay_depth_max@24:size_t}",
   "struct zext_session_memory_row_t": "struct zext_session_memory_row_t size=56 {struct_size@0:size_t; part@8:const char *; basis@16:const char *; count@24:size_t; entry_bytes@32:size_t; total_bytes@40:size_t; bounded@48:uint8_t; enforced@49:uint8_t; reserved@50:uint8_t[]}",
   "struct zext_session_memory_t": "struct zext_session_memory_t size=32 {struct_size@0:size_t; total_bytes@8:size_t; rows@16:size_t; bounded@24:uint8_t; enforced@25:uint8_t; reserved@26:uint8_t[]}",
-  "struct zext_stream_loss_t": "struct zext_stream_loss_t size=32 {stream@0:uint32_t; sender@4:uint32_t; errors@8:uint8_t; node_errors@9:uint8_t; reserved@10:uint16_t; struct_size@12:uint32_t; value@16:const uint8_t *; value_len@24:size_t}",
+  "struct zext_stream_loss_t": "struct zext_stream_loss_t size=40 {struct_size@0:size_t; stream@8:uint32_t; sender@12:uint32_t; errors@16:uint8_t; node_errors@17:uint8_t; reserved@18:uint16_t; value@24:const uint8_t *; value_len@32:size_t}",
   "struct zext_stream_slot_t": "struct zext_stream_slot_t size=20 {_opaque@0:uint32_t[]}",
   "struct zext_time_base_t": "struct zext_time_base_t size=32 {struct_size@0:size_t; context@8:void *; now_ns@16:uint64_t (*)(void *); drop@24:void (*)(void *)}",
   "struct zext_transport_t": "struct zext_transport_t size=56 {struct_size@0:size_t; context@8:void *; open@16:zext_link_result_t (*)(void *, zext_link_t, zext_link_kind_t, const char *); send@24:zext_link_result_t (*)(void *, zext_link_t, const uint8_t *, size_t, size_t *); close@32:void (*)(void *, zext_link_t); drained@40:void (*)(void *, zext_link_t); drop@48:void (*)(void *)}",
