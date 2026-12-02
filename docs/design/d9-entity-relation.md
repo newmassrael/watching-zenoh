@@ -471,3 +471,95 @@ dispatch and the put path, each 7 to 11 KB. The replay (3,242 B api, 2,645 B cli
   of them the relation removes is read at each step, not claimed here. Their families are lane U2's.
 - Nothing here changes what a peer is told or when: the declarations, the Interests and the replay's
   order are today's.
+
+## 9. Re-read at the tip, before D9.3
+
+Read 2026-12-03 from built images, not from the estimates of 6.1. Ruler: the sum of `nm -S` sizes of
+the `t`, `T`, `w`, `W` symbols of `libwz_capi_pico.so`, profile `capi-nostd` with line tables,
+one host; client = `os-host, link-udp, single-thread`; api = the ledger's api set. The base is the
+merge D9 starts from (8144b77036); the tip is d8b95485ce, whose tree is e6ccdbf87e's. At 5beb7275ca
+this ruler reads client +5,389, the size ledger's figure (its §7.2), and api +4,512 against its
++4,545.
+
+### 9.1 Where D9 stands
+
+| image | base | tip | tip - base |
+|---|---:|---:|---:|
+| client | 189,367 | 193,986 | +4,619 |
+| api | 596,614 | 601,083 | +4,469 |
+
+| commit | client | client - base |
+|---|---:|---:|
+| ee8ddb224d (the kind byte, `insert` and `undo` whole) | 194,147 | +4,780 |
+| a23b7e7374 (a column a kind) | 200,546 | +11,179 |
+| c8ee3ad9a7 | 194,681 | +5,314 |
+| 5beb7275ca | 194,756 | +5,389 |
+| 00a2b28971, e6ccdbf87e | 193,986 | +4,619 |
+
+The rise is D9.1's `insert`. Its first commit moved the declaration out of the engine's
+`declare_row` (client 6,124 to 1,564 B) into `SessionTables::insert` (6,690 B) and `undo`
+(1,160 B). At the tip, client: `insert` 4,467, `undeclare_entity` 1,841, `EntityAdmission::admit`
+1,690, `declare_keyexpr_where` 997, `declare_listener` 986 B are new, against `declare_row`
+-4,232, the table's `undeclare_row` -1,559, `undeclare_slot` -516, `admit_listener` -432 B.
+Api: `insert` 5,536, `declare_listener` 3,106, `admit` 1,693, `undeclare_entity` 1,509,
+`declare_keyexpr_where` 999, `Entities::take_at` 994 B new, against `declare_row` -6,520, the
+one table's typed halves -1,242 and -581, `admit_listener` -728, `undeclare_slot` -516 B. Guard I of
+6.2 (the declaration's path only falls) does not hold at the tip. The -1,242 and -581 B carry
+`key_arena::KeyRef` in their names, which is most likely why the size ledger files a keyexpr fall
+under D9; no key's code fell.
+
+### 9.2 The remaining steps, read at the tip
+
+Typed slot code is the bytes whose innermost inlined frame is in `slot_map.rs`, `kinds.rs` or
+`erased.rs` (`objdump -d -l --inlines`), filed under the nearest `session_tables.rs` frame that
+calls it. All of it at the tip: client 5,235, api 8,649 B (base 4,353 and 7,733 B); of that, client
+2,163 and api 3,056 B are the shared bodies (`find`, `free`, `take_of`, ...) that every kind keeps.
+The ceiling of a step is the typed slot code under its callers and the out-of-line bodies it deletes,
+as if what replaces them cost nothing.
+
+| step | what it deletes, read at the tip | client ceiling | api ceiling | read |
+|---|---|---:|---:|---|
+| D9.2 | typed slot code under the filters' and listeners' callers (948 client, 1,091 api) | -948 | -1,091 | built: client +60, api +1,111 (0deef08c7f), reverted by d8b95485ce |
+| D9.3 | typed slot code under the gets' callers (0, 872, of it `kind_has_room`'s count 117); `PendingGetRow`'s drop (0, 147) | 0 | -1,019 | not built |
+| D9.4 | typed slot code under the keys' callers (551, 616); `keyexpr_row_at` 159, `keyexpr_row_by_id` 161/163, `release_keyexpr` 175, drop and write 28 | -1,074 | -1,141 | not built |
+| D9.5 | `pin_subscribers` (784, 1,064), `pin_queryables` (0, 1,137), `undeclare_row` (900, 3,221) and its closure (0, 124); one `pin_fan` stays | -900 | -4,409 | not built; after D1.2 |
+
+D9.2 shows what a ceiling is worth here. The filters' and listeners' tables were `SlotMap`s over
+`RawSlots` already: their take, find and remove were one body each, shared with every table. What the
+step deleted was the 948 B of typed slot code; what it added (the relation's walks of a kind, the room
+check of a kind, the views over the relation, `take_slot` out of line for its second caller) cost
+1,008 B client and 2,202 B api. `PendingGets` and `Keyexprs` are `SlotMap`s over `RawSlots` too
+(`session_tables.rs`, `type PendingGets`, `type Keyexprs`), so D9.3 and D9.4 delete the same kind of
+bytes and add the same kind of code.
+
+### 9.3 D9 complete, against the base
+
+| reading | client | api |
+|---|---:|---:|
+| now | +4,619 | +4,469 |
+| every remaining ceiling reached (D9.2 at its build) | +2,645 | -2,100 |
+| D9.3, D9.4 as D9.2 read (no gain); D9.5 at 6.1's low estimate | +3,819 | +2,469 |
+| D9.3, D9.4 as D9.2 read; D9.5 at 6.1's high estimate | +3,119 | +969 |
+
+D9 complete does not come below the base in the client by any reading, the ceilings included. In api
+it does only at the ceilings, which need D9.3 to D9.5 to delete their bytes at no cost; D9.2's build
+shows they cost more than they delete. In the size ledger's job reading D9's rise is in collections
+and session, so those jobs stay above the base.
+
+### 9.4 The fold
+
+Return the session tables and the engine's declaration to the base, and keep what stands without the
+relation:
+
+- this note, with its measurements (sections 1, 7 and 9);
+- the declaration's contract, restated on the base's declaration path:
+  `a_refused_declaration_spends_no_id_and_keeps_no_key`, `a_refused_insert_gives_back_every_hold_it_took`,
+  `a_kind_at_its_bound_is_refused_while_another_kind_admits`;
+- the facts of an entity retracted by its id (b9e340d66f): `an_entity_retracted_by_its_id_hands_its_facts_past_its_row`
+  and `a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_the_row`, restated on the base. If
+  either fails at the base, the base's path is fixed for it in its own commit and read on its own.
+
+The rest of D9's tests are the relation's own (the kinds' and columns' contracts on each storage
+policy, the erased reads, `a_kind_the_tables_keep_none_of_reaches_no_column`) and go with it. Expected
+after the fold: the base, client -4,619 and api -4,469 against the tip, plus whatever the restated
+tests need, read when they are written.
