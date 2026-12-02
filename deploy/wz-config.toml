@@ -4763,14 +4763,16 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "open"
 read = "snapshot"
-# `wire` is none: a link past the limit is closed before a byte of its handshake is answered.
+# `wire` is none: a link past the limit is not taken off its port, so no byte of it is read.
 wire = "none"
 help = '''
 The inbound links a session that listens holds in their handshake at once. A
-link that arrives past it is closed unread. Each is one of MAX_FACES; the
-cooperative engine lends each the buffers of one more link from the session's
-memory when it opens, so that a link past either bound can be taken off its
-port and closed, and a session may lower this and never raise it.
+link that arrives past it is not taken off its port: it waits in the stack's
+queue of connections until a handshake ends, as zenoh-pico's accept task takes
+one link at a time. Each is one of MAX_FACES; the cooperative engine lends each
+the buffers of one more link from the session's memory when it opens, so that a
+link past MAX_FACES can be taken off its port and closed, and a session may
+lower this and never raise it.
 '''
 
 [limit.upstream]
