@@ -1194,6 +1194,19 @@ round_fed_gates=(
     # probes compiled side by side by the pinned zig and read with readelf; defers out loud where
     # zig or kconfiglib is absent (scripts/provision-zig.sh, scripts/provision-kconfiglib.sh).
     "capi_abi_baseline_gate.py --check"
+    # The pico C library a repository that pins wz builds under its own name
+    # (docs/design/capi-library-shipping.md). Round-fed by the presets and the declaration
+    # (wz_config), the ship rule and the library's graph (build_normalization) and the fixture
+    # examples/pinned-library/. The builds are hosted Layer C1pl's; here the rules run on synthetic
+    # input and the fixture is held to what a pinning repository writes. MEASURED: 0.14s, 0.14s,
+    # 0.21s, a text read each, no build.
+    "shipped_names.py --selftest"
+    "capi_library_build.py --selftest"
+    "pinned_library_gate.py --lint"
+    # R4811 -- the merge driver of the atomic store in the landing queue. Round-fed by the store:
+    # its selftest reads this tree's store and writes it back byte for byte, so a store the driver
+    # cannot round-trip is refused before it reaches the queue. MEASURED: 1.16s, no build.
+    "atomic_store_merge.py --selftest"
     # R3406 -- the committed public-API surfaces of the pinned zenoh crate. Round-fed by
     # deploy/upstream-api/ and scripts/rustdoc-json.pin. A text read, no build.
     "rust_api_surface.py"

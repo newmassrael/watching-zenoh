@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""debt-capi-surface-not-frozen -- the pico C ABI held to a committed baseline.
+"""R4831 (debt-capi-surface-not-frozen) -- the pico C ABI held to a committed baseline; Round 4831
+registered the debt this gate answers.
 
 Design: docs/design/capi-abi-baseline.md. What a C program compiled against the shipped headers
 depends on -- the prototypes of the functions it calls, the layouts of the types it allocates or
