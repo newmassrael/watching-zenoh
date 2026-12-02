@@ -1,0 +1,14 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint", "watching-zenoh/local-ci-gates"]
+decision = '''
+Owner 2026-12-02 (close the session, register what remains as debt): four debts are registered for the work this coordinating session leaves open, the size ruler ruling of 2026-12-02, the wz readings SCE ADR 0168's stages wait on, Layer Fm, and the main CI runs that end cancelled; the counting rule debt-pico-api-size-bar-per-job-parity left open is marked decided.
+'''
+changes = '''
+- docs/.atomic/workspace.atomic.json: debt-pico-size-ruler-delivery-form (shared library = stripped SHF_ALLOC non-NOBITS against zenoh-pico exporting its API only; firmware image; RAM = static + peak heap + peak stack; order of the four steps), debt-sce-compiled-machines-0168-stages-unmeasured (four stages, none read on the wz side), debt-formal-models-not-judged-in-ci (Layer Fm written on branch formal-lane, waits on SCE's judge), debt-hosted-main-ci-runs-cancelled-unjudged (run 46700106111 at 38d57dad6c the last that ended, 19 cancelled after it); debt-pico-api-size-bar-per-job-parity's reason states the decided counting rule.
+'''
+verification = '''
+- validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after; T3 reject 0, warn 4.
+- gh run list --workflow CI --branch main --created >=2026-12-01T17:11Z: 19 cancelled, 2 not ended, none success or failure.
+'''
+carry = '''
+- The size ruler work is taken by the session that owns Layer C1cs's ceiling; the ADR 0168 readings need a wz session when SCE gives each stage's commit.
+'''
