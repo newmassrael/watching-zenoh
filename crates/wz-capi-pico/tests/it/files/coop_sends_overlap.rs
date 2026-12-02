@@ -6,9 +6,10 @@
 //! and through publishers, with congestion control that blocks and that drops, and by a thread
 //! that gets, for [`RUN`]. On the listener every put fans out to every dialler's face while a get
 //! holds every face and a query's reply holds the face it came by; on a dialler the puts and the
-//! gets share its one face. A send under a hold of a face's place finds the face's link through
-//! that hold, and a send that tries a place another thread holds is a debug build's panic, which
-//! ends the process across the C boundary. The run must show, besides finishing:
+//! gets share its one face. With `shared-key-ids`, as the host library is built, a publisher's
+//! first put at a send epoch asks every face how it names the key under the take that decides the
+//! put, which holds no face's place and so may find one another thread holds. A panic of any
+//! thread ends the process across the C boundary. The run must show, besides finishing:
 //!
 //! - every put that blocks rather than drops reaches the peer once, in the order its thread made
 //!   them;
@@ -17,7 +18,7 @@
 //!   each was doing.
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool --test it files::coop_sends_overlap::
+//! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
 //! ```
 #![cfg(all(
     feature = "os-host",
