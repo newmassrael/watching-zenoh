@@ -8,6 +8,7 @@
 //! the port's refusal of a step, which `wz-capi-port`'s own tests hold.
 
 #![cfg(all(
+    feature = "session-step",
     feature = "peer",
     feature = "multi-thread",
     not(feature = "engine-tokio")

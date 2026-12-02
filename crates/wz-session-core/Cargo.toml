@@ -1594,6 +1594,9 @@ transport-compose = [
 # nothing and the crate pulls no sce-codegen toolchain.
 
 [dependencies]
+# Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
+# a host's error numbers into them, which every engine reads a link's failure through.
+wz-link-cause = { path = "../wz-link-cause" }
 wz-runtime-core = { path = "../wz-runtime-core" }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by

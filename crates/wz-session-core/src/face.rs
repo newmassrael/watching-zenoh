@@ -61,6 +61,8 @@ pub struct LinkSnapshot {
     /// Whether the link was negotiated as a reliable one (`rel=` of the endpoint), `None` when it
     /// named none.
     pub reliable: Option<bool>,
+    /// Why the link went, in the snapshot of a face's departure; unstated for a link that stands.
+    pub cause: crate::link::LinkCause,
 }
 
 impl LinkSnapshot {
@@ -78,6 +80,7 @@ impl LinkSnapshot {
             cert_common_name: subject.and_then(|s| s.cert_common_name.clone()),
             priorities: None,
             reliable: None,
+            cause: crate::link::LinkCause::UNSTATED,
         }
     }
 
@@ -120,6 +123,7 @@ impl LinkSnapshot {
             cert_common_name: None,
             priorities: None,
             reliable: None,
+            cause: row.cause,
         })
     }
 
@@ -309,6 +313,9 @@ impl FaceSnapshot {
                     LinkSnapshot::unicast(e.src.as_str(), e.dst.as_str(), subject.as_ref(), mtu);
                 link.priorities = priorities;
                 link.reliable = reliable;
+                // Why the link went, in the snapshot of a face's departure: what the session was
+                // told its link ended for; unstated while it stands.
+                link.cause = actions.end_cause();
                 link
             })
             .collect();
@@ -738,6 +745,9 @@ pub struct FaceLinkRow {
     /// The endpoint the session joined the group by, for a member of a joined group: named by
     /// its row of the session's list of groups, which every row of the group's members names.
     pub group: Option<EndpointId>,
+    /// Why the link went, in a row of a face's departure; unstated in a row of a link that stands,
+    /// and where nothing said why.
+    pub cause: crate::link::LinkCause,
 }
 
 impl FaceLinkRow {
@@ -762,6 +772,7 @@ impl FaceLinkRow {
             kind: link.kind,
             mtu: link.mtu,
             group,
+            cause: link.cause,
         };
         Some((row, texts))
     }
@@ -770,6 +781,7 @@ impl FaceLinkRow {
     /// ([`Self::links`] `0`) and empty ends, which name no text.
     pub fn of_face_alone(face: &FaceSnapshot) -> Self {
         Self {
+            cause: crate::link::LinkCause::UNSTATED,
             zid: face.zid,
             whatami: face.whatami,
             is_qos: face.is_qos,
@@ -910,6 +922,7 @@ impl FaceLinkRow {
             kind,
             mtu,
             group: None,
+            cause: crate::link::LinkCause::UNSTATED,
         })
     }
 }
@@ -1000,6 +1013,7 @@ impl FaceLinkRow {
             kind,
             mtu: 0,
             group: Some(group),
+            cause: crate::link::LinkCause::UNSTATED,
         }
     }
 }
@@ -1302,6 +1316,7 @@ impl FaceSnapshot {
                 cert_common_name: None,
                 priorities: None,
                 reliable: None,
+                cause: crate::link::LinkCause::UNSTATED,
             }],
         })
     }

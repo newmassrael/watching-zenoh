@@ -555,13 +555,27 @@ enum ListenerPlane {
     Links,
 }
 
+/// The form a listener's callback is handed its events in: pico's, or, for a link listener
+/// declared through wz's door, wz's link event, pico's event and why its link left beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventShape {
+    Pico,
+    #[cfg(feature = "link-event-cause")]
+    WithCause,
+}
+
 /// An event a listener is told, naming the plane it is of, each as that plane's C callback reads
 /// it.
 enum ConnEvent {
     /// A transport came (`PUT`) or left.
     Transport(z_loaned_transport_event_t),
-    /// A link came (`PUT`) or left.
-    Link(z_loaned_link_event_t),
+    /// A link came (`PUT`) or left, and why it left, unstated for one that came: what a listener
+    /// declared through wz's door is told beside pico's event (`zext_link_event_t`).
+    Link(
+        z_loaned_link_event_t,
+        #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
+        wz_session_core::link::LinkCause,
+    ),
 }
 
 impl ConnEvent {
@@ -569,7 +583,7 @@ impl ConnEvent {
     fn plane(&self) -> ListenerPlane {
         match self {
             Self::Transport(_) => ListenerPlane::Transports,
-            Self::Link(_) => ListenerPlane::Links,
+            Self::Link(..) => ListenerPlane::Links,
         }
     }
 
@@ -577,7 +591,7 @@ impl ConnEvent {
     fn as_loaned(&mut self) -> *mut c_void {
         match self {
             Self::Transport(event) => core::ptr::from_mut(event).cast(),
-            Self::Link(event) => core::ptr::from_mut(event).cast(),
+            Self::Link(event, _) => core::ptr::from_mut(event).cast(),
         }
     }
 
@@ -590,7 +604,7 @@ impl ConnEvent {
         unsafe {
             match self {
                 Self::Transport(event) => event.clear(),
-                Self::Link(event) => event.clear(),
+                Self::Link(event, _) => event.clear(),
             }
         }
     }
@@ -628,6 +642,23 @@ fn erase_link_call(call: Callback<z_loaned_link_event_t>) -> EventCall {
     })
 }
 
+/// wz's link listener's callback as its delivery holds it.
+#[cfg(feature = "link-event-cause")]
+fn erase_zext_link_call(
+    call: Option<unsafe extern "C" fn(*const crate::link_cause::zext_link_event_t, *mut c_void)>,
+) -> EventCall {
+    call.map(|call| {
+        // SAFETY: as `erase_transport_call`'s: the two differ in the pointee of the first
+        // argument alone.
+        unsafe {
+            core::mem::transmute::<
+                unsafe extern "C" fn(*const crate::link_cause::zext_link_event_t, *mut c_void),
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(call)
+        }
+    })
+}
+
 /// One declared listener's way to its closure.
 ///
 /// `gate` holds the closure and is held for the length of every call, so the
@@ -636,6 +667,9 @@ fn erase_link_call(call: Callback<z_loaned_link_event_t>) -> EventCall {
 pub(crate) struct Delivery {
     /// The plane whose events the closure reads.
     plane: ListenerPlane,
+    /// The form the closure reads them in.
+    #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
+    shape: EventShape,
     gate: Mutex<Option<CClosure<EventCall>>>,
     /// The word of the thread calling the closure now (`wz_capi_port::os::current_word`), `0`
     /// while none does: written by the caller under `gate`, read by an undeclare, which must not
@@ -660,12 +694,18 @@ impl Delivery {
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; the delivery is not
     /// moved from it until it is dropped there. `closure`'s function reads `plane`'s events.
-    unsafe fn write_in(place: NonNull<Self>, plane: ListenerPlane, closure: CClosure<EventCall>) {
+    unsafe fn write_in(
+        place: NonNull<Self>,
+        plane: ListenerPlane,
+        shape: EventShape,
+        closure: CClosure<EventCall>,
+    ) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // it is inside the place, and the lock is made there.
         unsafe {
             addr_of_mut!((*at).plane).write(plane);
+            addr_of_mut!((*at).shape).write(shape);
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
                 gate.write(Some(closure))
             });
@@ -685,6 +725,20 @@ impl Delivery {
             if let Some(closure) = gate.as_ref() {
                 if let Some(call) = closure.call.filter(|_| event.plane() == self.plane) {
                     let context = closure.context.0;
+                    // A listener of wz's door is lent wz's link event, which holds pico's for the
+                    // call and hands it back after (`crate::link_cause::Lent`).
+                    #[cfg(feature = "link-event-cause")]
+                    let mut lent = None;
+                    #[cfg(feature = "link-event-cause")]
+                    let lends = self.shape == EventShape::WithCause;
+                    #[cfg(feature = "link-event-cause")]
+                    let loaned = match &mut event {
+                        ConnEvent::Link(link, cause) if lends => {
+                            crate::link_cause::Lent::lend(&mut lent, link, *cause)
+                        }
+                        other => other.as_loaned(),
+                    };
+                    #[cfg(not(feature = "link-event-cause"))]
                     let loaned = event.as_loaned();
                     self.calling
                         .store(wz_capi_port::os::current_word(), Ordering::Relaxed);
@@ -695,6 +749,10 @@ impl Delivery {
                     // and `loaned` is one of them, standing for the call.
                     let _ = catch(|| unsafe { call(loaned, context) });
                     self.calling.store(0, Ordering::Relaxed);
+                    #[cfg(feature = "link-event-cause")]
+                    if let (Some(lent), ConnEvent::Link(link, _)) = (lent, &mut event) {
+                        lent.give_back(link);
+                    }
                 }
             }
             if self.retired.load(Ordering::Relaxed) {
@@ -833,6 +891,7 @@ mod kept_tests {
             Delivery::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
                 ListenerPlane::Transports,
+                EventShape::Pico,
                 CClosure::uncounted(core::ptr::null_mut(), None, Some(on_drop)),
             );
             addr_of_mut!((*at).filter).write(None);
@@ -843,6 +902,196 @@ mod kept_tests {
             1,
             "the end dropped the delivery, and with it the closure its gate held"
         );
+    }
+}
+
+#[cfg(all(test, feature = "link-event-cause"))]
+mod cause_tests {
+    use super::*;
+    use crate::link_cause::{
+        zext_link_cause_t, zext_link_event_cause, zext_link_event_clone, zext_link_event_drop,
+        zext_link_event_t, ZEXT_LINK_CAUSE_UNSTATED,
+    };
+    use core::mem::{size_of, MaybeUninit};
+    use core::ptr::addr_of;
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+
+    /// What a callback saw of each event it was lent: pico's kind, the cause the door read, and a
+    /// clone of the event it kept past the call.
+    #[derive(Default)]
+    struct Seen {
+        kinds: Vec<z_sample_kind_t>,
+        causes: Vec<zext_link_cause_t>,
+        kept: Vec<zext_link_event_t>,
+    }
+
+    unsafe extern "C" fn on_event(event: *const zext_link_event_t, context: *mut c_void) {
+        let seen = &mut *context.cast::<Seen>();
+        seen.kinds
+            .push(z_link_event_kind(z_link_event_loan(addr_of!(
+                (*event).event
+            ))));
+        let mut cause = zext_link_cause_t::of(LinkCause::new(LinkCauseKind::Other, -1));
+        assert_eq!(zext_link_event_cause(event, &mut cause), Z_OK);
+        seen.causes.push(cause);
+        let mut kept = MaybeUninit::<zext_link_event_t>::zeroed();
+        kept.as_mut_ptr()
+            .cast::<usize>()
+            .write(size_of::<zext_link_event_t>());
+        assert_eq!(zext_link_event_clone(kept.as_mut_ptr(), event), Z_OK);
+        seen.kept.push(kept.assume_init());
+    }
+
+    unsafe extern "C" fn on_pico_event(event: *mut z_loaned_link_event_t, context: *mut c_void) {
+        let seen = &mut *context.cast::<Seen>();
+        seen.kinds.push(z_link_event_kind(event));
+        assert_eq!((*event).link.src.as_bytes(), b"tcp/192.0.2.1:7447");
+    }
+
+    fn link_event(kind: z_sample_kind_t) -> z_loaned_link_event_t {
+        z_loaned_link_event_t {
+            kind,
+            link: z_loaned_link_t {
+                zid: z_id_t { id: [7; 16] },
+                src: ConnText::new(b"tcp/192.0.2.1:7447"),
+                dst: ConnText::new(b"tcp/192.0.2.2:7447"),
+                mtu: 1500,
+                is_streamed: true,
+                is_reliable: true,
+            },
+        }
+    }
+
+    /// Each of `events` delivered, in order, to a link listener of `shape` whose callback is
+    /// `call`: what it saw.
+    fn delivered(shape: EventShape, call: EventCall, events: Vec<ConnEvent>) -> Seen {
+        let mut seen = Seen::default();
+        let mut place = MaybeUninit::<Delivery>::uninit();
+        let at = NonNull::new(place.as_mut_ptr()).expect("a local place");
+        let closure = CClosure::uncounted(core::ptr::from_mut(&mut seen).cast(), call, None);
+        // SAFETY: the place is this frame's, holds no delivery, and is not moved until the
+        // delivery is dropped there below; the callback reads the plane's events in `shape`.
+        unsafe { Delivery::write_in(at, ListenerPlane::Links, shape, closure) };
+        for event in events {
+            // SAFETY: written just above.
+            unsafe { at.as_ref() }.call(event);
+        }
+        // SAFETY: as above; dropped once, here.
+        unsafe { core::ptr::drop_in_place(at.as_ptr()) };
+        seen
+    }
+
+    /// A listener of wz's door is lent wz's event: pico's event and the cause beside it,
+    /// unstated for a link that came; a clone owns its texts and its cause past the call, and its
+    /// drop releases them. Turned red by a cause the delivery does not lend, or a clone that
+    /// shares the lent event's texts.
+    #[test]
+    fn a_listener_of_wzs_door_is_lent_the_cause_beside_picos_event() {
+        let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        let mut seen = delivered(
+            EventShape::WithCause,
+            erase_zext_link_call(Some(on_event)),
+            vec![
+                ConnEvent::Link(link_event(Z_SAMPLE_KIND_PUT), LinkCause::UNSTATED),
+                ConnEvent::Link(link_event(Z_SAMPLE_KIND_DELETE), reset),
+            ],
+        );
+        assert_eq!(seen.kinds, [Z_SAMPLE_KIND_PUT, Z_SAMPLE_KIND_DELETE]);
+        assert_eq!(
+            seen.causes,
+            [
+                zext_link_cause_t::of(LinkCause::UNSTATED),
+                zext_link_cause_t::of(reset)
+            ]
+        );
+        let kept = &mut seen.kept[1];
+        assert_eq!(
+            kept.cause,
+            zext_link_cause_t::of(reset),
+            "the clone's cause"
+        );
+        assert_eq!(
+            kept.event._val.link.src.as_bytes(),
+            b"tcp/192.0.2.1:7447",
+            "the clone's text is its own: the lent event's was released after the call"
+        );
+        // SAFETY: the clone is the test's own, whole.
+        unsafe { zext_link_event_drop(kept) };
+        assert!(
+            kept.event._val.link.src.is_null(),
+            "the drop released the text"
+        );
+        assert_eq!(kept.cause.kind, ZEXT_LINK_CAUSE_UNSTATED);
+        // SAFETY: as above.
+        unsafe { zext_link_event_drop(&mut seen.kept[0]) };
+    }
+
+    /// pico's listener is handed pico's event as it is, whatever the cause. Turned red by a
+    /// delivery that lends wz's event to a listener of pico's door.
+    #[test]
+    fn a_listener_of_picos_door_is_handed_picos_event() {
+        let seen = delivered(
+            EventShape::Pico,
+            erase_link_call(Some(on_pico_event)),
+            vec![ConnEvent::Link(
+                link_event(Z_SAMPLE_KIND_DELETE),
+                LinkCause::new(LinkCauseKind::Timeout, 0),
+            )],
+        );
+        assert_eq!(seen.kinds, [Z_SAMPLE_KIND_DELETE]);
+        assert!(seen.kept.is_empty());
+    }
+
+    /// Each door refuses a null pointer and a struct short of its size, writing nothing; a drop of
+    /// a short struct leaves it alone. Turned red by a door that reads past a short struct.
+    #[test]
+    fn the_doors_hold_the_size_rule() {
+        let mut seen = delivered(
+            EventShape::WithCause,
+            erase_zext_link_call(Some(on_event)),
+            vec![ConnEvent::Link(
+                link_event(Z_SAMPLE_KIND_DELETE),
+                LinkCause::new(LinkCauseKind::Refused, 111),
+            )],
+        );
+        let event = &mut seen.kept[0];
+        let whole = event.struct_size;
+        let mut out = zext_link_cause_t::of(LinkCause::UNSTATED);
+        let mut copy = MaybeUninit::<zext_link_event_t>::zeroed();
+        // SAFETY: every pointer is null or a live struct of the size it states.
+        unsafe {
+            assert_eq!(
+                zext_link_event_cause(core::ptr::null(), &mut out),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_link_event_cause(event, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_link_event_clone(copy.as_mut_ptr(), event),
+                Z_EINVAL,
+                "a destination of size 0"
+            );
+            assert_eq!(
+                zext_link_event_clone(core::ptr::null_mut(), event),
+                Z_ERR_NULL
+            );
+            event.struct_size = whole - 1;
+            assert_eq!(zext_link_event_cause(event, &mut out), Z_EINVAL);
+            assert_eq!(out.kind, ZEXT_LINK_CAUSE_UNSTATED, "nothing written");
+            zext_link_event_drop(event);
+            assert!(
+                !event.event._val.link.src.is_null(),
+                "a short struct is left alone"
+            );
+            event.struct_size = whole;
+            crate::sized::a_short_struct_is_refused_untouched::<zext_link_cause_t, _>(
+                |short| zext_link_event_cause(event, short),
+                Z_EINVAL,
+            );
+            zext_link_event_drop(event);
+        }
     }
 }
 
@@ -1005,10 +1254,18 @@ fn event_of_row(
             kind,
             transport: transport_of_row(row),
         }),
-        ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
-            kind,
-            link: link_of_row(row, texts),
-        }),
+        ListenerPlane::Links => ConnEvent::Link(
+            z_loaned_link_event_t {
+                kind,
+                link: link_of_row(row, texts),
+            },
+            // A link that left tells why; one that came tells nothing.
+            if kind == Z_SAMPLE_KIND_DELETE {
+                row.cause
+            } else {
+                wz_session_core::link::LinkCause::UNSTATED
+            },
+        ),
     }
 }
 
@@ -1213,6 +1470,7 @@ impl Connectivity {
     fn place_listener(
         engine: &crate::session::EngineHold,
         plane: ListenerPlane,
+        shape: EventShape,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Option<*mut ListenerState> {
@@ -1240,6 +1498,7 @@ impl Connectivity {
                 Delivery::write_in(
                     NonNull::new_unchecked(addr_of_mut!((*listener).delivery)),
                     plane,
+                    shape,
                     closure,
                 );
                 addr_of_mut!((*listener).filter).write(filter);
@@ -1276,11 +1535,12 @@ impl Connectivity {
         hub: &Self,
         engine: &crate::session::EngineHold,
         plane: ListenerPlane,
+        shape: EventShape,
         history: bool,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        let Some(object) = Self::place_listener(engine, plane, filter, closure) else {
+        let Some(object) = Self::place_listener(engine, plane, shape, filter, closure) else {
             return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
         };
         let engine = crate::session::EngineHold::as_ref(engine);
@@ -2394,6 +2654,49 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
     background: true,
 };
 
+/// wz's link listener door's row: pico's, its closure a sized struct of wz's.
+#[cfg(feature = "link-event-cause")]
+static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
+    declare: crate::door::Declare::Place(declare_zext_link_listener_row, None),
+    background: false,
+};
+
+/// Declare a link listener that is handed wz's link event (`zext_link_event_t`): pico's event
+/// and why its link left, beside it. Its options, its places (`MAX_LINK_EVENTS_LISTENERS`), its
+/// order of events and its undeclaration (`z_undeclare_link_events_listener`) are pico's link
+/// listener's; pico's listener keeps pico's event as it is.
+///
+/// `callback` is read no further than its `struct_size`. Z_OK; Z_ERR_NULL for a NULL
+/// `listener` or `callback`; Z_EINVAL for a `struct_size` short of the struct, or an options
+/// transport that holds nothing; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past
+/// this build's; `_Z_ERR_SESSION_CLOSED` for a NULL or closed session; on each of these the
+/// context stays the program's and its `drop` is not run. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when
+/// every place of the plane is held, its `drop` run then, as pico's listener runs it.
+///
+/// # Safety
+/// `zs` is null or a loaned session; `listener` is null or a writable owned listener;
+/// `callback` is null or holds its `struct_size` readable bytes; `options` is null or valid
+/// link listener options.
+#[cfg(feature = "link-event-cause")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_link_events_listener(
+    zs: *const z_loaned_session_t,
+    listener: *mut z_owned_link_events_listener_t,
+    callback: *const crate::link_cause::zext_link_event_callback_t,
+    options: *mut z_link_events_listener_options_t,
+) -> ZResult {
+    crate::door::declare(
+        &ZEXT_LINK_LISTENER,
+        zs,
+        listener.cast(),
+        core::ptr::null(),
+        callback.cast_mut().cast(),
+        options.cast_const().cast(),
+    )
+}
+
 /// The link listener door's row.
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
@@ -2448,8 +2751,17 @@ unsafe fn declare_transport_listener_row(
     }
     let history = transport_listener_history(options.cast());
     let plane = ListenerPlane::Transports;
-    Connectivity::declare(hub, engine_held(handle), plane, history, None, closure)
-        .map(|object| object.cast::<c_void>())
+    let shape = EventShape::Pico;
+    Connectivity::declare(
+        hub,
+        engine_held(handle),
+        plane,
+        shape,
+        history,
+        None,
+        closure,
+    )
+    .map(|object| object.cast::<c_void>())
 }
 
 /// Whether a transport listener's options ask for the transports already up first. NULL options
@@ -2510,8 +2822,65 @@ unsafe fn declare_link_listener_row(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let plane = ListenerPlane::Links;
-    Connectivity::declare(hub, engine_held(handle), plane, history, filter, closure)
-        .map(|object| object.cast::<c_void>())
+    let shape = EventShape::Pico;
+    Connectivity::declare(
+        hub,
+        engine_held(handle),
+        plane,
+        shape,
+        history,
+        filter,
+        closure,
+    )
+    .map(|object| object.cast::<c_void>())
+}
+
+/// wz's link listener's kind of the declaration body: a NULL session refused, the callback read
+/// by its size, the options' moved transport taken, a closed session refused, and only then the
+/// callback adopted and the listener declared on the session's hub, handed wz's events.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for wz's link event callback and pico's link options.
+#[cfg(feature = "link-event-cause")]
+unsafe fn declare_zext_link_listener_row(
+    zs: *const z_loaned_session_t,
+    _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    _background: bool,
+) -> Result<*mut c_void, ZResult> {
+    let Some((handle, hub)) = hub_of(zs) else {
+        return Err(Z_ERR_SESSION_CLOSED);
+    };
+    let calls = crate::sized_in::read_in(
+        callback
+            .cast_const()
+            .cast::<crate::link_cause::zext_link_event_callback_t>(),
+    )?;
+    let options = options
+        .cast_mut()
+        .cast::<z_link_events_listener_options_t>();
+    let (history, transport) = if options.is_null() {
+        (false, core::ptr::null_mut())
+    } else {
+        ((*options).history, (*options).transport)
+    };
+    let filter = take_filter(transport).map_err(|()| Z_EINVAL)?;
+    if handle.drive.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let closure = CClosure::uncounted(calls.context, erase_zext_link_call(calls.call), calls.drop);
+    let (plane, shape) = (ListenerPlane::Links, EventShape::WithCause);
+    Connectivity::declare(
+        hub,
+        engine_held(handle),
+        plane,
+        shape,
+        history,
+        filter,
+        closure,
+    )
+    .map(|object| object.cast::<c_void>())
 }
 
 crate::abi::retire_doors! {
@@ -2629,7 +2998,9 @@ pub(crate) mod tests {
         let make = |place: NonNull<Delivery>| {
             // SAFETY: the place is the box's, valid for one delivery, holding none, never moved;
             // the closure reads transport events.
-            unsafe { Delivery::write_in(place, ListenerPlane::Transports, closure) }
+            unsafe {
+                Delivery::write_in(place, ListenerPlane::Transports, EventShape::Pico, closure)
+            }
         };
         // SAFETY: `make` makes the whole delivery in the place it is handed.
         unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
@@ -2648,7 +3019,7 @@ pub(crate) mod tests {
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
         let plane = ListenerPlane::Transports;
-        Connectivity::declare(hub, engine, plane, history, None, closure)
+        Connectivity::declare(hub, engine, plane, EventShape::Pico, history, None, closure)
     }
 
     /// A link listener of `hub`, filtered to the transport `filter` names, as the door declares one.
@@ -2659,7 +3030,15 @@ pub(crate) mod tests {
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        Connectivity::declare(hub, engine, ListenerPlane::Links, history, filter, closure)
+        Connectivity::declare(
+            hub,
+            engine,
+            ListenerPlane::Links,
+            EventShape::Pico,
+            history,
+            filter,
+            closure,
+        )
     }
 
     fn link_closure(log: &'static Log) -> CClosure<EventCall> {
@@ -2730,6 +3109,7 @@ pub(crate) mod tests {
             is_multicast: multicast,
             is_shm: true,
             links: vec![LinkSnapshot {
+                cause: wz_session_core::link::LinkCause::UNSTATED,
                 src: src.to_owned(),
                 dst: "tcp/127.0.0.1:1".to_owned(),
                 kind: Some(LinkKind::Tcp),
@@ -2812,6 +3192,7 @@ pub(crate) mod tests {
     #[test]
     fn a_group_members_link_starts_at_the_joined_endpoint() {
         let member = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "udp/127.0.0.1:40000".to_owned(),
             dst: "udp/127.0.0.1:40001".to_owned(),
             kind: Some(LinkKind::Udp),
@@ -2847,6 +3228,7 @@ pub(crate) mod tests {
     #[test]
     fn a_raweth_group_members_link_reads_as_pico_labels_it() {
         let member = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "reth/30:03:8c:c8:00:a2".to_owned(),
             dst: "reth/30:03:8c:c8:00:a1".to_owned(),
             kind: None,
@@ -3003,10 +3385,13 @@ pub(crate) mod tests {
         let log = log();
         let delivery = delivery_in_heap(log);
         let peer = face(7, false, "tcp/127.0.0.1:7447");
-        delivery.call(ConnEvent::Link(z_loaned_link_event_t {
-            kind: Z_SAMPLE_KIND_PUT,
-            link: link_of(peer.zid, &peer.links[0]),
-        }));
+        delivery.call(ConnEvent::Link(
+            z_loaned_link_event_t {
+                kind: Z_SAMPLE_KIND_PUT,
+                link: link_of(peer.zid, &peer.links[0]),
+            },
+            wz_session_core::link::LinkCause::UNSTATED,
+        ));
         assert!(
             seen(log).is_empty(),
             "a link event reaches no transport callback"
@@ -3424,6 +3809,7 @@ pub(crate) mod tests {
                 _val: link_of(
                     [5; 16],
                     &LinkSnapshot {
+                        cause: wz_session_core::link::LinkCause::UNSTATED,
                         src: "tcp/src".into(),
                         dst: "tcp/dst".into(),
                         kind: Some(LinkKind::Tcp),
@@ -3622,6 +4008,7 @@ pub(crate) mod tests {
                     link: link_of(
                         [9; 16],
                         &LinkSnapshot {
+                            cause: wz_session_core::link::LinkCause::UNSTATED,
                             src: "tcp/a".into(),
                             dst: "tcp/b".into(),
                             kind: Some(LinkKind::Tcp),
@@ -3723,6 +4110,7 @@ pub(crate) mod tests {
             let link = link_of(
                 [1; 16],
                 &LinkSnapshot {
+                    cause: wz_session_core::link::LinkCause::UNSTATED,
                     src: "tcp/s".into(),
                     dst: "tcp/d".into(),
                     kind: Some(LinkKind::Tcp),
@@ -3940,6 +4328,7 @@ mod told_tests {
         zid[..8].copy_from_slice(&u64::try_from(n).expect("a small n").to_le_bytes());
         let (ends, group, texts) = LinkTexts::written(src, "tcp/127.0.0.1:1", None);
         let row = FaceLinkRow {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             zid,
             whatami: 1,
             is_qos: false,
@@ -4277,7 +4666,8 @@ mod place_tests {
     not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
-    feature = "multi-thread"
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 mod history_tests {
     use super::*;

@@ -363,6 +363,7 @@ static void pipe_reset(int faults) {
         pipe_state.side_id[side] = side;
         zext_transport_t calls;
         memset(&calls, 0, sizeof calls);
+        calls.struct_size = sizeof calls;
         calls.context = &pipe_state.side_id[side];
         calls.open = on_open;
         calls.send = on_send;

@@ -661,6 +661,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_config_transport` and the two `zext_internal_transport_*` doors, and the types
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
+        # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
+        # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
+        # `zext_link_event_t` and `zext_link_event_callback_t`, and in `pub mod connectivity`
+        # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
+        # upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_time_base` and the two `zext_internal_time_base_*` doors, and the types
@@ -734,6 +739,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-supervision",
                 "event-ring",
                 "instance-key",
+                "link-event-cause",
                 "message-catalog",
                 "message-payload",
                 "object-pool",
@@ -1012,6 +1018,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the trait skeleton; its one non-default feature gates the alloc-only "
         "half of that skeleton",
         frozenset({"alloc"}),
+    ),
+    "wz-link-cause": (
+        "why a link went, read by the engines: its one non-default feature gates the reading of "
+        "a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its "
+        "sockets' failures through; a program meets the kinds through the C ABI's "
+        "`zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to "
+        "this sentence",
+        frozenset({"std"}),
     ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
@@ -1734,6 +1748,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # probes, so the row is excused only while the axis could take it for free.
     "wz-app-schema": frozenset({"proto-text"}),
     "wz-runtime-core": frozenset({"alloc"}),
+    # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
+    # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
+    "wz-link-cause": frozenset({"std"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while

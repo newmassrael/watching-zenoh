@@ -14,7 +14,7 @@
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "std")]
@@ -117,6 +117,32 @@ impl<T> Mutex<T> {
     /// `f` on the value with the lock held. What `f` returns is let go of after the lock is.
     pub fn with_called<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         f(&mut self.lock())
+    }
+
+    /// The lock as `take` takes it: a take of this lock made out of line, by a call that waits for
+    /// something of its own before it takes the lock. The guard the call hands back is let go of
+    /// without a release and made again here, where the lock lies, so a caller this is in line at
+    /// reaches the value at a place it knows already and not through the pointer the call handed
+    /// back, which would hold a register at every use of the guard.
+    ///
+    /// # Safety
+    /// `take` hands back a guard of this lock.
+    #[inline]
+    pub unsafe fn lock_by<'a>(
+        &'a self,
+        take: impl FnOnce() -> MutexGuard<'a, T>,
+    ) -> MutexGuard<'a, T> {
+        let held = ManuallyDrop::new(take());
+        debug_assert!(
+            core::ptr::eq(held.mutex, self),
+            "the guard handed back is of this lock"
+        );
+        MutexGuard {
+            mutex: self,
+            #[cfg(feature = "std")]
+            panicking: held.panicking,
+            _value: PhantomData,
+        }
     }
 
     /// Whether a holder panicked while it held the lock. Always false without `std`, where a
@@ -569,6 +595,43 @@ mod tests {
         assert!(mutex.try_lock().is_some(), "the lock is free after it");
         assert_eq!(*mutex.lock(), 2, "the closure wrote the value");
         assert_eq!(mutex.with_called(|value| *value * 10), 20);
+    }
+
+    /// A guard made again by `lock_by` holds the lock the take it was handed took, until it drops:
+    /// a try is refused while it lives, what was written through it is read after, and the lock is
+    /// free once it drops. The CONTROL is the take inside, which holds the lock as `lock` does.
+    /// Turned red by a `lock_by` that drops the guard it was handed (the lock is let go at once,
+    /// so the try while the guard lives is given) or that releases nothing (the last try is
+    /// refused).
+    #[test]
+    fn a_guard_made_again_by_lock_by_holds_the_lock_until_it_drops() {
+        let mutex = Mutex::new(1_u32);
+        // SAFETY: the take hands back a guard of `mutex`.
+        let mut held = unsafe {
+            mutex.lock_by(|| {
+                let took = mutex.lock();
+                assert!(
+                    mutex.try_lock().is_none(),
+                    "CONTROL: the take holds the lock"
+                );
+                took
+            })
+        };
+        assert!(
+            mutex.try_lock().is_none(),
+            "the guard made again holds the lock"
+        );
+        *held = 2;
+        drop(held);
+        assert_eq!(
+            mutex.try_lock().map(|value| *value),
+            Some(2),
+            "the lock is free once the guard drops, with what was written through it"
+        );
+        assert!(
+            !mutex.is_poisoned(),
+            "a take that did not panic leaves the lock unpoisoned"
+        );
     }
 
     /// A guard taken through `lock_called` holds the lock until it drops: a try is refused while it

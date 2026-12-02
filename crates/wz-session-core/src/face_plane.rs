@@ -543,6 +543,7 @@ mod tests {
 
     fn row(zid: u8) -> FaceLinkRow {
         FaceLinkRow {
+            cause: crate::link::LinkCause::UNSTATED,
             zid: [zid; 16],
             whatami: 0,
             is_qos: false,

@@ -136,10 +136,14 @@ const _: () = assert!(
 /// returns 0, or returns anything else when it cannot say what time it is.
 pub type zext_replay_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
 
-/// One sample handed to the program. 128 bytes on a 64-bit target.
+/// One sample handed to the program. 136 bytes on a 64-bit target. `struct_size` states the bytes
+/// the library filled, so a program built against a later struct reads a field only when it lies
+/// under it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_replay_sample_t {
+    /// The bytes of this struct the library filled: its size.
+    pub struct_size: usize,
     /// The frame as it arrived, valid only for the call.
     pub frame: *const u8,
     /// Its length.
@@ -169,6 +173,8 @@ pub type zext_replay_drop_fn = unsafe extern "C" fn(context: *mut c_void);
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_replay_subscriber_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
     /// The program's table of publishers, `slot_count` rows, owned by the subscriber while it
     /// lives; at least one row.
     pub slots: *mut zext_replay_publisher_slot_t,
@@ -202,6 +208,7 @@ pub struct zext_replay_subscriber_options_t {
 impl Default for zext_replay_subscriber_options_t {
     fn default() -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             slots: core::ptr::null_mut(),
             slot_count: 0,
             held: core::ptr::null_mut(),
@@ -217,6 +224,12 @@ impl Default for zext_replay_subscriber_options_t {
             segment_profile: core::ptr::null(),
         }
     }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
+// clock), which the door refuses or reads as it reads a program's.
+unsafe impl crate::sized_in::SizedIn for zext_replay_subscriber_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// What a subscriber counted, written into a struct the program sized (`crate::sized`).
@@ -433,6 +446,7 @@ impl State {
             Err(_) => (zext_e2e_verdict_t::default(), 0),
         };
         let mut sample = zext_replay_sample_t {
+            struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
             verdict,
@@ -859,14 +873,13 @@ unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Rece
 /// 0, the library's clock, and no deadlines (the program states them).
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     this_: *mut zext_replay_subscriber_options_t,
 ) {
-    if !this_.is_null() {
-        *this_ = zext_replay_subscriber_options_t::default();
-    }
+    crate::sized_options::write_default(this_, &zext_replay_subscriber_options_t::default());
 }
 
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
@@ -945,7 +958,10 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         if wz_session_core::keyexpr_canon::outbound_key_gate(&replay_key).is_err() {
             return refuse(Z_ERR_INVALID);
         }
-        let options = *options;
+        let options = match crate::sized_in::read_in(options) {
+            Ok(options) => options,
+            Err(code) => return refuse(code),
+        };
         let joiner = match policy.reply_shape {
             ReplayReplyShape::FramePerSample => None,
             ReplayReplyShape::Segmented => {
@@ -1249,6 +1265,50 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
 
 #[cfg(test)]
 mod tests {
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_replay_subscriber_options_t::default(),
+            |a, b| {
+                (
+                    a.struct_size,
+                    a.slots,
+                    a.slot_count,
+                    a.held,
+                    a.held_len,
+                    a.held_cell,
+                    a.depth,
+                ) == (
+                    b.struct_size,
+                    b.slots,
+                    b.slot_count,
+                    b.held,
+                    b.held_len,
+                    b.held_cell,
+                    b.depth,
+                ) && (a.max_in_flight, a.stream, a.progress_ms, a.round_ms)
+                    == (b.max_in_flight, b.stream, b.progress_ms, b.round_ms)
+                    && a.clock.is_none() == b.clock.is_none()
+                    && (a.clock_context, a.segment_profile) == (b.clock_context, b.segment_profile)
+            },
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_replay_subscriber_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(
+            &zext_replay_subscriber_options_t::default(),
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+            },
+        );
+    }
     use super::*;
 
     #[cfg(target_pointer_width = "64")]
@@ -1256,10 +1316,11 @@ mod tests {
     fn the_sample_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(size_of::<zext_e2e_verdict_t>(), 88);
-        assert_eq!(size_of::<zext_replay_sample_t>(), 128);
-        assert_eq!(offset_of!(zext_replay_sample_t, verdict), 16);
-        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 104);
-        assert_eq!(offset_of!(zext_replay_sample_t, zid), 108);
+        assert_eq!(size_of::<zext_replay_sample_t>(), 136);
+        assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
+        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
+        assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
         assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
     }
 
@@ -1297,7 +1358,7 @@ mod tests {
             entity: ZEXT_DECL_QUERYABLE,
             zid_len: 2,
             reserved: 0,
-            reserved2: 0,
+            struct_size: core::mem::size_of::<zext_decl_event_t>() as u32,
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),

@@ -9,7 +9,7 @@
     },
     {
       "module": "AppTransport",
-      "decision": "the table of a program transport's links, crates/wz-session-core/src/app_link_table.rs, as fixed 2026-12-01",
+      "decision": "the table of a program transport's links, crates/wz-session-core/src/app_link_table.rs, as fixed 2026-12-01, with listeners and accepted links (2026-12-02)",
       "parts": {
         "SeeWritables": "TRUE",
         "ResumeAtOffset": "TRUE",
@@ -18,14 +18,20 @@
         "DrainedAtHalf": "TRUE",
         "NoCloseOnGone": "TRUE",
         "FreeWhenNoCallOut": "TRUE",
-        "ReleaseOwesNoDrained": "TRUE"
+        "ReleaseOwesNoDrained": "TRUE",
+        "AcceptOnlyOnUpListener": "TRUE",
+        "ReleaseAcceptedWithListener": "TRUE",
+        "ListenerCarriesNothing": "TRUE",
+        "OneLender": "TRUE",
+        "KeepLentRow": "TRUE"
       },
       "promise": "Refines",
       "refines": "AppTransportService",
       "progress": [
         "Unblocks",
         "DrainedTold",
-        "Forgotten"
+        "Forgotten",
+        "AcceptedLetGo"
       ],
       "runs": [
         {
@@ -52,6 +58,31 @@
           "config": "AppTransport_two_links_live.cfg",
           "expect": "holds",
           "states": 667097
+        },
+        {
+          "config": "AppTransport_accept.cfg",
+          "expect": "holds",
+          "states": 47938
+        },
+        {
+          "config": "AppTransport_accept_datagram.cfg",
+          "expect": "holds",
+          "states": 176166
+        },
+        {
+          "config": "AppTransport_accept_live.cfg",
+          "expect": "holds",
+          "states": 47938
+        },
+        {
+          "config": "AppTransport_coop.cfg",
+          "expect": "holds",
+          "states": 55000
+        },
+        {
+          "config": "AppTransport_coop_live.cfg",
+          "expect": "holds",
+          "states": 17209
         },
         {
           "config": "AppTransport_without_see_writables.cfg",
@@ -107,6 +138,41 @@
           "expect": "violates",
           "property": "Refines",
           "without": "ReleaseOwesNoDrained",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_accept_only_on_up_listener.cfg",
+          "expect": "violates",
+          "property": "AcceptedLetGo",
+          "without": "AcceptOnlyOnUpListener",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_release_accepted_with_listener.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "ReleaseAcceptedWithListener",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_listener_carries_nothing.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "ListenerCarriesNothing",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_one_lender.cfg",
+          "expect": "violates",
+          "invariant": "OfferFromTaken",
+          "without": "OneLender",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_keep_lent_row.cfg",
+          "expect": "violates",
+          "invariant": "LentRowHeld",
+          "without": "KeepLentRow",
           "promise": "broken"
         },
         {

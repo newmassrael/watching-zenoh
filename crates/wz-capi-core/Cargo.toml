@@ -127,6 +127,13 @@ default = [
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
     "scout-rx-verdicts",
+    # wz's own doors of the pico ABI that were in every build before each had a feature of its own
+    # (`deploy/wz-config.toml`): on here as they are declared.
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
     # `interest-answer`, `interest-future`).
@@ -610,6 +617,16 @@ multi-thread = []
 # capability is one of the core's.
 unstable-api = []
 connectivity = ["unstable-api"]
+# wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
+# or not, over a model that keeps each link's cause either way.
+link-event-cause = ["connectivity"]
+# wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
+# is (`deploy/wz-config.toml`); the model has what each door reaches either way.
+session-step = ["multi-thread"]
+config-drive = ["multi-thread"]
+redeclare = ["unstable-api"]
+get-to-peer = []
+callbacks-refused = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

@@ -2123,8 +2123,8 @@ pub(crate) struct Takes {
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
-    /// The steps of a group's session at its due, each of which waited for the group's row's send
-    /// place for its own sends before it took the session (`direct`).
+    /// The steps of a group's session that owe its beacon, each of which waited for the group's
+    /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
@@ -2880,46 +2880,6 @@ impl SessionTurns {
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).turned)));
         }
     }
-
-    /// A hold of the lock: `try_take` while no take waits, and otherwise, or where it finds the
-    /// lock held, `take` in this take's turn.
-    #[inline]
-    fn take<G>(&self, try_take: impl FnOnce() -> Option<G>, take: impl FnOnce() -> G) -> G {
-        if self.waiting.load(Ordering::SeqCst) == 0 {
-            if let Some(held) = try_take() {
-                return held;
-            }
-        }
-        self.take_in_turn(take)
-    }
-
-    /// A hold of the lock taken now, without waiting: none while a take waits for its turn, as a
-    /// try past it would be the take it waits behind.
-    #[inline]
-    fn try_take<G>(&self, try_take: impl FnOnce() -> Option<G>) -> Option<G> {
-        if self.waiting.load(Ordering::SeqCst) != 0 {
-            return None;
-        }
-        try_take()
-    }
-
-    /// `take` once this take's turn came: counted as waiting once its turn is given, so a take
-    /// that sees it waiting is given a later turn, and the turn passed on once the lock is held.
-    #[inline(never)]
-    fn take_in_turn<G>(&self, take: impl FnOnce() -> G) -> G {
-        // The turn is given first: a take that sees this one waiting goes behind it.
-        let ticket = self.next.fetch_add(1, Ordering::SeqCst);
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        let turn = Turn(self);
-        let mut serving = lock(&self.serving);
-        while *serving != ticket {
-            serving = self.turned.wait_timeout_ms(serving, TURN_LOOK_MS).0;
-        }
-        drop(serving);
-        let held = take();
-        drop(turn);
-        held
-    }
 }
 
 /// A take's turn, passed on as it drops: the next turn served, the takes waiting for theirs woken,
@@ -2947,6 +2907,69 @@ struct InTurns<S> {
     lock: S,
     #[cfg(feature = "threads")]
     turns: SessionTurns,
+}
+
+#[cfg(feature = "threads")]
+impl<T> InTurns<Mutex<T>> {
+    /// A hold of the lock: taken in line while no take waits and the lock is free, and otherwise,
+    /// or where it finds the lock held, in this take's turn ([`Self::take_in_turn`]). The guard
+    /// that call hands back is made again where the lock lies ([`os::Mutex::lock_by`]): the site
+    /// this is in line at reaches the state at a place it knows, and carries the wait as one call,
+    /// as a take of the lock alone carries the lock's own wait.
+    #[inline]
+    fn take(&self) -> MutexGuard<'_, T> {
+        match self.try_take() {
+            Some(held) => held,
+            // SAFETY: `take_in_turn` hands back the guard of its take of `self.lock`.
+            None => unsafe { self.lock.lock_by(|| self.take_in_turn()) },
+        }
+    }
+
+    /// [`Self::take`] as one call at the site: the try, its branch and the wait in one body, the
+    /// guard it hands back made again where the lock lies as [`Self::take`] makes it.
+    #[inline]
+    fn take_called(&self) -> MutexGuard<'_, T> {
+        // SAFETY: `take_in_one_body` hands back the guard of its take of `self.lock`.
+        unsafe { self.lock.lock_by(|| self.take_in_one_body()) }
+    }
+
+    /// [`Self::take`], whole, in one body.
+    #[inline(never)]
+    fn take_in_one_body(&self) -> MutexGuard<'_, T> {
+        self.take()
+    }
+
+    /// A hold of the lock taken now, without waiting: none while a take waits for its turn, as a
+    /// try past it would be the take it waits behind.
+    #[inline]
+    fn try_take(&self) -> Option<MutexGuard<'_, T>> {
+        if self.turns.waiting.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        self.lock.try_lock()
+    }
+
+    /// The lock taken once this take's turn came: counted as waiting once its turn is given, so a
+    /// take that sees it waiting is given a later turn, and the turn passed on once the lock is
+    /// held. Out of line, and the turn with it ([`Turn`]), as a take waits only where another
+    /// thread holds the session.
+    #[cold]
+    #[inline(never)]
+    fn take_in_turn(&self) -> MutexGuard<'_, T> {
+        let turns = &self.turns;
+        // The turn is given first: a take that sees this one waiting goes behind it.
+        let ticket = turns.next.fetch_add(1, Ordering::SeqCst);
+        turns.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = Turn(turns);
+        let mut serving = lock(&turns.serving);
+        while *serving != ticket {
+            serving = turns.turned.wait_timeout_ms(serving, TURN_LOOK_MS).0;
+        }
+        drop(serving);
+        let held = lock(&self.lock);
+        drop(turn);
+        held
+    }
 }
 
 /// The session's state behind its one lock. Every hold of it goes through here, and tells the
@@ -3013,23 +3036,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             .guard_by_owner_lock(at.as_ptr().cast_const().cast(), session_held_here);
     }
 
-    // One body: every door and step takes the session through here, and each inlined the mark,
-    // the turn's test, the take and the guard's making.
-    #[inline(never)]
+    /// The session's lock, taken in line: a take of a free lock nobody waits for is the lock's
+    /// own try at the site, and a take that waits is one call. For the paths a message takes (a
+    /// program's call through [`CoopEngine::live`], a read's steps and its deliveries).
     fn lock(&self) -> CoreGuard<'_, L, C> {
-        // Marked before the take, so a take on the thread that holds the lock already fails a
-        // debug build instead of waiting on itself.
+        self.hold(|lock| {
+            #[cfg(feature = "threads")]
+            {
+                lock.take()
+            }
+            #[cfg(not(feature = "threads"))]
+            {
+                <CoopForm as LockForm>::lock(&lock.lock)
+            }
+        })
+    }
+
+    /// [`Self::lock`] as one call at the site, the try and its branch in the call's body, for a
+    /// site off the paths a message takes (an open, a close, an undeclaration's wait), as the
+    /// host's lock takes a lock of many such sites (`Mutex::lock_called`). Where every call runs
+    /// on one thread the take is the flag's, in line as [`Self::lock`]'s is.
+    fn lock_called(&self) -> CoreGuard<'_, L, C> {
+        self.hold(|lock| {
+            #[cfg(feature = "threads")]
+            {
+                lock.take_called()
+            }
+            #[cfg(not(feature = "threads"))]
+            {
+                <CoopForm as LockForm>::lock(&lock.lock)
+            }
+        })
+    }
+
+    /// The hold of the lock `take` takes, the thread marked as taking it before the take, so a
+    /// take on the thread that holds the lock already fails a debug build instead of waiting on
+    /// itself.
+    #[inline(always)]
+    fn hold<'a>(
+        &'a self,
+        take: impl FnOnce(
+            &'a InTurns<StateLock<Confined<Core<L, C>>>>,
+        ) -> StateGuard<'a, Confined<Core<L, C>>>,
+    ) -> CoreGuard<'a, L, C> {
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session);
-        #[cfg(feature = "threads")]
-        let guard = self.0.turns.take(
-            || <CoopForm as LockForm>::try_lock(&self.0.lock),
-            || <CoopForm as LockForm>::lock(&self.0.lock),
-        );
-        #[cfg(not(feature = "threads"))]
-        let guard = <CoopForm as LockForm>::lock(&self.0.lock);
         CoreGuard::taken(
-            guard,
+            take(&self.0),
             held,
             rank,
             #[cfg(all(
@@ -3043,10 +3096,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
         #[cfg(feature = "threads")]
-        let guard = self
-            .0
-            .turns
-            .try_take(|| <CoopForm as LockForm>::try_lock(&self.0.lock))?;
+        let guard = self.0.try_take()?;
         #[cfg(not(feature = "threads"))]
         let guard = <CoopForm as LockForm>::try_lock(&self.0.lock)?;
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
@@ -5338,6 +5388,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.actions.close_reason()
+    }
+
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.actions.end_cause()
     }
 
     // What a wait found is the round's to know, which steps the links as tasks of one set: a read
@@ -7930,7 +7984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// failed, a Close from the router (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`).
     fn lose(&mut self, core: &mut Core<L, C>, at: usize) {
-        core.lose_face_link(at, self.id);
+        core.lose_face_link(at, self.id, wz_session_core::link::LinkCause::UNSTATED);
     }
 
     /// The face table decides whether the node is held already.
@@ -8501,8 +8555,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
-    /// its room, what its peer declared, and the face's watchers are told it went.
-    fn lose_face_link(&mut self, at: usize, id: FaceId) {
+    /// its room, what its peer declared, and the face's watchers are told it went, for `told`
+    /// when the caller read why off the link's session, else for what the row or the link says.
+    fn lose_face_link(&mut self, at: usize, id: FaceId, told: wz_session_core::link::LinkCause) {
+        #[cfg(not(feature = "connectivity"))]
+        let _ = told;
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -8513,7 +8570,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 faces, watchers, ..
             } = &mut self.session;
             if let Some(place) = self.transport.links.place_mut(faces, at) {
-                if let Some(row) = place.face.facts.as_mut().and_then(|facts| facts.row.take()) {
+                // Why the link went: what the caller read off the link's session, else what the
+                // read that saw its session end told the row (`Self::end_closed_facts`), else
+                // read off the link's session as it goes. A session can note why its link ended
+                // while it still counts as established, so the row may hold no cause yet.
+                let ending = if told.is_stated() {
+                    told
+                } else {
+                    place.face.link().wire().map_or(
+                        wz_session_core::link::LinkCause::UNSTATED,
+                        FaceSession::end_cause,
+                    )
+                };
+                if let Some(mut row) = place.face.facts.as_mut().and_then(|facts| facts.row.take())
+                {
+                    if told.is_stated() || !row.cause.is_stated() {
+                        row.cause = ending;
+                    }
                     watchers.went(&mut place.told.untold, row);
                 }
             }
@@ -8547,7 +8620,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
     /// Its facts stay until the loss is taken, which is told by them.
     #[cfg(not(wz_round))]
-    fn end_closed_facts(&mut self, at: usize, established: bool) {
+    fn end_closed_facts(
+        &mut self,
+        at: usize,
+        established: bool,
+        cause: wz_session_core::link::LinkCause,
+    ) {
         // Looked at in place first: a face reached to be written counts as a move of the links,
         // which a look that ended no session must not make.
         let stands = self
@@ -8565,6 +8643,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .and_then(|face| face.facts.as_mut())
         {
             facts.ended = true;
+            // The face's departure tells why: what the session was told its link ended for.
+            #[cfg(feature = "connectivity")]
+            if let Some(row) = facts.row.as_mut() {
+                row.cause = cause;
+            }
+            #[cfg(not(feature = "connectivity"))]
+            let _ = cause;
         }
     }
 
@@ -11428,7 +11513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(wz_round)]
     #[inline(never)]
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
-        let mut held = self.core.lock();
+        let mut held = self.core.lock_called();
         let core = &mut held.0;
         core.transport.listen_on_config()?;
         // Each group's link is a task of its own, its place apart from any read's row.
@@ -15053,7 +15138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.deliver();
         self.deliveries.wait_let_go(|| {
             let still_held = {
-                let guard = self.core.lock();
+                let guard = self.core.lock_called();
                 held(tables(&guard.0.session.app))
             };
             // Out of its table, the row is dropped by whoever took it, after the lock: settled,
@@ -15072,7 +15157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         for &table in CALLED_TABLES {
             loop {
                 let undeclared = {
-                    let mut guard = self.core.lock();
+                    let mut guard = self.core.lock_called();
                     let tables = tables_mut(&mut guard.0.session.app);
                     let Some(row) = tables.slots_of(table).nth_live(0) else {
                         break;
@@ -15093,7 +15178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         loop {
             let row = {
-                let mut guard = self.core.lock();
+                let mut guard = self.core.lock_called();
                 let tables = tables_mut(&mut guard.0.session.app);
                 let Some((handle, _)) = tables.matching_listeners().iter().next() else {
                     break;
@@ -16845,7 +16930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let word = ticker::runner_word();
         // Read whether or not the session closed: a job a close found running keeps its row
         // until its runner lets it go (`Tickers::take_all`).
-        let stopped = self.core.lock().0.tickers.stop(id, word);
+        let stopped = self.core.lock_called().0.tickers.stop(id, word);
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go: the job, then its row's
             // hold of the column that owns it.
@@ -16856,7 +16941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
             #[cfg(feature = "threads")]
             ticker::Stopped::Running if !self.deliveries.delivers_here() => {
                 self.deliveries
-                    .wait_let_go(|| self.core.lock().0.tickers.holds(id));
+                    .wait_let_go(|| self.core.lock_called().0.tickers.holds(id));
             }
             // Inside its own run, or not held: the run's end lets it go.
             _ => {}
@@ -16978,7 +17063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // lock the hand-out takes each change out under, so no change falls between the two.
     #[cfg(feature = "connectivity")]
     fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        let _core = self.core.lock();
+        let _core = self.core.lock_called();
         register(self.faces.begin_history());
     }
 
@@ -16986,7 +17071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
     fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        let guard = self.core.lock();
+        let guard = self.core.lock_called();
         let core = &guard.0;
         if core.released {
             return None;
@@ -17094,6 +17179,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     fn has_transport(&self) -> bool {
+        // A session that joined a group holds it, in its row, from the open to the close, so it
+        // holds a transport for as long as it is open, read with no take of its lock: the batch
+        // doors ask before each step, on the thread of a put that waits for its send.
+        #[cfg(all(not(wz_round), feature = "group"))]
+        if self.joins_groups {
+            return !self.closed.load(Ordering::Acquire);
+        }
         self.live()
             .is_some_and(|core| core.0.transport.holds_transport(&core.0.session.faces))
     }
@@ -17624,36 +17716,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
     /// another face.
     fn batch_all(&self, step: BatchStep) -> usize {
-        // The session is taken once, to read which faces are up and to step the groups, whose
-        // stages are written under its lock; each face's step is made with it let go of.
+        // Where each face keeps its own place, the session is taken once, to read which faces are
+        // up, and only where one is: each face's step is made with it let go of, and the groups'
+        // rows are stepped under their own places, so a session whose one transport is a group
+        // takes its lock for no step, as zenoh-pico's batch on a multicast transport takes none
+        // of its session's.
         #[cfg(wz_face_places)]
         {
-            #[cfg(feature = "group")]
-            let reaches_rows = self.direct.any_awake() || self.joins_groups;
-            #[cfg(not(feature = "group"))]
-            let reaches_rows = self.direct.any_awake();
-            if !reaches_rows {
-                return 0;
-            }
-            let Some(core) = self.live() else {
-                return 0;
-            };
-            let take = self.mark_faces_up(&core.0, Reach::every());
-            drop(core);
             let mut links = 0usize;
-            let _ = self.on_face_legs(
-                false,
-                take,
-                &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                    if tx
-                        .alone_wire()
-                        .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
-                    {
-                        links = links.saturating_add(1);
-                    }
-                    Ok(0)
-                },
-            );
+            if self.direct.any_awake() {
+                let Some(core) = self.live() else {
+                    return 0;
+                };
+                let take = self.mark_faces_up(&core.0, Reach::every());
+                drop(core);
+                let _ = self.on_face_legs(
+                    false,
+                    take,
+                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                        if tx
+                            .alone_wire()
+                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
+                        {
+                            links = links.saturating_add(1);
+                        }
+                        Ok(0)
+                    },
+                );
+            }
             #[cfg(all(feature = "group", not(wz_round)))]
             let groups = self.batch_group_rows(step);
             #[cfg(not(all(feature = "group", not(wz_round))))]
@@ -18010,7 +18100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // them.
         #[cfg(all(not(wz_round), feature = "group"))]
         self.leave_group_rows();
-        let mut guard = self.core.lock();
+        let mut guard = self.core.lock_called();
         // A session a step ended is closed already, and still holds its row and its links: the
         // close lets them go all the same, whoever said the session closed first.
         if core::mem::replace(&mut guard.0.released, true) {
@@ -18081,7 +18171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
             let mut cursor = 0;
             loop {
                 let cancelled = {
-                    let mut guard = self.core.lock();
+                    let mut guard = self.core.lock_called();
                     let core = &mut guard.0;
                     cancel_next_get(core.hand(), &mut cursor, |_| true)
                 };
@@ -19055,11 +19145,9 @@ mod session_turns_tests {
     use std::time::{Duration, Instant};
     use std::vec::Vec;
 
-    /// Turns over a lock of their own, as the session's lock keeps them ([`InTurns`]).
-    struct Turned {
-        turns: SessionTurns,
-        order: Mutex<Vec<&'static str>>,
-    }
+    /// A lock of the test's own with the turns its waiting takes keep, as the session's lock keeps
+    /// them, its value the order the takes came in.
+    type Turned = InTurns<Mutex<Vec<&'static str>>>;
 
     /// Turns no take waits in, over a lock nobody holds, made where they stay for the test.
     fn turned() -> &'static Turned {
@@ -19069,16 +19157,14 @@ mod session_turns_tests {
         // never moved.
         unsafe {
             SessionTurns::init_at(NonNull::new_unchecked(addr_of_mut!((*at).turns)));
-            addr_of_mut!((*at).order).write(Mutex::new(Vec::new()));
+            addr_of_mut!((*at).lock).write(Mutex::new(Vec::new()));
             place.assume_init_ref()
         }
     }
 
     /// A hold of `turned`'s lock, taken as the session's lock is (`CoreLock::lock`).
     fn take(turned: &'static Turned) -> MutexGuard<'static, Vec<&'static str>> {
-        turned
-            .turns
-            .take(|| turned.order.try_lock(), || lock(&turned.order))
+        turned.take()
     }
 
     /// A take that found the lock held and waits for it is not passed by a take after it: the
@@ -19113,17 +19199,42 @@ mod session_turns_tests {
         }
     }
 
+    /// A take made as one call ([`InTurns::take_called`], the take of a site off a message's path)
+    /// keeps the turns a take in line keeps: a waiter that takes the lock that way is not passed by
+    /// the holder's next take made that way. The CONTROL is the waiter counted as waiting before the
+    /// holder lets go. Turned red by a take as one call that tries the lock past a waiting take.
+    #[test]
+    fn a_take_as_one_call_waits_its_turn_as_a_take_in_line_does() {
+        for _ in 0..20 {
+            let turned = turned();
+            let held = turned.take_called();
+            let waiter = std::thread::spawn(move || turned.take_called().push("waiter"));
+            let started = Instant::now();
+            while turned.turns.waiting.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "CONTROL: the waiter is counted as waiting"
+                );
+                std::thread::yield_now();
+            }
+            drop(held);
+            turned.take_called().push("holder");
+            waiter.join().expect("the waiter ran");
+            assert_eq!(*take(turned), ["waiter", "holder"]);
+        }
+    }
+
     /// A try while a take waits for its turn takes nothing, though the lock is free: the try would
     /// be the take that passes it. Turned red by a try that takes a free lock past a waiting take.
     #[test]
     fn a_try_does_not_pass_a_waiting_take() {
         let turned = turned();
         assert!(
-            turned.turns.try_take(|| turned.order.try_lock()).is_some(),
+            turned.try_take().is_some(),
             "CONTROL: a free lock nobody waits for is taken by a try"
         );
         turned.turns.waiting.store(1, Ordering::SeqCst);
-        assert!(turned.turns.try_take(|| turned.order.try_lock()).is_none());
+        assert!(turned.try_take().is_none());
         turned.turns.waiting.store(0, Ordering::SeqCst);
     }
 }

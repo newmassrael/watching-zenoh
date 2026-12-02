@@ -220,6 +220,7 @@ fn every_combination_is_its_place_in_the_product_and_its_last_value_is_the_progr
     unsafe {
         let mut storage = vec![0u8; 6 * 16];
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
         options.storage = storage.as_mut_ptr();
         options.storage_len = storage.len();
@@ -365,6 +366,7 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
 
         let mut storage = vec![0u8; 6 * 4 - 1];
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
         options.storage = storage.as_mut_ptr();
         options.storage_len = storage.len();
@@ -442,6 +444,7 @@ fn the_last_value_of_an_instance_is_set_by_the_program() {
     unsafe {
         let mut storage = vec![0u8; 6 * 4];
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
         options.storage = storage.as_mut_ptr();
         options.storage_len = storage.len();
@@ -543,6 +546,7 @@ mod streams {
 
     unsafe fn sender(streams: usize) -> zext_owned_e2e_sender_t {
         let mut options: zext_e2e_sender_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut options);
         options.streams = streams;
         let profile = CString::new(PROFILE).unwrap();
@@ -580,6 +584,7 @@ mod streams {
 
     fn indexed(streams: usize) -> zext_e2e_receiver_options_t {
         let mut options: zext_e2e_receiver_options_t = unsafe { std::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         unsafe { zext_e2e_receiver_options_default(&mut options) };
         options.streams = streams;
         options

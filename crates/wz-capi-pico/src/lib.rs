@@ -490,7 +490,7 @@ pub mod e2e_receiver;
 #[cfg(not(wz_additional_apart))]
 pub mod e2e_sender;
 // `zext_redeclare`: tell a session's peers what it holds again.
-#[cfg(feature = "unstable-api")]
+#[cfg(feature = "redeclare")]
 pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
 // (the event ring of the observation plane).
@@ -547,6 +547,8 @@ pub mod instance_key;
 pub mod key_ids;
 pub mod keyexpr;
 mod last_timestamp;
+#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+pub mod link_cause;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
@@ -632,8 +634,9 @@ pub mod session_memory;
 #[cfg(feature = "multi-thread")]
 pub mod drive_mode;
 // One step of a session the program runs on its own cycle, opened without its read task: a wz
-// door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session.
-#[cfg(feature = "multi-thread")]
+// door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session and
+// needs none of it.
+#[cfg(feature = "session-step")]
 pub mod session_step;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
@@ -642,12 +645,14 @@ pub mod session_step;
     not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
-    feature = "multi-thread",
+    feature = "session-step",
+    feature = "config-drive",
     feature = "connectivity"
 ))]
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "link-event-cause",
     feature = "object-pool",
     feature = "session-memory",
     feature = "event-ring",
@@ -663,6 +668,39 @@ mod sim_world;
     )
 ))]
 mod sized;
+// The structs the doors read from memory the program sized: each starts with its size.
+#[cfg(any(
+    feature = "app-transport",
+    feature = "link-event-cause",
+    feature = "time-base",
+    feature = "segment-sender",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "instance-key",
+            feature = "message-payload",
+            feature = "replay-cache"
+        )
+    )
+))]
+mod sized_in;
+// The options structs of the doors: the defaults written into one the program sized.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "instance-key",
+            feature = "message-payload",
+            feature = "replay-cache"
+        )
+    )
+))]
+mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 // Reception supervision per stream: wz doors (`zext.h`) of the unstable surface, over the

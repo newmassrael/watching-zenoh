@@ -2600,6 +2600,17 @@ fn established_of<L: CoopLinks + 'static, C: ClockSource + 'static>(read: &RowRe
     records_of(read).is_some_and(|records| records.actions.handshake_completed())
 }
 
+/// Why the link's session ended, read off the read's own handle on its actions as
+/// [`established_of`] reads the handshake; unstated while no pump is written or nothing was told.
+#[inline(always)]
+fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    read: &RowRead<L, C>,
+) -> wz_session_core::link::LinkCause {
+    records_of(read).map_or(wz_session_core::link::LinkCause::UNSTATED, |records| {
+        records.actions.end_cause()
+    })
+}
+
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
@@ -3671,7 +3682,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         // so the empty key names them all, and no zid is read for it.
         let _ended = self.slot.rx_mut().router_mut().abort_peer(&[]);
         if let Some(id) = self.face.face_id(core) {
-            core.lose_face_link(at, id);
+            // Read off the read's own handle on the link's actions, which the slot lets go of
+            // below: the face holds no wire to read it from.
+            core.lose_face_link(at, id, end_cause_of(self.slot));
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]
@@ -3791,7 +3804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
-            let mut core = self.core.lock();
+            let mut core = self.core.lock_called();
             let core = &mut core.0;
             core.transport.listen_on_config()?;
             // Each group's row is made before its place takes the group's record, where the
@@ -3817,7 +3830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What the open's look owes the face's place, paid once the session is let go of.
         let mut debt = SiteDebt::NONE;
         {
-            let mut core = self.core.lock();
+            let mut core = self.core.lock_called();
             let core = &mut core.0;
             if !crate::arena::dials_of(
                 core.transport.endpoints.dials(),
@@ -5642,7 +5655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The read's last step of the link, made with nothing of the session held, may have ended
         // its session: the face no longer stands from here on. Read off the read's own handle on
         // the link's actions, so the look lends nothing of the face's send place.
-        core.end_closed_facts(face.at(), established_of(slot));
+        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
         if let Some(wait) = wait {
             self.hand_back_wait(core, wait);
         }

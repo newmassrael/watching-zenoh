@@ -94,6 +94,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
+    engine.policy().actions().note_end_cause(cause.link_cause());
     step_session(
         engine,
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
@@ -3602,8 +3603,29 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
+    if let Some(cause) = end_cause_of(event) {
+        engine.policy().actions().note_end_cause(cause);
+    }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();
+}
+
+/// Why a session's link ends when its machine is handed `event`, for the events that end it with
+/// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
+/// which it closes the link for. A loss of the link itself is told with its cause where it is read
+/// ([`dispatch_link_lost`]).
+fn end_cause_of(
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) -> Option<crate::link::LinkCause> {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let kind = match event {
+        E::LeaseExpired => LinkCauseKind::Timeout,
+        E::PeerClose => LinkCauseKind::ClosedByPeer,
+        E::FramingError => LinkCauseKind::Other,
+        _ => return None,
+    };
+    Some(LinkCause::new(kind, 0))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4080,5 +4102,33 @@ mod walk_frame_tests {
             [false, false],
             "CONTROL: a walk in no frame lends none"
         );
+    }
+}
+
+#[cfg(test)]
+mod end_cause_tests {
+    use super::end_cause_of;
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close and
+    /// a message this side refused as another failure; an event that ends nothing tells no cause.
+    /// Turned red by an end told as another kind.
+    #[test]
+    fn an_event_that_ends_the_link_names_its_cause() {
+        assert_eq!(
+            end_cause_of(E::LeaseExpired),
+            Some(LinkCause::new(LinkCauseKind::Timeout, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::PeerClose),
+            Some(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::FramingError),
+            Some(LinkCause::new(LinkCauseKind::Other, 0))
+        );
+        assert_eq!(end_cause_of(E::LinkLost), None);
+        assert_eq!(end_cause_of(E::SessionClose), None);
     }
 }

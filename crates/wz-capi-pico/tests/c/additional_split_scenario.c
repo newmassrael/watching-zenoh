@@ -226,7 +226,7 @@ int main(int argc, char **argv) {
     drop_refusal(&refusal);
     CHECK(rc == Z_OK, "the sender was refused (rc %d)", (int)rc);
 
-    zext_replay_shape_t shape;
+    zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
     shape.frame_max = FRAME_MAX;
     shape.depth = DEPTH;
     shape.instances = 1;
@@ -269,7 +269,7 @@ int main(int argc, char **argv) {
             CHECK(rc == Z_OK, "the receiver was refused (rc %d)", (int)rc);
             static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
             static uint8_t held[8 * (4 + FRAME_MAX)];
-            zext_replay_subscriber_options_t options;
+            zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
             options.slots = rows;
             options.slot_count = PUBLISHER_ROWS;

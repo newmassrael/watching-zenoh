@@ -236,6 +236,7 @@ fn payload_holding(
 ) -> Result<Made, (ZResult, String)> {
     let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
     let options = zext_message_payload_options_t {
+        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: storage.as_mut_ptr(),
         storage_len: storage.len(),
         fields,
@@ -736,6 +737,7 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
     let size = zext_message_payload_storage_size(2, 8);
     let mut short = vec![0u8; size - 1];
     let options = zext_message_payload_options_t {
+        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: short.as_mut_ptr(),
         storage_len: short.len(),
         fields: 2,
@@ -750,6 +752,7 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
     let (rc, _) = made_with(&c, POSE, &s, "syn.door.Pose", std::ptr::null()).expect_err("refused");
     assert_eq!(rc, Z_ERR_NULL, "no options");
     let no_storage = zext_message_payload_options_t {
+        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: std::ptr::null_mut(),
         storage_len: size,
         fields: 2,
