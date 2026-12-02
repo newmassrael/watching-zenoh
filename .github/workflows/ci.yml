@@ -1323,6 +1323,18 @@ jobs:
   # grades nothing, which is why the number is not tight. The next run that ends reads each
   # shard's length.
   #
+  # THE PRIOR KILLER FIRST (hosted runs 46568505412 to 46700106111). The four shards cost 98 to
+  # 149 job-minutes a run, a shard up to 52 minutes. Run 46700106111 read 202 to 263 s of building
+  # and 953 to 2293 s of running tests per shard: a mutant shares its build with the baseline
+  # already (one target, incremental), so building once more could save little. What costs is
+  # running every test of the leg's crates for each mutant: ten mutants took 313 to 455 s each,
+  # and a `wz-capture` library test was among the failures of every one of the ten. A
+  # mutant now asks the test that killed it last (`scripts/lib/verdict_leg_killers.tsv`) alone
+  # first: one failing test is a kill whichever it is, so the verdict is unchanged, and a mutant
+  # that test does not kill, or that has no row, runs its suite as before, so a survivor has always
+  # run the whole suite. PREDICTION: under 98 job-minutes, judged from the next run's jobs API;
+  # that run's kill lines refresh the table (`verdict_leg_mutation.py --killers-from`).
+  #
   # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_MUTANTS_SHARDS-1];
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   verdict-legs:
