@@ -1,0 +1,19 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint", "watching-zenoh/local-ci-gates"]
+decision = '''
+Step 2 of debt-pico-rss-above-zenoh-pico: the run-text list that lays out the pico ABI library's executed code is made again from the current build (it named the v0 symbols of another build, so 32 of 739 lines matched and .text.run held 6,447 B). The branch rss-text-1202 handed over by another session matches v0 names by path, lays the shared code first and each role's after it, puts the C runtime's load-time code beside the segment head and says when the list no longer lays out the build. Its regeneration could not finish on a shared host: a traced run (perf_matrix.py --trace-text) was rerun six times and once more whenever the pinned CPUs were busy, though nothing judges a traced run's figures, so the pass outlasted its 4 h job; a traced run now stands at once, and a traced reference that lost puts is not searched to a no-drop rate. Separately, subprofile now prints the reads and waits a received message beside Ir per message, because two runs of one tree read 3,911 and 3,718 Ir a message at 0.98 and 0.91 loop turns a message: Ir per message compares code only where those agree.
+'''
+changes = '''
+crates/wz-capi-pico/link/run-text.ld: made again; 291 lines place 179,049 B, every line names a function of the build.
+scripts/host-bench/perf_matrix.py: run_stands and searches_no_drop, with selftest rows.
+scripts/pico-compare.sh: callgrind_entries, reads and waits a received message in subprofile, with a selftest row.
+Branch rss-text-1202 (e93ce5e96d to ab7b997591): v0 name matching, layout order, load-time code placement, run-text-check, docs/design/rss-parity.md section 6.
+'''
+verification = '''
+perf_matrix.py --selftest 233/233; pico-compare.sh selftest passed, including the callgrind_entries row.
+pico-compare.sh run-text on this host: exit 0 in 1,453 s; run-text-check: 291 of 291 lines name a function of the library.
+capability_cost_gate.py --measure pico-client-coop-nostd: wz text 230,161 against zenoh-pico 329,664, verdict win.
+'''
+carry = '''
+The resident set is not yet read: bx --command pico-perf-tcp with PERF_SMAPS=1 is in flight; a run on a shared host lost 11 of 12 cells to foreign CPU use.
+The debt is paid only when no rss_kib row of the matrix loses on Linux and Windows, multicast included.
+'''
