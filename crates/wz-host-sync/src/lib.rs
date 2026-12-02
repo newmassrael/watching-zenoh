@@ -178,9 +178,9 @@ impl RawLock {
         }
     }
 
-    /// Wait until the lock is the calling thread's. In line, as every take of a free lock is one
-    /// exchange; the wait of a held one is out of line.
-    #[inline]
+    /// Wait until the lock is the calling thread's: one body, a call at each take, as a take of the
+    /// host's mutex is a call; the wait of a held one is out of line beyond it.
+    #[inline(never)]
     pub fn lock(&self) {
         if !self.try_lock() {
             self.lock_contended();
