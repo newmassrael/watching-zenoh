@@ -23,6 +23,7 @@
 //! more legs of a kind than it holds gets of that kind times the faces it may ask, which its
 //! caller states as `N` and as the rows it is lent; it states no quota of its own.
 
+use crate::bounded::slot::{self, Branded, Column, ColumnMut, Place, Places};
 use crate::bounded::{Arena, BoundedVec, LendRefused, Lent, Profile, Storage};
 use crate::caps;
 use crate::session_tables::GetKind;
@@ -225,46 +226,28 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
         true
     }
 
-    /// The row of the leg in `chain` that `id` names, the whole id compared, and the row of the
-    /// leg before it in the chain (`NO_ROW` for the first).
-    fn find(&self, chain: &LegChain, id: RequestId) -> Option<(u32, u32)> {
-        let mut before = NO_ROW;
-        let mut at = chain.first;
-        while let Some(leg) = self.legs.get(at as usize) {
-            if leg.id == id {
-                return Some((before, at));
-            }
-            before = at;
-            at = leg.next;
-        }
-        None
-    }
-
-    /// Make `next` the leg after `before` in `chain` (the chain's first for `NO_ROW`): what
-    /// takes the leg between them out of the chain.
-    fn link(&mut self, chain: &mut LegChain, before: u32, next: u32) {
-        match self.legs.get_mut(before as usize) {
-            Some(leg) => leg.next = next,
-            None => chain.first = next,
-        }
-    }
-
-    /// Put the row at `at`, which no chain names any more, on the free rows.
-    fn release(&mut self, at: u32) {
-        if let Some(leg) = self.legs.get_mut(at as usize) {
-            leg.finals = 0;
-            leg.next = self.free;
-            self.free = at;
-            self.held = self.held.saturating_sub(1);
-        }
+    /// Run `body` over the legs' rows, each row a place of one scope (`crate::bounded::slot`): a
+    /// row number is tested against the rows once, where the operation takes it in, and every read
+    /// by the place that test handed back is made with no test.
+    #[inline(always)]
+    fn rows<R>(&mut self, body: impl for<'id> FnOnce(Rows<'_, 'id, F, H>) -> R) -> R {
+        let Self { legs, free, held } = self;
+        slot::over_mut(legs, |scope, legs| {
+            body(Rows {
+                scope,
+                legs,
+                free,
+                held,
+            })
+        })
     }
 
     /// The get the answer carrying `id` of the face whose chain is `chain` is for, `None` for an
     /// id no leg on that face holds.
     pub fn get_of(&self, chain: &LegChain, id: RequestId) -> Option<H> {
-        self.find(chain, id)
-            .and_then(|(_, at)| self.legs.get(at as usize))
-            .map(|leg| leg.get)
+        slot::over(&self.legs, |scope, legs| {
+            find(scope, legs, chain, id).map(|(_, at)| legs.at(at).get)
+        })
     }
 
     /// A Final of the leg that `id` names on the face whose chain is `chain` came: the leg ends at
@@ -272,105 +255,92 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     /// `None` for a Final the leg owes more after, and for an id no leg on that face holds, a Final
     /// past the last among them.
     pub fn end_leg(&mut self, chain: &mut LegChain, id: RequestId) -> Option<H> {
-        let (before, at) = self.find(chain, id)?;
-        let leg = self.legs.get_mut(at as usize)?;
-        leg.finals = leg.finals.saturating_sub(1);
-        if leg.finals > 0 {
-            return None;
-        }
-        let (get, next) = (leg.get, leg.next);
-        self.link(chain, before, next);
-        self.release(at);
-        Some(get)
+        self.rows(|mut rows| {
+            let (before, at) = rows.find(chain, id)?;
+            let leg = rows.legs.at_mut(at);
+            leg.finals = leg.finals.saturating_sub(1);
+            if leg.finals > 0 {
+                return None;
+            }
+            let (get, next) = (leg.get, leg.next);
+            rows.link(chain, before, next);
+            rows.release(at);
+            Some(get)
+        })
     }
 
     /// Let go of every leg of `get`, which its row retired, each taken out of the chain `chains`
     /// finds for its face: how many there were. No Final it is still owed is waited on.
     pub fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
-        let mut forgot: usize = 0;
-        for at in 0..self.legs.len() {
-            let Some(leg) = self.legs.get(at) else {
-                break;
-            };
-            if leg.finals == 0 || leg.get != get {
-                continue;
+        self.rows(|mut rows| {
+            let mut forgot: usize = 0;
+            for at in rows.scope.iter() {
+                let leg = rows.legs.at(at);
+                if leg.finals == 0 || leg.get != get {
+                    continue;
+                }
+                if let Some(chain) = chains.chain_of(leg.face) {
+                    rows.unlink(chain, at);
+                }
+                rows.release(at);
+                // One a row at most, so the count stays within the rows and never saturates.
+                forgot = forgot.saturating_add(1);
             }
-            let face = leg.face;
-            let Ok(at) = u32::try_from(at) else {
-                break;
-            };
-            if let Some(chain) = chains.chain_of(face) {
-                self.unlink(chain, at);
-            }
-            self.release(at);
-            // One a row at most, so the count stays within the rows and never saturates.
-            forgot = forgot.saturating_add(1);
-        }
-        forgot
-    }
-
-    /// Take the leg at `at` out of `chain`, which holds it.
-    fn unlink(&mut self, chain: &mut LegChain, at: u32) {
-        let mut before = NO_ROW;
-        let mut walk = chain.first;
-        while let Some(leg) = self.legs.get(walk as usize) {
-            let next = leg.next;
-            if walk == at {
-                self.link(chain, before, next);
-                return;
-            }
-            before = walk;
-            walk = next;
-        }
+            forgot
+        })
     }
 
     /// Let go of the leg of `get` on the face whose chain is `chain` alone, whose query did not
     /// go out: how many there were, at most one.
     pub fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
-        let mut before = NO_ROW;
-        let mut at = chain.first;
-        while let Some(leg) = self.legs.get(at as usize) {
-            let next = leg.next;
-            if leg.get == get {
-                self.link(chain, before, next);
-                self.release(at);
-                return 1;
+        self.rows(|mut rows| {
+            let mut before = None;
+            let mut walk = rows.scope.admit(Place::new(chain.first));
+            while let Some(at) = walk {
+                let leg = rows.legs.at(at);
+                let next = leg.next;
+                if leg.get == get {
+                    rows.link(chain, before, next);
+                    rows.release(at);
+                    return 1;
+                }
+                before = Some(at);
+                walk = rows.scope.admit(Place::new(next));
             }
-            before = at;
-            at = next;
-        }
-        0
+            0
+        })
     }
 
     /// The face whose chain is `chain` is lost and its peer sends no Final now: each leg on it is
     /// ended, its get handed to `ended` for the caller to end the leg on its row, and the chain is
     /// left empty. The legs on other faces stay.
     pub fn end_every_leg_of(&mut self, chain: &mut LegChain, mut ended: impl FnMut(H)) {
-        let mut at = chain.first;
-        chain.first = NO_ROW;
-        while let Some(leg) = self.legs.get(at as usize) {
-            let (get, next) = (leg.get, leg.next);
-            ended(get);
-            self.release(at);
-            at = next;
-        }
+        let first = core::mem::replace(&mut chain.first, NO_ROW);
+        self.rows(|mut rows| {
+            let mut walk = rows.scope.admit(Place::new(first));
+            while let Some(at) = walk {
+                let leg = rows.legs.at(at);
+                let (get, next) = (leg.get, leg.next);
+                ended(get);
+                rows.release(at);
+                walk = rows.scope.admit(Place::new(next));
+            }
+        });
     }
 
     /// Let go of every leg on a face `gone` answers `true` of, which went with its row and its
     /// chain: no Final it is owed is waited on, and its get's row is told nothing, as the face's
     /// loss told it already.
     pub fn let_go_of(&mut self, mut gone: impl FnMut(F) -> bool) {
-        for at in 0..self.legs.len() {
-            let Some(leg) = self.legs.get(at) else {
-                break;
-            };
-            if leg.finals == 0 || !gone(leg.face) {
-                continue;
+        self.rows(|mut rows| {
+            for at in rows.scope.iter() {
+                let leg = rows.legs.at(at);
+                if leg.finals == 0 || !gone(leg.face) {
+                    continue;
+                }
+                rows.release(at);
             }
-            if let Ok(at) = u32::try_from(at) {
-                self.release(at);
-            }
-        }
+        });
     }
 
     /// How many legs are held.
@@ -381,6 +351,82 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     /// Whether no leg is held.
     pub fn is_empty(&self) -> bool {
         self.held == 0
+    }
+}
+
+/// The legs' rows of one operation of a [`GetLegs`]: the places of its scope, the rows as a column
+/// of it, and the relation's free rows and count. A leg's `next` and a chain's `first` are row
+/// numbers kept across calls ([`Place`]s), each admitted to the scope where a walk reaches it, and
+/// `NO_ROW`, past every row, is admitted to none: the end of a chain.
+struct Rows<'r, 'id, F, H> {
+    scope: Places<'id>,
+    legs: ColumnMut<'r, 'id, GetLeg<F, H>>,
+    free: &'r mut u32,
+    held: &'r mut u32,
+}
+
+/// The leg in `chain` that `id` names, the whole id compared, and the leg before it in the chain
+/// (`None` for the first).
+fn find<'id, F, H>(
+    scope: Places<'id>,
+    legs: Column<'_, 'id, GetLeg<F, H>>,
+    chain: &LegChain,
+    id: RequestId,
+) -> Option<(Option<Branded<'id>>, Branded<'id>)> {
+    let mut before = None;
+    let mut walk = scope.admit(Place::new(chain.first));
+    while let Some(at) = walk {
+        let leg = legs.at(at);
+        if leg.id == id {
+            return Some((before, at));
+        }
+        before = Some(at);
+        walk = scope.admit(Place::new(leg.next));
+    }
+    None
+}
+
+impl<'id, F, H> Rows<'_, 'id, F, H> {
+    /// [`find`] in these rows.
+    fn find(
+        &self,
+        chain: &LegChain,
+        id: RequestId,
+    ) -> Option<(Option<Branded<'id>>, Branded<'id>)> {
+        find(self.scope, self.legs.as_column(), chain, id)
+    }
+
+    /// Make `next` the leg after `before` in `chain` (the chain's first for `None`): what takes
+    /// the leg between them out of the chain.
+    fn link(&mut self, chain: &mut LegChain, before: Option<Branded<'id>>, next: u32) {
+        match before {
+            Some(before) => self.legs.at_mut(before).next = next,
+            None => chain.first = next,
+        }
+    }
+
+    /// Take the leg at `at` out of `chain`, which holds it.
+    fn unlink(&mut self, chain: &mut LegChain, at: Branded<'id>) {
+        let mut before = None;
+        let mut walk = self.scope.admit(Place::new(chain.first));
+        while let Some(here) = walk {
+            let next = self.legs.at(here).next;
+            if here == at {
+                self.link(chain, before, next);
+                return;
+            }
+            before = Some(here);
+            walk = self.scope.admit(Place::new(next));
+        }
+    }
+
+    /// Put the row at `at`, which no chain names any more, on the free rows.
+    fn release(&mut self, at: Branded<'id>) {
+        let leg = self.legs.at_mut(at);
+        leg.finals = 0;
+        leg.next = *self.free;
+        *self.free = at.get();
+        *self.held = self.held.saturating_sub(1);
     }
 }
 

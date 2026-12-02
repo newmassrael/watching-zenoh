@@ -70,7 +70,7 @@ Three readings change what this lane should do:
 
 ## 2. Where the bytes sit, and the structure that removes them
 
-### 2.1 Bounds: indices that cannot exceed their table
+### 2.1 Bounds: a row number tested once per operation
 
 Where the api's 5,114 bytes sit, by owner (250 owner lines in all, 20 bytes each on average):
 
@@ -89,30 +89,57 @@ Where the api's 5,114 bytes sit, by owner (250 owner lines in all, 20 bytes each
 
 In the client, the generated key walks are 538 of the 1,385 bytes.
 
-The structure has four parts. None of them puts a `get_unchecked` at a call site.
+The 421 bytes charged to `bounded.rs` are not its own lookups. The owner rule of 1.2 stops at the
+last wz line, which is `BoundedVec`'s slice (its `Deref`); the inline chain of the line tables
+names the callers: `FacesMark::group_of` 76, the engine 49 and 11, the group 27, `face_table` 23
+and 23, `session_tables` 21, the ticker 20 and 14, `slot_map` 18, 11 and 6, `get_legs` 16,
+`link_life` 16, and about twenty more of a few bytes each (an image of 2026-12-02 read for D8.1).
 
-1. **An index typed by its bound.** A table of fixed capacity `N` (a `caps` constant) hands out
-   a `Slot<N>`: a `u16` whose only constructors are the table's admission, which tests the bound
-   once, and the table's iteration, which mints each index in range. It has no `From<usize>` and
-   no public field. The table's accessor `at(&self, slot: Slot<N>) -> &T` is total: no `Option`,
-   and no `None` arm in its callers. For a power-of-two `N` the accessor masks the index, which
-   is safe code and a single `and`. Otherwise it is the one `unsafe` read of the table type, in
-   one module (`wz_session_core::bounded::slot`), under `#![deny(clippy::undocumented_unsafe_blocks)]`.
-   Its `SAFETY:` comment states the invariant the type carries: a `Slot<N>` is below `N`, and the
-   table's row array is `[_; N]`. A slot of one table used in another table of the same `N` is
-   still in bounds, so the proof needs no brand.
-2. **Iteration in place of indexing.** A scan that finds a row hands back the row (`&mut V`),
-   not a position to be looked up again: `Sources::slot_of` then `get_mut(slot)`, and
-   `ExtListenerRows::retract` and `retract_owner` walking by index. Where the position is needed
-   as well, the scan yields both from one `iter_mut().enumerate()`.
-3. **Links typed by their pool.** A chain (the get's legs, the reply stage) links its rows by
-   `Option<Slot<N>>` minted by the pool that owns them, not by a `u32` with a `NO_ROW`
-   sentinel, so each hop is `at(slot)`.
-4. **Lent tables.** A table whose room is fixed at the open (`LentSeq`, `placed_rows`; the room
-   is an open-time value under `runtime-plan`) cannot type its bound by a constant. Its slot is
-   minted against the room the table holds, which never changes after the table is lent. The
-   accessor's proof is the same, read from the table's own field. Where lane D5's session image
-   makes the room a constant (`[MaybeUninit<Row>; N]`), these tables become part 1.
+Three facts of those tables decide the structure:
+
+1. Their length is a run-time value. The C library's tables are lent at the open, and their type
+   bound bounds nothing: the direct faces' rows are `BoundedVec<DirectFace, { usize::MAX }, Lent>`.
+   A type `Slot<N>` below `N` does not prove a read of them in bounds.
+2. Many are filled up to a length that moves (the rows past it hold no value), or made on use
+   (`OnceRows`, `wz_on_use`).
+3. One row number reads several tables: a face's place reads the face table, the pump's rows and
+   the room places, each lent with the session's one count of places.
+
+The structure is a branded index, the textbook form of "one table of run-time length, its row
+numbers proven in bounds with no test per read" (Beingessner, "You can't spell trust without
+Rust", 6.3; the `indexing` crate; GhostCell, Yanovski et al., ICFP 2021). None of it puts a
+`get_unchecked` at a call site.
+
+1. **A scope per operation** (`wz_session_core::bounded::slot`). `places(len, ..)`, `over(rows,
+   ..)` and `over_mut(rows, ..)` run a closure over a `Places<'id>` whose lifetime `'id` is
+   generative and invariant, so no other scope's places type-check in it. `admit(Place)` tests a
+   row number against the scope's length once and hands back a `Branded<'id>`; `column(slice)`
+   tests once that a slice is at least that long. A read of a column by a branded place makes no
+   test: it is the one `unsafe` read of the module, under
+   `#![deny(clippy::undocumented_unsafe_blocks)]`, whose `SAFETY:` comment cites the brand's
+   invariant (the place is below the scope's length, the column at least that long, both of the
+   one scope). A `compile_fail` doc test holds that a place of one scope reads no column of
+   another and does not outlive its scope.
+2. **A row number kept across calls is a `Place`**, which proves nothing. The next operation
+   admits it once, so a stale or foreign place is refused there as `get` refuses it today; the
+   test moves from every read to one per operation, and nothing that is detected now becomes a
+   silent read of another row. A chain's link is a `Place` too: a walk admits each hop, which is
+   also the chain's end test (`NO_ROW` is past every row), and every other read of the hop's row
+   (the find, the unlink, the release) is made with no test.
+3. **Columns one place reads are columns of one table, of one length.** The face table, the
+   pump's rows and the room places become columns of one table, so an operation admits a face's
+   place once for all of them.
+4. **A scan hands back its row**, not a position to look up again (`Sources::slot_of` then
+   `get_mut(slot)`, `ExtListenerRows::retract`): where the position is needed as well, the scan
+   yields both from one `iter_mut().enumerate()`, or yields branded places.
+5. **A fixed table of a constant `N`** keeps `Slot<N>`: a row number whose constructors test the
+   bound once, read from a `[_; N]` with no test. None of the C library's hot tables is such a
+   table today, so `Slot<N>` comes with its first one.
+
+A vacant row stays its row's own state (an `Option`). The tables made on use (`OnceRows`,
+`wz_on_use`) are lane D5's and are not moved here. An operation that reads a row once keeps its
+one test, so the bytes this removes are the reads after the first; a class that cannot reach its
+floor of A2 under this structure is reported with its numbers, not met by a weaker semantics.
 
 The generated walks are SCE's. `proven::at` tests the index again (`xs.get(i)`) because the
 generator bounds the loop by `k.len() as u32`: the compiler does not see that the narrowed bound
@@ -265,9 +292,10 @@ again before D8.1: the first reading lost three of its jobs to host faults.
 
 **A5 Construction.**
 - Every row type of 2.3 carries the `needs_drop` assertion.
-- `Slot<N>` has a `compile_fail` doc test: no slot is made from a `usize`.
-- Each step's tests (section 4) include the refused cases: a full table admits no slot, and a
-  retracted row's slot reads nothing.
+- `bounded::slot` has `compile_fail` doc tests: a place of one scope reads no column of another,
+  and does not outlive its scope.
+- Each step's tests (section 4) include the refused cases: a place at or past the length, a column
+  shorter than the scope, a full table, and a retracted row's place.
 
 **A6 The rest.** The MCU footprint (`deploy/session_slot_bytes.json`, the no-allocator images) and
 the stack gates (`stack_frame_gate.py`'s worst chain, `stack_bound_gate.py`) at or under M0 at
@@ -280,9 +308,9 @@ Each step lands alone, keeps every row of section 3 at or under M0, and names it
 | step | change | removes | tests | expected (api / client) |
 |---|---|---|---|---|
 | D8.0 | the class census of 1.2 as `scripts/lib/rust_residue_census.py`, and M0 read by it on `0e84586930`, both cells, recorded in this note | nothing | the tool's selftest (Layer C0) | the baseline |
-| D8.1 | `bounded::slot`: `Slot<N>` and the total accessor; `bounded`'s own tables take it | the `Option` arm of every caller of a bounded row | `a_full_table_admits_no_slot`, `a_slot_reads_the_row_it_was_admitted_to`, the `compile_fail` doc test | bounds -600 / -120 |
-| D8.2 | scans hand back their row: `Sources`, `ExtListenerRows` (`retract`, `retract_owner`, `row_at`), `reply_stage`, `face_table` | the second lookup after a find | the tables' existing suites; `a_retracted_row_is_not_found` per table | bounds -800 / -150 |
-| D8.3 | chains linked by `Option<Slot<N>>`: `get_legs`, the reassembly slots, the registry's faces | the per-hop `get(at as usize)` and its sentinel | `a_chain_walks_every_leg_once`, the reassembly suites | bounds -1,000 / -180 |
+| D8.1 | `bounded::slot` (2.1, 1 and 2); `get_legs` takes it: a walk admits each hop, the find hands back branded places, and the unlink, link and release read by them | the reads after the first in `end_leg`, `get_of`, `forget`, `forget_on`, `end_every_leg_of`, `let_go_of` | the module's tests and `compile_fail` doc tests; the legs' suite unchanged | read by the census |
+| D8.2 | scans hand back their row (2.1, 4): `Sources`, `ExtListenerRows` (`retract`, `retract_owner`, `row_at`), `reply_stage` | the second lookup after a find | the tables' existing suites; `a_retracted_row_is_not_found` per table | bounds -800 / -150 |
+| D8.3 | the face columns as one table (2.1, 3): the face table, the pump's rows, the room places; then the reassembly slots and the registry's faces | a face's place tested once per operation for every column | the face table's and the engine's suites; `a_stale_place_is_refused_once` | bounds -1,000 / -180 |
 | D8.4 | the callback a Copy record, released once at retraction or refusal; the `needs_drop` assertions | the glue of `LatchedRow`, `Listener`, `SubscriberRow`, `TakenRow`, `PendingGetRow` | `a_callback_is_released_once_after_its_last_call`, `a_refused_declaration_hands_its_callback_back_unreleased` (K3), both for C and for the shared form | drop -1,500 and inlined -1,200 / -100 and -200 |
 | D8.5 | door objects as plain data: `EntityOrder`, `QueryMarshal`, `KeptHello`, `PicoSessionExt`, `KeyText`, the advanced subscriber's `Rows` | their glue | each door's suite; `a_query_marshal_owns_nothing` (the `needs_drop` assertion) | drop -1,600 and inlined -800 / -50 |
 | D8.6 | the client's entropy as a field the session's lock lends | `RefCell<PosixEntropy>` | `entropy_is_drawn_under_the_session_lock` | a few dozen bytes; the guard row of A2 |
@@ -298,11 +326,11 @@ are counted to that lane.
 
 | lane | where D8 meets it | what is agreed before code |
 |---|---|---|
-| D1 (one reader) | `reply_stage`, `reassembly_dispatch`, `face_table` and `face` lookups (D8.2, D8.3) | D1 restructures the receive path. D8.2 and D8.3 on these files wait for D1's step that replaces them, or are taken into it |
+| D1 (one reader) | `reply_stage`, `reassembly_dispatch` (D8.2, D8.3); `face_table` and `face`, whose places become columns of the one face table (D8.3) | D1 restructures the receive path. D8.2 and D8.3 on these files wait for D1's step that replaces them, or are taken into it; the one face table is agreed with D1's owner before code |
 | D2 (one multicast transport) | the group slot's drop, the group engine's cells | D2's. D8 counts neither |
 | D3 (one call path) | `ext_listeners`, `EntityOrder`, `QueryMarshal`, the doors' drop (D8.2, D8.5) | D3 collapses the facade. A door object it removes needs no D8.5 |
 | D4 (declarations) | `session_tables` rows, the registry (D8.3, D8.4) | the row layout D8.4 makes `Copy` is the one D4's rows keep |
-| D5 (the open, the image) | the session structure's drop, the allocator path's panic sites, the lent tables of 2.1 (4) | D5's image makes the lent tables' room a constant. D8.1 lands first, and D5 moves its tables onto `Slot<N>` |
+| D5 (the open, the image) | the session structure's drop, the allocator path's panic sites, the tables made on use (`OnceRows`, `wz_on_use`) | D5's. D8 reads its tables through branded places where they are filled; a table D5's image gives a constant `N` takes `Slot<N>` |
 | D7 (language support) | `text_out`'s `fmt::Write` bodies, `heapless::Vec::get` | D7's. D8.7 touches only the slicing of texts |
 | SCE | the generated key walks' `proven::at` (2.1) | a change of SCE's generator, reviewed by an SCE session, then a pin move (5.1) |
 
@@ -346,5 +374,6 @@ document stays `u32`. No `get_unchecked` in the generated code.
   commands.
 - A lock's guard lending `&mut` with no flag: *The Rustonomicon*, "Aliasing".
 - A permission made once and carried by a type: "GhostCell: Separating Permissions from Data in
-  Rust" (Yanovski, Dang, Jung, Dreyer, ICFP 2021), whose tokens carry a brand. `Slot<N>` carries
-  only the bound, which is all the read needs, so it has no brand.
+  Rust" (Yanovski, Dang, Jung, Dreyer, ICFP 2021), whose tokens carry a generative brand.
+- The branded index: A. Beingessner, "You can't spell trust without Rust" (2015), section 6.3,
+  and the `indexing` crate (bluss), which `bounded::slot` follows.
