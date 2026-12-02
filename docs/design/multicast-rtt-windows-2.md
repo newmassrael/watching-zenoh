@@ -95,3 +95,31 @@ in both arms; nothing past B1 is read in the code as a cost on that path.
 The Windows matrix on the preset package, `-Transports multicast -Workloads rtt`: the batching-on
 cells' minimum and p50 (B1). The Linux matrix's multicast `rtt` rows with batching on take the same
 doors and are read the same way.
+
+## 6. Reading after B1
+
+The preset package built at B1 (`845704a7e1`, zenoh-pico's preset with `udp-listen`, x64,
+`windows-20261202T045449`, 3 repetitions, `-Transports multicast -Workloads rtt`), medians in
+microseconds:
+
+| cell | p50 P / W | min P / W |
+|---|---|---|
+| off 8 B | 264.7 / 264.6 | 260 / 260.5 |
+| off 64 B | 264.4 / 264.4 | 258.3 / 260.5 |
+| off 1024 B | 265.8 / 266.6 | 260.2 / 260.9 |
+| on 8 B | 265.1 / 266.4 | 259.4 / 261.7 |
+| on 64 B | 264.8 / 266.4 | 259.6 / 262.2 |
+| on 1024 B | 266.2 / 268.2 | 259.7 / 264.7 |
+
+The p50 reads LOSS in one row where the reading of section 1 read four: on 1024 B, 1.008
+[1.006, 1.018]. The other five rows tie, and p99 wins in off 8 B and on 64 B. But the minimum with
+batching on is still 2.3 to 5.0 us above zenoh-pico's, as before B1 (2.5 to 3.9). So B1 took out
+two lock takes per door, and on Linux 138 Ir per put (2,526 to 2,388, callgrind multicast), but it
+did not take out the fixed cost of a batched round trip. What a batched round trip does that an
+unbatched one does not, beyond the lock takes, is still on that path on Windows.
+
+**Next step.** Count the system calls and context switches of one batched round trip in each arm
+on Windows (an ETW trace of system calls and context switches of a batching-on cell), and read
+what wz's `zp_batch_stop` calls between the stop and its `sendto` against zenoh-pico's
+`_z_send_n_batch`. Linux reads no multicast rtt LOSS with batching on, so the cause is in the
+Windows path, not in the engine's work per message.
