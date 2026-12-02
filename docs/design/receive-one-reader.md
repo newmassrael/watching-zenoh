@@ -138,9 +138,9 @@ Each part of the structure is a named, published pattern; the reason it applies 
    made by the handler that pinned them, on its thread, at once: no queue, no hand-out pass.
 6. **Timers own their deadlines; lazy expiration for liveness** (Varghese and Lauck, "Hashed and
    Hierarchical Timing Wheels", SOSP 1987; the keep-alive timers of TCP, RFC 1122 4.2.3.6). The
-   lease and the keep-alive are timers of the session's timer table, judged at their own period
-   from marks the read and the send set (heard, sent), as zenoh-pico's lease task judges them. A
-   message reads no clock and gathers no deadline.
+   lease and the keep-alive are the session's timers (`TransportTimers`): a receipt stores its
+   stamp and a send its mark, neither moves a deadline, and the timers' due is held and read again
+   only when it comes (lazy expiration). A message gathers no deadline.
 7. **Thin generic over a non-generic core** (P5; Stroustrup, *The C++ Programming Language*, 4th ed.,
    section 25.3, "Templates and hierarchies"; the Rust standard library's `Vec`/`RawVec` split). The
    reader's loop, the transport's walk and the dispatch are compiled once for the build's one
@@ -240,12 +240,20 @@ face row's plain fields (U1's `told` mark).
 ### 4.5 The life, the lease and the keep-alive
 
 The face's life is looked at on events only: the link established or ended by its walk, an accept,
-a dial answered, a timer. The lease is the session timer's: once a check period, each face whose
-heard mark is clear is lost and each mark is cleared (zenoh-pico's lease task); the keep-alive is
-sent once a keep-alive period on each face whose sent mark is clear. The check period is a
-configuration value (`lease_check_period`), the lease in the pico preset (zenoh-pico's), a fraction
-of it where a wz profile asks for a tighter bound (section 5, C4). The per-face deadlines
-(`FaceDue`, the pump's `due_ms` gathered after each step, `keepalive_deadlines`) go.
+a dial answered, a timer. The lease and the keep-alive stay the session's timers
+(`TransportTimers`): the lease judged at the lease after the later of the establishment and the
+last receipt, from the stamp a receipt stores, the keep-alive at the end of a tick the line was
+silent in, from the sent mark. Their due is held and read again only when it comes, so a message
+reads no deadline. The reader's wait is bounded by the session's next due, read lazily as the
+timers hold it. The per-face deadlines gathered after each step (`FaceDue`, `faces_due_us`) and the
+look from the read go with the per-face read slot, in D1.5.
+
+**Dropped: a lease judged by marks once a check period** (coordinator, 2026-12-02). An earlier
+draft judged the lease as zenoh-pico's lease task does, a heard mark cleared once a check period,
+lost within (lease, 2 x lease]. It is not part of D1. A mark store costs a message what the stamp
+store costs, and the due is already held and read lazily, so it saves nothing per message. And the
+expiry at the lease is the contract every driver keeps, the tokio driver's tests among them. A
+pico-shaped bound, if a preset ever needs one, is a preset switch with a reading of its own.
 
 ### 4.6 The open
 
@@ -277,8 +285,9 @@ pub trait FaceRx {
     /// lock taken and no clock read; `marks.heard` set when anything arrived. A group's members
     /// arrive and leave through `hand.event`, and each record's view names the member's peer row.
     fn receive<H: RecordHand>(&mut self, marks: &mut RxMarks, hand: &mut H) -> Received;
-    /// The lease timer's tick (4.5): judge the heard marks this face keeps (one for a link, one
-    /// per member row for a group) and clear them; a member lost goes through `hand.event`.
+    /// The face's timers' tick (4.5): a link's transport timers judged at their due (the lease
+    /// from its stamps, the keep-alive from its sent mark); a group's member rows judged at its
+    /// own period. A member lost goes through `hand.event`.
     fn lease_tick<H: RecordHand>(&mut self, hand: &mut H) -> LeaseTick;
 }
 
@@ -286,9 +295,9 @@ pub enum Received { Walked, Idle, Ended(EndCause) }
 pub enum LeaseTick { Alive { next_ms: u32 }, Lost }
 ```
 
-- **The tick's period is the face's.** `LeaseTick::Alive` carries when the face is next judged: a
-  link's fixed lease check period, a group's own, which follows the leases its members' Joins
-  state. The reader schedules the face's next tick from it.
+- **The tick's time is the face's.** `LeaseTick::Alive` carries when the face is next judged: a
+  link's next transport timers' due, read lazily, a group's own period, which follows the leases
+  its members' Joins state. The reader schedules the face's next tick from it.
 - **A group's end is no session's end.** `Received::Ended` of a group's face has the session
   rejoin at its own due (the multicast design's two-phase join); a link's ends the face.
 - **The view names the member.** A record of a group carries its member's peer row (index and
@@ -317,7 +326,7 @@ pub enum LeaseTick { Alive { next_ms: u32 }, Lost }
 | C2 | faces processed in parallel | one read task, peers in turn | each face's slot taken by whichever thread finds it free | the reader processes ready faces in turn | `concurrent-reads` (the followers) |
 | C3 | an undeclare returns after its row's calls in flight have returned and its callback has been dropped (P11) | the same: the undeclare waits on the row's sync group until no notifier is alive (section 2) | the latch: undeclare waits (not for its own thread's call) | kept in every build, not a switch (coordinator's ruling, 2026-12-02): it is zenoh-pico's contract. D1.6 makes the one path as cheap as pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping its callback and waking the waiter | none |
 | C3a | an undeclare from the row's own callback (or from a callback a local put reached while the row's call is lower on the same stack) | a deadlock with the read task (the call's reference keeps the notifier alive), an error in the single-threaded build | it does not wait for its own thread's call | kept in every build (a deadlock is a defect, not a contract a preset reproduces; `contract-switches.md` C68); what is chosen at build time is how the own call is detected: the threads form may keep the per-thread registry, the one-thread and cooperative forms read the session's delivering mark (one byte), never a table | none: the detection's form is cut by `threads`, its size an acceptance row of D1.6 |
-| C4 | lease expiry bound | lost within (lease, 2 x lease] of the last receipt | lost at lease after the last receipt (per-face deadline) | as zenoh-pico (`lease_check_period` = lease) | not a switch: `lease_check_period` a configured value (a fraction of the lease in wz profiles) |
+| C4 | lease expiry bound | lost within (lease, 2 x lease] of the last receipt | lost at lease after the last receipt (the session's timers) | unchanged: D1 does not move it (4.5) | none in D1 |
 | C5 | a callback's read reads nothing; a record is handed before the next is read; a callback finds the session free and sees what the records before its own did | same | same | kept | none |
 | C6 | a face's records are handed in arrival order; a face change is told before the records of the face that follow it | same | same | kept | none |
 | C7 | a send never waits for a read (a callback that sends on its own face) | the transmit lock is not the read's | the send place is not the read slot | kept: the reader holds no send place | none |
@@ -355,11 +364,10 @@ switch, so the pico preset's image holds only the paths the preset uses. For thi
 | how the join finds its own thread's call (C3a) | every build | `threads` picks the form: the per-thread registry with it, the delivering mark (one byte) without; never a table in a build of one thread | the mark alone in `pico-client-coop-nostd`; the registry in `pico-api-coop-nostd` (`threads`) |
 | a face read by any thread (the per-face read slot, its try and `held_elsewhere`) | nowhere | deleted by D1.5 in every build: `concurrent-reads` claims a handle, not a slot | absent |
 | the owed lists and their hand-out passes (`hand_out_entered`, `Deliveries`' queues) | nowhere | deleted by D1.3 in every build | absent |
-| the life looked at from the read, the pump's due gathered per step (`FaceDue`, `keepalive_deadlines`) | nowhere | deleted by D1.4 in every build | absent |
+| the life looked at from the read, the dues gathered per pass (`FaceDue`, `faces_due_us`) | nowhere | deleted by D1.5 in every build (D1.4's rest, folded into it) | absent |
 | a second link kind or engine on the receive (a trait object between the walk and the dispatch) | where a build selects two (P5) | one generic instance chosen by the build's `L`, `C`; the pico preset has one | one instance, no vtable on the receive |
 | kinds of message the build has no plane for (Request without `queryable`, Declare of tokens without `liveliness`) | builds with the plane | the arm of `on_message` is `cfg`ed with its plane's feature; an absent plane's kind is the one drop arm | only the planes the preset has |
 | the group read beside unicast faces, per-member declaration scope | the multicast design's switches (S2) | that design's switch; this design reads whichever faces the session has | per the multicast design |
-| a tighter lease bound | wz profiles | not code: `lease_check_period`, a configured value | the same code, the pico value |
 
 **Check, not a promise.** The capability cost gate already holds each case to patterns of
 demangled symbols a build must not carry (`scripts/lib/capability_cost_gate.py`: `Case(forbid=...)`,
@@ -371,7 +379,7 @@ names, which only the switch compiles: `CONCURRENT_READS` (the follower body,
 gate has none by then. The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
 gate (`capability_cost_gate.py` @ `LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),`),
 so a source that brings one back is refused: `hand_out_entered`, `held_elsewhere`,
-`fn try_read_slot`, `struct FaceDue`, `fn keepalive_deadlines`. The unreached-bytes reading of the
+`fn try_read_slot`, `struct FaceDue`, `fn faces_due_us`. The unreached-bytes reading of the
 breakdown's addendum is this area's figure to meet at the end (section 7).
 
 ## 6. Alternatives and why they are rejected
@@ -459,8 +467,8 @@ rows of section 7 before it lands.
 | D1.1 | folded into D1.5: the switch lands with the off form it selects and its gate pattern with the body the pattern names. A capability row whose off form is not built would state a contract no build keeps, and a required pattern needs a body to name | nothing | none | 0 |
 | D1.2 | one dispatch: one match on the record's kind under one take of the session, each arm the one plane that reads the kind, its room in a frame of its own; phase two as today's pinned calls | the per-kind entry table (`entry_of`, `KindHand`, `RecordHanded`), each entry's own take, `hand_lent_push` | the record tests of `tests/direct_receive.rs` restated on the one dispatch (one take a kind, the frame's order, an Interest dropped untaken) | api -1 to -3 KB: the bodies the entries call are the work of reading each kind (reply, push and key resolution, about 1.1 to 1.6 KB a kind in `objdump -l`), which zenoh-pico's handlers do too; the layer itself is a few hundred bytes. Receive Ir: a few instructions a record |
 | D1.3 (after D1.5) | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -6 to -9 KB (`deliver::{closure#0}` 7,618 and the passes it calls) |
-| D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | driving Ir: at 4,000 B over TCP a pass between two fragments no longer turns the face whole (`look`, `link_wait`, the dues and the table walks it adds, about 1,200 of M0's 3,225), which takes that workload under zenoh-pico's; at 8 B the dues are read once a timer period, not once a pass; api -8 to -12 KB (`look` 5,237, `life_turn`, the due words) |
-| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | driving Ir toward zenoh-pico's (794 at 8 B over TCP at M0): one wait on the reader's set, no slot try and no walk of the face table a pass; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
+| D1.4 | a staged chain's deadline as the pump's due (D1.4a, `f7329dd798`); the rest folded into D1.5, the lease part dropped (4.5) | the look a staged chain forced at every pass (`look_due`'s Router check, `NotQuiet::ChainStaged`, `life_turn`'s chain sweep) | `a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch`; `a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline` | driving Ir at 4,000 B over TCP: a pass between two fragments no longer turns the face whole (`look`, `link_wait`, the dues and the table walks it adds, about 1,200 of M0's 3,225) |
+| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock; D1.4's rest: `FaceDue`, `faces_due_us`, the look from the read, the dues gathered per pass (`pump`, `pump_turn`, `IdleWait::wait`, `row_turn` named in 8.1 as what it deletes); the wait bounded by the session's next timers' due, read lazily | `a_read_while_the_task_reads_reads_nothing` (OFF); `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | every receive cell at or under zenoh-pico's in the same run (8 B over TCP and multicast, 4,000 B), driving Ir toward zenoh-pico's (794 at 8 B over TCP at M0): one wait on the reader's set, no slot try, no due gathered and no walk of the face table a pass; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
 | D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
@@ -491,7 +499,7 @@ the count of host frames of 1 KiB or more.
   becomes the reader's columns (4.2); 8.4's lock order loses the read slot in the pico preset (the
   reader's columns take no lock) and keeps it, as the claim of a handle, under `concurrent-reads`;
   8.5's undeclare keeps its join in every build, as a count on the row (C3, D1.6), and its own-call
-  detection by form (C3a); 8.9's cost per message drops the clock and the look; 8.13 and
+  detection by form (C3a); 8.9's cost per message drops the look and the dues gathered per pass; 8.13 and
   8.14 stay as the measured history that led here. **Why**: section 8 made C1 and C2 every build's;
   the contract ruling of 2026-12-02 makes them a switch, and the measured cost (section 1) is
   theirs; C3 is zenoh-pico's own contract and stays every build's (ruling of the same day).
