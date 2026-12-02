@@ -78,13 +78,15 @@ const _: () = assert!(
 /// returns 0, or returns anything else when it cannot say what time it is.
 pub type zext_stream_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
 
-/// One loss, as the callback reads it: 32 bytes on a 64-bit target, 24 on a 32-bit one.
-/// `struct_size` states the bytes the library filled, so a program built against a later struct
-/// reads a field only when it lies under it; it is the 32-bit word the struct had reserved, so the
-/// layout is the one programs were built against.
+/// One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a 32-bit one. Sized by
+/// its first field: `struct_size` states the bytes the library filled, and a later build appends
+/// its fields at the end, so a program built against a later struct reads a field only when it
+/// ends at or under `struct_size`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_stream_loss_t {
+    /// The bytes of this struct the library filled: its size.
+    pub struct_size: usize,
     /// The number `zext_stream_supervisor_add` gave the stream.
     pub stream: u32,
     /// The sender the stream was added with.
@@ -93,9 +95,8 @@ pub struct zext_stream_loss_t {
     pub errors: u8,
     /// The node's error count, this loss included; it stops at 255.
     pub node_errors: u8,
+    /// Zero.
     pub reserved: u16,
-    /// The bytes of this struct the library filled: its size.
-    pub struct_size: u32,
     /// Under `last-value`, the payload the stream last carried, valid only during the call; null
     /// under `status-only` and when no payload was kept.
     pub value: *const u8,
@@ -110,13 +111,13 @@ impl zext_stream_loss_t {
             None => (core::ptr::null(), 0),
         };
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             // A stream's number is below the table's length, which `new` holds to 32 bits.
             stream: loss.stream as u32,
             sender: loss.sender,
             errors: loss.errors,
             node_errors: loss.node_errors,
             reserved: 0,
-            struct_size: core::mem::size_of::<Self>() as u32,
             value,
             value_len,
         }
@@ -839,56 +840,49 @@ mod tests {
         );
     }
 
-    /// A loss of an earlier library, its reserved word 0, and one of this library, its
-    /// `struct_size` set, are both read whole by the program's rule (`zext.h`, THE STRUCTS A
-    /// CALLBACK IS HANDED: 0 is the struct of a library from before the word was named, every member
-    /// of this layout filled), and a member a later header adds past this struct is read from
-    /// neither. Turned red by a loss whose `struct_size` leaves a member of this layout out.
+    /// Every loss the library hands the callback states its own size, so a program reads each
+    /// member of this layout, and none a later header appends past it. Turned red by a loss whose
+    /// `struct_size` leaves a member of this layout out, or one that claims more bytes than the
+    /// library filled.
     #[test]
-    fn a_loss_of_either_library_is_read_by_the_programs_rule() {
+    fn a_loss_states_the_bytes_the_library_filled() {
         use core::mem::{offset_of, size_of};
-        let program_reads = |struct_size: u32, end: usize| {
-            let filled = match struct_size {
-                0 => size_of::<zext_stream_loss_t>(),
-                size => size as usize,
-            };
-            end <= filled
-        };
         let value = [1u8, 2, 3];
-        let now = zext_stream_loss_t::of(&Loss {
+        let told = zext_stream_loss_t::of(&Loss {
             stream: 2,
             sender: 9,
             errors: 1,
             node_errors: 1,
             value: Some(&value),
         });
-        let earlier = zext_stream_loss_t {
-            struct_size: 0,
-            ..now
-        };
-        let ends = [
-            offset_of!(zext_stream_loss_t, node_errors) + 1,
-            offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>(),
-        ];
-        for loss in [earlier, now] {
-            for end in ends {
-                assert!(program_reads(loss.struct_size, end), "{end}");
-            }
-            assert!(!program_reads(
-                loss.struct_size,
-                size_of::<zext_stream_loss_t>() + 8
-            ));
-        }
-        assert_eq!((now.stream, now.value_len), (2, 3));
+        assert_eq!(told.struct_size, size_of::<zext_stream_loss_t>());
+        assert!(
+            offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>() <= told.struct_size,
+            "every member is filled"
+        );
+        assert_eq!((told.stream, told.value_len, told.reserved), (2, 3, 0));
     }
 
+    /// A row's size is the header's, and a loss is sized by its first field, a `size_t`, its last
+    /// field ending the struct, so a field a later build appends lies past every byte this build
+    /// fills. Turned red by a field put before `struct_size`, or a `struct_size` narrower than
+    /// a word.
     #[test]
     fn a_slot_has_the_layout_the_header_declares() {
-        assert_eq!(core::mem::size_of::<zext_stream_slot_t>(), 20);
+        use core::mem::{offset_of, size_of};
+        assert_eq!(size_of::<zext_stream_slot_t>(), 20);
         assert_eq!(core::mem::align_of::<zext_stream_slot_t>(), 4);
-        let pointer = core::mem::size_of::<usize>();
-        assert_eq!(core::mem::size_of::<zext_stream_loss_t>(), 16 + 2 * pointer);
-        assert_eq!(core::mem::offset_of!(zext_stream_loss_t, struct_size), 12);
+        let word = size_of::<usize>();
+        assert_eq!(offset_of!(zext_stream_loss_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_stream_loss_t, stream), word);
+        assert_eq!(offset_of!(zext_stream_loss_t, sender), word + 4);
+        assert_eq!(offset_of!(zext_stream_loss_t, errors), word + 8);
+        assert_eq!(offset_of!(zext_stream_loss_t, node_errors), word + 9);
+        assert_eq!(offset_of!(zext_stream_loss_t, reserved), word + 10);
+        let value = (word + 12).next_multiple_of(word);
+        assert_eq!(offset_of!(zext_stream_loss_t, value), value);
+        assert_eq!(offset_of!(zext_stream_loss_t, value_len), value + word);
+        assert_eq!(size_of::<zext_stream_loss_t>(), value + 2 * word);
     }
 
     #[test]

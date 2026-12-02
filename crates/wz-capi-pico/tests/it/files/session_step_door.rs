@@ -5,7 +5,8 @@
 //! opened without its read task receives what a listener publishes only through its own steps,
 //! a step is refused while the read task runs and steps again once it is stopped, and a closed
 //! session refuses it. The tokio engine, which runs every session on a thread of its own, answers
-//! the port's refusal of a step, which `wz-capi-port`'s own tests hold.
+//! the port's refusal of a step, which `wz-capi-port`'s own tests hold. The report of a step is
+//! sized by the program, and written no further than its `struct_size`.
 
 #![cfg(all(
     feature = "session-step",
@@ -19,8 +20,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::result::{ZResult, ZEXT_ERR_READ_TASK_RUNS, Z_ERR_SESSION_CLOSED};
-use wz_capi_pico::session_step::zext_session_step;
+use wz_capi_pico::result::{
+    ZResult, ZEXT_ERR_READ_TASK_RUNS, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+};
+use wz_capi_pico::session_step::{
+    zext_session_step, zext_session_step_report, zext_session_step_report_t,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_close, z_closure_sample, z_config_default, z_config_loan_mut,
     z_config_move, z_declare_subscriber, z_loaned_sample_t, z_open, z_open_options_default,
@@ -157,5 +162,83 @@ fn a_session_opened_without_its_read_task_is_stepped_by_the_program() {
         z_session_drop(z_session_move(&mut dialer));
         z_close(z_session_loan_mut(&mut listener), std::ptr::null());
         z_session_drop(z_session_move(&mut listener));
+    }
+}
+
+/// The report of a step, through the exported door as a C program calls it on a session opened
+/// without its read task: a `struct_size` a byte short of the struct is refused with nothing
+/// written, a struct a later header made longer is written up to this library's struct alone and
+/// told so in `struct_size`, a struct of this library's size is written whole, and a null one
+/// is refused. Turned red by a door that writes past the library's struct, one that writes a
+/// short struct, or one that leaves `struct_size` as the program set it.
+#[test]
+fn a_step_report_is_written_no_further_than_its_struct_size() {
+    /// The report as a later header lays it out: one field past this library's.
+    #[repr(C)]
+    struct Later {
+        report: zext_session_step_report_t,
+        added: u64,
+    }
+    const OWN: usize = std::mem::size_of::<zext_session_step_report_t>();
+
+    let _program = crate::programs::admit();
+    let port = free_port();
+    let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+    unsafe {
+        let mut options: z_open_options_t = std::mem::zeroed();
+        z_open_options_default(&mut options);
+        options.auto_start_read_task = false;
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let cfg = &mut config_of(Z_CONFIG_LISTEN_KEY, &locator);
+        assert_eq!(z_open(&mut session, z_config_move(cfg), &options), Z_OK);
+        let loaned = z_session_loan(&session);
+
+        let mut short = [0xA5_u8; OWN];
+        short[..std::mem::size_of::<usize>()].copy_from_slice(&(OWN - 1).to_ne_bytes());
+        let before = short;
+        assert_eq!(
+            zext_session_step_report(loaned, 0, short.as_mut_ptr().cast()),
+            Z_EINVAL
+        );
+        assert_eq!(short, before, "a short report is left as it was");
+
+        let mut later = Later {
+            report: zext_session_step_report_t {
+                struct_size: std::mem::size_of::<Later>(),
+                next_due_ms: 7,
+                ..Default::default()
+            },
+            added: 0xA5A5_A5A5,
+        };
+        assert_eq!(
+            zext_session_step_report(loaned, 0, std::ptr::addr_of_mut!(later).cast()),
+            Z_OK
+        );
+        assert_eq!(later.report.struct_size, OWN, "the bytes the library wrote");
+        assert_eq!(
+            later.added, 0xA5A5_A5A5,
+            "past the library's struct is the program's"
+        );
+        assert_eq!(
+            later.report.faces_up, 0,
+            "a listener with no peer has no link up"
+        );
+        assert_eq!(later.report.reserved, 0);
+
+        let mut own = zext_session_step_report_t {
+            next_due_ms: 7,
+            faces_up: 9,
+            ..Default::default()
+        };
+        assert_eq!(zext_session_step_report(loaned, 0, &mut own), Z_OK);
+        assert_eq!((own.struct_size, own.faces_up), (OWN, 0), "written whole");
+        assert_eq!(
+            zext_session_step_report(loaned, 0, std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
+
+        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        z_session_drop(z_session_move(&mut session));
     }
 }

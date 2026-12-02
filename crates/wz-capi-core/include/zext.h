@@ -608,16 +608,16 @@ typedef struct zext_stream_slot_t {
  * returns 0, or returns anything else when it cannot say what time it is. */
 typedef int8_t zext_stream_clock_fn(void *context, uint32_t *now_ms);
 
-/* One loss, as the callback reads it: 32 bytes on a 64-bit target, 24 on a
+/* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
  * 32-bit one. It and the value it points to are valid only for the call. */
 typedef struct zext_stream_loss_t {
+  size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
+                           CALLBACK IS HANDED, at zext_decl_event_t) */
   uint32_t stream;      /* the number zext_stream_supervisor_add gave it */
   uint32_t sender;      /* the sender it was added with */
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
-  uint16_t reserved;
-  uint32_t struct_size; /* the bytes the library filled (THE STRUCTS A
-                           CALLBACK IS HANDED, at zext_decl_event_t) */
+  uint16_t reserved;    /* zero */
   const uint8_t *value; /* under last-value the stream's last payload; NULL
                            under status-only or when none was kept */
   size_t value_len;
@@ -1224,16 +1224,16 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_DECL_QUERYABLE 1
 #define ZEXT_DECL_TOKEN 2
 
-/* One event, as the callback reads it: 48 bytes on a 64-bit target, 40 on a
+/* One event, as the callback reads it: 56 bytes on a 64-bit target, 40 on a
  * 32-bit one. It and the key it points to are valid only for the call. */
 typedef struct zext_decl_event_t {
+  size_t struct_size; /* the bytes the library filled (below) */
   uint8_t kind;      /* ZEXT_DECL_DECLARED, _UNDECLARED, _SYNCED or _LOST */
   uint8_t entity;    /* the kind the watch is of: ZEXT_DECL_SUBSCRIBER,
                         _QUERYABLE or _TOKEN */
   uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
                         is not known */
-  uint8_t reserved;
-  uint32_t struct_size; /* the bytes the library filled (below) */
+  uint8_t reserved;  /* zero */
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST */
@@ -1245,13 +1245,11 @@ typedef struct zext_decl_event_t {
 } zext_decl_event_t;
 
 /* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
- * zext_replay_sample_t) are the library's, valid for the call, and state in
- * struct_size the bytes the library filled: a program reads a member only
- * when the member ends at or under struct_size. In this struct and
- * zext_stream_loss_t struct_size is the 32-bit word they had reserved, so
- * their layout is unchanged, and every library before it was named wrote
- * that word as 0: a struct_size of 0 is the layout above whole, every member
- * declared here filled, and a member a later header adds is not there.
+ * zext_replay_sample_t) are the library's, valid for the call. Each starts
+ * with size_t struct_size, the bytes the library filled, and a member is
+ * only ever added at its end: a program reads a member only when the member
+ * ends at or under struct_size, so a program built against a later header
+ * reads none this library does not fill.
  *
  * The program's callback. It runs where the session hands out its callbacks,
  * with no lock of the library held, so it may call into the session. */
@@ -1901,25 +1899,30 @@ z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 
-/* What a step did and left. next_due_ms is how long the session can go
- * unstepped, in milliseconds of its clock (its time base's when the config
- * names one): 0 with input held for the next step, UINT32_MAX with nothing
- * due; a program sleeps until then, or until its own work or its transport's
- * input, and steps again. sends_not_made counts the datagrams not sent since
+/* What a step did and left, sized by the program (SIZED STRUCTS, at the top
+ * of this file): 24 bytes on a 64-bit target, 20 on a 32-bit one. next_due_ms
+ * is how long the session can go unstepped, in milliseconds of its clock (its
+ * time base's when the config names one): 0 with input held for the next
+ * step, UINT32_MAX with nothing due; a program sleeps until then, or until
+ * its own work or its transport's input, and steps again. sends_not_made counts the datagrams not sent since
  * the last report because another thread than the drive thread made them;
  * writes_not_sent the puts, deletes and gets refused since the last report
  * for want of a link up; faces_up the links up after the step, above 0 once
  * an application-driven open is done. */
 typedef struct zext_session_step_report_t {
+    size_t struct_size;
     uint32_t next_due_ms;
     uint32_t sends_not_made;
     uint32_t writes_not_sent;
     uint16_t faces_up;
+    uint16_t reserved; /* zero */
 } zext_session_step_report_t;
 
 /* zext_session_step, and what the step did and left written to report (only
- * with Z_OK). Its answers are zext_session_step's, and Z_ERR_NULL for a NULL
- * report. */
+ * with Z_OK, no further than its struct_size): set struct_size first,
+ * e.g. zext_session_step_report_t r = {.struct_size = sizeof r};. Its answers
+ * are zext_session_step's, Z_ERR_NULL for a NULL report, and Z_EINVAL for a
+ * struct_size short of the struct, the session not stepped then. */
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
                                     zext_session_step_report_t *report);
