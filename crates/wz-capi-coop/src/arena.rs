@@ -4165,8 +4165,12 @@ struct OwnKind {
 
 #[cfg(wz_on_use)]
 impl OwnKind {
-    /// How many places of `kind`, this kind, may be lent at once.
+    /// How many places of `kind`, this kind, may be lent at once: none of a kind the plan names no
+    /// place of, as the arena's form holds no table of it.
     fn count(&self, kind: EntityKind) -> usize {
+        if self.bytes == 0 {
+            return 0;
+        }
         // `lowered` never passes the bound.
         kind_bound(kind).wrapping_sub(self.lowered)
     }
@@ -4220,7 +4224,7 @@ impl EntityPlaces {
     /// ABI's until it gives it back ([`Self::give_back`]).
     pub(crate) fn claim(&self, kind: EntityKind) -> Option<EntityPlace> {
         let of = self.kinds.get(kind as usize)?;
-        if of.bytes == 0 || of.lent.get() >= of.count(kind) {
+        if of.lent.get() >= of.count(kind) {
             return None;
         }
         let layout = Self::layout(of.bytes)?;
@@ -4262,7 +4266,7 @@ impl EntityPlaces {
         Ok(())
     }
 
-    /// How many places of `kind` are lent, and how many the session keeps rows for.
+    /// How many places of `kind` are lent, and how many may be lent at once.
     #[cfg(test)]
     pub(crate) fn counts(&self, kind: EntityKind) -> (usize, usize) {
         self.kinds
