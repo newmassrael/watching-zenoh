@@ -11806,6 +11806,23 @@
       "carry_forward_bullets": [
         "Layer C1cn's nondefault-tests census, reached now that the compile reds are gone, leaves 89 tests in 10 crates claimed by no leg and no SKIPS row (wz-capi-coop 32, wz-capi-pico 20, wz-session-core 14, wz-runtime-tokio 10, wz-capi-core 5, wz-tls-mbedtls 3, wz-runtime-posix 2, wz-link-cause, wz-runtime-coop and wz-session-mcu 1 each)."
       ]
+    },
+    "Round 4855": {
+      "decision_summary": "Main's hosted reds outside dissection are paid where they were measured: a doc link to a dissect-only item, two functions built without their callers, three count guards behind the tests their filters select, and the runtime half of the C1cn census, whose rows are derived from the feature that opens each module. The queue's file-round action runs the ledger CLI it declares, which bx checks at its pinned path and does not put on PATH.",
+      "changes_bullets": [
+        "crates/wz-capture/src/doc_revision.rs: KeyMapping named in code, not linked. crates/wz-runtime-tokio/src/lib.rs and src/session/mod.rs: lost_of_io and acl_admits_group under their callers' cfgs.",
+        "scripts/run-ci.sh: C1v 22 -> 23, C1y accept_loop 38 -> 39, C1y linkstate arms 31 -> 32. scripts/file-round.sh: the pinned ledger CLI at the path the action declares goes first on PATH.",
+        "scripts/lib/nondefault-tests-gate.sh: leg rows for wz-runtime-tokio, -posix, -coop, wz-session-mcu, wz-tls-mbedtls, wz-link-cause and wz-session-core; crates/wz-session-core/src/session_actions/bundle_tests.rs: the lean lease test enters Established by its door."
+      ],
+      "verification_bullets": [
+        "On 6f27489b48 through bx: Layers C1bw, C1ao, C1v and C1y pass; wz-runtime-tokio clippy with all features, at defaults and with access-acl-multicast alone is clean. Each new leg row was run by its own command: every one selected tests and passed (the lean lease leg 11 of 11 after its fix). nondefault-tests-gate.sh --list-legs reads the table."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's census still leaves the wz-capi-coop, wz-capi-core and wz-capi-pico tests unclaimed until their rows land. Hosted reds still open: C1bnl wz-runtime-tokio tests/reassembly_lend_allocations, C1bnl wz-ap-demo group rejoin test, C1bz broken doc links in eleven crates."
+      ]
     }
   },
   "inventory_entries": {
