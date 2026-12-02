@@ -115,10 +115,15 @@ def _name_pattern(name: str) -> re.Pattern[str]:
 def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     """(rule, what matched) of one run, the mapped paths of the build apart (`findings`)."""
     out: list[tuple[str, str]] = []
+    toolchain = bool(TOOLCHAIN_LIBRARY.search(run))
     for what, pattern in PATH_RULES:
+        # The toolchain's library sources are its public names: a `crates` directory inside them
+        # (core's stdarch) is the toolchain's, not one of the repository.
+        if toolchain and what == "a directory of the repository":
+            continue
         if pattern.search(run):
             out.append((what, run))
-    if not TOOLCHAIN_LIBRARY.search(run):
+    if not toolchain:
         match = SOURCE_FILE.search(run)
         if match:
             out.append(("a source file name", match.group()))
@@ -246,6 +251,10 @@ def selftest() -> int:
     expect("the toolchain's library sources are public, under its root or the neutral name",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
                     b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+    expect("a crates directory inside the toolchain's library sources is the toolchain's",
+           findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
+                    b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []
+           and one(b"\x00see crates/a/src\x00", "a directory of the repository"))
     expect("a source file under the neutral name outside the toolchain's library is found",
            one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
     expect("an internal name is found, in either encoding",
