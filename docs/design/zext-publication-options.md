@@ -276,6 +276,26 @@ liveliness subscriber's history, a querier's target) are members past the base t
 them refuse, and the doors stay one pair per kind. A change re-sent under the entity's own id is what
 every receiver already takes as an update, so the doors need no new message.
 
+**Status: not built in this lane.** The doors above are not exported and `zext.h` declares none of
+them; no capability names them. What stands between them and a build that keeps the promises above:
+
+- The rows are read in place by the calls of their callbacks, which run outside the session's lock
+  (the one table of entities, `wz-session-core`'s `SubscriberRow`, whose `history_complete` is a
+  `Cell` for that reason). The origin and the completeness are plain fields read by every delivery
+  and every query; changing them while a call holds the row needs them read and written as
+  `history_complete` is, a change to the table every engine shares, not to one engine.
+- The cooperative engine tells a changed completeness under the same id to each face whose replay
+  has passed the row and to each group its links reach, without moving any replay's cursor (a face
+  not yet told reads the new value in its turn), and a changed origin moves the subscribers' epoch
+  and re-reads the matching listeners that count the session's own entities. None of these steps
+  exists apart from a declaration or an undeclaration.
+- The tokio engine keeps the origin and the completeness twice (the registry's entry and the
+  node's half's row) and holds one announcement per face; telling a face again under the same id
+  needs a re-announcement the runtime's session does not offer.
+
+A door that refused every change until those land would freeze a promise no build keeps, so the
+item is carried to its own lane (section 6) rather than shipped as a refusal.
+
 ## 4. A locality's reach, exported
 
 **Upstream.** zenoh-pico decides with two static inline functions of an internal header whether a
@@ -336,6 +356,22 @@ grows names more ids through the same member.
   that wants it); adding it is a change to `deploy/wz-config.toml` and the code the generator writes
   from it, which this lane cannot regenerate. The C surface is the same either way: the door answers
   `ZEXT_ERR_POLICY_OFF` while the admitting policy is off.
+
+- **A publisher's write addressed to one node.** No policy of the session is reachable from a
+  publisher's handle, and a publisher's reach is what its write filter counts and its matching
+  listeners report, fixed when it is declared; `zext_publisher_put` and `zext_publisher_delete`
+  refuse a destination with `ZEXT_ERR_UNSUPPORTED` (section 1). Admitting one needs a ruling on
+  which policy admits it and on what the filter and the listeners report for that write.
+- **A subscriber's and a queryable's settings (section 3).** Carried to a lane of its own: the
+  entity row's origin and completeness read and written as a call's shared row allows, a re-telling
+  under the same id in both engines, and the matching listeners re-read. The C surface of section 3
+  is the one that lane builds.
+- **The plain form of a publisher whose settings changed (section 2).** Withdrawn, not stated again;
+  a port call that replaces the plain form's QoS alone is left for a measurement that shows its
+  gain.
+- **The generated configuration.** The capabilities `publication-options` and `publisher-settings`
+  are in `deploy/wz-config.toml`; the files its generator writes from it (the Kconfig, the
+  `WZ_FEATURE_*` header defines) are written by the integration, as this lane cannot run it.
 
 ## 7. Tests
 
