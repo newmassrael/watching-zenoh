@@ -2224,8 +2224,9 @@ fn document_selected<W: DocOut>(
     // Revision 76 — the IGMP and MLD membership messages the capture carried,
     // capture-wide because a multicast group is not one flow's.
     write_membership(d.control(), out);
-    // Revision 77 — the interfaces a flow's `network.interface_ids` name.
-    write_capture_interfaces(capture, out);
+    // Revision 77 — the interfaces a flow's `network.interface_ids` name, and
+    // since revision 91 which packets each one's section holds.
+    write_capture_interfaces(capture, first_packet, out);
     // Revision 80 — the name lookups, capture-wide because a lookup precedes
     // the flow it names, and when it fails there is no flow.
     write_dns(d.dns(), &tcp_openings(d), out);
@@ -6604,22 +6605,33 @@ fn write_dns<W: DocOut>(
 ///
 /// ```text
 /// "capture_interfaces":[{"section":0,"id":0,"link_type":1,"name":"eth0",
-///                        "ts_resolution":6,"ts_offset_s":0}]
+///                        "ts_resolution":6,"ts_offset_s":0,"comments":[],
+///                        "section_first_packet":0}]
 /// ```
 ///
 /// `section` counts Section Header Blocks from 0, and `id` restarts in each, so
 /// the pair names an interface. `name` is `if_name`, `null` when unstated.
 /// `ts_resolution` is the raw `if_tsresol` byte (a power of ten, or of two with
 /// the high bit set; 6 is microseconds), `ts_offset_s` the `if_tsoffset`
-/// seconds every timestamp of the interface is shifted by. Empty for a classic
-/// pcap, whose one interface is the file's own link type.
+/// seconds every timestamp of the interface is shifted by.
 ///
 /// Revision 81 adds `comments`, the IDB's `opt_comment` values in order, each
 /// as [`crate::report::write_comment`] writes it; `[]` when it has none.
-fn write_capture_interfaces<W: DocOut>(capture: &[u8], out: &mut W) {
+///
+/// Revision 91 lists a classic pcap too, as the sections its file headers open
+/// ([`crate::pcap`]): one entry per file header, `id` 0, its link type, `name`
+/// `null`, `ts_resolution` 6 or 9 as its magic says microseconds or
+/// nanoseconds, `ts_offset_s` 0 and `comments` `[]`. A single file is one
+/// entry, and files joined end to end one per file. It adds
+/// `section_first_packet` to every entry: the number the first packet of the
+/// entry's section takes in the rows' numbering, or `null` while that section
+/// holds no packet. A row's packet is in the section with the greatest
+/// `section_first_packet` not above it.
+fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out: &mut W) {
     out.key("capture_interfaces");
     out.open_array();
-    for i in crate::pcapng::interface_descriptions(capture) {
+    let firsts = section_first_packets(capture);
+    for i in capture_interfaces(capture) {
         out.open_map();
         out.key("section");
         out.uint(i.section as u64);
@@ -6639,9 +6651,59 @@ fn write_capture_interfaces<W: DocOut>(capture: &[u8], out: &mut W) {
             crate::report::write_comment(comment, out);
         }
         out.close_array();
+        out.key("section_first_packet");
+        out.opt_uint(
+            firsts
+                .iter()
+                .find(|&&(section, _)| section == i.section)
+                .map(|&(_, packet)| (first_packet + packet) as u64),
+        );
         out.close_map();
     }
     out.close_array();
+}
+
+/// The interfaces a capture's headers describe, in file order: a pcapng's
+/// IDBs, or one per file header of a classic pcap, as
+/// [`write_capture_interfaces`] lists them.
+fn capture_interfaces(capture: &[u8]) -> Vec<crate::pcapng::InterfaceDescription> {
+    if crate::pcapng::looks_like_pcapng(capture) {
+        return crate::pcapng::interface_descriptions(capture);
+    }
+    crate::pcap::section_headers(capture)
+        .into_iter()
+        .map(|header| crate::pcapng::InterfaceDescription {
+            section: header.section,
+            id: 0,
+            link_type: header.link_type,
+            name: None,
+            // The `if_tsresol` byte that says the same unit.
+            ts_resol: match header.timestamp_unit {
+                crate::pcap::TimestampUnit::Microseconds => 6,
+                crate::pcap::TimestampUnit::Nanoseconds => 9,
+            },
+            ts_offset: 0,
+            comments: Vec::new(),
+        })
+        .collect()
+}
+
+/// `(section, packet)` for every section of `capture` that holds a packet, in
+/// order: the number its first packet takes in the container. Read by the walk
+/// every door reads packets by, to where the container stops reading.
+fn section_first_packets(capture: &[u8]) -> Vec<(usize, usize)> {
+    let mut firsts: Vec<(usize, usize)> = Vec::new();
+    // A container that stops reading part way still holds the sections before
+    // the stop, which is what is listed.
+    let _ = crate::CaptureCursor::new().walk(capture, |event| {
+        if let crate::CaptureEvent::Frame(frame) = event {
+            if firsts.last().map(|&(section, _)| section) != Some(frame.section) {
+                firsts.push((frame.section, frame.index));
+            }
+        }
+        core::ops::ControlFlow::Continue(())
+    });
+    firsts
 }
 
 /// The document's `membership` member (revision 76): the IGMP and MLD messages
@@ -10778,11 +10840,17 @@ mod tests {
                 }));
             }
         }
-        // Revision 77 — a pcapng capture's interfaces, which a classic pcap
-        // fixture leaves an empty list.
+        // Revision 77 — a pcapng capture's interfaces; revision 91, the packet
+        // each one's section begins at.
         {
             let pcapng = crate::pcapng::write(&[(crate::link::LINKTYPE_ETHERNET, 6)], &[]);
-            arms.push(members(|out| write_capture_interfaces(&pcapng, out)));
+            arms.push(members(|out| write_capture_interfaces(&pcapng, 0, out)));
+            let classic = [
+                crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[(1, 0, &[1][..])]),
+                crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[]),
+            ]
+            .concat();
+            arms.push(members(|out| write_capture_interfaces(&classic, 0, out)));
         }
         // Revision 81 — a comment object, which a capture whose packets carry
         // no comment never opens.
@@ -12469,6 +12537,75 @@ mod tests {
         let d = Dissection::from_capture(&classic).expect("the capture reads");
         let doc = fields_json(&d, &classic, None, None);
         assert_eq!(doc.matches("\"packet_comments\":[]").count(), 2, "{doc}");
+    }
+
+    /// Revision 91 — A CLASSIC PCAP LISTS ITS SECTIONS, AND EVERY SECTION SAYS
+    /// WHERE ITS PACKETS BEGIN. Classic files joined end to end are one entry
+    /// per file header, each with its own link type and clock; a file that
+    /// holds no packet says `null`; the numbers follow the container's first
+    /// packet; a pcapng's second section begins where its first ends.
+    #[test]
+    fn capture_interfaces_list_each_section_and_the_packet_it_begins_at() {
+        fn entry(section: usize, link_type: u32, resolution: u8, first: Option<usize>) -> String {
+            let first = first.map_or(String::from("null"), |p| alloc::format!("{p}"));
+            alloc::format!(
+                "{{\"section\":{section},\"id\":0,\"link_type\":{link_type},\"name\":null,\
+                 \"ts_resolution\":{resolution},\"ts_offset_s\":0,\"comments\":[],\
+                 \"section_first_packet\":{first}}}"
+            )
+        }
+        fn listed(capture: &[u8], first_packet: usize) -> String {
+            members(|out| write_capture_interfaces(capture, first_packet, out))
+        }
+        let single = crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1, 2][..])]);
+        assert_eq!(
+            listed(&single, 0),
+            alloc::format!(
+                ",\"capture_interfaces\":[{}]",
+                entry(0, LINKTYPE_ETHERNET, 6, Some(0))
+            )
+        );
+
+        let joined = [
+            crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1][..]), (2, 0, &[2][..])]),
+            crate::pcap::write(LINKTYPE_ETHERNET, &[]),
+            crate::pcap::write_as(
+                true,
+                crate::pcap::TimestampUnit::Nanoseconds,
+                101,
+                &[(3, 0, &[3][..])],
+            ),
+        ]
+        .concat();
+        for first_packet in [0, 10] {
+            assert_eq!(
+                listed(&joined, first_packet),
+                alloc::format!(
+                    ",\"capture_interfaces\":[{},{},{}]",
+                    entry(0, LINKTYPE_ETHERNET, 6, Some(first_packet)),
+                    entry(1, LINKTYPE_ETHERNET, 6, None),
+                    entry(2, 101, 9, Some(first_packet + 2)),
+                ),
+                "first packet {first_packet}"
+            );
+        }
+
+        let sections = [
+            crate::pcapng::write(
+                &[(LINKTYPE_ETHERNET, 6)],
+                &[(0, 1, &[1][..]), (0, 2, &[2][..])],
+            ),
+            crate::pcapng::write(&[(LINKTYPE_ETHERNET, 6)], &[(0, 3, &[3][..])]),
+        ]
+        .concat();
+        assert_eq!(
+            listed(&sections, 0),
+            alloc::format!(
+                ",\"capture_interfaces\":[{},{}]",
+                entry(0, LINKTYPE_ETHERNET, 6, Some(0)),
+                entry(1, LINKTYPE_ETHERNET, 6, Some(2)),
+            )
+        );
     }
 
     /// Revision 85 — A COMMENTED PACKET THAT CARRIES NO ROW'S FIRST BYTE IS

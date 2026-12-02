@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":90,"key":"kind","values":[...],
+ *     {"name":"fields","revision":91,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -3652,13 +3652,22 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * ingest. The document carries, after `membership`,
  *
  *   "capture_interfaces":[{"section":0,"id":0,"link_type":1,"name":"eth0",
- *                          "ts_resolution":6,"ts_offset_s":0,"comments":[]}]
+ *                          "ts_resolution":6,"ts_offset_s":0,"comments":[],
+ *                          "section_first_packet":0}]
  *
  * every interface a pcapng capture's IDBs describe, in file order: `section`
  * counts Section Header Blocks from 0 and `id` restarts in each; `name` is
  * `if_name` or `null`; `ts_resolution` the raw `if_tsresol` byte (a power of
  * ten, or of two with the high bit set; 6 is microseconds); `ts_offset_s` the
- * `if_tsoffset` seconds. Empty for a classic pcap. A frame snapped shorter than
+ * `if_tsoffset` seconds. Since field-document revision 91 (row_facts 31) a
+ * classic pcap is listed too: one entry per file header, so one for a single
+ * file and one per file for files joined end to end (see "CLASSIC PCAP FILES
+ * JOINED END TO END" at wz_dissect_live_follow), each with `id` 0, its link
+ * type, `name` `null`, `ts_resolution` 6 or 9 as its magic says microseconds
+ * or nanoseconds, `ts_offset_s` 0 and `comments` `[]`. And every entry carries
+ * `section_first_packet`, the number the first packet of its section takes,
+ * or `null` while the section holds none: a row's `packet` is in the section
+ * with the greatest `section_first_packet` not above it. A frame snapped shorter than
  * it was sent is counted capture-wide only, in `health.skips.truncated` when it
  * could not be read at all. Since field-document revision 81 (row_facts 21)
  * each entry carries `comments`, the IDB's own `opt_comment` values in order,
@@ -7101,7 +7110,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":90,"key":"state",
+ *     "value_families":[{"name":"fields","revision":91,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -7812,6 +7821,23 @@ int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
  * EITHER FORMAT, chosen by the container's magic once, exactly as the replay
  * door chooses it.
  *
+ * CLASSIC PCAP FILES JOINED END TO END -- a capture tool's rotated files
+ * concatenated -- are ONE container, to this door and to every door that takes
+ * one. Where a record header would be read, a classic file header opens the
+ * next file: one of the four magics, version 2.4 in that magic's byte order,
+ * and a zero `thiszone` and `sigfigs`. Read as a record header those bytes are
+ * an empty record stamped with one of eight (seconds, fraction) pairs (in
+ * 2011, 2055 and 2083), the only record ever taken for a file header. Each file's byte order,
+ * timestamp unit, snaplen and link type are its own and govern its packets.
+ * Packet numbers run on across the join, and every offset counts from the
+ * first byte of the joined bytes. A prefix that ends inside the next file's
+ * header is a cut record: nothing past the previous file is consumed and a
+ * longer prefix reads on. A pcapng after a classic pcap, or a classic pcap
+ * after a pcapng, is WZ_DISSECT_ERR_BAD_CAPTURE: no capture tool writes one,
+ * and containers of either format in sequence are wz_dissect_live_follow_next's
+ * to read. The field document's `capture_interfaces` lists one entry per file
+ * and the packet each begins at.
+ *
  * `len` is how much of the container is READABLE AND COMMITTED right now, and
  * it is an input length rather than a bound of any kind: this library reads no
  * byte past it, imposes no ceiling by it, and discards nothing for it. What
@@ -8300,6 +8326,10 @@ int wz_dissect_live_reassembled_bytes(const wz_dissect_live *h,
  * WZ_DISSECT_ERR_INVALID_ARG for a null pointer. `needed` is zero on every
  * failure. `out` must not overlap `bytes`.
  *
+ * Classic pcap files joined end to end are one container, their packets
+ * numbered on across the join (see "CLASSIC PCAP FILES JOINED END TO END" at
+ * wz_dissect_live_follow).
+ *
  * @bound cap buffer-capacity -- the size of YOUR array. This library imposes
  * nothing by it and discards nothing for it: below the length it writes
  * nothing at all, and `needed` says how much there is. */
@@ -8358,6 +8388,11 @@ typedef struct wz_dissect_raw_packet {
  * flags is the word as the block carried it, 0 with has_flags 0 when the block
  * carried none (a classic pcap record never does), so a writer's explicit 0
  * ("direction not known") is told from silence.
+ *
+ * Classic pcap files joined end to end are one container (see "CLASSIC PCAP
+ * FILES JOINED END TO END" at wz_dissect_live_follow): each packet is matched
+ * against its own file's link type, and its offset counts from the first byte
+ * of the joined bytes.
  *
  * WZ_DISSECT_ERR_BAD_CAPTURE when the container does not read;
  * WZ_DISSECT_ERR_INVALID_ARG for a NULL bytes, needed or partial, or out NULL
@@ -10206,6 +10241,9 @@ void wz_dissect_live_close(wz_dissect_live *h);
  * Decryption Secrets Blocks and its Interface Statistics all reach the
  * dissection exactly as they do for wz_dissect_pcap_summary. That is the whole
  * reason this is a door rather than advice to loop over the packets yourself.
+ * Classic pcap files joined end to end are one capture, each file's packets
+ * read under its own header (see "CLASSIC PCAP FILES JOINED END TO END" at
+ * wz_dissect_live_follow).
  *
  * The handle is an ORDINARY live handle: release it with
  * wz_dissect_live_close, read what a ceiling took with wz_dissect_live_lost,

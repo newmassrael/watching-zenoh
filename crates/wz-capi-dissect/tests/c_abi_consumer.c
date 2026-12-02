@@ -4911,8 +4911,11 @@ int main(void) {
      * arrive; nothing retires.
      * 90: a row's `sn` gains `hole`, `filled_sn` and `hole_remaining`, and
      * `sn.verdict` the word `reordered`, a late frame into a gap's hole.
-     * Keys and a word arrive; nothing retires. */
-    revisioned[2].revision = 90;
+     * Keys and a word arrive; nothing retires.
+     * 91: `capture_interfaces` lists a classic pcap's file headers too, and
+     * each entry gains `section_first_packet`, the packet its section
+     * begins at. A key arrives; nothing retires. */
+    revisioned[2].revision = 91;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);

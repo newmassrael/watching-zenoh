@@ -7274,6 +7274,10 @@ mod tests {
     // read by one handle, against the same capture read as one.
     mod next_container;
 
+    // Classic pcap files joined end to end, through every door that takes a
+    // container, against the same packets merged into one file.
+    mod joined_pcap;
+
     /// R311y873 — THE HEADER NAMES EVERY `payload_decode` STATE THE LIBRARY
     /// CAN EMIT.
     ///
