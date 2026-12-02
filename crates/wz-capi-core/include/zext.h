@@ -2561,6 +2561,50 @@ z_result_t zext_object_pool_class(size_t class_index,
  * which keeps them. */
 z_result_t zext_object_pool_release(void);
 
+/* The numbers zext_object_pool_kind reports one pool by: each kind of object
+ * the program holds keeps its number in every build (a number between them is
+ * a kind whose objects take no slot), and after the kinds come the pools of
+ * payload blocks, small, middle and largest. */
+#define ZEXT_OBJECT_POOL_KIND_SESSION 0
+#define ZEXT_OBJECT_POOL_KIND_SAMPLE 6
+#define ZEXT_OBJECT_POOL_KIND_REPLY 7
+#define ZEXT_OBJECT_POOL_KIND_QUERY 8
+#define ZEXT_OBJECT_POOL_KIND_CONFIG 10
+#define ZEXT_OBJECT_POOL_KIND_HELLO 11
+#define ZEXT_OBJECT_POOL_KIND_QUERIER 12
+#define ZEXT_OBJECT_POOL_KIND_KEYEXPR 13
+#define ZEXT_OBJECT_POOL_KIND_ENCODING 14
+#define ZEXT_OBJECT_POOL_KIND_GET 15
+#define ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET 16
+#define ZEXT_OBJECT_POOL_KIND_DECL_WATCH 18
+#define ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER 19
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER 20
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER 21
+#define ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER 22
+#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK 23
+#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK 24
+#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK 25
+#define ZEXT_OBJECT_POOL_KINDS 26
+
+typedef struct zext_object_pool_kind_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t slot_bytes;
+  size_t slots;
+  size_t in_use;
+  size_t high_water;
+  size_t refused;
+  size_t bytes;
+} zext_object_pool_kind_t;
+
+/* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes
+ * of one of its slots, and while pools are reserved its slots, the bytes
+ * those take (bytes), those in use, the most in use at once and the objects
+ * it refused. Z_OK; _Z_ERR_NULL for a NULL out; Z_EINVAL for a struct_size
+ * short of the struct or a number no kind has (a gap, or past the last);
+ * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
+ * the cooperative engine lies in its own arena). A refusal writes nothing. */
+z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
+
 /* ================================================ the message catalog
  *
  * A deployment's messages, declared once as data: one JSON5 text names the

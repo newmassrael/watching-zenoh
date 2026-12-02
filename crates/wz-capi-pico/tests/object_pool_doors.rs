@@ -18,10 +18,16 @@ use std::ffi::{CStr, CString};
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::object_pool::{
     zext_object_pool_bytes, zext_object_pool_class, zext_object_pool_class_t,
-    zext_object_pool_counts_t, zext_object_pool_release, zext_object_pool_reserve,
-    ZEXT_OBJECT_POOL_CLASSES,
+    zext_object_pool_counts_t, zext_object_pool_kind, zext_object_pool_kind_t,
+    zext_object_pool_release, zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES,
+    ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_KEYEXPR,
+    ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
+    ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SESSION,
+    ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
 };
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+use wz_capi_pico::result::{
+    ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_drop, z_bytes_move, z_config_default,
     z_config_loan_mut, z_config_move, z_declare_publisher, z_internal_bytes_check,
@@ -55,6 +61,14 @@ fn in_use() -> usize {
 
 fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
+}
+
+/// The pool of one kind as `zext_object_pool_kind` reports it.
+fn kind(number: usize) -> zext_object_pool_kind_t {
+    let mut out = zext_object_pool_kind_t::default();
+    // SAFETY: `out` is a live struct.
+    assert_eq!(unsafe { zext_object_pool_kind(number, &mut out) }, Z_OK);
+    out
 }
 
 /// A payload made by the copying constructor, and the code it answered.
@@ -167,6 +181,30 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         );
         assert_eq!(classes()[0].slot_bytes, 16);
         assert_eq!(classes()[1].slot_bytes, 32);
+        // With none reserved a kind's pool reports the bytes of its slot alone.
+        let sample = kind(ZEXT_OBJECT_POOL_KIND_SAMPLE);
+        assert!(sample.slot_bytes > 0);
+        assert_eq!((sample.slots, sample.in_use, sample.bytes), (0, 0, 0));
+        let mut untouched = zext_object_pool_kind_t {
+            in_use: 9,
+            ..Default::default()
+        };
+        for number in [1, ZEXT_OBJECT_POOL_KINDS] {
+            assert_eq!(zext_object_pool_kind(number, &mut untouched), Z_EINVAL);
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        assert_eq!(
+            zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched),
+            ZEXT_ERR_UNSUPPORTED,
+            "a session of the cooperative engine lies in its own arena"
+        );
+        #[cfg(feature = "engine-tokio")]
+        assert_eq!(
+            zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched),
+            Z_OK
+        );
+        #[cfg(not(feature = "engine-tokio"))]
+        assert_eq!(untouched.in_use, 9, "a refusal writes nothing");
         let (mut early, code) = payload(c"made before any reservation");
         assert_eq!(code, Z_OK);
         assert!(slots() > 0, "the first object reserved the build's pools");
@@ -335,6 +373,14 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert!(!z_internal_bytes_check(&fifth));
         assert_eq!((in_use(), refused()), (4, 1));
+        // The small blocks' pool alone counts them, and no kind of the same slot size does.
+        let small = kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK);
+        assert_eq!(
+            (small.slots, small.in_use, small.high_water, small.refused),
+            (4, 4, 4, 1)
+        );
+        assert_eq!(small.bytes, 4 * small.slot_bytes);
+        assert_eq!(kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR).in_use, 0);
 
         // ARM 4b: a payload no pool of payload blocks has a block for (the small blocks are too
         // small, and the counts state no larger ones) is refused before it takes a place, the
@@ -347,6 +393,14 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         );
         assert!(!z_internal_bytes_check(&large));
         assert_eq!((in_use(), refused()), (4, 2), "no place was taken for it");
+        // Its refusal is counted against the smallest pool whose blocks would hold it, which
+        // has none, and not against the small blocks'.
+        assert_eq!(kind(ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK).refused, 1);
+        assert_eq!(
+            kind(ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK).refused
+                + kind(ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK).refused,
+            1
+        );
         assert!(source.iter().all(|&byte| byte == 0x5A));
 
         // ARM 5: the pools are kept while they hold an object.
@@ -427,6 +481,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let (refused_key, code) = declared_keyexpr(&session, c"wz/pool/key/b");
         assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert!(!wz_capi_pico::z_internal_keyexpr_check(&refused_key));
+        let keys = kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR);
+        assert_eq!((keys.slots, keys.in_use, keys.refused), (1, 1, 1));
         assert_eq!(
             wz_capi_pico::z_undeclare_keyexpr(
                 z_session_loan(&session),
@@ -439,6 +495,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             open_in_use,
             "an undeclared key gives its place back"
         );
+        let keys = kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR);
+        assert_eq!((keys.in_use, keys.high_water, keys.refused), (0, 1, 1));
 
         // ARM 8c: the queriers' places likewise.
         #[cfg(feature = "query")]
