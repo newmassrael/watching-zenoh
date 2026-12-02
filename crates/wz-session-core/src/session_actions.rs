@@ -9182,9 +9182,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `ignore-and-replay` out, nor for a session that runs under another value; on
     /// `session-slot` an answer past [`HELD_ANSWER_MAX`] leaves the hold empty, and on every
     /// other profile the hold takes the answer whole.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+    // Built where an answer is written: by the lend-only writer of either message for either
+    // role (`hold_if_answer`), and otherwise by the acceptor's InitAck and the initiator's
+    // OpenSyn, each compiled only with its message's body and its role.
+    #[cfg(any(
+        all(
+            feature = "tx-lend-only",
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        all(feature = "codec-init-body", feature = "session-unicast-accept"),
+        all(feature = "codec-open-body", feature = "session-unicast-open")
     ))]
     fn hold_handshake_answer(&self, bytes: &[u8]) {
         if !matches!(
