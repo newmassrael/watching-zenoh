@@ -5076,19 +5076,30 @@ mod tests {
         }
     }
 
-    /// The ABI's places on use, each kind counted to its build bound, are zero bytes past the
-    /// places' sizes, and places of all zero bytes count every kind to its bound with none lent;
-    /// a kind counted under its bound holds that count. Turned red by a count kept as itself (zero
-    /// bytes a table of no places) or a lowered count read the wrong way round.
+    /// The ABI's places on use, each kind counted to its build bound, are zero counts past the
+    /// places' sizes: zeroed places of a kind that names a place's bytes count it to its bound
+    /// with none lent, a kind that names no place lends none, as the arena's form holds no table
+    /// of it, and a kind counted under its bound holds that count. Turned red by a count kept as
+    /// itself (zero a table of no places), a lowered count read the wrong way round, or a kind of
+    /// no place counted as one that lends.
     #[cfg(wz_on_use)]
     #[test]
     fn the_on_use_places_of_the_bound_are_zero_counts() {
+        /// `places` with a place of a few bytes named for every kind.
+        fn naming_each(mut places: EntityPlaces) -> EntityPlaces {
+            for own in &mut places.kinds {
+                own.bytes = ARENA_ALIGN;
+            }
+            places
+        }
         let at_bound = EntityPlaces::counted(
             &PlaceRows::default(),
             entity_rows(&SessionLimits::BUILD).expect("the build's limits"),
         );
         // SAFETY: `EntityPlaces` is plain counts and `Cell`s of counts, any zero of which is valid.
         let zeroed: EntityPlaces = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let named = naming_each(unsafe { core::mem::zeroed() });
         for kind in EntityKind::ALL {
             let own = &at_bound.kinds[kind as usize];
             assert_eq!(
@@ -5096,11 +5107,13 @@ mod tests {
                 (0, 0),
                 "{kind:?} at its bound"
             );
-            assert_eq!(zeroed.counts(kind), (0, kind_bound(kind)), "{kind:?}");
+            assert_eq!(named.counts(kind), (0, kind_bound(kind)), "{kind:?}");
+            assert_eq!(zeroed.counts(kind), (0, 0), "{kind:?} names no place");
+            assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
         }
         let mut rows = EntityRows::NONE;
         rows.kinds[EntityKind::Querier as usize] = 1;
-        let lowered = EntityPlaces::counted(&PlaceRows::default(), rows);
+        let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
         assert_eq!(
             lowered.counts(EntityKind::Querier),
             (0, 1.min(kind_bound(EntityKind::Querier)))
