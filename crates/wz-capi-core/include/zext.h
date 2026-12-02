@@ -2116,6 +2116,25 @@ z_result_t zext_close_declared(z_loaned_session_t *session,
                                zext_declaration_t *declarations, size_t count);
 #endif
 
+#if defined(WZ_FEATURE_LINK_PEER) && WZ_FEATURE_LINK_PEER == 1
+/* The node at the far end of the link a message came over, as the link's
+ * handshake named it, written to out. Not the message's source: a message
+ * routed to this node names the node that sent it (z_sample_source_info, a
+ * reply's replier), and its link's peer is the node that forwarded it. A
+ * clone of the message keeps it. Z_OK; Z_ERR_INVALID for a message of the
+ * session's own, one the program made, one recovered from a cache, and one
+ * whose link named no node (a multicast group's), out left as it was;
+ * ZEXT_ERR_UNSUPPORTED where the engine names no link's peer (the tokio
+ * engine); Z_ERR_NULL for a NULL message or out. */
+z_result_t zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
+#endif
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+#endif
+#endif
+
 /* ================================================ callbacks
  *
  * This section states how the cooperative engine calls a program's

@@ -5016,6 +5016,22 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> registry::FaceNodes
     }
 }
 
+/// The node at the far end of face `face`'s link, as the link's handshake named it: what a
+/// message the face carried states as its link's peer (`wz_session_core::link_peer`). None for a
+/// face the table holds no more and for one whose peer said nothing of itself, a group's face
+/// among them, which no one node is at the far end of.
+#[cfg(all(feature = "link-peer", not(wz_round)))]
+fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static>(
+    faces: &FaceTable<FaceRec<C, L>>,
+    face: registry::HeldFace,
+) -> Option<SessionZid> {
+    let place = faces.place(face.at())?;
+    if place.row.id != face.id() {
+        return None;
+    }
+    place.face.facts(place.row)?.peer
+}
+
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
 /// table of faces holding the engine's record `Rec` of each face: named by type alone, never made.
 struct CoopSession<Rec>(

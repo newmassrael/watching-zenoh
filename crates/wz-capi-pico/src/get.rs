@@ -296,6 +296,10 @@ impl ReplyMarshal {
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
         sample.source_info = view.source_info();
+        #[cfg(feature = "link-peer")]
+        {
+            sample.link_peer = view.link_peer();
+        }
         Self {
             is_ok,
             sample: SampleMarshal::unbound(),
@@ -306,6 +310,13 @@ impl ReplyMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
         }
+    }
+
+    /// The node at the far end of the link the reply came over, when its engine named one, on
+    /// either arm: the reply's own, which a kept reply copied with its parts.
+    #[cfg(feature = "link-peer")]
+    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
+        self.parts.link_peer()
     }
 
     /// Point every cached view at this marshal's own fields. MUST run only once
@@ -417,7 +428,7 @@ crate::abi::impl_boxed_element!(
 ///
 /// # Safety
 /// `reply` must be null or a pointer this crate handed to a reply callback.
-unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
+pub(crate) unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
     if reply.is_null() {
         return None;
     }
@@ -2341,6 +2352,47 @@ mod tests {
             self.time
                 .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] })
         }
+    }
+
+    /// A reply names the node at the far end of its link where its engine stated one, and a copy
+    /// kept past its callback keeps it; a reply its engine stated none for is answered as one of no
+    /// link. Turned red by a marshal that does not read it off its view (`ReplyMarshal::new`) or a
+    /// kept copy that drops it (`SampleParts::write_kept`).
+    #[cfg(feature = "link-peer")]
+    #[test]
+    fn a_reply_and_its_kept_copy_name_the_link_peer() {
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        let read = |marshal: &ReplyMarshal| {
+            let mut out = crate::zid::z_id_t { id: [0; 16] };
+            let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+            // SAFETY: a reply this crate marshalled, and an out of this frame.
+            let code = unsafe { crate::link_peer::zext_reply_link_peer(loaned, &mut out) };
+            (code, out.id)
+        };
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&[0xc1; 4]);
+        let (named, none) = if crate::link_peer::CARRIED {
+            ((Z_OK, id), Z_ERR_INVALID)
+        } else {
+            ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
+        };
+        let view = Stamped { time: Some(42) };
+        let linked = wz_session_core::link_peer::LinkedReply {
+            inner: &view,
+            link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+        };
+        // SAFETY: the marshal is dropped before `linked` and `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&linked) };
+        marshal.bind();
+        assert_eq!(read(&marshal), named);
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        assert_eq!(read(&kept), named, "the kept copy keeps it");
+        // SAFETY: the marshal is dropped before `view`.
+        let mut plain = unsafe { ReplyMarshal::new(&view) };
+        plain.bind();
+        assert_eq!(read(&plain).0, none, "a reply of no link");
     }
 
     /// A reply's payload is read where the view holds it, with nothing copied for the callback,

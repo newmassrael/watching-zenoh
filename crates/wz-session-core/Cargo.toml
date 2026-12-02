@@ -212,6 +212,15 @@ shared-application-half = ["alloc", "link-sets"]
 # (`shared-application-half`) and by the cooperative engine's `link-sets`.
 link-sets = []
 
+# `link-peer`: the node at the far end of the link each message came over, as the link's handshake
+# named it, carried by the sample, query and reply views (`SampleView::link_peer`,
+# `QueryView::link_peer`, `ReplyView::link_peer`) for an engine that knows the face a message came
+# over to state it (`link_peer`, `SampleRef::with_link_peer`), and kept by a reply a consolidating
+# get holds. Without it no view carries one and neither a sample nor a held reply keeps room for it,
+# as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
+# the pico ABI's capability of the same name selects.
+link-peer = []
+
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
 # publish that found no room (`publisher-admission-retry`) and the all-or-none form

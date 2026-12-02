@@ -361,10 +361,24 @@ z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
 `Z_OK` with the zid the link's handshake gave; `Z_ERR_INVALID` for a message that came from the
 session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A clone keeps it.
 
-**Engines.** The dispatch of a message knows its face; the face's zid travels with the sample, the
-query and the reply views (`wz_session_core::sink::SampleRef`, the query and reply views) as a
-`SessionZid` by value, in a build with the session core's `link-peer`, which this capability
-selects.
+**Engines.** The session's tables read a message off a face's records and do not know the zid the
+face's link was given at its handshake; the engine that holds the face does, and states it on the
+view it hands on, in a build with the session core's `link-peer`, which this capability selects
+(`wz_session_core::link_peer`). A sample carries it as a field (`SampleRef::with_link_peer`); a
+query and a reply, whose views the tables build, are wrapped in `LinkedQuery` and `LinkedReply`,
+which answer it and are the inner view otherwise. A reply a consolidating get holds keeps it in its
+row (`HeldReply`), and the views that hide a timestamp hand it on. The cooperative engine reads the
+face's peer as it hands each record out (`hand_lent_push_held`, `hand_query`, `hand_reply`,
+`hand_token`); a group's face names no node, so its messages answer `Z_ERR_INVALID`. The form that
+hands messages out of the session's round (`wz_round`) keeps no face with them
+(`wz_capi_coop::LINK_PEER_CARRIED`), and the tokio engine's path of the C library is to be removed
+(P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `Z_ERR_INVALID`, so a program does not
+read a message of a link as one of no link.
+
+**Size.** The capability is off by default and named by no release profile. Without it no view,
+marshal or held reply keeps a byte of the peer, so the default build's sample, query and reply
+objects keep their sizes; with it each grows by the `Option<SessionZid>` it keeps, as measured
+below.
 
 ## 8. A hold of the links' transmit admission, for a test
 
@@ -461,8 +475,10 @@ profile names it with its size row.
   catch-up and the live paths, the undeclaration's key handed to the observers by the peer tables.
 - Sections 7, 8 and 9 change what an engine carries; each is its own commit, and what is not
   landed with this lane is carried by the debt under its section. What each needs:
-  - 7: the link's peer carried by the sample, query and reply views of the session core and kept by
-    the pico objects that hold them, whose sizes are pico's and need a ruling to grow.
+  - 7: landed in its own commit behind its own capability, off by default (the ruling: the default
+    build's objects keep their sizes, a build that names it grows), on the cooperative engine's
+    form that reads each record off its face; the round and the tokio engine refuse it. An
+    advanced subscriber's samples handed through its machine are not yet shown to carry it.
   - 8: landed in its own commit, on the forms section 8 names; the single-threaded arm, the round
     and the tokio engine refuse it.
   - 9: landed in its own commit on the cooperative engine; the tokio engine refuses it. Its close

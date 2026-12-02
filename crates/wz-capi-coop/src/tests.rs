@@ -4958,6 +4958,16 @@ mod get;
     feature = "threads"
 ))]
 mod get_target;
+// Each message names its link's peer, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "link-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    not(wz_round)
+))]
+mod link_peer;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;

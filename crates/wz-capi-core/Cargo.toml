@@ -638,6 +638,9 @@ callbacks-refused = []
 # unsupported, features here because every capability is one of the core's.
 transmit-hold = ["multi-thread"]
 open-declared = []
+# The node at the far end of each message's link, which the cooperative engine of the pico ABI
+# names and the model answers unsupported.
+link-peer = []
 # wz's own doors of the pico ABI made after the ones above, each a capability off by default
 # (`docs/design/zext-publication-options.md`).
 locality-check = ["unstable-api"]

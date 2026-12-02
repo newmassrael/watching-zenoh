@@ -1478,6 +1478,20 @@ abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors)."
 
+# The node at the far end of the link each sample, query and reply came over, as the link's
+# handshake named it. Off by default: without it the views of a message keep no room for it, so the
+# objects keep zenoh-pico's sizes; zenoh-pico says of a message only the source its publisher
+# stated. The cooperative engine names the peer; the tokio engine answers the doors unsupported.
+[[capability]]
+id = "link-peer"
+kconfig = "WZ_CAP_LINK_PEER"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors)."
+
 # A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
 # targeted-query policy; without it no door names a target and the policy's refusal of one stays in
 # the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has

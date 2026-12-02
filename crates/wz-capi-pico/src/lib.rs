@@ -592,6 +592,10 @@ pub mod message_payload;
 // (`zext.h`) of the unstable surface.
 #[cfg(feature = "object-pool")]
 pub mod object_pool;
+// The node at the far end of the link each sample, query and reply came over: wz doors
+// (`zext.h`).
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
 // A session opened with its declarations and closed with them: wz doors (`zext.h`).
 #[cfg(feature = "open-declared")]
 pub mod open_declared;
