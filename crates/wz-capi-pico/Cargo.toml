@@ -986,6 +986,33 @@ callbacks-refused = ["wz-capi-core?/callbacks-refused"]
 # channels take every part of themselves from the heap; these take none on either engine. Off by
 # default, as zenoh-pico has no such doors.
 placed-channels = ["wz-capi-core?/placed-channels"]
+# wz's own doors that zenoh-pico has no switch for and that no build had before they were made, each
+# its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
+# none of them (`docs/design/zext-publication-options.md`).
+# `locality-check`: `zext_locality_allows_local` and `zext_locality_allows_remote`, zenoh-pico's two
+# predicates of a locality, which its library keeps to itself. They read no session, so they select
+# no engine.
+locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
+# `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
+# they lie, with no heap. It reads no session, so it selects no engine.
+encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
+# `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
+# a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
+# became of it, and `zext_declare_publisher`, a publisher for one node. The node is a statement of
+# the publish (`wz-session-core`'s `publish-statements`), which the cooperative engine sends only
+# with its `publish-target`, selected here where that engine is the build's; the tokio engine sends
+# one in every build and declares no publisher for one node.
+publication-options = [
+    "unstable-api",
+    "wz-session-core/publish-statements",
+    "wz-capi-core?/publication-options",
+    "wz-capi-coop?/publish-target",
+]
+# `publisher-settings`: `zext_publisher_settings` and `zext_publisher_set_settings`, a live
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_encoding`, the
+# encoding it was declared with read as `encoding-parts` reads one. The settings are the
+# publisher's own word, which every engine's publish reads alike, so it selects no engine.
+publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).
@@ -1155,6 +1182,10 @@ pinning-lock = [
     "get-to-peer",
     "callbacks-refused",
     "placed-channels",
+    "locality-check",
+    "encoding-parts",
+    "publication-options",
+    "publisher-settings",
     "gossip",
     "multi-thread",
     "single-thread",

@@ -1030,7 +1030,8 @@ pub enum StatementNotHonoured {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
-    /// The one node a query is addressed to (policy `targeted-query`).
+    /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
+    /// `targeted-publication`) is addressed to.
     TargetPeer,
 }
 
@@ -1046,6 +1047,7 @@ impl StatementNotHonoured {
             Some(PublishStatement::Links) => Err(Self::Links),
             Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
             Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
+            Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
         }
     }
 
@@ -1084,7 +1086,8 @@ impl core::fmt::Display for StatementNotHonoured {
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query to one node (policy targeted-query)"
+                "this engine does not address a query, a publish or a publisher to one node \
+                 (policy targeted-query or targeted-publication)"
             }
         })
     }
@@ -2700,6 +2703,11 @@ mod tests {
         assert_eq!(
             StatementNotHonoured::of_publish(&PublishOptions::put().with_atomic_tx()),
             Err(StatementNotHonoured::AtomicTx)
+        );
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
+        assert_eq!(
+            StatementNotHonoured::of_publish(&PublishOptions::put().with_target_peer(node)),
+            Err(StatementNotHonoured::TargetPeer)
         );
         assert_eq!(
             StatementNotHonoured::of_query(&QueryOptions::default()),

@@ -232,6 +232,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         count_local: false,
         schema: None,
         links,
+        node: None,
     };
     let router = Router::start(CatchAll::Held);
     let engine = open_on_sets(&router);

@@ -89,6 +89,7 @@ use crate::query::stage_queryable_interest;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::{Listener, ListenerKind, RowCallback};
+use crate::session_zid::SessionZid;
 use crate::sink::RowAccess;
 use crate::slot_map::{
     Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
@@ -639,6 +640,12 @@ pub trait PeerDeclarations {
     /// Whether any face's peer declared an entity `plane` counts on a key that reaches `key`.
     fn declares(&self, plane: Plane, key: &str) -> bool;
 
+    /// [`Self::declares`] of the faces whose peer is the node `node` names alone, compared as
+    /// [`crate::peer_target::names_node`] compares a node: what a write filter addressed to one
+    /// node counts ([`SessionTables::address_write_filter`]). `false` where no face's peer is
+    /// that node, or where the faces' peers said nothing of who they are.
+    fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -650,6 +657,10 @@ pub struct NoPeers;
 
 impl PeerDeclarations for NoPeers {
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
+        false
+    }
+
+    fn declares_at(&self, _plane: Plane, _key: &str, _node: &[u8]) -> bool {
         false
     }
 
@@ -1394,6 +1405,11 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// set, `entity-link-restriction`): every link until its entity's ABI limits it
     /// ([`SessionTables::limit_write_filter_links`]).
     links: Cell<RowLinks>,
+    /// The one node every write of its entity is addressed to (a publisher declared for one
+    /// node), whose face's peer alone its answer and its listeners count
+    /// ([`SessionTables::address_write_filter`]); `None` for every node.
+    #[cfg(feature = "publish-statements")]
+    node: Cell<Option<SessionZid>>,
     /// How a write of the filter's entity that brings nothing of its own is sent the plain way,
     /// stated by that entity ([`SessionTables::keep_write_filter_plain`]); `None` sends it the
     /// general way.
@@ -1568,6 +1584,19 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// entity its ABI limited to none.
     pub fn links(&self) -> RowLinks {
         self.links.get()
+    }
+
+    /// The one node every write of its entity is addressed to, `None` for every node: always
+    /// `None` in a build without `publish-statements`, where no filter is addressed.
+    pub fn node(&self) -> Option<SessionZid> {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.node.get()
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            None
+        }
     }
 
     /// How a write that brings nothing of its own is sent the plain way, when its entity said.
@@ -4502,6 +4531,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             matching: Cell::new(false),
             verdict: Cell::new(None),
             links: Cell::new(RowLinks::ANY),
+            #[cfg(feature = "publish-statements")]
+            node: Cell::new(None),
             #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -4811,17 +4842,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         peers: &impl PeerDeclarations,
     ) -> bool {
         let key = text(&row.key);
-        if row.count_local && self.local_declares(row.plane, key) {
+        let node = row.node();
+        // A write addressed to one node reaches none of the session's own subscribers.
+        if node.is_none() && row.count_local && self.local_declares(row.plane, key) {
             return true;
         }
         let written = peers.written();
         match row.verdict.get() {
             Some((at, verdict)) if at == written => verdict,
             _ => {
-                let verdict = peers.declares(row.plane, key);
+                let verdict = match &node {
+                    Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+                    None => peers.declares(row.plane, key),
+                };
                 row.verdict.set(Some((written, verdict)));
                 verdict
             }
+        }
+    }
+
+    /// Whether what write filter `row` counts is declared, read fresh for its listeners: by a
+    /// peer, or with its `count_local` by the session itself; by the face of the one node it is
+    /// addressed to alone where it is ([`Self::address_write_filter`]).
+    fn row_matches(&self, row: &WriteFilterRow<P::Key>, peers: &impl PeerDeclarations) -> bool {
+        let key = text(&row.key);
+        match row.node() {
+            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+            None => self.matches(row.plane, key, row.count_local, peers),
         }
     }
 
@@ -4836,6 +4883,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         };
         row.links.set(links);
+        true
+    }
+
+    /// Address every write of write filter `filter`'s entity to the node `node` names alone (a
+    /// publisher declared for one node): stated once, when the entity is declared, before any of
+    /// its writes. From then on the filter's answer and its listeners count what that node's face
+    /// declared alone, and the filter keeps no plain way, which writes to every face
+    /// ([`Self::keep_write_filter_plain`]). Whether the tables hold the filter; one they do not
+    /// keeps nothing.
+    #[cfg(feature = "publish-statements")]
+    pub fn address_write_filter(&self, filter: WriteFilterHandle, node: SessionZid) -> bool {
+        let Some(row) = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter))
+        else {
+            return false;
+        };
+        row.node.set(Some(node));
+        // An answer kept for every node is not the one node's.
+        row.verdict.set(None);
+        #[cfg(feature = "alloc")]
+        row.plain.set(None);
+        #[cfg(all(feature = "alloc", feature = "codec-push"))]
+        row.planned.set(None);
         true
     }
 
@@ -4858,6 +4929,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
         row.planned.set(None);
+        // A write addressed to one node is never sent the plain way, which writes to every face.
+        let plain = plain.filter(|_| row.node().is_none());
         row.plain.set(plain.map(|(params, key)| {
             // A build with no Push codec writes no head, and reads nothing of the declaration.
             #[cfg(not(feature = "codec-push"))]
@@ -4901,7 +4974,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.listeners == 0 {
                 continue;
             }
-            let now = self.matches(row.plane, text(&row.key), row.count_local, peers);
+            let now = self.row_matches(row, peers);
             if now != row.matching.get() {
                 row.matching.set(now);
                 return Some((handle, now));

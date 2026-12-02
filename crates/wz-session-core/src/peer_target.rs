@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Addressing a query to one node: the part of the `targeted-query` policy that every engine
-//! shares.
+//! Addressing a query or a write to one node: the part of the `targeted-query` and
+//! `targeted-publication` policies that every engine shares.
 //!
 //! # The decision
 //!
@@ -26,6 +26,15 @@
 //! `None` is upstream's query, and it is the only one a session without the policy has. A call
 //! that names a node on such a session is refused by [`crate::peer_target::admit_by`] with a
 //! reason, not ignored.
+//!
+//! # A write addressed to one node
+//!
+//! A put or a delete names a node by the same identity and goes out as a named query does: on
+//! that node's link alone, to no group and to none of the session's own subscribers. A publisher
+//! may name the node as it is declared, and then every write it makes is addressed to that node and
+//! its matching status counts that node's subscribers alone. Both are admitted by their own policy,
+//! `targeted-publication` ([`crate::peer_target::admit_publication_by`]), so a deployment that
+//! addresses its queries does not address its writes by the same switch.
 
 /// The longest node identity, in bytes. A session identity is 1 to 16 bytes on the wire.
 pub const MAX_PEER_ID_BYTES: usize = 16;
@@ -37,7 +46,8 @@ pub enum PeerTargetError {
     Empty,
     /// The identity has more than [`MAX_PEER_ID_BYTES`] bytes.
     TooLong(usize),
-    /// The build's `targeted-query` policy is off, so no query may name a node.
+    /// The session's policy that admits the call is off (`targeted-query` for a query,
+    /// `targeted-publication` for a put, a delete or a publisher), so it may name no node.
     PolicyOff,
 }
 
@@ -50,8 +60,8 @@ impl core::fmt::Display for PeerTargetError {
                 "a query target of {n} bytes is longer than the {MAX_PEER_ID_BYTES} a node identity has"
             ),
             Self::PolicyOff => f.write_str(
-                "this build does not let a query be addressed to one node \
-                 (policy targeted-query is off)",
+                "this session does not let the call be addressed to one node \
+                 (policy targeted-query or targeted-publication is off)",
             ),
         }
     }
@@ -85,6 +95,20 @@ pub const fn admit(target: Option<&[u8]>, enabled: bool) -> Result<(), PeerTarge
     }
 }
 
+/// Whether `zid`, a node's identity as its link's handshake gave it, is the node `target` names:
+/// the two compared zero-padded to [`MAX_PEER_ID_BYTES`], so an identity a C ABI pads to sixteen
+/// bytes and one the wire carries with its trailing zero bytes cut name one node. The one test
+/// every engine makes of a face for a call addressed to one node; an identity longer than a node's
+/// names none.
+pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
+    fn padded(bytes: &[u8]) -> Option<[u8; MAX_PEER_ID_BYTES]> {
+        let mut out = [0u8; MAX_PEER_ID_BYTES];
+        out.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(out)
+    }
+    matches!((padded(target), padded(zid)), (Some(a), Some(b)) if a == b)
+}
+
 /// [`admit`] by the `targeted-query` policy of `policy`, the snapshot of the session the query
 /// is made on: the call an entry point that holds that snapshot makes.
 pub const fn admit_by(
@@ -92,6 +116,15 @@ pub const fn admit_by(
     policy: &crate::policy::SessionPolicy,
 ) -> Result<(), PeerTargetError> {
     admit(target, policy.targeted_query())
+}
+
+/// [`admit`] by the `targeted-publication` policy of `policy`, the snapshot of the session a put
+/// or a delete is made on or a publisher is declared on.
+pub const fn admit_publication_by(
+    target: Option<&[u8]>,
+    policy: &crate::policy::SessionPolicy,
+) -> Result<(), PeerTargetError> {
+    admit(target, policy.targeted_publication())
 }
 
 #[cfg(test)]
@@ -105,6 +138,24 @@ mod tests {
         assert_eq!(
             admit_by(None, &crate::policy::SessionPolicy::defaults()),
             Ok(())
+        );
+    }
+
+    /// A node is named whatever trailing zero bytes either side carries, and by no other node's
+    /// identity or one longer than a node's. Turned red by a comparison of the bytes as given, which
+    /// misses a padded identity.
+    #[test]
+    fn a_node_is_named_by_its_identity_padded() {
+        assert!(names_node(&[0xc7, 0xd1], &[0xc7, 0xd1]));
+        assert!(names_node(&[0xc7, 0xd1], &[0xc7, 0xd1, 0, 0]));
+        let mut padded = [0u8; MAX_PEER_ID_BYTES];
+        padded[..2].copy_from_slice(&[0xc7, 0xd1]);
+        assert!(names_node(&padded, &[0xc7, 0xd1]));
+        assert!(!names_node(&[0xc7, 0xd1], &[0xc7, 0xd2]));
+        assert!(!names_node(&[0xc7], &[0xc7, 0xd1]));
+        assert!(
+            !names_node(&[0xc7; 17], &[0xc7; 17]),
+            "longer than a node's"
         );
     }
 
@@ -140,6 +191,52 @@ mod tests {
         let no_zid: [u8; 0] = [];
         assert_eq!(admit_by(Some(&no_zid), &on), Err(PeerTargetError::Empty));
         assert_eq!(admit_by(Some(&zid), &off), Err(PeerTargetError::PolicyOff));
+    }
+
+    /// A write's target is admitted by `targeted-publication` alone: `targeted-query` on admits
+    /// none while it is off, and a query's target is not admitted by it. Turned red by an
+    /// admission of a write that reads the query's policy.
+    #[test]
+    fn a_writes_target_is_admitted_by_its_own_policy() {
+        use crate::policy::{SessionPolicy, TargetedPublication, TargetedQuery};
+        use crate::policy_binding::PolicyValue;
+        let zid = [7u8; 16];
+        assert_eq!(
+            admit_publication_by(None, &SessionPolicy::defaults()),
+            Ok(())
+        );
+        if TargetedPublication::DOMAIN.is_singleton() || TargetedQuery::DOMAIN.is_singleton() {
+            return;
+        }
+        let mut queries = SessionPolicy::defaults();
+        queries
+            .select_targeted_query(TargetedQuery::On)
+            .expect("the domain holds both values");
+        queries
+            .select_targeted_publication(TargetedPublication::Off)
+            .expect("the domain holds both values");
+        assert_eq!(
+            admit_publication_by(Some(&zid), &queries),
+            Err(PeerTargetError::PolicyOff)
+        );
+        assert_eq!(admit_by(Some(&zid), &queries), Ok(()));
+        let mut writes = queries;
+        writes
+            .select_targeted_query(TargetedQuery::Off)
+            .expect("the domain holds both values");
+        writes
+            .select_targeted_publication(TargetedPublication::On)
+            .expect("the domain holds both values");
+        assert_eq!(admit_publication_by(Some(&zid), &writes), Ok(()));
+        assert_eq!(
+            admit_by(Some(&zid), &writes),
+            Err(PeerTargetError::PolicyOff)
+        );
+        let no_zid: [u8; 0] = [];
+        assert_eq!(
+            admit_publication_by(Some(&no_zid), &writes),
+            Err(PeerTargetError::Empty)
+        );
     }
 
     #[test]

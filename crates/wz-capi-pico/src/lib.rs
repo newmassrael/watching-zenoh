@@ -495,6 +495,17 @@ pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
 // (the event ring of the observation plane).
 pub mod encoding;
+// An encoding read as its id, its text and its schema, in place: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "encoding-parts")]
+pub mod encoding_parts;
+// What one write states beside upstream's options and what became of it: wz doors (`zext.h`) of
+// the unstable surface; the statements every write's body takes are here in every build.
+pub mod publication;
+// A live publisher's settings, read and changed, and its declared encoding read as its parts: wz
+// doors (`zext.h`) of the unstable surface.
+#[cfg(feature = "publisher-settings")]
+pub mod publisher_settings;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
@@ -660,6 +671,9 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "encoding-parts",
+    feature = "publication-options",
+    feature = "publisher-settings",
     feature = "link-event-cause",
     feature = "object-pool",
     feature = "placed-channels",
@@ -681,6 +695,8 @@ mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "app-transport",
+    feature = "publication-options",
+    feature = "publisher-settings",
     feature = "link-event-cause",
     feature = "placed-channels",
     feature = "time-base",
@@ -702,6 +718,7 @@ mod sized_in;
 #[cfg(any(
     feature = "placed-channels",
     feature = "segment-sender",
+    feature = "publication-options",
     all(
         not(wz_additional_apart),
         any(

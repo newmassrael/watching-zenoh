@@ -1028,6 +1028,20 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Address every write of the entity holding write filter `filter` (a publisher) to the node
+    /// `node` names alone (policy `targeted-publication`, which the entry point admitted): the
+    /// filter's record keeps it, each write of the entity that names no node of its own is sent on
+    /// that node's link alone, to no group and to none of the session's own subscribers, and the
+    /// filter's answer and its matching listeners count what that node declared alone. The
+    /// provided answer is an engine's that keeps no such filter: refused as that statement
+    /// ([`Refusal::NotHonoured`]), the record left as it was.
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Refusal> {
+        let _ = (filter, node);
+        Err(Refusal::NotHonoured(
+            crate::StatementNotHonoured::TargetPeer,
+        ))
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.

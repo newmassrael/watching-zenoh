@@ -40,6 +40,8 @@ use crate::qos::Priority;
 use crate::sample::EncodingHint;
 use crate::sample::{EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, TimestampHint};
 use crate::send_wire_error::SendWireError;
+#[cfg(feature = "publish-statements")]
+use crate::session_zid::SessionZid;
 
 /// Options bundle for a publish. Carries the locality routing predicate
 /// (`allowed_destination`), the reliability and the [`SampleKind`] discriminator that selects Put
@@ -84,6 +86,14 @@ pub struct PublishOptions<'a> {
     /// when every link promised room.
     #[cfg(feature = "publish-statements")]
     pub atomic_tx: bool,
+    /// The one node the publish is sent to (as `targeted-query` addresses a query): `None` (the
+    /// default, and upstream's behaviour) sends to every link that wants it. A publish addressed
+    /// to a node goes on the link that reaches that node and on no other, to no multicast group
+    /// and not to the session's own subscribers; a node no link reaches is sent nothing, and the
+    /// publish is never widened to the others. The identity is the node's as the handshake gave
+    /// the link ([`crate::peer_target`]). Held by value, so options kept past their call keep it.
+    #[cfg(feature = "publish-statements")]
+    pub target_peer: Option<SessionZid>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -213,6 +223,8 @@ impl<'a> PublishOptions<'a> {
             admission_retry: self.admission_retry,
             #[cfg(feature = "publish-statements")]
             atomic_tx: self.atomic_tx,
+            #[cfg(feature = "publish-statements")]
+            target_peer: self.target_peer,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -247,6 +259,8 @@ impl<'a> PublishOptions<'a> {
             admission_retry,
             #[cfg(feature = "publish-statements")]
             atomic_tx,
+            #[cfg(feature = "publish-statements")]
+            target_peer,
             reliability,
             kind,
             timestamp,
@@ -269,6 +283,8 @@ impl<'a> PublishOptions<'a> {
                 admission_retry,
                 #[cfg(feature = "publish-statements")]
                 atomic_tx,
+                #[cfg(feature = "publish-statements")]
+                target_peer,
                 reliability,
                 kind,
                 timestamp,
@@ -355,6 +371,30 @@ impl<'a> PublishOptions<'a> {
     pub fn with_atomic_tx(mut self) -> Self {
         self.atomic_tx = true;
         self
+    }
+
+    /// Address the publish to the node `zid` names alone ([`Self::target_peer()`]). The entry point
+    /// admits it by the session's policy before it reaches an engine, and an engine that cannot
+    /// send to one node refuses it by name.
+    #[cfg(feature = "publish-statements")]
+    pub fn with_target_peer(mut self, zid: SessionZid) -> Self {
+        self.target_peer = Some(zid);
+        self
+    }
+
+    /// The one node the publish is addressed to, `None` for every node: always `None` in a build
+    /// without `publish-statements`, which holds no target, so an engine reads it whatever the
+    /// build.
+    #[inline]
+    pub fn target_peer(&self) -> Option<&[u8]> {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.target_peer.as_ref().map(SessionZid::as_slice)
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            None
+        }
     }
 
     /// Pin the reliability hint.
@@ -749,9 +789,9 @@ impl<'a> PublishOptions<'a> {
     }
 
     /// The first statement these options make beside what they send, in the order a set of
-    /// links, a retry, the all-or-none form: `None` for a publish that states none, as the
-    /// defaults do. What an engine that honours none of them refuses a publish by, and what keeps
-    /// a publish off the plain lane ([`Self::plain_put_params`]).
+    /// links, a retry, the all-or-none form, a target node: `None` for a publish that states
+    /// none, as the defaults do. What an engine that honours none of them refuses a publish by,
+    /// and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
     #[cfg(feature = "publish-statements")]
     pub fn statement(&self) -> Option<PublishStatement> {
         if self.links.is_restricted() {
@@ -760,6 +800,8 @@ impl<'a> PublishOptions<'a> {
             Some(PublishStatement::AdmissionRetry)
         } else if self.atomic_tx {
             Some(PublishStatement::AtomicTx)
+        } else if self.target_peer.is_some() {
+            Some(PublishStatement::TargetPeer)
         } else {
             None
         }
@@ -785,6 +827,8 @@ pub enum PublishStatement {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
+    /// The one node a publish is addressed to ([`PublishOptions::target_peer()`]).
+    TargetPeer,
 }
 
 /// Whether this build sends a plain Put from borrowed bytes, which is the one answer
@@ -1421,6 +1465,37 @@ mod plain_put_tests {
                 .statement(),
             Some(PublishStatement::Links),
             "a set of links is named first"
+        );
+    }
+
+    /// A publish addressed to one node names it as its statement, leaves the plain lane, which
+    /// writes to every face, and keeps the node through a clone and through the options kept past
+    /// their call. Turned red by a target that goes unnamed, or one a kept copy drops.
+    #[cfg(feature = "publish-statements")]
+    #[test]
+    fn a_publish_addressed_to_one_node_names_it_and_keeps_it() {
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        assert_eq!(PublishOptions::put().target_peer(), None);
+        let addressed = PublishOptions::put().with_target_peer(node);
+        assert_eq!(addressed.target_peer(), Some(&[0xc7, 0xd1][..]));
+        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert!(addressed.plain_put_params().is_none());
+        assert_eq!(
+            addressed.clone().target_peer,
+            Some(node),
+            "it survives a clone"
+        );
+        let (kept, _, _) = addressed.lend_apart();
+        assert_eq!(kept.target_peer, Some(node), "a kept copy keeps it");
+        let (owned, _) = addressed.into_owned_parts();
+        assert_eq!(owned.target_peer, Some(node), "an owned copy keeps it");
+        assert_eq!(
+            PublishOptions::put()
+                .with_target_peer(node)
+                .with_atomic_tx()
+                .statement(),
+            Some(PublishStatement::AtomicTx),
+            "a target is named after the all-or-none form"
         );
     }
 

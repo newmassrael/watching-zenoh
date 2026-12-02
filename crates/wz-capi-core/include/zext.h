@@ -3301,6 +3301,217 @@ z_result_t zext_session_memory_row(const z_loaned_session_t *session,
                                      size_t index,
                                      zext_session_memory_row_t *out);
 
+/* ================================================ a locality, an encoding
+ *
+ * Doors that read a value of the drop-in API apart from any session. Part of
+ * the unstable surface; each is in a build with its capability, off by
+ * default. */
+
+/* ---- A locality's reach (locality-check) --------------------------------- */
+
+/* zenoh-pico's two predicates of a locality, which its library keeps to
+ * itself: whether locality admits the session's own traffic, and whether it
+ * admits the traffic of other sessions. A value zenoh-pico does not name
+ * admits both, as its predicates' default arms do. */
+#if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
+bool zext_locality_allows_local(z_locality_t locality);
+bool zext_locality_allows_remote(z_locality_t locality);
+#endif
+
+/* ---- An encoding's parts (encoding-parts) -------------------------------- */
+
+/* An encoding read as its id, the id's text and its schema, apart and where
+ * they lie, so a program without a heap reads it (z_encoding_to_string
+ * allocates a string). Nothing is copied: mime is the library's static table,
+ * not NUL-terminated, and NULL for an id the table does not name; schema lies
+ * in the encoding and is valid while the encoding is, NULL for none (an empty
+ * schema is none). A struct the library writes, under the SIZED STRUCTS rule;
+ * its base is the whole struct as declared here. */
+typedef struct zext_encoding_parts_t {
+  size_t struct_size;   /* set by the program */
+  uint16_t id;          /* the encoding's id */
+  const char *mime;     /* the id's text, static; NULL for an id not in it */
+  size_t mime_len;
+  const uint8_t *schema; /* the schema, in the encoding; NULL for none */
+  size_t schema_len;
+} zext_encoding_parts_t;
+
+/* The parts of encoding, in out. A NULL encoding reads as the default it is
+ * taken for, zenoh/bytes with no schema. Z_OK; Z_ERR_NULL for a NULL out;
+ * Z_EINVAL for a struct_size short of the struct, nothing written. */
+#if defined(WZ_FEATURE_ENCODING_PARTS) && WZ_FEATURE_ENCODING_PARTS == 1
+z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding,
+                                 zext_encoding_parts_t *out);
+#endif
+
+/* ================================================ what a write states
+ *
+ * A write's own QoS, an attachment on a delete, the one node it goes to and
+ * what became of it, beside the upstream options of z_put, z_delete,
+ * z_publisher_put and z_publisher_delete. Part of the unstable surface; in a
+ * build with the publication-options capability, off by default. */
+
+/* What became of a write. */
+typedef uint8_t zext_send_outcome_t;
+/* Handed to the links it may reach (and the session's own subscribers). */
+#define ZEXT_SEND_SENT ((zext_send_outcome_t)0)
+/* Its publisher's write filter held it back, nothing matching it; Z_OK. */
+#define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
+/* Addressed to a node no established link reached when the write was made;
+ * nothing sent, Z_OK. */
+#define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
+/* Dropped for congestion, as the code says. */
+#define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
+/* Refused, as the code says; nothing sent. */
+#define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
+
+/* The bits of zext_publication_options_t::qos_stated, each naming a member
+ * the write states. */
+#define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
+#define ZEXT_QOS_PRIORITY ((uint32_t)1u << 1)
+#define ZEXT_QOS_EXPRESS ((uint32_t)1u << 2)
+#define ZEXT_QOS_RELIABILITY ((uint32_t)1u << 3)
+
+/* What became of one write, written before the door returns. A struct the
+ * library writes, under the SIZED STRUCTS rule; its base is the whole struct
+ * as declared here. reserved is written zero. */
+typedef struct zext_send_report_t {
+  size_t struct_size;          /* set by the program */
+  zext_send_outcome_t outcome;
+  uint8_t reserved[7];
+} zext_send_report_t;
+
+/* What a write states beside its upstream options. A struct the library
+ * reads, under the SIZED STRUCTS rule; its base is the whole struct as
+ * declared here, and every member's zero is its absent value. The QoS members
+ * hold the values of zenoh-pico's enums in one byte each; a stated value the
+ * enum does not name is Z_EINVAL, a qos_stated bit this library does not name
+ * ZEXT_ERR_UNSUPPORTED. The attachment is spent whenever the struct is read,
+ * whatever the door answers; a struct short of its base is not read. */
+typedef struct zext_publication_options_t {
+  size_t struct_size;                 /* set by the program */
+  uint32_t qos_stated;                /* ZEXT_QOS_* of the members it states */
+  uint8_t congestion_control;         /* a z_congestion_control_t value */
+  uint8_t priority;                   /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;                /* a z_reliability_t value */
+  bool is_express;
+  z_moved_bytes_t *attachment;        /* NULL for none */
+  const z_id_t *destination;          /* borrowed; NULL for every node */
+  zext_send_report_t *report;         /* NULL for none */
+} zext_publication_options_t;
+
+#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) && WZ_FEATURE_PUBLICATION_OPTIONS == 1
+/* Nothing stated, written no further than struct_size, which is kept. */
+void zext_publication_options_default(zext_publication_options_t *options);
+
+/* Each door is its upstream twin when publication is NULL. Otherwise the
+ * stated QoS is laid over the write's for this write alone (a publisher keeps
+ * its own); the attachment is the write's (on a put, Z_EINVAL when its options
+ * carry one too, both spent, nothing sent); a destination sends the write to
+ * that node alone, on the one link that reaches it, to no multicast group and
+ * to no subscriber of the session, admitted by the session's
+ * targeted-publication policy (ZEXT_ERR_POLICY_OFF while it is off;
+ * Z_ERR_INVALID for an all-zero id; ZEXT_ERR_UNSUPPORTED on a publisher's
+ * write, whose reach is fixed when it is declared: zext_declare_publisher
+ * below, or zext_put for a write of its own). The report is written last, on
+ * every path that read the struct; a short report is Z_EINVAL, nothing sent. */
+z_result_t zext_put(const z_loaned_session_t *session,
+                    const z_loaned_keyexpr_t *keyexpr,
+                    z_moved_bytes_t *payload, const z_put_options_t *options,
+                    const zext_publication_options_t *publication);
+z_result_t zext_delete(const z_loaned_session_t *session,
+                       const z_loaned_keyexpr_t *keyexpr,
+                       const z_delete_options_t *options,
+                       const zext_publication_options_t *publication);
+z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher,
+                              z_moved_bytes_t *payload,
+                              const z_publisher_put_options_t *options,
+                              const zext_publication_options_t *publication);
+z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
+                                 const z_publisher_delete_options_t *options,
+                                 const zext_publication_options_t *publication);
+#endif
+
+/* What a publisher's declaration states beside its upstream options: its
+ * properties for its life, which no change of its settings moves. A struct
+ * the library reads, under the SIZED STRUCTS rule; its base is the whole
+ * struct as declared here, and every member's zero is its absent value. */
+typedef struct zext_publisher_declare_options_t {
+  size_t struct_size;                 /* set by the program */
+  const z_id_t *destination;          /* borrowed; NULL for every node */
+} zext_publisher_declare_options_t;
+
+#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) &amp;&amp; WZ_FEATURE_PUBLICATION_OPTIONS == 1
+/* Nothing stated, written no further than struct_size, which is kept. */
+void zext_publisher_declare_options_default(
+    zext_publisher_declare_options_t *options);
+
+/* z_declare_publisher when declaration is NULL or states no destination.
+ * A destination makes every put and delete of the publisher go to that node
+ * alone, on the one link that reaches it, to no multicast group and to no
+ * subscriber of the session; its write filter and its matching listeners
+ * count that node's subscribers alone, and its allowed_destination reads
+ * back as Z_LOCALITY_REMOTE (Z_EINVAL for options declaring it
+ * Z_LOCALITY_SESSION_LOCAL). Admitted by the session's targeted-publication
+ * policy: ZEXT_ERR_POLICY_OFF while it is off; Z_ERR_INVALID for an all-zero
+ * id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no publisher. The
+ * options' moved encoding is consumed on every path once publisher is a
+ * valid out-parameter, and a refused declaration leaves publisher null. */
+z_result_t zext_declare_publisher(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_publisher_declare_options_t *declaration);
+#endif
+
+/* ================================================ a live publisher's settings
+ *
+ * The QoS a publisher sends with, read back and changed for its next writes,
+ * and the encoding it was declared with, read as its parts. Part of the
+ * unstable surface; in a build with the publisher-settings capability, off by
+ * default. */
+
+/* The bit of zext_publisher_settings_t::stated naming allowed_destination;
+ * the others are the ZEXT_QOS_* bits above. */
+#define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
+
+/* A publisher's settings. A struct the library writes and reads, under the
+ * SIZED STRUCTS rule; its base is the whole struct as declared here. The
+ * members hold the values of zenoh-pico's enums in one byte each; reserved is
+ * zero. */
+typedef struct zext_publisher_settings_t {
+  size_t struct_size;            /* set by the program */
+  uint32_t stated;               /* ZEXT_QOS_* of the members it holds */
+  uint8_t congestion_control;    /* a z_congestion_control_t value */
+  uint8_t priority;              /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;           /* a z_reliability_t value */
+  bool is_express;
+  uint8_t allowed_destination;   /* a z_locality_t value */
+  uint8_t reserved[7];
+} zext_publisher_settings_t;
+
+#if defined(WZ_FEATURE_PUBLISHER_SETTINGS) && WZ_FEATURE_PUBLISHER_SETTINGS == 1
+/* Writes every member, stated naming them all. Z_OK; Z_ERR_NULL for a NULL
+ * publisher or out; Z_EINVAL for a struct_size short of the struct. */
+z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
+                                   zext_publisher_settings_t *out);
+/* Changes the members stated names, from the publisher's next write on; a
+ * write in flight on another thread is sent wholly with the settings before
+ * or wholly with those after. allowed_destination is taken only as the one
+ * the publisher has (ZEXT_ERR_UNSUPPORTED otherwise: its write filter and its
+ * matching listeners count the reach it was declared with), so the settings
+ * read back are taken whole. Refused, nothing changes: Z_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a short struct or a value the enum does not name;
+ * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
+ * struct this library does not have. */
+z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
+                                       const zext_publisher_settings_t *settings);
+/* Writes the encoding the publisher was declared with as zext_encoding_parts
+ * writes one, its schema valid while the publisher stands. Z_ERR_INVALID for
+ * a publisher declared with none, nothing written. */
+z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
+                                   zext_encoding_parts_t *out);
+#endif
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,

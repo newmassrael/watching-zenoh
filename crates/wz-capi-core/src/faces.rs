@@ -1054,6 +1054,10 @@ struct FanTargets {
     faces: Arc<Vec<TokioSession>>,
     /// The link slot of each of `faces`, in the same order ([`link_slot_of_face`]).
     slots: Arc<Vec<Option<LinkSlot>>>,
+    /// The identity of the node each of `faces` reaches, in the same order, as its handshake gave
+    /// it: what a publish addressed to one node is judged by. `None` for a face whose handshake
+    /// named none yet.
+    peers: Arc<Vec<Option<Vec<u8>>>>,
     #[cfg(feature = "multicast-transport")]
     groups: Arc<Vec<multicast::McastLeg>>,
 }
@@ -1184,16 +1188,25 @@ impl<'a> FilterMatch<'a> {
     /// `targets` without the faces and the groups a write does not go to, each face kept with its
     /// slot. Read outside the registry's lock, as the filter's answer is.
     fn narrow(self, targets: &FanTargets) -> FanTargets {
-        let (faces, slots): (Vec<_>, Vec<_>) = targets
+        let mut faces = Vec::new();
+        let mut slots = Vec::new();
+        let mut peers = Vec::new();
+        for ((session, slot), peer) in targets
             .faces
             .iter()
             .zip(targets.slots.iter())
-            .filter(|(session, _)| self.face(session))
-            .map(|(session, slot)| (session.clone(), *slot))
-            .unzip();
+            .zip(targets.peers.iter())
+        {
+            if self.face(session) {
+                faces.push(session.clone());
+                slots.push(*slot);
+                peers.push(peer.clone());
+            }
+        }
         FanTargets {
             faces: Arc::new(faces),
             slots: Arc::new(slots),
+            peers: Arc::new(peers),
             #[cfg(feature = "multicast-transport")]
             groups: Arc::new(
                 targets
@@ -2645,6 +2658,9 @@ struct Inner {
     /// The link slot of each session of [`Self::face_set`], in the same order, rebuilt with it:
     /// what a restricted entity's fan-out checks without taking the face table apart.
     face_slots: Arc<Vec<Option<LinkSlot>>>,
+    /// The identity of the node each session of [`Self::face_set`] reaches, in the same order,
+    /// rebuilt with it: what a publish addressed to one node is judged by.
+    face_peers: Arc<Vec<Option<Vec<u8>>>>,
     /// The two counters ([`TokioSession::remote_declaration_epochs`]) of each session of
     /// [`Self::face_set`], in the same order, and the number of times that set has been
     /// rebuilt. Together they say whether anything a write filter's answer depends on has
@@ -2822,6 +2838,12 @@ impl Inner {
         );
         self.transports.set_faces(self.face_set.clone());
         self.face_slots = Arc::new(self.faces.keys().map(|id| link_slot_of_face(*id)).collect());
+        self.face_peers = Arc::new(
+            self.faces
+                .values()
+                .map(|face| face.peer_zid.clone())
+                .collect(),
+        );
         #[cfg(target_has_atomic = "64")]
         {
             self.face_epochs = Arc::new(
@@ -2839,6 +2861,7 @@ impl Inner {
         FanTargets {
             faces: self.face_set.clone(),
             slots: self.face_slots.clone(),
+            peers: self.face_peers.clone(),
             #[cfg(feature = "multicast-transport")]
             groups: self.mcast_set.clone(),
         }
@@ -5235,24 +5258,35 @@ impl SharedSession {
             None => self.fan_targets(),
         };
         let mut delivered = 0usize;
+        // A publish addressed to one node goes to that node's face alone: to no group and to no
+        // subscriber of this session, neither being that node's link.
+        let node = opts.target_peer();
         if opts.allowed_destination.allows_remote() {
             let remote = opts.clone().with_locality(Locality::Remote);
             let literal = key.literal();
             // The faces the publish is written to: a publisher limited to some links is not
-            // written to the others, and a peer that has said it wants nothing this key reaches
-            // is not written to either (see `Session::peer_wants_no_put_on`); a put with no
-            // literal key in hand, an alias alone, is written to every face as before.
-            let wanted = |session: &TokioSession, slot: &Option<LinkSlot>| {
-                opts.links.allows(*slot)
-                    && !literal.is_some_and(|key| session.peer_wants_no_put_on(key))
-            };
+            // written to the others, a publish addressed to one node is written to that node's
+            // face alone, and a peer that has said it wants nothing this key reaches is not
+            // written to either (see `Session::peer_wants_no_put_on`); a put with no literal key
+            // in hand, an alias alone, is written to every face as before.
+            let wanted =
+                |session: &TokioSession, slot: &Option<LinkSlot>, peer: &Option<Vec<u8>>| {
+                    opts.links.allows(*slot)
+                        && node.is_none_or(|target| {
+                            peer.as_deref().is_some_and(|zid| {
+                                wz_session_core::peer_target::names_node(target, zid)
+                            })
+                        })
+                        && !literal.is_some_and(|key| session.peer_wants_no_put_on(key))
+                };
             let selected = || {
                 targets
                     .faces
                     .iter()
                     .zip(targets.slots.iter())
-                    .filter(|&(session, slot)| wanted(session, slot))
-                    .map(|(session, _)| session)
+                    .zip(targets.peers.iter())
+                    .filter(|&((session, slot), peer)| wanted(session, slot, peer))
+                    .map(|((session, _), _)| session)
                     .collect::<Vec<_>>()
             };
             match (opts.atomic_tx, opts.admission_retry, wire) {
@@ -5263,11 +5297,12 @@ impl SharedSession {
                     // multicast group is a link no slot names, so a publish limited to some links
                     // reaches no group.
                     #[cfg(feature = "multicast-transport")]
-                    let groups = if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() {
-                        self.atomic_groups(&targets, key, payload.leg_bytes())
-                    } else {
-                        None
-                    };
+                    let groups =
+                        if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() && node.is_none() {
+                            self.atomic_groups(&targets, key, payload.leg_bytes())
+                        } else {
+                            None
+                        };
                     #[cfg(feature = "multicast-transport")]
                     let group_legs = groups.as_ref().map_or(0, AtomicGroups::legs);
                     #[cfg(not(feature = "multicast-transport"))]
@@ -5327,8 +5362,13 @@ impl SharedSession {
                 }
                 _ => {
                     let mut failed = None;
-                    for (session, slot) in targets.faces.iter().zip(targets.slots.iter()) {
-                        if !wanted(session, slot) {
+                    for ((session, slot), peer) in targets
+                        .faces
+                        .iter()
+                        .zip(targets.slots.iter())
+                        .zip(targets.peers.iter())
+                    {
+                        if !wanted(session, slot, peer) {
                             continue;
                         }
                         match remote_leg(session, remote.clone(), &payload) {
@@ -5351,14 +5391,14 @@ impl SharedSession {
                     }
                 }
             }
-            // A multicast group is a link no slot names, so a limited publisher skips it. A
-            // publish that reaches all of its links or none was sent to its groups in its own
-            // second phase.
-            if !opts.links.is_restricted() && !opts.atomic_tx {
+            // A multicast group is a link no slot names, so a limited publisher skips it, and no
+            // node's own link, so a publish addressed to one skips it too. A publish that reaches
+            // all of its links or none was sent to its groups in its own second phase.
+            if !opts.links.is_restricted() && !opts.atomic_tx && node.is_none() {
                 delivered += self.group_fan(&targets, &remote, key, &payload)?;
             }
         }
-        if opts.allowed_destination.allows_local() {
+        if opts.allowed_destination.allows_local() && node.is_none() {
             let local = opts.clone().with_locality(Locality::SessionLocal);
             match local_leg(&self.local, local, payload) {
                 Leg::Delivered(n) => {
@@ -11281,6 +11321,68 @@ mod face_up_order_tests {
             ),
             (0, 1),
             "limited to slot 2: only the second link is written to"
+        );
+    }
+
+    /// A publish addressed to one node is written to the face whose handshake named that node and
+    /// to no other, and one addressed to a node no face reaches is written nowhere: the same two
+    /// links and the same key as an unaddressed put, only the node differs. The CONTROL is the
+    /// unaddressed put, written to both.
+    #[tokio::test]
+    async fn a_publish_addressed_to_one_node_is_written_to_its_face_only() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        use wz_session_core::session_zid::SessionZid;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let node_of = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
+            let zid = pair
+                .resp_actions
+                .peer_zid()
+                .expect("the handshake named its peer");
+            SessionZid::new(&zid).expect("a node's identity")
+        };
+        let pushes = |options: &PublishOptions<'_>| {
+            let near_before = near.resp_driver.snapshot().sends.len();
+            let far_before = far.resp_driver.snapshot().sends.len();
+            shared
+                .publish_all("wz/node/put", b"x", options)
+                .expect("the put is taken");
+            (
+                declares_and_pushes_since(&near, near_before).1,
+                declares_and_pushes_since(&far, far_before).1,
+            )
+        };
+        assert_eq!(
+            pushes(&PublishOptions::put()),
+            (1, 1),
+            "CONTROL: no node, both links"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&far))),
+            (0, 1),
+            "addressed to the far node"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&near))),
+            (1, 0),
+            "addressed to the near node"
+        );
+        let nobody = SessionZid::new(&[0xee; 16]).expect("a node's identity");
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(nobody)),
+            (0, 0),
+            "addressed to a node no face reaches"
         );
     }
 
