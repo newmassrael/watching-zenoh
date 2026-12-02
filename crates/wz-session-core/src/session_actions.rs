@@ -653,18 +653,10 @@ pub const HELD_ANSWER_MAX: usize = 256 + crate::session_init_params::COOKIE_MAX;
 /// One held establishment answer, of the same profile as the cookie it may echo: in the
 /// session's own storage of [`HELD_ANSWER_MAX`] bytes on `session-slot`, and growing to the
 /// answer on every other profile.
-#[cfg(all(
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept"),
-    feature = "session-slot"
-))]
+#[cfg(all(wz_held_answer, feature = "session-slot"))]
 type HeldAnswer = crate::bounded::BoundedVec<u8, HELD_ANSWER_MAX, crate::bounded::Static>;
 /// See the `session-slot` form of this alias.
-#[cfg(all(
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept"),
-    not(feature = "session-slot")
-))]
+#[cfg(all(wz_held_answer, not(feature = "session-slot")))]
 type HeldAnswer = crate::bounded::BoundedVec<u8, HELD_ANSWER_MAX, crate::bounded::Heap>;
 
 /// How many establishment answers a session holds: one where the build's domain of
@@ -685,11 +677,7 @@ pub const HELD_ANSWER_SLOTS: usize =
 /// `handshake-stray-message` has a slot for one ([`HELD_ANSWER_SLOTS`]). A constant `false` where
 /// it has none, so a writer that asks this before the hold keeps nothing of the message's place
 /// (its start and the bounds check of its slice) across the encode, for a hold it never makes.
-#[cfg(all(
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-))]
+#[cfg(all(feature = "tx-lend-only", wz_held_answer))]
 #[inline(always)]
 const fn holds_answer(role: ExtChainRole) -> bool {
     HELD_ANSWER_SLOTS != 0 && matches!(role, ExtChainRole::InitAck | ExtChainRole::OpenSyn)
@@ -760,8 +748,7 @@ enum ControlBody<
     // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        wz_held_answer,
         any(
             wz_frame_admission,
             all(
@@ -1030,11 +1017,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
     /// not the parameters, because the acceptor lets go of what it negotiated once its cookie
     /// carries it: an InitAck encoded again would carry another cookie. No slot at all in a build
-    /// whose domain of the policy leaves the value out ([`HELD_ANSWER_SLOTS`]).
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    /// whose domain of the policy leaves the value out ([`HELD_ANSWER_SLOTS`]), and no field in
+    /// a build that writes neither answer.
+    #[cfg(wz_held_answer)]
     held_answer: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
     /// R294 — monotonic clock shared with the surrounding
     /// drive_session loop. `TokioTime` is `Copy + Clone` (R263), so
@@ -4078,10 +4063,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // configures its reassembly bound keeps the prior behavior.
                 #[cfg(feature = "transport-fragmentation")]
                 max_reassembly_bytes: AtomicU64::new(u64::MAX),
-                #[cfg(all(
-                    any(feature = "codec-init-body", feature = "codec-open-body"),
-                    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                ))]
+                #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
                 // R3b — empty dispatch (no auth ext, admits all = zenoh
@@ -5433,6 +5415,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
+                #[cfg(wz_held_answer)]
                 let start = buf.len();
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
@@ -5453,7 +5436,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
+                #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
+                // An initiator that writes no OpenSyn holds no answer, and one of a build that
+                // stages no chain reads the role for nothing else.
+                #[cfg(not(any(wz_ext_chains, wz_held_answer)))]
+                let _ = role;
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5471,6 +5459,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
+                #[cfg(wz_held_answer)]
                 let start = buf.len();
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
@@ -5501,6 +5490,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
+                #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
@@ -5511,8 +5501,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )?,
             #[cfg(all(
                 feature = "tx-lend-only",
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+                wz_held_answer,
                 any(
                     wz_frame_admission,
                     all(
@@ -5545,11 +5534,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
     /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
     /// the others leave unset.
-    #[cfg(all(
-        feature = "tx-lend-only",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
     fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
         if holds_answer(role) {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
@@ -5967,10 +5952,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "liveliness-token",
         ))]
         self.settle_tx_limits();
-        #[cfg(all(
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
+        #[cfg(wz_held_answer)]
         self.release_handshake_answer();
         // Data sends are let through only now, with the limits above in place: upstream's
         // transport exists only once the Open exchange is over.
@@ -9182,10 +9164,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `ignore-and-replay` out, nor for a session that runs under another value; on
     /// `session-slot` an answer past [`HELD_ANSWER_MAX`] leaves the hold empty, and on every
     /// other profile the hold takes the answer whole.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     fn hold_handshake_answer(&self, bytes: &[u8]) {
         if !matches!(
             self.params.policy.handshake_stray_message(),
@@ -9206,10 +9185,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Let go of the held answer: the establishment it belongs to is over.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     fn release_handshake_answer(&self) {
         for slot in &self.held_answer {
             R::with_mutex_mut(slot, |held| held.clear());
@@ -9217,10 +9193,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The bytes of the held establishment answer, if one is held: what a replay sends.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     pub fn held_answer_len(&self) -> usize {
         self.held_answer
             .iter()
@@ -9235,8 +9208,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        wz_held_answer,
         any(
             wz_frame_admission,
             all(
@@ -16121,10 +16093,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ing.reset();
                 }
             });
-            #[cfg(all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ))]
+            #[cfg(wz_held_answer)]
             self.release_handshake_answer();
             // The liveness duties belong to the transport that was
             // established: the replacement link's Established entry starts
@@ -17779,12 +17748,7 @@ mod lent_declaration_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-))]
+#[cfg(all(test, feature = "tx-lend-only", wz_held_answer))]
 mod held_answer_tests {
     use super::{holds_answer, HELD_ANSWER_SLOTS};
     use crate::ext_chain_role::ExtChainRole;

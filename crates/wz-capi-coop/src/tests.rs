@@ -74,13 +74,14 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial)
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
-/// held as its form holds them.
-#[cfg(feature = "app-transport")]
+/// held as its form holds them. Used by the group's tests and the listener's over the program's
+/// transport, so built only with one of them.
+#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
 pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them.
-#[cfg(feature = "app-transport")]
+#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
 pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
     crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
 }

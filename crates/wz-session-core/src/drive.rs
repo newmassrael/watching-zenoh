@@ -1124,11 +1124,12 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
-    #[cfg(any(feature = "session-unicast-open", feature = "session-unicast-accept"))]
+    // A build that writes neither answer holds none, so it has nothing to send again.
+    #[cfg(wz_held_answer)]
     if actions.resend_held_answer() {
         return DriverLoopOutcome::HandshakeStrayReplayed;
     }
-    #[cfg(not(any(feature = "session-unicast-open", feature = "session-unicast-accept")))]
+    #[cfg(not(wz_held_answer))]
     let _ = actions;
     DriverLoopOutcome::HandshakeStrayNotReplayed
 }
