@@ -284,7 +284,15 @@ UTF-16LE and refuses:
 - any configured internal name: by default the package names of the library's graph in both
   spellings (`cargo metadata`), except the library's own name, plus the names of a file the caller
   passes (a product lists its own);
-- in an ELF, a `.symtab` section or a debug section.
+- in an ELF, a `.symtab` section or a debug section;
+- the compiler's message for a value of a type that has none (`attempted to instantiate
+  uninhabited type`), which an unoptimised build keeps where its code declares such a value made,
+  naming the type by its crate's path: no type that has no value (a placeholder for a datagram
+  socket, stream or link a build has none of) may reach such code in any image (owner,
+  2026-12-02). Each placeholder answers the hand-on every link maker takes its socket or link by
+  (`DatagramSocket::kept_by`, `SessionDatagramLink::kept_by`, `StreamLink::over_in`) with no
+  body. `--uninhabited` holds a debug image, which keeps its paths and symbols, to this rule
+  alone; Layer C1st builds the Linux pico library's debug image and holds it to it.
 
 It runs on every file the package ships under `bin/` and `lib/` of each build and on the
 `include/` tree (a refusal, as `library_findings` is one now in `packaged`, line 1429), in `--test`
@@ -338,7 +346,15 @@ What follows the arguments:
   is written with the header's name;
 - the manifest: `libraries` (there already) and a new `headers` (`{"ext": NAME}`), format version 5;
 - every reader (`read_package`, `test` and its compile line, `--size-plan`, `--size-judge`,
-  `--release`) takes the names from the manifest; a version 4 manifest reads as the defaults.
+  `--release`) takes the names from the manifest; a version 4 manifest reads as the defaults;
+- the version: the package is the product of the crate that builds it (the pinning crate `--crate`
+  names, `wz-capi-pico-lib` by default), so its name and its manifest's `version` are that
+  crate's version. Format version 6 states beside it the wz it was built over, `wz`
+  (`{"abi_revision": N, "commit": SHA}`, the ABI crate's `WZ_CAPI_PICO_ABI_REVISION` and this
+  checkout's commit), and the crate itself, `crate` (`{"name": PACKAGE, "manifest": PATH}`, the
+  path of its workspace's manifest from this checkout). `--test` reads the internal names the
+  check of 3.4 refuses from that crate's graph, so a pinning repository's package is judged by
+  its own graph and not by wz's (owner, 2026-12-02).
 
 Refused by name: `--form split` with a library name other than the default, since the additional
 library imports the core by the literal name (2.2). `--measure` and `--size-features` build wz's
