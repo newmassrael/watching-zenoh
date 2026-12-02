@@ -2048,6 +2048,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// the one it was started in, so a stop needs no word made for it (`ReaderBody`).
     #[cfg(feature = "threads")]
     reader_run: core::sync::atomic::AtomicUsize,
+    /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
+    /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
+    #[cfg(feature = "threads")]
+    reader_ended: os::Condvar,
     /// The threads handing deliveries out for this engine now, and the callbacks each runs
     /// ([`Deliveries`]): a callback that steps its session again from one of them queues what it
     /// delivers for the outer delivery, and the session's own put or get tells a callback it can
@@ -4680,11 +4684,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for LiveCore<'_, L, 
     }
 }
 
-/// The read task: a thread that steps the session until it is told to stop.
+/// The read task: a thread that steps the session until it is told to stop, the library's own or
+/// one the program made ([`CoopEngine::arm_program_reader`]).
 #[cfg(feature = "threads")]
-struct ReadTask {
-    thread: JoinHandle,
-    id: ThreadId,
+enum ReadTask {
+    /// A thread the library made, joined by a stop.
+    Own { thread: JoinHandle, id: ThreadId },
+    /// The program's to run on a thread it makes, in the run of read tasks current when it was
+    /// armed: a stop waits until it is withdrawn or its run returns.
+    Armed { run: usize },
+    /// Running on the program's thread `id`.
+    Running { run: usize, id: ThreadId },
+}
+
+#[cfg(feature = "threads")]
+impl ReadTask {
+    /// The thread the task steps the session on, once there is one.
+    fn thread_id(&self) -> Option<ThreadId> {
+        match self {
+            Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
+            Self::Armed { .. } => None,
+        }
+    }
+
+    /// The run of a task of the program's.
+    fn program_run(&self) -> Option<usize> {
+        match self {
+            Self::Armed { run } | Self::Running { run, .. } => Some(*run),
+            Self::Own { .. } => None,
+        }
+    }
+}
+
+/// Why a door of the read task run on the program's thread refused
+/// ([`CoopEngine::arm_program_reader`], [`CoopEngine::run_program_reader`],
+/// [`CoopEngine::cancel_program_reader`]).
+#[cfg(feature = "threads")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramTaskRefused {
+    /// A read task already serves the session: the library's, or one armed already.
+    TaskRuns,
+    /// The session is closed.
+    Closed,
+    /// No task is armed for the program to run or withdraw (none, or the library's), or its run
+    /// has begun already.
+    NotArmed,
+    /// The armed task's run has begun, so it is no longer withdrawn: a stop ends it.
+    Begun,
+    /// The task was stopped, or the session ended, before its run began: it ran nothing.
+    Stopped,
 }
 
 /// What the read task's thread runs, handed to whatever makes the thread: a hold of the engine,
@@ -11387,6 +11435,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(feature = "threads")]
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
@@ -11479,6 +11529,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     reader: _,
                 #[cfg(feature = "threads")]
                     reader_run: _,
+                #[cfg(feature = "threads")]
+                    reader_ended: _,
                 deliveries: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
@@ -16649,7 +16701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<(), ReadTaskStartRefused> {
         let mut reader = lock(&self.reader);
         if let Some(task) = reader.as_ref() {
-            if task.id == os::current() {
+            if task.thread_id() == Some(os::current()) {
                 return Err(ReadTaskStartRefused::CalledFromReadTask);
             }
             return Ok(());
@@ -16661,39 +16713,126 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let run = self.reader_run.load(Ordering::Acquire);
         let (thread, id) =
             spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
-        *reader = Some(ReadTask { thread, id });
+        *reader = Some(ReadTask::Own { thread, id });
         Ok(())
     }
 
-    /// Stop the read task, from a thread that is not it.
+    /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
+    /// task of the program's is waited for until its run returns or it is withdrawn.
     #[cfg(feature = "threads")]
     fn stop_reader(&self) -> Result<(), CalledFromReadTask> {
-        let task = {
+        let (own, stopped) = {
             let mut reader = lock(&self.reader);
             match reader.as_ref() {
                 None => return Ok(()),
-                Some(task) if task.id == os::current() => return Err(CalledFromReadTask),
+                Some(task) if task.thread_id() == Some(os::current()) => {
+                    return Err(CalledFromReadTask)
+                }
                 Some(_) => {
-                    // The task's run is over: it ends after the step it is in.
-                    self.reader_run.fetch_add(1, Ordering::AcqRel);
-                    reader.take()
+                    // The task's run is over: it ends after the step it is in, and a run of the
+                    // program's that has not begun begins over.
+                    let stopped = self.reader_run.fetch_add(1, Ordering::AcqRel);
+                    match reader.take() {
+                        Some(ReadTask::Own { thread, .. }) => (Some(thread), stopped),
+                        program => {
+                            *reader = program;
+                            (None, stopped)
+                        }
+                    }
                 }
             }
         };
-        if let Some(task) = task {
-            // The step it is in ends now, not at its wait's bound, and hands the session's buffer
-            // of waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
-            // wake, which every read waits on beside its links.
-            #[cfg(any(feature = "time-base", feature = "query"))]
-            if let Some(waker) = self
-                .live()
-                .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
-            {
-                waker.wake();
+        // The step it is in ends now, not at its wait's bound, and hands the session's buffer of
+        // waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
+        // wake, which every read waits on beside its links.
+        #[cfg(any(feature = "time-base", feature = "query"))]
+        if let Some(waker) = self
+            .live()
+            .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
+        {
+            waker.wake();
+        }
+        match own {
+            Some(thread) => thread.join(),
+            None => {
+                let mut reader = lock(&self.reader);
+                while reader.as_ref().and_then(ReadTask::program_run) == Some(stopped) {
+                    reader = self.reader_ended.wait(reader);
+                }
             }
-            task.thread.join();
         }
         Ok(())
+    }
+
+    /// Arm the read task for a thread the program makes ([`Self::run_program_reader`]): from
+    /// here a stop and a close wait for the run to return, or for the task to be withdrawn
+    /// ([`Self::cancel_program_reader`]). [`ProgramTaskRefused::TaskRuns`] while a read task
+    /// serves the session already, the library's or one armed; [`ProgramTaskRefused::Closed`]
+    /// for a closed session.
+    #[cfg(feature = "threads")]
+    pub(crate) fn arm_program_reader(&self) -> Result<(), ProgramTaskRefused> {
+        if SessionDrive::is_closed(self) {
+            return Err(ProgramTaskRefused::Closed);
+        }
+        let mut reader = lock(&self.reader);
+        if reader.is_some() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
+        // Read under the reader's lock, which every stop moves the run under too.
+        let run = self.reader_run.load(Ordering::Acquire);
+        *reader = Some(ReadTask::Armed { run });
+        Ok(())
+    }
+
+    /// Run the armed read task on the calling thread until it is told to stop or the session
+    /// ends. [`ProgramTaskRefused::NotArmed`] for a task not armed, or whose run began already;
+    /// [`ProgramTaskRefused::Stopped`] for one stopped, or a session that ended, before the run
+    /// began, which runs nothing. Either way the library holds nothing of the thread once this
+    /// returns.
+    #[cfg(feature = "threads")]
+    pub(crate) fn run_program_reader(&self) -> Result<(), ProgramTaskRefused> {
+        let run = {
+            let mut reader = lock(&self.reader);
+            let Some(ReadTask::Armed { run }) = reader.as_ref() else {
+                return Err(ProgramTaskRefused::NotArmed);
+            };
+            let run = *run;
+            *reader = Some(ReadTask::Running {
+                run,
+                id: os::current(),
+            });
+            run
+        };
+        let ran = match self.hold() {
+            Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
+                ReaderBody { engine, run }.run();
+                Ok(())
+            }
+            _ => Err(ProgramTaskRefused::Stopped),
+        };
+        let mut reader = lock(&self.reader);
+        if reader.as_ref().and_then(ReadTask::program_run) == Some(run) {
+            *reader = None;
+        }
+        self.reader_ended.notify_all();
+        ran
+    }
+
+    /// Withdraw the armed read task, which no thread of the program's will run: a stop waiting
+    /// for it returns. [`ProgramTaskRefused::Begun`] once its run has begun;
+    /// [`ProgramTaskRefused::NotArmed`] for no task of the program's.
+    #[cfg(feature = "threads")]
+    pub(crate) fn cancel_program_reader(&self) -> Result<(), ProgramTaskRefused> {
+        let mut reader = lock(&self.reader);
+        match reader.as_ref() {
+            Some(ReadTask::Armed { .. }) => {
+                *reader = None;
+                self.reader_ended.notify_all();
+                Ok(())
+            }
+            Some(ReadTask::Running { .. }) => Err(ProgramTaskRefused::Begun),
+            _ => Err(ProgramTaskRefused::NotArmed),
+        }
     }
 
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`: the port's
@@ -18216,9 +18355,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
 
     #[cfg(feature = "threads")]
     fn read_task_is_running(&self) -> bool {
-        lock(&self.reader)
-            .as_ref()
-            .is_some_and(|task| !task.thread.is_finished())
+        // A task armed for the program's thread serves the session as one running does.
+        lock(&self.reader).as_ref().is_some_and(|task| match task {
+            ReadTask::Own { thread, .. } => !thread.is_finished(),
+            ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+        })
     }
 
     #[cfg(not(feature = "threads"))]
@@ -18445,6 +18586,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopDrive<L, C> {
     /// [`SessionDrive::stop_read_task`].
     pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
         SessionDrive::stop_read_task(self.engine_ref())
+    }
+
+    /// [`CoopEngine::arm_program_reader`].
+    #[cfg(feature = "threads")]
+    pub fn arm_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
+        self.engine_ref().arm_program_reader()
+    }
+
+    /// [`CoopEngine::run_program_reader`].
+    #[cfg(feature = "threads")]
+    pub fn run_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
+        self.engine_ref().run_program_reader()
+    }
+
+    /// [`CoopEngine::cancel_program_reader`].
+    #[cfg(feature = "threads")]
+    pub fn cancel_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
+        self.engine_ref().cancel_program_reader()
     }
 
     /// [`SessionDrive::read_task_is_running`].

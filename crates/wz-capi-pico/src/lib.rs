@@ -642,6 +642,10 @@ pub mod drive_mode;
 // needs none of it.
 #[cfg(feature = "session-step")]
 pub mod session_step;
+// The tasks of a session, run on threads the program makes: wz doors (`zext.h`) of the
+// multi-threaded arm, beside the step.
+#[cfg(feature = "session-step")]
+pub mod session_task;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(

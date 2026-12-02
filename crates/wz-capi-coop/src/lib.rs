@@ -289,6 +289,9 @@ mod tests;
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// Why a door of the read task run on the program's thread refused.
+#[cfg(feature = "threads")]
+pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, EndpointAt,
     EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds, OpenUntil, Refusal,

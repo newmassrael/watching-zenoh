@@ -1926,6 +1926,46 @@ typedef struct zext_session_step_report_t {
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
                                     zext_session_step_report_t *report);
+
+/* The tasks of a session, run on threads the program makes. The cooperative
+ * engine runs one task per session, its read task ("read"), which reads
+ * every link of the session, keeps each lease, dials a lost link again and
+ * runs what is due; a session the application drives runs none. A program
+ * that places its threads itself arms the task before it makes the thread,
+ * and on that thread runs it until it is told to stop (zp_stop_read_task,
+ * z_close, the session's drop), which waits for the run to return; a program
+ * that could not make its thread withdraws the arm. Once run has returned the
+ * library holds nothing of the thread. Every door answers _Z_ERR_NULL for a
+ * NULL session or out, Z_EINVAL for an index past the count, and
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine. */
+
+/* How many tasks session runs, in out: 1, or 0 when the application drives
+ * it. */
+z_result_t zext_session_task_count(const z_loaned_session_t *session,
+                                   size_t *out);
+
+/* The name of task index, a static string of the library, in out. */
+z_result_t zext_session_task_name(const z_loaned_session_t *session,
+                                  size_t index, const char **out);
+
+/* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
+ * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
+ * library's read task runs or the task is armed already;
+ * Z_ERR_SESSION_CLOSED for a closed session. */
+z_result_t zext_session_task_arm(const z_loaned_session_t *session,
+                                 size_t index);
+
+/* Run armed task index on the calling thread until it is told to stop or the
+ * session ends. Z_OK once the run ended, also for a task stopped before its
+ * run began; Z_EINVAL for a task not armed or run already;
+ * Z_ERR_SESSION_CLOSED for a session closed before the run began. */
+z_result_t zext_session_task_run(const z_loaned_session_t *session,
+                                 size_t index);
+
+/* Withdraw the arm of task index. Z_OK; Z_EINVAL for a task not armed or
+ * whose run has begun. */
+z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
+                                    size_t index);
 #endif
 
 /* ================================================ callbacks
