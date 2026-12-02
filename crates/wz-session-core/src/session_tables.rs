@@ -2947,6 +2947,9 @@ where
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
+// Out of line: each writer of a declaration and of its retraction inlined the lookup of its
+// prefix and the cut of its suffix.
+#[inline(never)]
 fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>) -> WireForm<'k> {
     let whole = text(&key.key);
     let literal = WireForm {
