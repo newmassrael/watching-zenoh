@@ -819,11 +819,14 @@ const fn span_aligned(n: usize) -> Option<usize> {
 }
 
 /// The places of the staging's queue of what the engine had no room for, beside a ring that
-/// holds at most `records` records: a record for each the ring holds, and a hole and a get for
-/// each source.
+/// holds at most `records` records: a record for each the ring holds, a hole and a get for each
+/// source, and the place of the one sample a walk is handed ([`KeptOut::Entry`]).
 #[cfg(feature = "engine-host")]
 const fn kept_outs(records: usize) -> Option<usize> {
-    records.checked_add(2 * caps::MAX_ADVANCED_SOURCES)
+    match records.checked_add(2 * caps::MAX_ADVANCED_SOURCES) {
+        Some(outs) => outs.checked_add(1),
+        None => None,
+    }
 }
 
 /// The bytes the queues of a host's staging take beside a ring of `ring` bytes (`Staging`):
@@ -834,7 +837,7 @@ const fn staging_bytes(ring: usize) -> Option<usize> {
     {
         let records = crate::advanced_cache::ring::most_records(ring);
         let kept = match kept_outs(records) {
-            Some(outs) => outs.checked_mul(core::mem::size_of::<Option<ColumnOut>>()),
+            Some(outs) => outs.checked_mul(core::mem::size_of::<Option<KeptOut>>()),
             None => None,
         };
         let handing = records.checked_mul(core::mem::size_of::<Option<usize>>());
@@ -873,9 +876,9 @@ const INLINE_SPAN_BYTES: usize = match span_bytes_for_ring(caps::ADVANCED_SUBSCR
 // first's entries, so both are on their entries' alignment.
 #[cfg(feature = "engine-host")]
 const _: () = assert!(
-    core::mem::align_of::<Option<ColumnOut>>() <= SPAN_ALIGN
+    core::mem::align_of::<Option<KeptOut>>() <= SPAN_ALIGN
         && core::mem::align_of::<Option<usize>>() <= SPAN_ALIGN
-        && core::mem::size_of::<Option<ColumnOut>>() % core::mem::align_of::<Option<usize>>() == 0,
+        && core::mem::size_of::<Option<KeptOut>>() % core::mem::align_of::<Option<usize>>() == 0,
     "the staging's queues lie on their entries' alignment in a hold-back span"
 );
 
@@ -912,7 +915,7 @@ impl PendingSpan {
 struct Carved {
     ring: NonNull<[u8]>,
     #[cfg(feature = "engine-host")]
-    kept: (NonNull<Option<ColumnOut>>, usize),
+    kept: (NonNull<Option<KeptOut>>, usize),
     #[cfg(feature = "engine-host")]
     handing: (NonNull<Option<usize>>, usize),
 }
@@ -950,7 +953,7 @@ fn carve(span: NonNull<[u8]>) -> Carved {
             (0, 0)
         };
         let kept_at = span_aligned(ring).unwrap_or(0);
-        let handing_at = kept_at + outs * core::mem::size_of::<Option<ColumnOut>>();
+        let handing_at = kept_at + outs * core::mem::size_of::<Option<KeptOut>>();
         // SAFETY: both offsets lie inside the span or at its end (`fits`), whose first byte is on
         // `SPAN_ALIGN`, so each queue's place is on its entries' alignment (asserted above).
         unsafe {
@@ -1147,8 +1150,21 @@ impl<T: Copy> Fifo<T> {
 /// the hold-back span after its ring, sized for the most records the ring holds ([`carve`]).
 #[cfg(feature = "engine-host")]
 pub(crate) struct Staging {
-    kept: Fifo<ColumnOut>,
+    kept: Fifo<KeptOut>,
     handing: Fifo<usize>,
+}
+
+/// One thing the staging keeps for its engine, in the order staged.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum KeptOut {
+    /// What the machine handed on.
+    Out(ColumnOut),
+    /// The place of the sample the walk was handed, which the span had no room to copy, with its
+    /// source when it has one. The walk's own hand-out hands the sample here, where it still lies
+    /// ([`wz_capi_port::column::Handed::Kept`]); a later walk that stages it again
+    /// ([`State::restage`]) finds it gone and tells it as a hole of its source.
+    Entry(Option<EntityGlobalId>),
 }
 
 #[cfg(feature = "engine-host")]
@@ -1207,10 +1223,10 @@ impl Stage<'_> {
             // Two holes of one source in a row are one hole of their sum.
             if let (
                 ColumnOut::Miss { source, nb },
-                Some(ColumnOut::Miss {
+                Some(KeptOut::Out(ColumnOut::Miss {
                     source: last,
                     nb: told,
-                }),
+                })),
             ) = (out, self.staging.kept.back_mut())
             {
                 if *last == source {
@@ -1218,7 +1234,7 @@ impl Stage<'_> {
                     return true;
                 }
             }
-            return self.staging.kept.push(out);
+            return self.staging.kept.push(KeptOut::Out(out));
         }
         match out {
             ColumnOut::Held(at)
@@ -1269,6 +1285,10 @@ impl Outlet<'_> {
     /// with no round of deliveries: the runtime's, the cooperative engine's build without a
     /// round), refuses the walk's own sample, which is then copied into the ring and handed as
     /// held: the one copy of a delivery the machine makes. A round's engine takes it as it lies.
+    ///
+    /// A sample the ring has no room to copy is not dropped untold. The walk's own is kept as its
+    /// place ([`KeptOut::Entry`]), where its walk's hand-out still finds it lent. Any other (a
+    /// recovered one, whose reply is lent to its walk alone) is staged as a hole of its source.
     fn deliver(&mut self, sample: Delivery<'_>) {
         #[cfg(feature = "engine-host")]
         if let Some(stage) = self.stage.as_mut() {
@@ -1282,6 +1302,13 @@ impl Outlet<'_> {
                     if !stage.out(ColumnOut::Held(at)) {
                         ring.let_go(at);
                     }
+                    return;
+                }
+            }
+            let source = view.source_info().and_then(|info| info.source_id());
+            if !(entry && stage.staging.kept.push(KeptOut::Entry(source))) {
+                if let Some(source) = source {
+                    stage.out(ColumnOut::Miss { source, nb: 1 });
                 }
             }
             return;
@@ -1769,21 +1796,27 @@ impl State {
         };
         // SAFETY: as `Self::parts`'s: the staging stands for the walk under way.
         let staged = unsafe { &mut *staged.as_ptr() };
-        while let Some(out) = self.staging.kept.front() {
-            let taken = match out {
-                ColumnOut::Held(at) => staged.hand_held(at),
-                ColumnOut::Miss { source, nb } => staged.tell_miss(source, nb),
-                ColumnOut::Ask(ask) => staged.ask(ask),
+        while let Some(kept) = self.staging.kept.front() {
+            let taken = match kept {
+                KeptOut::Out(ColumnOut::Held(at)) => staged.hand_held(at),
+                KeptOut::Out(ColumnOut::Miss { source, nb }) => staged.tell_miss(source, nb),
+                KeptOut::Out(ColumnOut::Ask(ask)) => staged.ask(ask),
+                // The sample was lent to its own walk alone, so it is gone by now.
+                KeptOut::Entry(Some(source)) => staged.tell_miss(source, 1),
+                // A sample of no source names no listener to tell it to.
+                KeptOut::Entry(None) => true,
             };
             if !taken {
                 return;
             }
             self.staging.kept.pop();
-            if let ColumnOut::Held(at)
-            | ColumnOut::Ask(wz_capi_port::column::Ask {
-                on: wz_capi_port::column::AskOn::Key(at),
-                ..
-            }) = out
+            if let KeptOut::Out(
+                ColumnOut::Held(at)
+                | ColumnOut::Ask(wz_capi_port::column::Ask {
+                    on: wz_capi_port::column::AskOn::Key(at),
+                    ..
+                }),
+            ) = kept
             {
                 if !self.staging.handing.push(at) {
                     self.let_go_record(at);
@@ -1806,7 +1839,7 @@ impl State {
     /// The first of what the engine left to the machine, taken: what a host whose engine keeps no
     /// round hands on itself, as its walk's caller lets go of the engine's lock.
     #[cfg(feature = "engine-host")]
-    pub(crate) fn take_kept(&mut self) -> Option<ColumnOut> {
+    pub(crate) fn take_kept(&mut self) -> Option<KeptOut> {
         self.staging.kept.pop()
     }
 

@@ -1585,14 +1585,14 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
         let carved = carve(span);
         let records = most_records(carved.ring.len());
         assert_eq!(carved.handing.1, records);
-        assert_eq!(carved.kept.1, records + 2 * caps::MAX_ADVANCED_SOURCES);
+        assert_eq!(carved.kept.1, records + 2 * caps::MAX_ADVANCED_SOURCES + 1);
         let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
         let kept_at = carved.kept.0.as_ptr() as usize;
         let handing_at = carved.handing.0.as_ptr() as usize;
         assert!(kept_at >= ring_end, "the queues lie after the ring");
         assert_eq!(
             handing_at,
-            kept_at + carved.kept.1 * core::mem::size_of::<Option<ColumnOut>>()
+            kept_at + carved.kept.1 * core::mem::size_of::<Option<KeptOut>>()
         );
         let end = handing_at + carved.handing.1 * core::mem::size_of::<Option<usize>>();
         assert!(end <= span.cast::<u8>().as_ptr() as usize + span.len());

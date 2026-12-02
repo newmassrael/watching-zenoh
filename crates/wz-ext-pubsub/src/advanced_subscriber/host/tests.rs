@@ -2701,6 +2701,263 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
+/// A subscriber of the script's on `demo/data`, declared in `lent_core`, whose host lends it
+/// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
+/// recording what it delivers and the sizes of the holes it reports. The caller keeps
+/// `lent_core`, `words` and `given` past the script.
+fn lent_recording(
+    script: &Arc<Script>,
+    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
+    words: &mut Vec<u64>,
+    samples: usize,
+    overflow: crate::advanced_cache::Overflow,
+    given: &AtomicU64,
+) -> Recorded {
+    // Each record is `demo/data` and one byte of payload.
+    let bytes = super::super::state::hold_back_bytes(samples, 10).expect("a span of room");
+    words.resize(bytes.div_ceil(8), u64::MAX);
+    let span = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        bytes,
+    );
+    // SAFETY: the caller's: the words are reached by nothing but the subscriber until its core
+    // goes back.
+    let hold_back =
+        unsafe { super::HoldBack::lent(span, overflow) }.expect("an aligned span of room");
+    // SAFETY: the caller's: `lent_core` is free and outlives the subscriber and every holder of its
+    // part; `given` outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(lent_core),
+            count_given_back,
+            given_back_into(given),
+        )
+    }
+    .holding_back_in(hold_back);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                d.lock().unwrap().push(s.view().payload()[0])
+            })),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
+    subscriber
+        .sample_miss_listener(move |miss| m.lock().unwrap().push(miss.nb()))
+        .background();
+    (subscriber, delivered, misses)
+}
+
+/// The sample of the publisher `(ZID of 0x03, eid 7)` with sequence number `sn`: a second source.
+fn other_source(sn: u32, v: u8) -> Sample {
+    let mut sample = sample(sn, v);
+    sample.source_info = Some(SourceInfo::new(&[0x03], 7, sn));
+    sample
+}
+
+/// A sample that gives up its source's wait when the lent ring is full goes on after what the
+/// source held, in order, on an engine that hands a walk's outs after the walk: the ring's records
+/// are still kept for the hand-out, so the walk's own sample finds no room to be copied into and
+/// is handed where the walk staged it. Turned red by a walk that drops its own sample when its copy
+/// finds no room (`Outlet::deliver`).
+#[test]
+fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let (subscriber, delivered, misses) = lent_recording(
+        &script,
+        &mut core,
+        &mut words,
+        2,
+        crate::advanced_cache::Overflow::EvictOldest,
+        &given,
+    );
+
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    callback(&sample(2, 12));
+    callback(&sample(3, 13));
+    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 fill the ring");
+    callback(&sample(4, 14));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 12, 13, 14],
+        "sn 4 goes on after what it evicted"
+    );
+    assert_eq!(*misses.lock().unwrap(), [1], "the hole given up is told");
+
+    drop(subscriber);
+    drop(callback);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A source's sample in its order goes on while another source's held samples fill the lent ring,
+/// whatever the ring does when full. Turned red by a walk that drops its own sample when its copy
+/// finds no room (`Outlet::deliver`).
+#[test]
+fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let (subscriber, delivered, misses) = lent_recording(
+        &script,
+        &mut core,
+        &mut words,
+        2,
+        crate::advanced_cache::Overflow::RefuseNew,
+        &given,
+    );
+
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    callback(&sample(2, 12));
+    callback(&sample(3, 13));
+    callback(&other_source(0, 20));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 20],
+        "the second source's first sample goes on"
+    );
+    assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
+
+    drop(subscriber);
+    drop(callback);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A recovered sample that finds the lent ring full of what waits for it cannot be handed after
+/// its walk, whose reply is lent for the walk alone: it is told as a hole of its source, before
+/// the samples that waited for it. Turned red by a walk that drops a sample its copy finds no room
+/// for and tells nothing (`Outlet::deliver`).
+#[test]
+fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let (subscriber, delivered, misses) = lent_recording(
+        &script,
+        &mut core,
+        &mut words,
+        2,
+        crate::advanced_cache::Overflow::RefuseNew,
+        &given,
+    );
+
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    callback(&sample(2, 12));
+    callback(&sample(3, 13));
+    assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
+    script.reply(0, 0, &reply(1, 11));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13]);
+    assert_eq!(*misses.lock().unwrap(), [1], "sn 1 is told as lost");
+
+    drop(subscriber);
+    drop(callback);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// What a round's engine stages when it owes: nothing taken.
+struct Owing;
+
+impl Staged for Owing {
+    fn hand_entry(&mut self) -> bool {
+        false
+    }
+    fn hand_held(&mut self, _at: usize) -> bool {
+        false
+    }
+    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
+        false
+    }
+    fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+}
+
+/// What a round's engine stages with room again: everything, noted in order.
+#[derive(Default)]
+struct Taking(Vec<String>);
+
+impl Staged for Taking {
+    fn hand_entry(&mut self) -> bool {
+        self.0.push("entry".into());
+        true
+    }
+    fn hand_held(&mut self, _at: usize) -> bool {
+        self.0.push("held".into());
+        true
+    }
+    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool {
+        self.0.push(format!("miss {} of {}", nb, source.eid()));
+        true
+    }
+    fn ask(&mut self, _ask: Ask) -> bool {
+        self.0.push("ask".into());
+        true
+    }
+}
+
+/// On an engine whose round owes, a sample whose walk finds the lent ring full is gone by the time
+/// the round has room: it is staged again as a hole of its source, in its place. Turned red by a
+/// walk that drops it when its copy finds no room (`Outlet::deliver`), or a restage that skips it.
+#[test]
+fn a_sample_a_round_owes_with_the_lent_ring_full_is_staged_again_as_a_hole() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let (subscriber, delivered, _) = lent_recording(
+        &script,
+        &mut core,
+        &mut words,
+        2,
+        crate::advanced_cache::Overflow::RefuseNew,
+        &given,
+    );
+    let column = script.columns.lock().unwrap()[0].1.column;
+
+    for sn in 0..3 {
+        let live = sample(sn, 10 + u8::try_from(sn).expect("a small sn"));
+        // SAFETY: the test's thread alone walks the column, which stands while its row does.
+        unsafe { column.walk(Entry::Sample(&SampleRef::of(&live)), 0, &mut Owing) };
+    }
+    let mut taking = Taking::default();
+    // SAFETY: as above.
+    unsafe { column.walk(Entry::Owed, 0, &mut taking) };
+    assert_eq!(
+        taking.0,
+        ["held", "held", "miss 1 of 7"],
+        "sn 0 and 1 were copied, sn 2 found no room"
+    );
+    assert!(delivered.lock().unwrap().is_empty(), "nothing was handed");
+
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
 /// A value lodged in a place its maker lends takes no memory, nor do its counts: the last count
 /// of the value drops it once, a weak count keeps the place and upgrades no more once the value is
 /// gone, and the place is given back once, with the last count of either kind.

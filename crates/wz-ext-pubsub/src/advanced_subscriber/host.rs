@@ -85,7 +85,7 @@ use super::plans::{
     GetParameters, RecoveredView,
 };
 use super::state::{
-    Delivery, HoldBack, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest,
+    Delivery, HoldBack, KeptOut, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest,
     SampleMissListener, SourceTag, State,
 };
 use crate::prelude::*;
@@ -1642,9 +1642,22 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
         }
         // An engine with no round hands what its walk kept here, its walks and hand-outs of the
         // column made one at a time, so the machine is this hand-out's alone.
-        Handed::Kept(_) => {
+        Handed::Kept(lent) => {
             // SAFETY: as above.
-            while let Some(out) = unsafe { (*shared.state.get()).take_kept() } {
+            while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
+                let out = match (kept, lent) {
+                    (KeptOut::Out(out), _) => out,
+                    // The walk's own sample, still lent, handed where the walk staged it.
+                    (KeptOut::Entry(_), Some(sample)) => {
+                        // SAFETY: the caller's.
+                        unsafe { shared.hand_sample(Delivery::Lent(sample)) };
+                        continue;
+                    }
+                    (KeptOut::Entry(source), None) => match source {
+                        Some(source) => ColumnOut::Miss { source, nb: 1 },
+                        None => continue,
+                    },
+                };
                 // SAFETY: the caller's.
                 if unsafe { hand_out_one(shared, &out) } {
                     if let ColumnOut::Held(at)
