@@ -103,6 +103,7 @@ measures. For each listed helper it reads the count of bodies by name (`nm -C`, 
 | `wz_session_core::multicast_dispatch::...::find_by_src` | 1 | 0 (no group) |
 | `<...ticker::...>::next_due_ms` | 1 | 1 where the ticker is built |
 
+The rows are committed in `deploy/one_body.json` and graded by section 7's mode.
 A count of 0 where 1 is listed means the helper was inlined back or removed. A count of 2 or
 more means it was made generic again. A count of 1 where 0 is listed means a preset links a path
 it does not use. A preset's column is read from the features its job builds with; it is not
@@ -110,13 +111,25 @@ assumed.
 
 ## 7. The gate
 
-A gate that holds section 6's table needs the unstripped library. The shipped Linux libraries
-are built without a symbol table (`6a05dfe2f8`), so the reader runs where the size lane builds
-the measured library. Its shape: a table in `deploy/` of (helper pattern, job, expected count),
-and a reader that runs `nm -C` on the job's library, strips the hash, counts the bodies per
-pattern, and fails on any count that differs, naming the helper, the job and both counts. It is
-not written in this step. Which lane builds the unstripped library for each job, and whether the
-reader runs in the size lane or in a lane of its own, is the coordinator's call.
+A gate that holds section 6's table needs the library with its symbols. The shipped Linux
+libraries have no symbol table (`6a05dfe2f8`), but the size lane's own build keeps one: each size
+case leaves cargo's library in its target directory (`CASE_TARGETS`), and only the copy it
+measures has its debug information taken off. So the gate is a mode of the size lane, run after
+its builds, building nothing: `capability_cost_gate.py --one-body [ID...]`. It reads
+`deploy/one_body.json`, runs `nm -S -C` on each named case's library, and holds two facts:
+
+- each row's helper (a pattern matched whole against each code symbol's name with its generic
+  arguments taken off) has the count of bodies the row states, the finding naming the helper,
+  the case and both counts;
+- the case's duplicate instantiation bytes, the bytes of every generic body's instances past its
+  largest, are at most the committed figure. The figure may only fall: a reading under it passes
+  and prints the figure to commit, and a case with none committed fails with its reading.
+
+Each case prints its largest duplicate rows. Names are grouped with the type path kept
+(`<wz::A<T> as Drop>::drop` reads `<wz::A as Drop>::drop`), so a row is one generic body's
+instances and never two types' methods of one name. Those (the codecs' `read_with` of nine
+types) are separate bodies the generator writes, which are the SCE side's to share, not this
+figure's.
 
 ## 8. Candidates left, by the estimate (twin at `b62cc1f25b`)
 
