@@ -146,7 +146,7 @@ pub fn ext_wireexpr_body_into(
 
 /// Parse the `ext_keyexpr` entry in `exts` into its raw inner fields —
 /// `(inner_header, mapping_id, suffix_bytes)`. The single body-parse SSOT both
-/// `read_ext_keyexpr` (literal gate) and [`resolve_ext_keyexpr`] (table
+/// `read_ext_keyexpr` (literal gate) and `resolve_ext_keyexpr` (table
 /// resolve) build on, so the ZBuf-body layout `[inner_header | id VLE | suffix]`
 /// and the VLE decode (`read_vle_u64`) live in ONE
 /// place rather than two hand-rolled parsers that could drift. `None` when no
@@ -194,7 +194,7 @@ pub fn ext_keyexpr_body<E: ExtEntryView>(exts: Option<&[E]>) -> Option<&[u8]> {
 
 /// The key an `ext_keyexpr` body names, as its parts: the id its sender declared it under (0 for
 /// a literal) and its suffix (empty for none), or `None` for a body that does not parse or a
-/// suffix that is not text. What [`resolve_ext_keyexpr`] reads, for a reader that keeps the parts
+/// suffix that is not text. What `resolve_ext_keyexpr` reads, for a reader that keeps the parts
 /// and resolves them later (`crate::wireexpr_resolve::resolve_ext_parts_in`).
 pub fn ext_keyexpr_parts(body: &[u8]) -> Option<(crate::wire_id::ExprId, &str)> {
     let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_body(body)?;
