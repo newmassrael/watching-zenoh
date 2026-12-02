@@ -3854,8 +3854,8 @@ mod key_text_tests {
 // The cooperative engine, which keeps a key arena: a session the build opens as `z_open` opens it,
 // listening on the loopback, its engine the build's own `Engine`. The room a test needs is made by
 // filling the session's arena, as a program's own keys fill it, not by a smaller arena. Where the
-// tables take their memory on use (`tables-on-use`) the session keeps no arena, and only the
-// tests that read no arena's room run.
+// tables take their memory on use (`tables-on-use`) the session keeps no arena, and the store the
+// tests fill is its declarations' (`Place`), bounded by the session's key budget and its table.
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 mod arena_key_tests {
     use super::*;
@@ -3881,11 +3881,8 @@ mod arena_key_tests {
     }
 
     /// The session's key arena, which the cooperative engine keeps where its tables are laid out at
-    /// the open.
-    // On use the session keeps no key arena: each key is a copy of its own, refused only past
-    // `MAX_KEYEXPR_BYTES` or by a full heap (`wz-capi-coop`'s `SessionKeys` on use), so a fill to
-    // the arena's room would never end. The room these read is the arena's, of the forms that
-    // lay their tables out at the open.
+    /// the open. On use there is none: an object's key is a copy of its own, refused only past
+    /// `MAX_KEYEXPR_BYTES` or by a full heap (`wz-capi-coop`'s `SessionKeys` on use).
     #[cfg(not(feature = "tables-on-use"))]
     fn keys(engine: &crate::session::EngineHold) -> &dyn SessionKeys {
         super::key_arena(engine).expect("the cooperative engine keeps a key arena")
@@ -3919,63 +3916,130 @@ mod arena_key_tests {
         assert!(matches!(keys(engine).key(KeyAsk::Release(key)), Ok(None)));
     }
 
-    /// Keys of `len` bytes, each a text of its own and so a block of its own (a text the arena
-    /// keeps already is that block shared), held until the arena has no room for one more.
+    /// A place of the session's key store, which the tests fill: where the tables are laid out at
+    /// the open, a key the program's objects hold, a block of the arena; on use, where an object's
+    /// key is a copy of its own that nothing bounds but the heap, a declaration, whose key is
+    /// counted against the session's key budget (`KEY_ARENA_BYTES`) and whose row against its
+    /// table of declared keys. Either way the store is bounded, refuses the one past its bound and
+    /// gives a place back with its last holder.
     #[cfg(not(feature = "tables-on-use"))]
-    fn fill_with(engine: &crate::session::EngineHold, len: usize) -> Vec<HeldKey> {
-        let mut held = Vec::new();
-        loop {
-            match hold(engine, &format!("{:0>len$}", held.len())) {
-                Ok(key) => held.push(key),
-                Err(why) => {
-                    assert_eq!(
-                        why,
-                        KeyNotHeld::NoRoom,
-                        "only the arena's room ends the fill"
-                    );
-                    return held;
-                }
+    type Place = HeldKey;
+    /// See the form whose tables are laid out at the open.
+    #[cfg(feature = "tables-on-use")]
+    type Place = DeclaredKeyexpr;
+
+    /// A place of the store for `text`, or `None` where the store is at its bound, which is the one
+    /// refusal a fill meets.
+    #[cfg(not(feature = "tables-on-use"))]
+    fn take(engine: &crate::session::EngineHold, text: &str) -> Option<Place> {
+        match hold(engine, text) {
+            Ok(key) => Some(key),
+            Err(why) => {
+                assert_eq!(why, KeyNotHeld::NoRoom, "only the arena's room refuses");
+                None
             }
         }
     }
 
-    /// Fill the key arena with keys of `len` bytes, and what is left past them with keys of one
-    /// byte, the shortest block, until no key at all has room; then give back the `room` keys of
-    /// `len` bytes held last. The arena is left with the room of `room` such keys and none for any
-    /// other: a key no longer than `len` takes one of those blocks or is refused.
-    #[cfg(not(feature = "tables-on-use"))]
-    fn fill_leaving(engine: &crate::session::EngineHold, len: usize, room: usize) -> Vec<HeldKey> {
+    /// See the form whose tables are laid out at the open: a declaration past the store's bound is
+    /// refused with zenoh-pico's code for a key it has no room for.
+    #[cfg(feature = "tables-on-use")]
+    fn take(engine: &crate::session::EngineHold, text: &str) -> Option<Place> {
+        match DeclaredKeyexpr::declare(engine, text, None) {
+            Ok(key) => Some(key),
+            Err(code) => {
+                assert_eq!(
+                    code,
+                    crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                    "only the store's bound refuses"
+                );
+                None
+            }
+        }
+    }
+
+    /// Give `place` back to the store.
+    fn give(engine: &crate::session::EngineHold, place: Place) {
+        #[cfg(not(feature = "tables-on-use"))]
+        release(engine, place);
+        #[cfg(feature = "tables-on-use")]
+        {
+            let _ = engine;
+            drop(place);
+        }
+    }
+
+    /// Places for keys of `len` bytes, each a text of its own and so a place of its own (a text
+    /// the store keeps already is that place shared), taken until the store refuses one more.
+    fn fill_with(engine: &crate::session::EngineHold, len: usize) -> Vec<Place> {
+        let mut held = Vec::new();
+        while let Some(place) = take(engine, &format!("{:0>len$}", held.len())) {
+            held.push(place);
+        }
+        held
+    }
+
+    /// Fill the key store with keys of `len` bytes, and what is left past them with the shortest
+    /// keys, until no key at all has room; then give back the `room` places of `len` bytes taken
+    /// last. The store is left with the room of `room` such keys and none for any other: a key no
+    /// longer than `len` takes one of those places or is refused.
+    fn fill_leaving(engine: &crate::session::EngineHold, len: usize, room: usize) -> Vec<Place> {
         let mut held = fill_with(engine, len);
         assert!(
             held.len() >= room,
-            "the arena holds {room} keys of {len} bytes"
+            "the store holds {room} keys of {len} bytes"
         );
         let shortest = fill_with(engine, 1);
-        for key in held.split_off(held.len() - room) {
-            release(engine, key);
+        for place in held.split_off(held.len() - room) {
+            give(engine, place);
         }
         held.extend(shortest);
         held
     }
 
-    /// Give back every key [`fill_leaving`] held.
-    #[cfg(not(feature = "tables-on-use"))]
-    fn give_back(engine: &crate::session::EngineHold, held: Vec<HeldKey>) {
-        for key in held {
-            release(engine, key);
+    /// Give back every place [`fill_leaving`] took.
+    fn give_back(engine: &crate::session::EngineHold, held: Vec<Place>) {
+        for place in held {
+            give(engine, place);
         }
     }
 
-    /// Whether the session's key arena has room for one more key of `len` bytes, asked and let go.
-    #[cfg(not(feature = "tables-on-use"))]
+    /// Whether the session's key store has room for one more key of `len` bytes, asked and let go.
     fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
-        match hold(engine, &"k".repeat(len)) {
-            Ok(key) => {
-                release(engine, key);
+        match take(engine, &"k".repeat(len)) {
+            Some(place) => {
+                give(engine, place);
                 true
             }
-            Err(_) => false,
+            None => false,
         }
+    }
+
+    /// The key store is bounded in every form: filled to its bound it refuses one more key, a place
+    /// given back is taken again, and once every place is given back the store holds as many as
+    /// before. Turned red by a store that takes keys past its bound (a fill that never ends, the
+    /// on-use form's objects' copies used as its places), or by a place not given back with its
+    /// holder.
+    #[test]
+    fn the_key_store_refuses_one_past_its_bound_and_takes_a_freed_place_again() {
+        let (session, engine) = listening();
+        let mut held = fill_with(&engine, 10);
+        let bound = held.len();
+        assert!(bound >= 2, "the store holds more than one key of 10 bytes");
+        assert!(!room_for(&engine, 10), "one past the bound is refused");
+        give(&engine, held.pop().expect("a place taken"));
+        assert!(room_for(&engine, 10), "the place given back is taken again");
+        let again = take(&engine, "demo/again").expect("the freed place");
+        assert!(
+            !room_for(&engine, 10),
+            "and the store is at its bound again"
+        );
+        give(&engine, again);
+        give_back(&engine, held);
+        let refilled = fill_with(&engine, 10);
+        assert_eq!(refilled.len(), bound, "every place came back");
+        give_back(&engine, refilled);
+        close(session);
     }
 
     /// A key the session declares whole and the declaration's own row keep one block between them,
@@ -3983,7 +4047,6 @@ mod arena_key_tests {
     /// after it. Its share reads
     /// it after the first holder is gone.
     #[test]
-    #[cfg(not(feature = "tables-on-use"))]
     fn a_whole_declaration_and_its_key_take_one_block() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 2);
@@ -4008,7 +4071,6 @@ mod arena_key_tests {
     /// which lets the declaration go with the first holder, or by a wire key that takes one (the
     /// block still taken once the last key is dropped).
     #[test]
-    #[cfg(not(feature = "tables-on-use"))]
     fn a_declaration_lasts_as_long_as_its_last_holder() {
         let (session, engine) = listening();
         // The arena keeps room for one key of the declared one's length, which the declaration
@@ -4044,7 +4106,6 @@ mod arena_key_tests {
     /// slot 2 is not the row, by a copy that takes no hold (the declaration's block back after the
     /// first drop), or by a wire key that does not read the row's id.
     #[test]
-    #[cfg(not(feature = "tables-on-use"))]
     fn a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original() {
         let (session, engine) = listening();
         let text = "demo/row/a";
@@ -4314,7 +4375,6 @@ mod arena_key_tests {
     /// that holds it while the named one still stands, and is dropped giving nothing back. Turned
     /// red by a named key that takes a hold, which keeps the declaration past its last holder.
     #[test]
-    #[cfg(not(feature = "tables-on-use"))]
     fn a_wire_key_holds_no_declaration() {
         let (session, engine) = listening();
         let text = "demo/hold/named";
@@ -4338,7 +4398,6 @@ mod arena_key_tests {
     /// Keys declared and let go of, many times past the room the arena has left, each take the
     /// block the one before gave back.
     #[test]
-    #[cfg(not(feature = "tables-on-use"))]
     fn declarations_past_the_arena_take_the_blocks_given_back() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 1);
