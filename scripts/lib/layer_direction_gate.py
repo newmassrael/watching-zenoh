@@ -282,13 +282,17 @@ EXTENSION_DOORS: frozenset[str] = frozenset(
 EXTENSION_INTERFACE = "ext_interface"
 
 # Helpers of a core module that hold no state of the core: a panic guard and a pointer marked
-# `Send`, and the writer of a struct the program sized (`sized`, with its test of a short struct).
+# `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
+# reader of one (`sized_in`, with its test of the size rule) and the writer of a sized struct's
+# defaults (`sized_options`, with its test that the defaults stop at the size).
 # Each library compiles them for itself (`wz-capi-pico-ext`'s crate root names their files);
 # `ffi`'s other items (the in-callback mark, the closures' release latches) are the core's state,
 # which the interface carries.
 BOUNDARY_TOOLKIT: dict[str, frozenset[str]] = {
     "ffi": frozenset({"catch", "guarded", "guard_val", "SendPtr"}),
     "sized": frozenset({"Out", "SizedOut", "a_short_struct_is_refused_untouched"}),
+    "sized_in": frozenset({"SizedIn", "read_in", "the_size_rule_holds"}),
+    "sized_options": frozenset({"write_default", "the_default_writes_no_further_than_its_size"}),
 }
 # Re-exports of `alloc` for a build without `std`.
 TOOLKIT_MODULES = frozenset({"prelude"})
@@ -1196,6 +1200,16 @@ def _extension_selftest() -> int:
             "a stateful item beside the boundary helpers",
             "use crate::ffi::InCallback;\n",
             {}, _EXT_DOORS, True, "boundary helpers",
+        ),
+        (
+            "a name of the sized reader that is no helper",
+            "use crate::sized_in::SizeRule;\n",
+            {}, _EXT_DOORS, True, "boundary helpers of `crate::sized_in`",
+        ),
+        (
+            "a name of the defaults writer that is no helper",
+            "use crate::sized_options::Defaults;\n",
+            {}, _EXT_DOORS, True, "boundary helpers of `crate::sized_options`",
         ),
         (
             "an inline path to a restricted helper",
