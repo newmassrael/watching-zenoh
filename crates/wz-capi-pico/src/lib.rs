@@ -685,6 +685,8 @@ mod sized;
     feature = "time-base",
     feature = "segment-sender",
     feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
     all(
         not(wz_additional_apart),
         any(
@@ -701,6 +703,8 @@ mod sized_in;
 #[cfg(any(
     feature = "segment-sender",
     feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
     all(
         not(wz_additional_apart),
         any(

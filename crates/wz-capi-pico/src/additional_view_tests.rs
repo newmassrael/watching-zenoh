@@ -384,6 +384,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         keyexpr,
         keyexpr_len,
         zid,
+        phase,
+        reserved_tail,
     );
     same_size!(
         view::decl_watch::zext_owned_decl_watch_t,

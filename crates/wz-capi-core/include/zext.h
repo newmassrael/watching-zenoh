@@ -1194,8 +1194,13 @@ bool zext_internal_instance_keyer_check(
  *
  * A watch is of one kind of entity, and is told each one a peer declares
  * (ZEXT_DECL_DECLARED, with the id the peer declared it under and its key)
- * and each one it retracts (ZEXT_DECL_UNDECLARED, with the id; the wire
- * names no key). With remote-declaration-watch every event names the peer, as
+ * and each one it retracts (ZEXT_DECL_UNDECLARED, with the id and, for a
+ * subscriber or a queryable, the key it was declared on, which the peer's
+ * table names: the wire names none, so a token's retraction has no key).
+ * Declared with options (zext_decl_watch_declare_with_options), a watch may
+ * be narrowed to a key expression: it is told the declarations on a key that
+ * intersects it and the retraction of each, judged by the key it was declared
+ * on. With remote-declaration-watch every event names the peer, as
  * the zenoh id its link's handshake gave; without it zid_len is 0. With
  * declarations-synced-event a watch is told once for each establishment of a
  * link that the peer has sent everything it held when the link came up
@@ -1224,7 +1229,15 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_DECL_QUERYABLE 1
 #define ZEXT_DECL_TOKEN 2
 
-/* One event, as the callback reads it: 56 bytes on a 64-bit target, 40 on a
+/* When an event's declaration was made, against the watch. */
+#define ZEXT_DECL_PHASE_UNSTATED 0 /* a _LOST, which may span both */
+#define ZEXT_DECL_PHASE_INITIAL 1  /* the peer held it when the watch was
+                                      declared: told in the watch's catch-up,
+                                      ahead of every live event */
+#define ZEXT_DECL_PHASE_LIVE 2     /* made after, and every _UNDECLARED and
+                                      _SYNCED */
+
+/* One event, as the callback reads it: 64 bytes on a 64-bit target, 48 on a
  * 32-bit one. It and the key it points to are valid only for the call. */
 typedef struct zext_decl_event_t {
   size_t struct_size; /* the bytes the library filled (below) */
@@ -1237,11 +1250,16 @@ typedef struct zext_decl_event_t {
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST */
-  const char *keyexpr; /* the key of a _DECLARED, not NUL-terminated; NULL for
-                          the others */
+  const char *keyexpr; /* the key of a _DECLARED, and of the declaration an
+                          _UNDECLARED retracts where the library knows it
+                          (a subscriber's or a queryable's); not
+                          NUL-terminated; NULL for the others */
   size_t keyexpr_len;
   uint8_t zid[16];   /* the peer's zenoh id in the layout of z_id_t, zero past
                         zid_len */
+  uint8_t phase;     /* a ZEXT_DECL_PHASE_* value; read it only when it ends at
+                        or under struct_size */
+  uint8_t reserved_tail[7]; /* zero */
 } zext_decl_event_t;
 
 /* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
@@ -1290,6 +1308,31 @@ z_result_t zext_decl_watch_declare(const z_loaned_session_t *session,
  * watch's own callback, when it runs as the callback returns. A NULL watch, or
  * one that holds none, is left as it is. */
 void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
+
+/* How a watch is declared. struct_size is the program's sizeof of the struct,
+ * which zext_decl_watch_options_default keeps; a member is only ever added at
+ * the end. */
+typedef struct zext_decl_watch_options_t {
+  size_t struct_size;
+  const z_loaned_keyexpr_t *keyexpr; /* the key a declaration must intersect
+                                        to be told, borrowed for the call;
+                                        NULL for every key */
+} zext_decl_watch_options_t;
+
+/* Fill in the default options: every key. */
+void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
+
+/* zext_decl_watch_declare, declared as options say (NULL: the defaults).
+ * Refused as zext_decl_watch_declare is, and besides: Z_ERR_INVALID for a key
+ * that is not UTF-8; Z_EINVAL for options whose struct_size is under the
+ * struct's first version, ZEXT_ERR_UNSUPPORTED for options longer than this
+ * build's with a byte set past it; ZEXT_ERR_UNSUPPORTED for a keyed watch of
+ * tokens, whose retractions name no key the library could judge them by;
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY for a key longer than any the session holds. */
+z_result_t zext_decl_watch_declare_with_options(
+    const z_loaned_session_t *session, zext_owned_decl_watch_t *watch,
+    uint8_t entity, const zext_decl_watch_options_t *options,
+    zext_decl_watch_fn *call, zext_decl_watch_drop_fn *drop, void *context);
 
 /* z_get, addressed to the one node peer names: it is asked on the link that
  * reaches that node and on no other, not of the session's own queryables and

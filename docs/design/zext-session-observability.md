@@ -230,27 +230,40 @@ z_result_t zext_decl_watch_declare_with_options(const z_loaned_session_t *sessio
                                                 zext_decl_watch_fn *call,
                                                 zext_decl_watch_drop_fn *drop, void *context);
 
-#define ZEXT_DECL_PHASE_UNSTATED 0 /* a library before the phase, or a _LOST */
+#define ZEXT_DECL_PHASE_UNSTATED 0 /* a _LOST, which may span both */
 #define ZEXT_DECL_PHASE_INITIAL 1  /* held by the peer when the watch was declared */
-#define ZEXT_DECL_PHASE_LIVE 2     /* declared or retracted after */
+#define ZEXT_DECL_PHASE_LIVE 2     /* declared or retracted after, and every _SYNCED */
 /* appended to zext_decl_event_t: */
   uint8_t phase;
   uint8_t reserved_tail[7];       /* zero */
 ```
 
-`zext_decl_watch_declare` is `zext_decl_watch_declare_with_options` with NULL options. A watch with a
-key is told a declaration whose key intersects it, an undeclaration of an id it was told the
-declaration of, and every `_SYNCED` and `_LOST`; the key is copied into the watch's row, so the
-program's key may be dropped once the door returns. Every event of the door names the peer: the
-capability implies `remote-declaration-watch`, so a build with this door has no event without its
-peer. Every event carries its phase, the catch-up a watch is told as it is declared `_INITIAL` and
-everything after `_LIVE`; the event grows at its end, so a program built against revision 7 reads
-the event it always read.
+`zext_decl_watch_declare` is `zext_decl_watch_declare_with_options` with NULL options. The doors are
+in every build with the watch (either capability), as `zext_decl_watch_declare` is; no capability of
+their own. A watch with a key is told a declaration whose key intersects it, the undeclaration of
+each such declaration, and every `_SYNCED` and `_LOST`; the key is copied by the engine, so the
+program's key may be dropped once the door returns. An event names its peer in a build with
+`remote-declaration-watch`, as before. Every event carries its phase, the catch-up a watch is told as
+it is declared `_INITIAL` and everything after `_LIVE`; the event grows at its end, so a program
+built against revision 7 reads the event it always read.
 
-**Engines.** Both engines judge the key where they judge the plane (`reaches`, and the tokio engine's
-observer), from the key the declaration resolves to; an undeclaration is judged by the id, which the
-watch row remembers for the declarations it was told, bounded by the session's peer declaration
-tables, so no heap grows with it.
+An undeclaration now carries the key its declaration was made on (`keyexpr` of a `_UNDECLARED`), for
+subscribers and queryables: the peer's table hands the row it unbinds to its observers
+(`RemoteDeclPeer`'s undeclare, `UndeclSink::on_undeclared_of`), so the key is judged and told
+rather than dropped with the id. A peer's tokens are kept in no such table (the liveliness plane
+keeps none), so a token's undeclaration has no key, and a keyed watch of tokens is refused
+(`ZEXT_ERR_UNSUPPORTED`): it could not be told the retraction of what it was told.
+
+**Engines.** Both engines judge the key where they judge the plane: the cooperative engine in
+`reaches` and in the catch-up's walk of the peers' tables, the tokio engine in the sink each face's
+listener calls (`DeclWatchKey::tells`, the port's one rule). The cooperative engine keeps the key in
+the session's store of keys (its key arena, or its key budget where the tables take their memory on
+use), as every key a row of the session holds is kept, and the watch's row holds a count of that
+block: the row stays a few words, an unkeyed watch costs nothing more, and a keyed one costs the
+session's keys what its key's block does, let go of at the watch's undeclare or the close, under the
+session's lock. A key longer than `MAX_KEYEXPR_BYTES`, or one the store has no room for, is refused
+(`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the code pico's doors answer for a key the session cannot hold). The
+tokio engine holds the key in the watch's registry entry, shared by each face's listener.
 
 ## 5. How a get ended
 
@@ -415,12 +428,10 @@ session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
   Its destination on the cooperative engine and its group fallback need the engine's fan of legs to
   honour a target, which it refuses today (`StatementNotHonoured::TargetPeer`); until then the door
   answers `ZEXT_ERR_UNSUPPORTED` there for a destination, as `zext_get_to_peer` does.
-- Sections 4, 7, 8 and 9 change what an engine carries; each is its own commit, and what is not
+- Section 4 landed in its own commit: the key held by both engines, the phase carried from the
+  catch-up and the live paths, the undeclaration's key handed to the observers by the peer tables.
+- Sections 7, 8 and 9 change what an engine carries; each is its own commit, and what is not
   landed with this lane is carried by the debt under its section. What each needs:
-  - 4: the key of a watch held in its row on both engines and judged where the plane is
-    (`reaches`), the phase carried by the event from the catch-up and the live paths, and an
-    undeclaration judged by the key its id was declared on, which the peer tables drop as the id
-    is unbound (`RemoteDeclPeer`'s undeclare), so the table hands it to its observers first.
   - 7: the link's peer carried by the sample, query and reply views of the session core and kept by
     the pico objects that hold them, whose sizes are pico's and need a ruling to grow.
   - 8: a hold of each face's send place kept across calls on the cooperative engine's every form of

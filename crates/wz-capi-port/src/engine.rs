@@ -37,7 +37,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
-use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
+use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilteredRequest,
 };
@@ -333,21 +333,25 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
-    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names,
-    /// on every link the session holds and every link that comes up later, until
+    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names, on
+    /// a key that intersects `key` (every key with none), on every link the session holds and
+    /// every link that comes up later, until
     /// [`Self::undeclare_decl_watch`] is called with the id answered ([`crate::decl_watch`]).
     /// Refused, with `sink` let go of and nothing installed: [`Refusal::NotBuilt`] by an engine
     /// that does not watch, which is the provided answer (a watch that was taken and never told
     /// anything would read as peers that declare nothing), or by one built without the plane of
     /// the kind asked for; [`Refusal::Closed`] on a closed session; [`Refusal::TableFull`] when the
     /// session's table of observers of what a peer declares is at its bound
-    /// (`MAX_DECL_OBSERVERS`).
+    /// (`MAX_DECL_OBSERVERS`); with a key, [`Refusal::KeyTooLong`] for one longer than the engine
+    /// holds, and [`Refusal::NotBuilt`] for a plane whose retractions the engine cannot key (a
+    /// retraction must be judged by the key it was declared on, or the watch would miss it).
     fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, Refusal> {
-        let _ = (plane, sink);
+        let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)
     }
 

@@ -492,7 +492,7 @@ pub(crate) use decl_watch::WatchCall;
 ))]
 use {
     decl_watch::DeclWatches,
-    wz_capi_port::{DeclPlane, DeclWatchId, DeclWatchSink},
+    wz_capi_port::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink},
 };
 
 /// The watchers of the session's faces and the events queued for them, under the port's mutex
@@ -17213,6 +17213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, Declined> {
         if !decl_watch::hears(plane) {
@@ -17222,7 +17223,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return Err(Declined::Closed);
         };
         let core = &mut guard.0;
-        let added = self.decl_watches.add(&mut core.session.app, plane, sink);
+        let session = &mut core.session;
+        let added = self
+            .decl_watches
+            .add(&mut session.app, plane, key, &session.keys, sink);
         let id = match added {
             Ok(id) => id,
             Err((refused, sink)) => {

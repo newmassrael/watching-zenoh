@@ -682,6 +682,8 @@ pub mod decl_watch {
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
         pub zid: [u8; wz_session_core::session_zid::ZID_MAX],
+        pub phase: u8,
+        pub reserved_tail: [u8; 7],
     }
 
     /// An owned watch (`zext_owned_decl_watch_t`).

@@ -495,9 +495,10 @@ impl SessionEngine for SharedSession {
     fn declare_decl_watch(
         &self,
         plane: wz_capi_port::DeclPlane,
+        key: wz_capi_port::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
     ) -> Result<wz_capi_port::DeclWatchId, Refusal> {
-        SharedSession::declare_decl_watch(self, plane, sink)
+        SharedSession::declare_decl_watch(self, plane, key, sink)
     }
 
     #[cfg(any(

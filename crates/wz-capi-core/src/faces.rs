@@ -89,7 +89,9 @@ use crate::gossip::GossipPolicy;
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
-use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_capi_port::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -2362,6 +2364,9 @@ struct MatchEntry {
 struct DeclWatchEntry {
     id: DeclWatchId,
     plane: DeclPlane,
+    /// The key a declaration must intersect to be told, `None` for every key; shared by the
+    /// watch's listener on each face as its sink is.
+    key: Option<Arc<str>>,
     /// Shared by the watch's listener on each face, so it is let go of with the last of them.
     sink: Arc<DeclWatchSink>,
 }
@@ -2381,8 +2386,22 @@ const fn hears_declarations_of(plane: DeclPlane) -> bool {
     }
 }
 
+/// Whether the runtime names the key of each retraction of `plane` it tells, which a keyed watch
+/// needs to be told the retraction of each declaration it was told: the peer's subscribers and
+/// queryables are kept in tables that do, and its tokens in none.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+const fn keys_retractions_of(plane: DeclPlane) -> bool {
+    match plane {
+        DeclPlane::Subscribers | DeclPlane::Queryables => true,
+        DeclPlane::Tokens => false,
+    }
+}
+
 /// Install on `session` the listener that hands every declaration event of `plane` its peer sends
-/// to `sink`. The listener only registers the observers that stage an event; the event is handed
+/// to `sink`, of a declaration on a key that intersects `key` when one is given. The listener only registers the observers that stage an event; the event is handed
 /// over when the face's drive drains what it staged ([`SharedSession::dispatch`]), outside every
 /// lock of the registry and of the session, so the install may be made under the registry's lock.
 /// `None` when the runtime's registry of `plane` is not in the build, which
@@ -2394,11 +2413,22 @@ const fn hears_declarations_of(plane: DeclPlane) -> bool {
 fn install_decl_watch(
     session: &TokioSession,
     plane: DeclPlane,
+    key: Option<&Arc<str>>,
     sink: &Arc<DeclWatchSink>,
 ) -> Option<DeclListener> {
     let sink = Arc::clone(sink);
+    let key = key.map(Arc::clone);
     let callback = move |event: DeclEvent| {
-        if let Some(event) = port_decl_event(&event) {
+        let Some(event) = port_decl_event(&event) else {
+            return;
+        };
+        // A retraction is judged by the key its declaration was made on, so a keyed watch is
+        // told the retraction of each declaration it was told; a sync names no key and reaches
+        // every watch.
+        let watched = DeclWatchKey {
+            keyexpr: key.as_deref(),
+        };
+        if watched.tells(&event) {
             sink.call(event);
         }
     };
@@ -2423,14 +2453,26 @@ fn install_decl_watch(
 fn port_decl_event(event: &DeclEvent) -> Option<DeclWatchEvent<'_>> {
     match event {
         DeclEvent::Declared {
-            id, keyexpr, peer, ..
+            id,
+            keyexpr,
+            peer,
+            initial,
+            ..
         } => Some(DeclWatchEvent::Declared {
             id: *id,
             keyexpr: keyexpr.as_str(),
             peer: peer.as_deref(),
+            phase: if *initial {
+                DeclPhase::Initial
+            } else {
+                DeclPhase::Live
+            },
         }),
-        DeclEvent::Undeclared { id, peer, .. } => Some(DeclWatchEvent::Undeclared {
+        DeclEvent::Undeclared {
+            id, keyexpr, peer, ..
+        } => Some(DeclWatchEvent::Undeclared {
             id: *id,
+            keyexpr: keyexpr.as_str(),
             peer: peer.as_deref(),
         }),
         DeclEvent::Synced { peer, .. } => Some(DeclWatchEvent::Synced {
@@ -4454,7 +4496,9 @@ impl SharedSession {
             if held.decl_watches.contains_key(&entry.id) {
                 continue;
             }
-            if let Some(listener) = install_decl_watch(&session, entry.plane, &entry.sink) {
+            if let Some(listener) =
+                install_decl_watch(&session, entry.plane, entry.key.as_ref(), &entry.sink)
+            {
                 decl_watches.insert(entry.id, listener);
             }
         }
@@ -8052,11 +8096,13 @@ impl SharedSession {
         }
     }
 
-    /// Start a C declaration watch of `plane`: a listener on every face the registry holds now,
-    /// and on every face that comes up later ([`Self::face_up`]), each handing what its peer
-    /// declares to `sink`. Refused when this build hears no declaration of `plane`
-    /// ([`wz_capi_port::Refusal::NotBuilt`]) or the session is closed ([`wz_capi_port::Refusal::Closed`]); nothing is kept
-    /// then, and `sink` is dropped outside the lock.
+    /// Start a C declaration watch of `plane`, narrowed to `key`: a listener on every face the
+    /// registry holds now, and on every face that comes up later ([`Self::face_up`]), each handing
+    /// what its peer declares to `sink`. Refused when this build hears no declaration of `plane`
+    /// ([`wz_capi_port::Refusal::NotBuilt`]), for a keyed watch of tokens, whose retractions the
+    /// runtime cannot key (`NotBuilt`), or when the session is closed
+    /// ([`wz_capi_port::Refusal::Closed`]); nothing is kept then, and `sink` is dropped outside
+    /// the lock.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -8064,11 +8110,13 @@ impl SharedSession {
     pub(crate) fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, wz_capi_port::Refusal> {
-        if !hears_declarations_of(plane) {
+        if !hears_declarations_of(plane) || (key.keyexpr.is_some() && !keys_retractions_of(plane)) {
             return Err(wz_capi_port::Refusal::NotBuilt);
         }
+        let key: Option<Arc<str>> = key.keyexpr.map(Arc::from);
         let mut guard = self.lock();
         // Read under the lock, so a close that has already let go of every declaration
         // (`clear_declarations`) is not given one to hold.
@@ -8080,7 +8128,7 @@ impl SharedSession {
         let id = guard.last_decl_watch_id;
         let sink = Arc::new(sink);
         for face in guard.faces.values_mut() {
-            if let Some(listener) = install_decl_watch(&face.session, plane, &sink) {
+            if let Some(listener) = install_decl_watch(&face.session, plane, key.as_ref(), &sink) {
                 face.decl_watches.insert(id, listener);
                 // What the face's peer holds is staged, not told: the drive loop is woken to tell
                 // it now (the face reports itself due while fires wait), rather than at the next
@@ -8088,7 +8136,12 @@ impl SharedSession {
                 face.revised.notify_one();
             }
         }
-        guard.decl_watches.push(DeclWatchEntry { id, plane, sink });
+        guard.decl_watches.push(DeclWatchEntry {
+            id,
+            plane,
+            key,
+            sink,
+        });
         Ok(id)
     }
 
