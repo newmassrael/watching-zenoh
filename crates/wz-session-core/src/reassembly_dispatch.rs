@@ -1019,26 +1019,49 @@ impl Judged {
     }
 }
 
+/// What [`ReassemblyDispatcher::plan`] read of the Router for one fragment, before the ingest
+/// changes anything: the walk of its slots, taken by the ingest of the same fragment.
+#[derive(Clone, Copy, Debug)]
+pub struct IngestPlan {
+    census: SlotCensus,
+}
+
 /// What one walk of the slots answers for a fragment ([`ReassemblyDispatcher::census`]): the
 /// three questions a first fragment and a continuation ask of the pool, so neither walks it again.
+/// A slot is named by its index in the Router's array, which holds at most `u16::MAX` slots, so
+/// the census is one word, held in registers where a reader keeps it across the gates it asks
+/// before its ingest.
 #[derive(Clone, Copy, Debug)]
 struct SlotCensus {
     /// The slot of the open chain on the fragment's channel, at most one.
-    active: Option<usize>,
+    active: Option<u16>,
     /// The first slot that holds no chain, which a chain start takes.
-    free: Option<usize>,
+    free: Option<u16>,
     /// The open chains of the fragment's peer, which the quota is read against.
     of_peer: u16,
 }
 
 impl SlotCensus {
-    /// The census once the open chain in `idx`, the fragment's channel's and so its peer's, has
-    /// been ended where it lay: no chain on the channel, the slot free, and one chain fewer the
-    /// peer's, as a second walk would find them.
-    fn ended(self, idx: usize) -> Self {
+    /// The slot of the open chain on the fragment's channel.
+    fn active(self) -> Option<usize> {
+        self.active.map(usize::from)
+    }
+
+    /// The first slot that holds no chain.
+    fn free(self) -> Option<usize> {
+        self.free.map(usize::from)
+    }
+
+    /// The census once the channel's open chain, and so one of its peer's, has been ended where
+    /// it lay: no chain on the channel, its slot free, and one chain fewer the peer's, as a second
+    /// walk would find them. A census with no open chain on the channel is as it was.
+    fn ended(self) -> Self {
+        let Some(at) = self.active else {
+            return self;
+        };
         Self {
             active: None,
-            free: Some(self.free.map_or(idx, |free| free.min(idx))),
+            free: Some(self.free.map_or(at, |free| free.min(at))),
             of_peer: self.of_peer.saturating_sub(1),
         }
     }
@@ -1265,34 +1288,59 @@ where
         self.staging.has_room()
     }
 
-    /// Whether a fragment of `peer_key` on (`reliable`, `priority`), marked as a chain's first
-    /// (`first`), would open a chain now that finds no room: no chain of its channel is open, it
-    /// begins one (where the session uses fragment markers, it carries the start marker), the peer
-    /// is under its quota, and either the staging has no buffer to give or every slot holds
-    /// another peer's chain and the overflow policy evicts none. Ingested, such a start is refused
-    /// as pool exhaustion and its message lost; a reader that can leave the fragment where its
-    /// link holds it asks first and reads it once a chain ends. Every other fragment answers
-    /// `false`: what the ingest makes of it needs no room, or is the peer's own quota.
-    pub fn start_waits_for_buffer(
-        &self,
-        peer_key: &[u8],
-        reliable: bool,
-        priority: Priority,
-        first: bool,
-    ) -> bool {
-        let no_buffer = !self.staging.has_room();
-        // A Router whose key tells no peers apart holds one peer's chains, whose own slots it
-        // waits on behind the fragment it holds: only its staging leaves such a start no room
-        // that another face's chain gives back.
-        if !no_buffer && !P::KEYED {
+    /// What the ingest of `frag` reads of the Router before it changes anything: the walk of its
+    /// slots, which [`Self::ingest_keeping_planned`] takes for the same fragment instead of walking
+    /// them again, and which [`Self::waits_for_buffer`] reads. Valid until the Router is next
+    /// changed. Out of line where a group's member stages its fragments beside a link's, so the
+    /// readers that stage share one walk; inlined into the one reader where a link stages alone.
+    #[cfg_attr(
+        all(
+            feature = "session-unicast",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+        ),
+        inline(never)
+    )]
+    #[cfg_attr(
+        not(all(
+            feature = "session-unicast",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+        )),
+        inline(always)
+    )]
+    pub fn plan(&self, frag: &Fragment<'_>) -> IngestPlan {
+        IngestPlan {
+            census: self.census(frag.peer_key, frag.reliable, frag.priority),
+        }
+    }
+
+    /// Whether `frag`, of the slots its `plan` read, would open a chain that finds no room:
+    /// ingested, it is refused as pool exhaustion and its message lost, so a reader that can leave
+    /// it where its link holds it does, and reads it once a chain ends.
+    pub fn waits_for_buffer(&self, frag: &Fragment<'_>, plan: &IngestPlan) -> bool {
+        self.start_finds_no_room(frag, plan.census)
+    }
+
+    /// Whether `frag`, of the slots `census` read, would open a chain now that finds no room: no
+    /// chain of its channel is open, it begins one (where the session uses fragment markers, it
+    /// carries the start marker), the peer is under its quota, and either the staging has no
+    /// buffer to give or every slot holds another peer's chain and the overflow policy evicts none.
+    /// Ingested, such a start is refused as pool exhaustion and its message lost. Every other
+    /// fragment answers `false`: what the ingest makes of it needs no room, or is the peer's own
+    /// quota. A Router whose key tells no peers apart holds one peer's chains, whose own slots it
+    /// waits on behind the fragment it holds: only its staging leaves such a start no room that
+    /// another face's chain gives back.
+    fn start_finds_no_room(&self, frag: &Fragment<'_>, census: SlotCensus) -> bool {
+        if census.active.is_some()
+            || (self.config.fragmentation_markers && !frag.markers.first)
+            || census.of_peer >= self.config.per_peer_quota
+        {
             return false;
         }
-        let census = self.census(peer_key, reliable, priority);
-        if census.active.is_some() || (self.config.fragmentation_markers && !first) {
-            return false;
-        }
-        let slots_full = P::KEYED && census.free.is_none() && !self.evicts_for_room();
-        census.of_peer < self.config.per_peer_quota && (no_buffer || slots_full)
+        !self.staging.has_room() || (P::KEYED && census.free.is_none() && !self.evicts_for_room())
     }
 
     /// Whether a start that finds every slot held is given the slot of an open chain
@@ -1403,8 +1451,23 @@ where
         now_ms: u64,
         deliver: F,
     ) -> IngestOutcome {
+        let plan = self.plan(&frag);
+        self.ingest_keeping_planned(frag, plan, sn_mask, now_ms, deliver)
+    }
+
+    /// [`Self::ingest_keeping`] of a fragment whose [`Self::plan`] the caller took with nothing
+    /// ingested since: its walk of the slots is taken instead of a second one.
+    pub fn ingest_keeping_planned<F: FnOnce(ChainBytes<'_>)>(
+        &mut self,
+        frag: Fragment<'_>,
+        plan: IngestPlan,
+        sn_mask: crate::sn::Sn,
+        now_ms: u64,
+        deliver: F,
+    ) -> IngestOutcome {
         let ring = SnRing::Known(crate::sn::to_wire(sn_mask));
-        self.ingest_delivering(frag, ring, now_ms, Hand::Keep, deliver)
+        self.displaced = None;
+        self.ingest_judged(frag, plan.census, ring, now_ms, Hand::Keep, deliver)
     }
 
     /// The one ingest walk. `hand` is what the arena is asked to hand a
@@ -1418,7 +1481,22 @@ where
         deliver: F,
     ) -> IngestOutcome {
         self.displaced = None;
-        match self.judge(frag, ring, now_ms, hand, deliver) {
+        let census = self.census(frag.peer_key, frag.reliable, frag.priority);
+        self.ingest_judged(frag, census, ring, now_ms, hand, deliver)
+    }
+
+    /// The judgement of `frag` and the end of the chain it ends, over the slots `census` read of
+    /// it.
+    fn ingest_judged<F: FnOnce(ChainBytes<'_>)>(
+        &mut self,
+        frag: Fragment<'_>,
+        census: SlotCensus,
+        ring: SnRing,
+        now_ms: u64,
+        hand: Hand,
+        deliver: F,
+    ) -> IngestOutcome {
+        match self.judge(frag, census, ring, now_ms, hand, deliver) {
             Judged::Outcome(outcome) => outcome,
             Judged::Ends {
                 idx,
@@ -1436,19 +1514,20 @@ where
     fn judge<F: FnOnce(ChainBytes<'_>)>(
         &mut self,
         frag: Fragment<'_>,
+        census: SlotCensus,
         ring: SnRing,
         now_ms: u64,
         hand: Hand,
         deliver: F,
     ) -> Judged {
-        let mut census = self.census(frag.peer_key, frag.reliable, frag.priority);
+        let mut census = census;
         if self.config.fragmentation_markers {
             census = match self.apply_chain_boundary_markers(&frag, census) {
                 Ok(census) => census,
                 Err(judged) => return judged,
             };
         }
-        let (idx, starts) = match census.active {
+        let (idx, starts) = match census.active() {
             Some(idx) => match self.admit_continuation(idx, &frag, ring) {
                 Ok(()) => (idx, false),
                 Err(judged) => return judged,
@@ -1564,13 +1643,13 @@ where
             // A restart supersedes whatever is staged on this key: the open
             // chain is evicted before the marked fragment is admitted, which
             // then starts a chain of its own.
-            let Some(idx) = census.active else {
+            let Some(idx) = census.active() else {
                 return Ok(census);
             };
             self.evict_duplicate_first(idx);
-            return Ok(census.ended(idx));
+            return Ok(census.ended());
         }
-        let Some(idx) = census.active else {
+        let Some(idx) = census.active() else {
             // No marker and no chain in progress: this is not a chain
             // start, whatever its SN says.
             return Err(Judged::Outcome(IngestOutcome::Refused(
@@ -1739,12 +1818,15 @@ where
     /// of the channel's open chain, the first free slot and the peer's open chains. Under
     /// [`OnePeer`] every open chain is the peer's, so the count is of the open slots.
     fn census(&self, peer_key: &[u8], reliable: bool, priority: Priority) -> SlotCensus {
+        const { assert!(SLOTS <= u16::MAX as usize, "a census names a slot in a u16") };
         let mut census = SlotCensus {
             active: None,
             free: None,
             of_peer: 0,
         };
         for (idx, slot) in self.slots.iter().enumerate() {
+            // Below `SLOTS`, which the assertion above holds within a `u16`.
+            let idx = idx as u16;
             match &slot.open {
                 None => census.free = census.free.or(Some(idx)),
                 Some(open) if open.key.same_peer(peer_key) => {
@@ -1783,7 +1865,7 @@ where
         if census.of_peer >= self.config.per_peer_quota {
             return Err(IngestOutcome::Refused(RefuseReason::PeerQuota));
         }
-        let idx = match census.free {
+        let idx = match census.free() {
             Some(i) => i,
             None => match self.make_room() {
                 Some(i) => i,
@@ -2060,7 +2142,7 @@ where
     /// Returns whether a chain was cleared (`false` = nothing in
     /// progress on that channel — the common case).
     pub fn abort_channel(&mut self, peer_key: &[u8], priority: Priority, reliable: bool) -> bool {
-        match self.census(peer_key, reliable, priority).active {
+        match self.census(peer_key, reliable, priority).active() {
             Some(idx) => {
                 self.end_slot(idx, SlotEnding::Abort(ReassemblySlotEvent::FragmentOoo));
                 true
@@ -2824,13 +2906,12 @@ mod tests {
         assert_eq!(cells.in_use(), 1);
     }
 
-    /// A start the staging has no buffer for is named before it is ingested
-    /// (`start_waits_for_buffer`), so a reader can leave its fragment unread rather than lose it:
-    /// a reliable first fragment while the session's one buffer is another Router's, and not one
-    /// that continues an open chain, nor one without the start marker where the session uses
-    /// markers, nor any once the buffer is given back. Ingested anyway, the named start is the one
-    /// refused as pool exhaustion. Turned red by an answer that differs from what the ingest does
-    /// with the same fragment.
+    /// A start the staging has no buffer for is named before it is ingested (`plan`), so a reader
+    /// can leave its fragment unread rather than lose it: a reliable first fragment while the
+    /// session's one buffer is another Router's, and not one that continues an open chain, nor one
+    /// without the start marker where the session uses markers, nor any once the buffer is given
+    /// back. Ingested anyway, the named start is the one refused as pool exhaustion. Turned red by
+    /// an answer that differs from what the ingest does with the same fragment.
     #[test]
     fn a_start_the_staging_has_no_buffer_for_is_named_before_it_is_ingested() {
         use crate::chain_staging::LentStaging;
@@ -2844,7 +2925,14 @@ mod tests {
         };
         let (mut holder, mut waiting) = (router(), router());
         let waits = |d: &ReassemblyDispatcher<4, 64, LentStaging<4, 64>>, peer, first| {
-            d.start_waits_for_buffer(peer, true, Priority::DEFAULT, first)
+            let fragment = Fragment {
+                markers: crate::extfragment::FragmentMarkers {
+                    first,
+                    dropped: false,
+                },
+                ..frag(peer, true, 1, 1, b"")
+            };
+            d.waits_for_buffer(&fragment, &d.plan(&fragment))
         };
         assert!(
             !waits(&waiting, PEER_B, false),
@@ -2892,8 +2980,9 @@ mod tests {
                 IngestOutcome::Begun
             );
         }
+        let third = frag(PEER_C, true, 1, 1, b"cccc");
         assert!(
-            shared.start_waits_for_buffer(PEER_C, true, Priority::DEFAULT, false),
+            shared.waits_for_buffer(&third, &shared.plan(&third)),
             "every slot holds another peer's chain"
         );
         assert_eq!(
@@ -2901,6 +2990,44 @@ mod tests {
             IngestOutcome::Refused(RefuseReason::PoolExhausted),
             "CONTROL: ingested anyway, the start is refused"
         );
+    }
+
+    /// The ingest of a fragment over the walk of the slots its plan read makes of it what the
+    /// ingest that walks them makes: a start, a continuation and the close of the chain, each
+    /// planned before it is ingested, end as the same chain does unplanned. Turned red by an
+    /// ingest that judges a planned fragment by another census than the slots hold.
+    #[test]
+    fn a_planned_ingest_makes_of_a_fragment_what_the_walk_makes() {
+        let mut planned: ReassemblyDispatcher<4, 64> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let mut walked: ReassemblyDispatcher<4, 64> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        let chain = [
+            frag(PEER_A, true, 1, 1, b"aa"),
+            frag(PEER_B, true, 1, 1, b"xx"),
+            frag(PEER_A, true, 2, 1, b"bb"),
+            frag(PEER_A, true, 3, 0, b"cc"),
+        ];
+        for fragment in chain {
+            let plan = planned.plan(&fragment);
+            assert!(
+                !planned.waits_for_buffer(&fragment, &plan),
+                "CONTROL: the pool has room"
+            );
+            let mut by_plan = None;
+            let planned_outcome =
+                planned.ingest_keeping_planned(fragment, plan, MASK, 0, |bytes| {
+                    by_plan = Some(bytes.as_slice().to_vec());
+                });
+            let mut by_walk = None;
+            let walked_outcome = walked.ingest_keeping(fragment, MASK, 0, |bytes| {
+                by_walk = Some(bytes.as_slice().to_vec());
+            });
+            assert_eq!(planned_outcome, walked_outcome, "sn {}", fragment.sn);
+            assert_eq!(by_plan, by_walk, "sn {}", fragment.sn);
+        }
+        assert_eq!(planned.active_chains(), 1, "PEER_B's chain stays open");
+        assert_eq!(walked.active_chains(), 1);
     }
 
     /// A chain ingested to be kept is handed up as its own buffer, read where it was staged: the

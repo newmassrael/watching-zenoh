@@ -33,10 +33,10 @@ impl<'f> ResponseExts<'f> {
     pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
         let eid = crate::ext_header::ext_eid(entry.header);
         if eid == crate::ext_header::network_eid::RESPONDER {
-            self.responder = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.responder);
         }
         if eid == crate::ext_header::network_eid::QOS {
-            self.qos = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
@@ -61,7 +61,7 @@ impl<'f> ResponseExts<'f> {
             )
         ))]
         if eid == attachment {
-            self.attachment = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
         }
         #[cfg(all(
             feature = "reply-source-info",
@@ -72,7 +72,7 @@ impl<'f> ResponseExts<'f> {
             )
         ))]
         if eid == crate::ext_header::body_eid::SOURCE_INFO {
-            self.source_info = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
         }
         // Read only where the delivery reads a body's attachment, or either of its entries.
         #[cfg(not(all(

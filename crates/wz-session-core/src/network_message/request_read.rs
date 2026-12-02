@@ -33,14 +33,14 @@ impl<'f> RequestExts<'f> {
         use crate::ext_header::ext_eid;
         let eid = ext_eid(entry.header);
         if eid == ext_eid(crate::query_mode::TARGET_EXT_HEADER) {
-            self.target = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.target);
         }
         if eid == ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER) {
-            self.qos = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if eid == ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            self.ts_stack = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.ts_stack);
         }
     }
 
@@ -54,14 +54,14 @@ impl<'f> RequestExts<'f> {
         let eid = crate::ext_view::ExtEntryView::eid(entry);
         #[cfg(feature = "query-attachment")]
         if eid == body_eid::QUERY_ATTACHMENT {
-            self.attachment = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
         }
         #[cfg(feature = "query-source-info")]
         if eid == body_eid::SOURCE_INFO {
-            self.source_info = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
         }
         if eid == body_eid::QUERY_VALUE {
-            self.value = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.value);
         }
     }
 }

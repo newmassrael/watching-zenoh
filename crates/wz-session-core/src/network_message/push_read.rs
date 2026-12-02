@@ -43,7 +43,7 @@ impl<'f> PushExts<'f> {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-qos")]
         if eid == crate::ext_header::network_eid::QOS {
-            self.qos = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
@@ -59,11 +59,11 @@ impl<'f> PushExts<'f> {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-attachment")]
         if eid == attachment {
-            self.attachment = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
         }
         #[cfg(feature = "pubsub-source-info")]
         if eid == crate::ext_header::body_eid::SOURCE_INFO {
-            self.source_info = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
         }
         #[cfg(not(feature = "pubsub-attachment"))]
         let _ = attachment;

@@ -10049,6 +10049,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .admit_frame(priority, reliable, crate::sn::from_wire(sn))
     }
 
+    /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
+    /// read and not taken, its baseline left where it is. What a reader asks of a frame it may
+    /// leave unread, so that one the gate would drop is not kept for later.
+    pub fn rx_frame_sn_admits(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
+        self.peer
+            .gates()
+            .admits(priority, reliable, crate::sn::from_wire(sn))
+    }
+
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,
     /// which is what the `until-declarations-synced` mode of the
     /// `reliable-gap-reconnect` policy waits for. Called by

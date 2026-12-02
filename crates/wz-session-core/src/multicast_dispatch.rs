@@ -2898,22 +2898,17 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    crate::driver_loop::rejoin_fragment(
-        reasm,
-        ReassemblyFragment {
-            peer_key: &key,
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload,
-            priority,
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        face,
-        on_event,
-    );
+    let fragment = ReassemblyFragment {
+        peer_key: &key,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload,
+        priority,
+        markers,
+    };
+    let plan = reasm.plan(&fragment);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)

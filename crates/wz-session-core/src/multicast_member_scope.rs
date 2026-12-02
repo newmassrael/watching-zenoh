@@ -885,9 +885,11 @@ mod tests {
                     priority: crate::qos::Priority::DEFAULT,
                     markers: crate::extfragment::FragmentMarkers::NONE,
                 };
+                let plan = reasm.plan(&fragment);
                 rejoin_fragment(
                     reasm,
                     fragment,
+                    plan,
                     crate::sn::mask_from_res(0x02),
                     0,
                     face,
