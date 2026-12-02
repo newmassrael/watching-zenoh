@@ -41,7 +41,7 @@ use crate::owned_send::OwnedSend;
 
 /// A reply a group's sink hands its backing, lent for the call: each kind as what its writer is
 /// made from. A backing that queues owned messages queues [`Self::owned`]; one that encodes its
-/// replies where they wait writes [`Self::encoded`], and builds no owned record of it. The kinds
+/// replies where they wait writes `Self::encoded`, and builds no owned record of it. The kinds
 /// a build carries are this crate's features, read here and in no crate that backs the trait.
 #[derive(Clone, Copy)]
 pub enum MulticastReply<'a> {
@@ -178,7 +178,7 @@ pub trait MulticastReplyEnqueue {
 
     /// Enqueue `reply`, lent for the call: a backing that queues owned messages queues its owned
     /// message ([`MulticastReply::owned`]), one that encodes its replies where they wait writes it
-    /// from where it lies ([`MulticastReply::encoded`]). No default: a backing states which of
+    /// from where it lies (`MulticastReply::encoded`). No default: a backing states which of
     /// the two it is once, for every kind of reply, so the kinds this crate's features build are
     /// never mirrored by the features of a crate that backs the trait, and an encoding backing
     /// never falls back on an owned record it has no means to carry. A backing inlines it

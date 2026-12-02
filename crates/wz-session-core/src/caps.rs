@@ -522,9 +522,9 @@ pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 /// with [`crate::query_sink::ReplyError::StagingFull`] and counted; the handler that
 /// made it is told, and nothing is built on the heap in its place. A queryable whose
 /// callback runs with no lock held hands each reply on as it makes it
-/// ([`crate::reply_pass::ReplyPass`]), and this count bounds none of its replies. The
+/// (`crate::reply_pass::ReplyPass`), and this count bounds none of its replies. The
 /// same count sizes the rows a consolidating get holds back
-/// ([`crate::reply_hold::HeldReplies`]).
+/// (`crate::reply_hold::HeldReplies`).
 pub const MAX_PENDING_REPLIES: usize = generated::MAX_PENDING_REPLIES;
 
 /// Maximum number of `ResponseFinal`s ONE session may owe between two drains (the
@@ -546,7 +546,7 @@ pub const MAX_REPLY_PAYLOAD_BYTES: usize = generated::MAX_REPLY_PAYLOAD_BYTES;
 /// each, derived from those three limits and so from the deploy keys that state
 /// them (`pending_replies`, `reply_payload_bytes`, `keyexpr_bytes`). On the fixed
 /// backing a staged reply's keyexpr, payload, attachment and encoding schema are
-/// bytes of this one arena ([`crate::reply_stage::ReplyStage`]); a reply that does
+/// bytes of this one arena (`crate::reply_stage::ReplyStage`); a reply that does
 /// not fit what is left is refused and counted.
 pub const REPLY_STAGE_BYTES: usize =
     MAX_PENDING_REPLIES * (MAX_REPLY_PAYLOAD_BYTES + MAX_KEYEXPR_BYTES);
@@ -791,7 +791,7 @@ pub const QUERIER_MAX_PENDING_QUERIES: usize = generated::QUERIER_MAX_PENDING_QU
 
 /// How long, in microseconds, a blocking message may wait with no fragment of it going out,
 /// when the `tx-no-progress-deadline` policy is on. It is read only then
-/// ([`crate::session_init_params::TxQueueConf`]), and must be at least `1` and at most the
+/// (`crate::session_init_params::TxQueueConf`), and must be at least `1` and at most the
 /// total wait, `wait_before_close`, which bounds the message as before. A time and not a
 /// table size: it sizes no memory.
 pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
@@ -805,7 +805,7 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
-/// ([`crate::session_init_params::COOKIE_MAX`]): each buffer that holds one is this long. The default
+/// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default
 /// is 128. At most the generated INIT cookie field's 65535 and, for a node that accepts and mints
 /// its cookies (`accept-cookie`), at least `crate::accept_cookie::ACCEPT_COOKIE_MAX_BYTES`;
 /// `session_init_params` refuses a value outside that at compile time. The growable profile does
@@ -813,7 +813,7 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 pub const HANDSHAKE_COOKIE_BYTES: usize = generated::HANDSHAKE_COOKIE_BYTES;
 
 /// How many batches each priority's outbound queue holds for the pico C ABI
-/// ([`crate::session_init_params::TxQueueConf::pico_of_snapshot`]), in upstream's `1..=16` for a
+/// (`crate::session_init_params::TxQueueConf::pico_of_snapshot`), in upstream's `1..=16` for a
 /// queue size (a value outside it counts as the nearest end). zenoh-pico has no bounded queue, a
 /// put writes on the calling thread; the queue of the tokio runtime is written by a second
 /// thread, and a lane of two batches holds four frames of 1 KiB, so sender and writer wait for
@@ -981,7 +981,7 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// a group: pico's `FRAG_MAX_SIZE`, whose rule is upstream's `transport/link/rx/max_message_size`
 /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 /// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), so it is the
-/// [`LinkRxConf`](crate::session_init_params::LinkRxConf) those sessions are given.
+/// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
 
 /// How many keepalives a session of the pico ABI sends in one lease: pico's

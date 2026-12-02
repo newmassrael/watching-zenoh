@@ -525,7 +525,7 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 /// See [`LivelinessSubscriberRegistry`].
 ///
 /// Its rows are the peer's remote declarations of the token kind
-/// ([`DeclKind::Token`]): one row
+/// (`DeclKind::Token`): one row
 /// per token id, holding the keyexpr the `DeclToken` resolved to, bound and unbound by the one
 /// body every kind of a peer's declarations shares, so the `Delete` of an `UndeclToken`, which
 /// carries the id alone, names the keyexpr the `Put` did. zenoh-pico keeps the same map of id

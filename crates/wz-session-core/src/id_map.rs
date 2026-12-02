@@ -927,7 +927,7 @@ impl<V, const N: usize> PeerIds<V, crate::on_use::BudgetKeys> for CountedIdMap<V
 /// names, to read: the table is lent the handle ([`PeerIds::lend_ref`]) at each read.
 ///
 /// What a type that is passed on with a shorter borrow holds in place of [`PeerIds::Ref`]
-/// ([`crate::wireexpr_resolve::MappingSpaces`], handed to a resolver whose buffer lives shorter
+/// (`crate::wireexpr_resolve::MappingSpaces`, handed to a resolver whose buffer lives shorter
 /// than the tables). `PeerIds::Ref<'a>` is a projection through `'a`, and a type that holds a
 /// projection through a lifetime is invariant in it, so it could not be shortened; this pair
 /// holds only shared borrows and is covariant in `'a`, as a `&'a` of the table is.
