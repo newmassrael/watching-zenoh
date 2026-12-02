@@ -1,0 +1,13 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"]
+decision = '''
+Keep debt-coop-entity-link-restriction-tokio-only open and state in it what the entity link set lane leaves owed, so the lane can stop: links named by configured id, the zext/entity-links rows, and the cooperative engine taking a group's slot from GroupJoin::slot; all three wait for the multicast group branch mgroup-1201.
+'''
+changes = '''
+debt-coop-entity-link-restriction-tokio-only: the reason names the landings that paid it (d7be0aec5a, 108c0910c6) and lists the three owed parts, each waiting for mgroup-1201; status stays active.
+'''
+verification = '''
+mnemosyne-cli validate-workspace before and after the change: T1 orphan 14 (+0), T3 warn 4, T4 info 15, ledger entries 4830 and sections 266 unchanged.
+'''
+carry = '''
+When mgroup-1201 lands: implement zext_link_set_from_ids, zext_config_link_name, zext/link_names and zext/entity-links, make wz-capi-coop link_sets::group read GroupJoin::slot, then close debt-coop-entity-link-restriction-tokio-only.
+'''
