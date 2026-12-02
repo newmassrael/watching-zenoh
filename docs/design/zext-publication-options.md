@@ -1,0 +1,324 @@
+# zext: what a write states, a live entity's settings, an encoding's parts, a locality's reach
+
+The C ABI is frozen once the extension surface covers what a program compares against
+(`debt-capi-surface-not-frozen`); this note fixes the doors that pay `debt-capi-ext-publication-options`
+before any of them is written. Every door here is new frozen surface, so each section says why its
+shape is the one that does not change later. They follow the sized-struct rule of
+`docs/design/zext-abi-extensibility.md` section 1 (`struct_size` first, `crates/wz-capi-pico/src/sized.rs`
+and `sized_in.rs`).
+
+The items of the debt and the section that pays each:
+
+| Item | Section | Capability |
+|---|---|---|
+| per-call QoS on a put and a delete | 1 | `publication-options` |
+| an attachment on a delete | 1 | `publication-options` |
+| a per-call destination by zid | 1 | `publication-options` |
+| a send report | 1 | `publication-options` |
+| change and read back a live publisher's settings | 2 | `publisher-settings` |
+| change a subscriber's or a queryable's options without undeclaring | 3 | `entity-settings` |
+| an exported locality check | 4 | `locality-check` |
+| an encoding read as MIME and schema with no heap string | 5 | `encoding-parts` |
+
+Each capability is wz's own and off by default (`default = "off"` in `deploy/wz-config.toml`): a
+build that names nothing, the zenoh-pico preset among them, has none of these doors, and a build or a
+profile that wants one names it. Each implies `unstable-api`, as the other zext doors do. A build
+without one exports none of its doors and links none of its code; `zext.h` declares each door under
+its `WZ_FEATURE_*` macro.
+
+## 1. What one write states beside upstream's options
+
+**Upstream.** zenoh-pico's `z_put_options_t` and `z_delete_options_t` carry a congestion control, a
+priority, an express flag and a reliability; its `z_publisher_put_options_t` and
+`z_publisher_delete_options_t` carry none of them, a publisher sending every write with what it was
+declared with (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,`).
+No delete takes an attachment (`z_delete_options_t` has no such member), though the wire's Del
+carries one (`vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/message.h` @
+`_z_bytes_t _attachment;`). zenoh 1.10.2 takes an attachment on every write, a delete's included
+(`zenoh/src/api/builders/publisher.rs` @ `impl<P, T> SampleBuilderTrait for PublicationBuilder<P, T> {`),
+and QoS on a session's write only (`impl<T> QoSBuilderTrait for PublicationBuilder<PublisherBuilder<'_, '_>, T> {`),
+not on a publisher's. Neither addresses a write to one node, and neither reports what became of a
+write beyond its result code: zenoh-pico answers `Z_OK` for a publisher's write its write filter held
+back because nothing matches (`!_z_write_filter_active(&pub->_filter)`), which a program cannot tell
+from a write that was sent.
+
+**The doors.**
+
+```c
+#define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
+#define ZEXT_QOS_PRIORITY ((uint32_t)1u << 1)
+#define ZEXT_QOS_EXPRESS ((uint32_t)1u << 2)
+#define ZEXT_QOS_RELIABILITY ((uint32_t)1u << 3)
+
+typedef uint8_t zext_send_outcome_t;
+#define ZEXT_SEND_SENT 0       /* handed to the links (and the session's own subscribers) it may reach */
+#define ZEXT_SEND_HELD_BACK 1  /* its publisher's write filter held it back: nothing matches; Z_OK */
+#define ZEXT_SEND_NO_ROUTE 2   /* addressed to a node no established link reaches; Z_OK, nothing sent */
+#define ZEXT_SEND_DROPPED 3    /* dropped for congestion, as the code says */
+#define ZEXT_SEND_REFUSED 4    /* refused, as the code says; nothing sent */
+
+typedef struct zext_send_report_t {
+  size_t struct_size;          /* set by the program; written as the SIZED STRUCTS rule says */
+  zext_send_outcome_t outcome;
+} zext_send_report_t;
+
+typedef struct zext_publication_options_t {
+  size_t struct_size;                        /* set by the program */
+  uint32_t qos_stated;                       /* ZEXT_QOS_* of the members below the call states */
+  z_congestion_control_t congestion_control;
+  z_priority_t priority;
+  bool is_express;
+  z_reliability_t reliability;
+  z_moved_bytes_t *attachment;               /* consumed on every path */
+  const z_id_t *destination;                 /* the one node it is sent to; NULL every node */
+  zext_send_report_t *report;                /* written before the door returns; NULL none */
+} zext_publication_options_t;
+
+void zext_publication_options_default(zext_publication_options_t *options);
+z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+                    z_moved_bytes_t *payload, const z_put_options_t *options,
+                    const zext_publication_options_t *publication);
+z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+                       const z_delete_options_t *options,
+                       const zext_publication_options_t *publication);
+z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload,
+                              const z_publisher_put_options_t *options,
+                              const zext_publication_options_t *publication);
+z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
+                                 const z_publisher_delete_options_t *options,
+                                 const zext_publication_options_t *publication);
+```
+
+Each door is its upstream twin when `publication` is NULL, and otherwise:
+
+- **QoS.** The members `qos_stated` names are laid over what the write is sent with: over the
+  options' own on a session's write, over the publisher's declared ones on a publisher's, for this
+  write only; the publisher keeps its own. A bit of `qos_stated` this library does not name is a
+  member it does not have: `ZEXT_ERR_UNSUPPORTED`, nothing sent.
+- **Attachment.** A delete's attachment, on either kind of delete; on a put, the put's when its
+  options carry none, and `Z_EINVAL` when both carry one (two attachments for one write), both spent,
+  nothing sent.
+- **Destination.** The write goes to the node `destination` names and to no other: on the one link
+  that reaches it, not to a multicast group, not to the session's own subscribers. A node no
+  established link reaches is sent nothing and the door answers `Z_OK` with outcome
+  `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
+  `zext_get_to_peer` never widens a get. An all-zero id is `Z_ERR_INVALID`. The session's
+  `targeted-query` policy admits it, the policy that admits a call addressed to one node
+  (`ZEXT_ERR_POLICY_OFF` while it is off); see the ruling asked in section 6.
+- **Report.** Written last, before the door returns, on every path that reads the options: the code
+  says whether the call succeeded, the outcome what became of the write. A `struct_size` of the
+  report under its base refuses the call with `Z_EINVAL` before anything is sent.
+- **Order of the answers.** What the call moves in (the payload, the options' moved encoding and
+  attachment, `publication->attachment`) is spent on every path, as the upstream twin spends it;
+  then `publication` is read under the sized-struct rule (`Z_EINVAL` short of its base,
+  `ZEXT_ERR_UNSUPPORTED` for a longer struct that sets a byte past this library's), then the report's
+  size, the QoS bits, the attachments and the destination, then the write. Each refusal sends nothing
+  and writes `ZEXT_SEND_REFUSED` where the report could be read.
+
+`zext_publication_options_default` writes zero to every member past `struct_size` up to this
+library's struct (nothing stated, no attachment, no destination, no report), keeping `struct_size`,
+as every zext `*_default` does.
+
+**Engines.** The QoS, the attachment and the report are the door's and its publish options'; every
+engine sends what `PublishOptions` carries, so both engines take them alike. The destination is a
+statement of the publish (`PublishOptions::target_peer`, beside its set of links), which an engine
+honours or refuses by name (`StatementNotHonoured::TargetPeer`, `ZEXT_ERR_UNSUPPORTED`, nothing
+sent): the tokio engine leaves out of its fan-out every face whose peer is another node, every group
+and its local leg; the cooperative engine does the same in the one test of a face every send makes
+(`Reach`, `crates/wz-capi-coop/src/engine/filter_scope.rs`). The zid is lent from the program's
+`z_id_t` for the call, so the statement holds no heap. The router node refuses it by name, as it
+refuses every statement of a publish.
+
+**No heap.** Nothing in this section allocates: the options are read in place, the report written
+in place, the zid lent.
+
+**Why this shape.** zenoh-pico's options structs are upstream's layout, which cannot grow; what wz
+adds to a write rides beside them in one sized struct, so a statement added later (a set of links, a
+deadline) is a member past the base and the four doors keep their signatures. `qos_stated` is a
+mask because zenoh-pico's enums give meaning to their zeros (`Z_CONGESTION_CONTROL_DROP`,
+`Z_RELIABILITY_RELIABLE`), so a zeroed member cannot mean "unstated", while a zeroed mask can. The
+report is a struct the program sizes, so the counts a later engine can state (the links written,
+the session's subscribers handed it) are members a later library fills; an outcome is the one fact
+every engine states today.
+
+## 2. A live publisher's settings, read and changed
+
+**Upstream.** zenoh 1.10.2 reads a publisher's encoding, congestion control, priority and
+reliability back (`zenoh/src/api/publisher.rs` @ `pub fn congestion_control(&self) -> CongestionControl {`)
+and changes none of them; zenoh-pico does neither: its publisher keeps what
+`z_declare_publisher` stored (`vendor/zenoh-pico/src/net/primitives.c` @
+`publisher->_congestion_control = congestion_control;`).
+
+**The doors.**
+
+```c
+#define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
+
+typedef struct zext_publisher_settings_t {
+  size_t struct_size;
+  uint32_t stated;                           /* ZEXT_QOS_* of the members it holds */
+  z_congestion_control_t congestion_control;
+  z_priority_t priority;
+  bool is_express;
+  z_reliability_t reliability;
+  z_locality_t allowed_destination;
+} zext_publisher_settings_t;
+
+z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
+                                   zext_publisher_settings_t *out);
+z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
+                                       const zext_publisher_settings_t *settings);
+z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
+                                   zext_encoding_parts_t *out);
+```
+
+`zext_publisher_settings` writes every member it has, `stated` naming them all. `zext_publisher_set_settings`
+changes the members `stated` names, from the next write on; a write in flight on another thread is
+sent wholly with the settings before the change or wholly with those after it. `ZEXT_QOS_DESTINATION`
+is refused with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was: a publisher's destination is what
+its write filter counts and its matching listeners report, fixed when it is declared, and a
+destination that changed under them would make their answers lie. `zext_publisher_encoding` writes the
+encoding the publisher was declared with as section 5's parts (`Z_ERR_INVALID` for one declared with
+none, `out` left as it was); changing it is a write's own (`z_publisher_put_options_t::encoding`), so
+no door changes a publisher's.
+
+**Engines.** The settings are the publisher's own word beside its write filter's id
+(`PublisherBits`), read with no lock by each write; the word becomes an atomic, stored whole by the
+change, so a write reads one or the other. The plain form of a write that brings nothing of its own,
+which the filter's row keeps (`SessionEngine::keep_write_filter_plain`), is stated again from the new
+settings, so the bare write follows them; the row's change and the word's are each one step, and a
+bare write between the two goes the general way with the word's settings (the plain form is stated
+only after the word is stored, and a plain form older than the word is never the one a bare write
+reads once the restatement returns). Both engines keep the plain form through that one port call,
+so both take it alike. No heap.
+
+**Why this shape.** One sized struct for the read and the change: a setting added later (a
+publisher's own deadline, say) is a member past the base, read back and changed by the same two
+doors, `stated` saying which. The read writes the destination so a program sees all a publisher sends
+with; refusing its change keeps a fact the write filter depends on fixed, which a door added later can
+lift only with a filter that recounts.
+
+## 3. A subscriber's and a queryable's options, changed without undeclaring
+
+**Upstream.** zenoh-pico's `z_subscriber_options_t` carries the allowed origin and its
+`z_queryable_options_t` the completeness and the allowed origin (`vendor/zenoh-pico/include/zenoh-pico/api/types.h`
+@ `bool complete;`), both read at the declaration and kept. zenoh 1.10.2 changes neither of a live
+entity (`zenoh/src/api/queryable.rs` @ `pub fn set_background(&mut self, background: bool) {` is the
+only setter). A receiver takes a declaration of an id it holds as the same entity with new
+information: zenoh's peer keeps the id and replaces the queryable's info
+(`zenoh/src/net/routing/hat/peer/queries.rs` @ `.and_modify(|(_, old_info)| *old_info = *info)`).
+
+**The doors.**
+
+```c
+#define ZEXT_ENTITY_COMPLETE ((uint32_t)1u << 0)
+#define ZEXT_ENTITY_ORIGIN ((uint32_t)1u << 1)
+
+typedef struct zext_entity_settings_t {
+  size_t struct_size;
+  uint32_t stated;               /* ZEXT_ENTITY_* of the members it holds */
+  bool complete;                 /* a queryable's */
+  z_locality_t allowed_origin;
+} zext_entity_settings_t;
+
+z_result_t zext_subscriber_settings(const z_loaned_subscriber_t *subscriber,
+                                    zext_entity_settings_t *out);
+z_result_t zext_subscriber_set_settings(const z_loaned_subscriber_t *subscriber,
+                                        const zext_entity_settings_t *settings);
+z_result_t zext_queryable_settings(const z_loaned_queryable_t *queryable,
+                                   zext_entity_settings_t *out);
+z_result_t zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
+                                       const zext_entity_settings_t *settings);
+```
+
+A subscriber has no completeness: `ZEXT_ENTITY_COMPLETE` stated on one is `Z_EINVAL`. A change keeps
+the entity's id, its callback and its row; a completeness that changes is told to every peer the
+queryable was declared to by its declaration again, under the same id; an origin that stops admitting
+remote samples retracts the declaration from the peers (the entity then hears its session alone), and
+one that admits them again declares it under the same id. In a build without `local-subscriber`
+(subscriber) or `local-queryable` (queryable) an origin other than remote is `ZEXT_ERR_UNSUPPORTED`,
+as the field is absent from the upstream options there.
+
+**Engines.** Both engines keep the completeness and the origin in the entity's row
+(`EntityOrder`, `crates/wz-capi-port/src/declare_request.rs`) and announce a row by them; the change is
+a port operation (`SessionEngine::change_entity`) each engine carries out on its row and its faces
+under the lock its declarations take, refused with `Refusal::NotBuilt` by an engine without it
+(`ZEXT_ERR_UNSUPPORTED`). No heap: the row is changed in place and the declaration re-sent from it.
+
+**Why this shape.** One struct for both kinds, since the members a later kind of entity adds (a
+liveliness subscriber's history, a querier's target) are members past the base that the kinds without
+them refuse, and the doors stay one pair per kind. A change re-sent under the entity's own id is what
+every receiver already takes as an update, so the doors need no new message.
+
+## 4. A locality's reach, exported
+
+**Upstream.** zenoh-pico decides with two static inline functions of an internal header whether a
+locality admits the session's own traffic and the remote one
+(`vendor/zenoh-pico/include/zenoh-pico/utils/locality.h` @ `static inline bool _z_locality_allows_local(z_locality_t locality) {`),
+a value it does not name admitting both (their `default` arms). A program cannot call them.
+
+**The doors.**
+
+```c
+bool zext_locality_allows_local(z_locality_t locality);
+bool zext_locality_allows_remote(z_locality_t locality);
+```
+
+Exactly zenoh-pico's two predicates, the same `default` arm included, in every engine (they read no
+session). No heap.
+
+**Why this shape.** The two answers are the two questions every reader of a locality asks; a
+locality added later is a value of `z_locality_t` the two answer, with no new door.
+
+## 5. An encoding's parts, with no heap
+
+**Upstream.** zenoh-pico renders an encoding only as an owned string `id;schema` (`z_encoding_to_string`,
+a heap allocation, `vendor/zenoh-pico/src/api/encoding.c` @ `z_result_t z_encoding_to_string(const z_loaned_encoding_t *encoding, z_owned_string_t *s) {`);
+zenoh 1.10.2 reads the id and the schema apart (`zenoh/src/api/encoding.rs` @ `pub fn schema(&self) -> Option<&ZSlice> {`).
+
+**The door.**
+
+```c
+typedef struct zext_encoding_parts_t {
+  size_t struct_size;
+  uint16_t id;              /* the encoding's id */
+  const char *mime;         /* its text in the library's table, static; NULL for an id the table has not */
+  size_t mime_len;          /* not NUL-terminated */
+  const uint8_t *schema;    /* where its schema lies, valid while the encoding is; NULL for none */
+  size_t schema_len;
+} zext_encoding_parts_t;
+
+z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
+```
+
+A NULL encoding reads as the default it is taken for (`zenoh/bytes`, no schema), as
+`z_encoding_to_string` renders it. Z_OK; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a short
+`struct_size`, nothing written. Nothing is allocated or copied: the MIME text is the static table the
+library renders encodings from, the schema the bytes the encoding holds.
+
+**Why this shape.** A view, not a copy: the reader decides whether to keep the bytes. The id is
+written beside the text so an id the table does not name is still read, and a library whose table
+grows names more ids through the same member.
+
+## 6. What needs a ruling
+
+- **The policy that admits a write addressed to one node.** Every statement of a call beyond
+  upstream's options is admitted by a policy of the session (`entity-link-restriction`,
+  `publisher-admission-retry`, `multi-route-atomic-tx`, `targeted-query`). A write addressed to one
+  node is admitted here by `targeted-query`, whose help text names a query. The textbook form is a
+  policy of its own (`targeted-publication`, off by default as upstream sends a write to every link
+  that wants it); adding it is a change to `deploy/wz-config.toml` and the code the generator writes
+  from it, which this lane cannot regenerate. The C surface is the same either way: the door answers
+  `ZEXT_ERR_POLICY_OFF` while the admitting policy is off.
+
+## 7. Tests
+
+Each door is tested through the C ABI and turned red by its absence: a publisher's write held back
+by its filter reports `ZEXT_SEND_HELD_BACK` where `z_publisher_put` answers `Z_OK` alike; a delete's
+attachment reaches a subscriber's `z_sample_attachment`; a publisher's put with a stated priority is
+sampled with it while the publisher's next plain put is sampled with its own; a write addressed to a
+node no link reaches reports `ZEXT_SEND_NO_ROUTE` and reaches no subscriber; a short options struct
+and a short report are refused before anything is sent; a publisher's settings read back what it was
+declared with and, once changed, what the next put is sampled with; the locality predicates answer
+zenoh-pico's table, an unnamed value included; an encoding's parts are its id, its table text and its
+schema, read where they lie, and an id past the table reads with a NULL text.
