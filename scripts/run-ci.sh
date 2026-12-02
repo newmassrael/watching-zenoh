@@ -3615,6 +3615,15 @@ layer_c0_test_discipline() {
     # zenoh-pico's header through the drop-in gate's reader, three `cc -E` runs, no build.
     _runci_leg release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --selftest
     _runci_leg release_proof_ledger_gate --after release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --check
+    # The pico C ABI held to its committed baselines (docs/design/capi-abi-baseline.md): every
+    # prototype, layout and value a program compiled against zenoh-pico.h and zext.h depends on,
+    # read from DWARF of a probe the one pinned zig compiles for each target, and each difference
+    # judged an addition (the revision moves) or a break. The compiler is provisioned here
+    # (hash-pinned, idempotent); the arms are resolved by the pinned kconfiglib. Where either is
+    # absent the gate defers out loud, and fails under WZ_C0_REQUIRE.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg capi_abi_baseline_gate.selftest --after zig -- python3 scripts/lib/capi_abi_baseline_gate.py --selftest
+    _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #

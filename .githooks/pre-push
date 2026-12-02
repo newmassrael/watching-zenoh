@@ -1189,6 +1189,11 @@ round_fed_gates=(
     # by docs/release-proof-pico-windows.md, the pico submodule, zext.h and the files its lanes
     # name. Three `cc -E` runs through the drop-in gate's reader and a text read, no build.
     "release_proof_ledger_gate.py --check"
+    # debt-capi-surface-not-frozen -- the pico C ABI against its committed baselines. Round-fed by
+    # zenoh-pico.h, zext.h, the arms' configuration and docs/abi/capi-pico/. MEASURED: 9.9s, eleven
+    # probes compiled side by side by the pinned zig and read with readelf; defers out loud where
+    # zig or kconfiglib is absent (scripts/provision-zig.sh, scripts/provision-kconfiglib.sh).
+    "capi_abi_baseline_gate.py --check"
     # R3406 -- the committed public-API surfaces of the pinned zenoh crate. Round-fed by
     # deploy/upstream-api/ and scripts/rustdoc-json.pin. A text read, no build.
     "rust_api_surface.py"

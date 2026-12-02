@@ -37,6 +37,7 @@ whose revision is not the source's, and a committed baseline change that --write
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -49,6 +50,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from artifact_root import artifact  # noqa: E402
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -61,9 +63,14 @@ FORMAT_VERSION = 1
 # One compiler for every target, pinned, so a baseline is the same bytes on every machine: gcc and
 # clang spell a type's name differently in DWARF ('long int', 'long'), and two versions of one may
 # too. zig ships clang with the C headers of each target (glibc, MinGW-w64), so no target needs a
-# toolchain of its own.
-ZIG = "zig"
+# toolchain of its own. The one scripts/provision-zig.sh installs (by version and hash) in this
+# checkout's products is used first, then a zig on PATH, which must be the same version.
 ZIG_VERSION = "0.16.0"
+PROVISIONED_ZIG = artifact(f"target/zig-{ZIG_VERSION}") / ("zig.exe" if os.name == "nt" else "zig")
+ZIG = str(PROVISIONED_ZIG) if PROVISIONED_ZIG.is_file() else "zig"
+# A job that provisions the gate's tools (zig, readelf, kconfiglib) arms it: there an absent tool
+# is a provisioning regression, so the gate fails rather than defers.
+REQUIRED = bool(os.environ.get("WZ_C0_REQUIRE")) or os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
 # The Windows target is laid out by the x86_64-w64-windows-gnu ABI (LLP64, MSVC's struct and
 # bit-field layout, which clang's MinGW target follows), written as an ELF object: zig emits
 # CodeView for a COFF object and the probe reads DWARF. The object format is the container only.
@@ -212,12 +219,12 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
     functions = dumped_functions(run(cc1_ast_dump(target_flags, flags, work), work), work, dirs)
     macros = {}
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
-    current = ""
+    shipped = False
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
-            current = os.path.join(work, line.split('"')[1])
+            shipped = in_shipped(os.path.join(work, line.split('"')[1]), dirs)
             continue
-        if not in_shipped(current, dirs):
+        if not shipped:
             continue
         if line.startswith("#define "):
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
@@ -585,11 +592,22 @@ def compiler() -> str | None:
     """Why the pinned compiler cannot judge here, or None when it can. A zig of another version is a
     refusal, not a deferral: its reading of the headers is not the baseline's."""
     if not shutil.which(ZIG) or not shutil.which("readelf"):
-        return f"zig {ZIG_VERSION} and readelf are not both on this machine"
+        return (f"zig {ZIG_VERSION} and readelf are not both on this machine "
+                "(scripts/provision-zig.sh installs the compiler)")
     done = subprocess.run([ZIG, "version"], capture_output=True, text=True)
     if done.stdout.strip() != ZIG_VERSION:
         raise Refusal(f"zig {done.stdout.strip()} is not the pinned {ZIG_VERSION}")
     return None
+
+
+def interpreter() -> str | None:
+    """Why the arms cannot be resolved here, or None when they can: they are resolved by the one
+    pinned Kconfig interpreter."""
+    import wz_config
+
+    if wz_config.kconfiglib_module() is not None:
+        return None
+    return "kconfiglib is absent, so no arm resolves (scripts/provision-kconfiglib.sh)"
 
 
 def pairs() -> list[tuple[str, dict, str, bool | None, str]]:
@@ -598,12 +616,33 @@ def pairs() -> list[tuple[str, dict, str, bool | None, str]]:
             for arm, spec in arms().items() for target in TARGETS]
 
 
+def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
+    """The facts of every (arm, target) in `jobs`. Each probe is its own compiler runs in its own
+    directory and its own reading of their output, so they run side by side in processes (the
+    reading is Python, which threads would serialise); a probe that fails raises here as it
+    would alone."""
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
+                                                or 1) as pool:
+        futures = {(arm, target): pool.submit(probe, spec["header"], target)
+                   for arm, spec, target in jobs}
+        return {key: future.result() for key, future in futures.items()}
+
+
 def cmd_check(against: str | None) -> int:
     rev = revision()
     findings, deferred, expected, frozen = [], [], set(), False
     why_not = compiler()
     since = against or merge_base()
-    for arm, spec, target, held, reason in pairs():
+    no_arms = interpreter()
+    if REQUIRED and (why_not or no_arms):
+        raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms or why_not}")
+    if no_arms:
+        print(f"capi_abi_baseline_gate: DEFERRED every arm: {no_arms} (not a pass)")
+        return 0
+    every = pairs()
+    facts = {} if why_not else probe_all([(arm, spec, target)
+                                          for arm, spec, target, held, _ in every if held])
+    for arm, spec, target, held, reason in every:
         path = baseline_path(arm, target)
         if held is False:
             continue
@@ -625,7 +664,7 @@ def cmd_check(against: str | None) -> int:
         if why_not:
             deferred.append(f"{arm} on {target}: {why_not}")
             continue
-        adds, breaks = classify(base, probe(spec["header"], target), set(base.get("open_enums", [])))
+        adds, breaks = classify(base, facts[(arm, target)], set(base.get("open_enums", [])))
         findings += [f"{path.name}: {line}" for line in breaks[:20]]
         if len(breaks) > 20:
             findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
@@ -654,7 +693,10 @@ def cmd_write(reason: str | None) -> int:
     BASELINES.mkdir(parents=True, exist_ok=True)
     refusals, written = [], 0
     why_not = compiler()
-    for arm, spec, target, held, why_held in pairs():
+    every = pairs()
+    facts = {} if why_not else probe_all([(arm, spec, target)
+                                          for arm, spec, target, held, _ in every if held])
+    for arm, spec, target, held, why_held in every:
         if not held:
             if held is None:
                 print(f"capi_abi_baseline_gate: not written for {arm} on {target}: {why_held}")
@@ -663,7 +705,7 @@ def cmd_write(reason: str | None) -> int:
             refusals.append(f"{arm} on {target}: {why_not}")
             continue
         path = baseline_path(arm, target)
-        doc, why = judge_write(load(path), probe(spec["header"], target), rev, reason)
+        doc, why = judge_write(load(path), facts[(arm, target)], rev, reason)
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -705,6 +747,12 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(label)
 
+    why_not = compiler()
+    if REQUIRED and why_not:
+        raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
+    if why_not:
+        print(f"capi_abi_baseline_gate selftest: SKIP {why_not} (not a pass)")
+        return 0
     first = selftest_facts(SELFTEST_HEADER)
     expect("the function was read", first["functions"].get("z_take")
            == "int z_take(const z_sized_t *, z_plain_t)")

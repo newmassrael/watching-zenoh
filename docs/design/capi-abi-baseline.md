@@ -74,6 +74,12 @@ The probe is compiled once for each pair of arm and target.
   wrote would differ from machine to machine. Every target is therefore read by one pinned
   compiler: `zig cc` (zig 0.16.0). It carries clang and the C headers of each target (glibc,
   MinGW-w64), and a zig of another version is a refusal.
+  - `scripts/provision-zig.sh` installs it from ziglang.org's release archive, pinned by the
+    SHA-256 ziglang.org publishes, in the checkout's products (`target/zig-0.16.0`), where the gate
+    looks first; a zig on PATH serves when it is the same version.
+  - The gate runs in Layer C0 (which provisions the compiler first) and in the pre-push hook.
+    Where zig, `readelf` or kconfiglib is absent it defers out loud, which is not a pass; under
+    `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE` it fails instead, because that job provisions them.
   - DWARF is read with `readelf`, which reads an ELF object of any architecture.
   - The Windows target is compiled for the `x86_64-w64-windows-gnu` ABI. Its struct and
     bit-field layout is MSVC's (checked on a struct with a bit-field: `long` 4 bytes, the
