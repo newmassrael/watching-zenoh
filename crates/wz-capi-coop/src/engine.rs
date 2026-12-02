@@ -9483,20 +9483,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // place (`Self::ask_group`).
                     #[cfg(all(feature = "liveliness", wz_round))]
                     {
-                        let tables = tables(&self.session.app);
                         let push = joined.send_tx();
-                        let rows = tables.liveliness_subscribers().iter();
-                        for (_, row) in rows
-                            .filter(|(_, row)| link_sets::reaches_group(row.links(), joined.row()))
-                        {
-                            joined.ask_liveliness(
-                                &push,
-                                row.id(),
-                                row.key().as_str(),
-                                &group::wire_key_of(tables.wire_of(row.key())),
-                                row.history(),
-                            );
-                        }
+                        self.each_liveliness_ask(joined.row(), |id, key, wire, history| {
+                            joined.ask_liveliness(&push, id, key, wire, history);
+                        });
                     }
                     #[cfg(all(feature = "liveliness", not(wz_round)))]
                     joined.owe_liveliness_ask();
@@ -9533,14 +9523,69 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// all the same, so a session with no entity id left does not ask. Where the read steps each
     /// group's session itself, the row's own turn asks, after the step that sent the JOIN, through
     /// the row's send place (`Self::ask_group`).
+    ///
+    /// A member let go of for a gap on its reliable channel that arrived again
+    /// (`GroupFace::renew_asks`) owes the group the keyexpr ask again, and the asks of the
+    /// session's liveliness subscribers ([`Self::each_liveliness_ask`]) and its write filters
+    /// ([`Self::each_filter_ask`]).
     #[cfg(all(feature = "group", wz_round))]
     fn ask_group_for_keyexprs(&mut self, at: usize) {
         let Some(group) = self.transport.group_at(at) else {
             return;
         };
+        let again = group.renew_asks();
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
                 group.ask_keyexprs(&group.send_tx(), u64::from(interest_id));
+            }
+        }
+        if again {
+            let push = group.send_tx();
+            #[cfg(feature = "liveliness")]
+            self.each_liveliness_ask(group.row(), |id, key, wire, history| {
+                group.ask_liveliness(&push, id, key, wire, history);
+            });
+            self.each_filter_ask(|id, plane, key, wire| {
+                group.ask_filter(&push, u64::from(id), plane, key, wire);
+            });
+        }
+    }
+
+    /// Each of the session's liveliness subscribers that reaches the group whose row is `row`,
+    /// as `ask` asks the group for its members' tokens on its key: its id, its key, the key as
+    /// the group is told it, and whether it asks for the tokens alive now. What a join of the
+    /// group asks, again after a join again and after a member let go of for a gap arrived again.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn each_liveliness_ask(&self, row: usize, mut ask: impl FnMut(EntityId, &str, &WireKey, bool)) {
+        let tables = tables(&self.session.app);
+        // A subscriber limited to a set asks the groups whose slots it names alone.
+        let rows = tables.liveliness_subscribers().iter();
+        for (_, sub) in rows.filter(|(_, sub)| link_sets::reaches_group(sub.links(), row)) {
+            let wire = group::wire_key_of(tables.wire_of(sub.key()));
+            ask(sub.id(), sub.key().as_str(), &wire, sub.history());
+        }
+    }
+
+    /// Each write filter of the session's entities, as `ask` asks a group for its members'
+    /// declarations on the filter's plane and key: by the id the filter spent, as its declaration
+    /// asked the groups, with the key as the group is told it. None under
+    /// `write-filter-scope = off`, which asks no group, as a filter's declaration asks none then.
+    /// Asked again of a group once a member let go of for a gap arrived again: that member
+    /// declares nothing to a node it holds no change of, and its declarations were retracted
+    /// here when it was let go of.
+    #[cfg(feature = "group")]
+    fn each_filter_ask(&self, mut ask: impl FnMut(EntityId, Plane, &str, &WireKey)) {
+        if self.policy.write_filter_scope() == WriteFilterScope::Off {
+            return;
+        }
+        let tables = tables(&self.session.app);
+        let Some(filters) = tables.kept_write_filters() else {
+            return;
+        };
+        for (_, row) in filters.iter() {
+            if let Some(id) = row.group_ask_id() {
+                let wire = group::wire_key_of(tables.filter_wire_of(row));
+                ask(id, row.plane(), row.key(), &wire);
             }
         }
     }
@@ -9549,34 +9594,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
     /// that place (`CoopEngine::group_turn`): its members' keyexprs once the join's first JOIN has
     /// left, as `Self::ask_group_for_keyexprs` asks them where each face's session is a task,
-    /// and, for a join again, the tokens of each of the session's liveliness subscribers.
+    /// and, for a join again, the tokens of each of the session's liveliness subscribers. A member
+    /// let go of for a gap that arrived again (`GroupFace::renew_asks`) owes the group all of
+    /// these again and the asks of the session's write filters ([`Self::each_filter_ask`]).
     #[cfg(all(feature = "group", not(wz_round)))]
     fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush) {
         let Some(group) = self.transport.group_at(at) else {
             return;
         };
-        group.renew_asks();
+        let again = group.renew_asks();
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
                 group.ask_keyexprs(push, u64::from(interest_id));
             }
         }
         #[cfg(feature = "liveliness")]
-        if group.take_liveliness_ask() {
-            let tables = tables(&self.session.app);
-            // A subscriber limited to a set asks the groups whose slots it names alone.
-            let rows = tables.liveliness_subscribers().iter();
-            for (_, row) in
-                rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
-            {
-                group.ask_liveliness(
-                    push,
-                    row.id(),
-                    row.key().as_str(),
-                    &group::wire_key_of(tables.wire_of(row.key())),
-                    row.history(),
-                );
+        {
+            let owed = group.take_liveliness_ask();
+            if owed || again {
+                self.each_liveliness_ask(group.row(), |id, key, wire, history| {
+                    group.ask_liveliness(push, id, key, wire, history);
+                });
             }
+        }
+        if again {
+            self.each_filter_ask(|id, plane, key, wire| {
+                group.ask_filter(push, u64::from(id), plane, key, wire);
+            });
         }
     }
 
@@ -15113,7 +15157,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if let Some(((plane, wire), _)) = asked {
                 for group in core.transport.groups() {
                     through_group::<L, C>(group, tx, |push| {
-                        group.ask_filter(push, u64::from(declared.id), plane, keyexpr, wire);
+                        group.ask_filter(
+                            push,
+                            u64::from(declared.id),
+                            plane_of(plane),
+                            keyexpr,
+                            wire,
+                        );
                     });
                 }
             }

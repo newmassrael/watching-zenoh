@@ -31,7 +31,7 @@ use core::net::SocketAddr;
 use wz_capi_port::group::GroupDeclarations;
 #[cfg(feature = "connectivity")]
 use wz_capi_port::group::GroupJoin;
-use wz_capi_port::{FanoutError, FilterPlane, WireKey};
+use wz_capi_port::{FanoutError, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
@@ -56,7 +56,6 @@ use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-#[cfg(not(wz_round))]
 use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
 use wz_session_core::multicast_reply_sink::{
     asks_for_declarations, GroupKeyexprAnswers, MulticastReply, MulticastReplyEnqueue,
@@ -74,7 +73,7 @@ use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_tables::WireForm;
+use wz_session_core::session_tables::{Plane, WireForm};
 use wz_session_core::transport_tx::OutboundMessage;
 #[cfg(not(wz_round))]
 use wz_session_core::transport_tx::{Outbound, TxCount};
@@ -822,13 +821,11 @@ pub(super) struct FaceCells {
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     #[cfg(not(wz_round))]
     row_due: Cell<Option<RowDue>>,
-    /// The members the read let go of for a gap on their reliable channel, not yet arrived again
-    /// ([`GapLost`]).
-    #[cfg(not(wz_round))]
+    /// The members the session let go of for a gap on their reliable channel, not yet arrived
+    /// again ([`GapLost`]).
     gap_lost: RefCell<GapLost>,
     /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
     /// it makes ([`GroupFace::renew_asks`]).
-    #[cfg(not(wz_round))]
     asks_again: Cell<bool>,
 }
 
@@ -839,7 +836,6 @@ impl FaceCells {
     /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
     /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
     /// as any first one, which the member answers by declaring as it does to every new peer.
-    #[cfg(not(wz_round))]
     fn note_members(&self, event: &IterationEvent<'_, '_>) {
         match event {
             IterationEvent::MulticastPeerLost(lost)
@@ -860,12 +856,10 @@ impl FaceCells {
 /// The members of one join of a group let go of for a gap on their reliable channel and not yet
 /// arrived again, as many as the group's member table holds: when every row holds one, the row
 /// noted first gives way, as a member that never came back is the one least likely to.
-#[cfg(not(wz_round))]
 struct GapLost {
     ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
 }
 
-#[cfg(not(wz_round))]
 impl GapLost {
     /// No member let go of.
     const fn new() -> Self {
@@ -1519,6 +1513,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 let mut dispatch = dispatch;
                 move |event: IterationEvent<'_, '_>| {
                     answer_asks(&event, &shared, &tx);
+                    shared.host().note_members(&event);
                     dispatch(event, &replies);
                 }
             },
@@ -1640,9 +1635,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             end: GroupEnd::default(),
             #[cfg(not(wz_round))]
             row_due: Cell::new(None),
-            #[cfg(not(wz_round))]
             gap_lost: RefCell::new(GapLost::new()),
-            #[cfg(not(wz_round))]
             asks_again: Cell::new(false),
         });
         // The session core's config for a group, the tokio engine's group face's too, with each
@@ -2354,20 +2347,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
     }
 
-    /// Owe the group again the asks a join of it makes, once a member let go of for a gap on its
-    /// reliable channel arrived again (`FaceCells::note_members`): its members' keyexprs, where
-    /// the group is told keyexprs, and the tokens of the session's liveliness subscribers. Made
-    /// by the read's turn ahead of the asks (`Core::ask_group`).
-    #[cfg(not(wz_round))]
-    pub(super) fn renew_asks(&self) {
+    /// Whether a member let go of for a gap on its reliable channel arrived again since this was
+    /// last asked (`FaceCells::note_members`), which owes the group again what a join of it asks:
+    /// its members' keyexprs, owed again here where the group is told keyexprs, and what the
+    /// caller asks once this answers `true`, the tokens of the session's liveliness subscribers
+    /// and the declarations its write filters ask for. Asked ahead of the asks, by the read's
+    /// turn (`Core::ask_group`) or the round's bookkeeping (`Core::ask_group_for_keyexprs`).
+    pub(super) fn renew_asks(&self) -> bool {
         if !self.cells().asks_again.replace(false) {
-            return;
+            return false;
         }
         if self.declarations.declares_keyexprs() {
             self.keyexpr_ask_owed.set(true);
         }
-        #[cfg(feature = "liveliness")]
-        self.owe_liveliness_ask();
+        true
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -2387,7 +2380,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Ask the group for its members' declarations on `plane` and `keyexpr` (named as the group
-    /// was told it, `wire`) for the write filter `filter`, by `interest_id`, when a write filter
+    /// was told it, `wire`) for a write filter, by `interest_id`, when a write filter
     /// asks it (`GroupDeclarations::asks_for_filters`): the current ones and the kind alone, as a
     /// zenoh-pico peer puts its filter's Interest on its multicast transport
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
@@ -2397,7 +2390,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         &self,
         push: &P,
         interest_id: u64,
-        plane: FilterPlane,
+        plane: Plane,
         keyexpr: &str,
         wire: &WireKey,
     ) {
@@ -2406,8 +2399,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         }
         let kinds = match plane {
-            FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
-            FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
+            Plane::Subscribers => InterestKinds::SUBSCRIBERS,
+            Plane::Queryables { .. } => InterestKinds::QUERYABLES,
         };
         let key = told.key(keyexpr, wire);
         if let Ok(interest) = interest_exact(
@@ -3957,7 +3950,7 @@ pub(super) fn awaited_alone(
     }
 }
 
-#[cfg(all(test, not(wz_round)))]
+#[cfg(test)]
 mod gap_asks_tests {
     use super::*;
     use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
@@ -3972,7 +3965,9 @@ mod gap_asks_tests {
             keyexprs: RefCell::new(GroupKeyexprAnswers::default()),
             took: Cell::new(false),
             stop: Cell::new(false),
+            #[cfg(not(wz_round))]
             end: GroupEnd::default(),
+            #[cfg(not(wz_round))]
             row_due: Cell::new(None),
             gap_lost: RefCell::new(GapLost::new()),
             asks_again: Cell::new(false),

@@ -5253,6 +5253,79 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
     assert_eq!(gone, [listener]);
 }
 
+/// A write filter asks the session's groups by the id its Interest spent, and a filter that asks
+/// nothing asks no group. Turned red by `WriteFilterRow::group_ask_id` answering for a filter that
+/// spent no id, or with another id than its Interest's.
+#[test]
+fn a_filter_asks_the_groups_by_the_id_its_interest_spent() {
+    let mut tables = Tables::new();
+    let asking = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap();
+    let spent = asking.interest.expect("the filter asks").id;
+    let quiet = tables
+        .declare_write_filter_as(Plane::Subscribers, "q", false, None, None)
+        .unwrap();
+    let rows = tables.write_filters();
+    assert_eq!(rows.get(asking.handle).unwrap().group_ask_id(), Some(spent));
+    assert_eq!(rows.get(quiet.handle).unwrap().group_ask_id(), None);
+}
+
+/// A matching listener's own filter asks the session's links but no group, though it spent an id.
+/// Turned red by `WriteFilterRow::group_ask_id` answering for a listener's filter.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_key_listeners_own_filter_asks_no_group() {
+    let mut tables = Tables::new();
+    let listener = tables
+        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .unwrap();
+    assert!(listener.interest.is_some(), "it spent an id for its links");
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let row = tables.write_filters().get(own).unwrap();
+    assert_eq!(row.group_ask_id(), None);
+}
+
+/// A filter's key goes on the wire named by the declaration its row holds, and whole for a row
+/// that holds none. Turned red by `SessionTables::filter_wire_of` reading another declaration than
+/// the row's, or naming the key by one it does not hold.
+#[test]
+fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/pub").unwrap();
+    let named = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/pub",
+            false,
+            Some(InterestName::whole("demo/pub")),
+            Some(OwnDeclaration::held(declared.handle)),
+        )
+        .unwrap();
+    let whole = tables
+        .declare_write_filter(Plane::Subscribers, "demo/pub", false)
+        .unwrap();
+    let rows = tables.write_filters();
+    assert_eq!(
+        tables.filter_wire_of(rows.get(named.handle).unwrap()),
+        WireForm {
+            mapping: declared.id,
+            suffix: "",
+        }
+    );
+    assert_eq!(
+        tables.filter_wire_of(rows.get(whole.handle).unwrap()),
+        WireForm {
+            mapping: 0,
+            suffix: "demo/pub",
+        }
+    );
+}
+
 /// A write filter's row holds the declaration its entity's key is named by from its declaration to
 /// its undeclaration, which hands the row's hold to the caller, whose giving it back retracts the
 /// declaration when the row held it last; a count with no room refuses the filter, keeping nothing
