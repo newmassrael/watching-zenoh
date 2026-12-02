@@ -176,10 +176,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| loop {
-            // Pinned in the table's order, and taken from the back.
-            calls.reverse();
+            // Pinned in the table's order, and taken in it.
             let mut drained = false;
-            while let Some(call) = calls.pop() {
+            while let Some(call) = calls.take() {
                 query.hand(|view| self.run_queryable(&call, view, generation));
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);

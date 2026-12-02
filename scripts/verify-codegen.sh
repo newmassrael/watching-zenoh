@@ -139,25 +139,11 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
-#   query_ext_entry -- it chooses an entry's body by the entry's identity, the header without its
-#             chain flag (`<sce:variant tag="header" tag-except="header.Z">`, SCE ADR 0100 section
-#             1.1), and SCE lowers a variant with `tag-except` on Rust only
-#             (`own_identity_dispatch_refusal` in vendor/sce/sce-build/src/forge/generator.rs).
-#             wz builds the codecs for Rust. The other five refuse it in these words, each
-#             naming itself after them.
-#   query, request -- each imports the entry (request through query), and a backend refuses a
-#             codec whose import it refuses, quoting the entry's refusal inside its own.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
-    [query_ext_entry]="cpp kotlin go c11 python"
-    [query]="cpp kotlin go c11 python"
-    [request]="cpp kotlin go c11 python"
 )
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
-    [query_ext_entry]='a <sce:variant tag="header" tag-except="header.Z"> has no'
-    [query]='a <sce:variant tag="header" tag-except="header.Z"> has no'
-    [request]='a <sce:variant tag="header" tag-except="header.Z"> has no'
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable

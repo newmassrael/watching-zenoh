@@ -70,6 +70,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
         let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial).waited_by_owner();
+        // Each opened link is held whole: its sink owns the cell the pump reads through, so a
+        // pump kept without its sink reads a link that is gone.
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection");

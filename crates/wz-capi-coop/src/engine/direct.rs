@@ -455,12 +455,12 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 
     /// Owe the `Final`s the dispatch of the face's records staged
-    /// (`registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
+    /// (`registry::drain_pending_finals`), each as `Self::owe_final` owes it.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
-        for (rid, qos) in super::registry::take_pending_final_rids(matching, faces, self.face) {
+        super::registry::drain_pending_finals(matching, faces, self.face, &mut |rid, qos| {
             self.owe_final(rid, qos);
-        }
+        });
     }
 
     /// The query `rid` of the face owes its `Final`, of `qos`: sent now when nothing holds it,
@@ -4143,6 +4143,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let quiet =
             waits && task && self.faces_all_quiet() && self.takes.quiet_wait_of(&gathered.wait);
         if waits {
+            #[cfg(feature = "group")]
+            self.rest_groups_on_their_input();
             self.wait_read(&mut gathered);
         }
         #[cfg(all(
@@ -4880,6 +4882,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let ended = match *awaited_us {
             Some(timeout_us) if pump.awaits_input() => {
                 *awaited_us = None;
+                // A receive that waits may take the group's input out of a wait over the
+                // session's links, which a read that makes such a wait puts back first.
+                self.groups_rest_owed.store(true, Ordering::Release);
                 let since_us = now_us.unwrap_or_else(|| pump.now_us());
                 super::group::read_awaited(
                     &mut AwaitedGroup {
@@ -5084,6 +5089,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ended
     }
 
+    /// Name each group's input to the read's wait over the session's links again where a read
+    /// waited in a group's receive since they were last named (`GroupReceive::rest_input_wait`),
+    /// before a wait that names them: each group's row's slot tried, as a read tries every row's
+    /// before its wait, and the debt kept for the next wait where another read holds one. A read
+    /// that waits in a group's receive again takes the input out again, so the debt is paid only
+    /// where the waits change kind, and a session whose reads wait over its links alone, or in the
+    /// receive alone, pays nothing.
+    #[cfg(feature = "group")]
+    fn rest_groups_on_their_input(&self) {
+        if !self.groups_rest_owed.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        for (_, row) in self.direct.group_rows() {
+            let Some(mut held) = row.try_slot() else {
+                self.groups_rest_owed.store(true, Ordering::Release);
+                continue;
+            };
+            #[cfg(test)]
+            self.takes
+                .group_inputs_rested
+                .fetch_add(1, Ordering::Relaxed);
+            if let Some(pump) = held.0.rx_mut().group.as_mut() {
+                pump.rest_input_wait();
+            }
+        }
+    }
+
     /// Whether the read owes the session a turn of its own at `now_us`: its bookkeeping
     /// (`Ledger::owes`, what a face's turn looks at first) or a periodic job due. A closed
     /// session is owed the read's end.
@@ -5122,6 +5154,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ))]
     pub(crate) fn group_read_owed(&self, now_us: u64) -> bool {
         self.read_owed(now_us)
+    }
+
+    /// Owe the groups' inputs to the next wait over the session's links, as a read that waited in
+    /// a group's receive owes them (`Self::rest_groups_on_their_input`): what the group's tests
+    /// move, so built where they are (`tests::group`).
+    #[cfg(all(
+        test,
+        not(wz_round),
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
+    pub(crate) fn owe_group_inputs(&self) {
+        self.groups_rest_owed.store(true, Ordering::Release);
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
