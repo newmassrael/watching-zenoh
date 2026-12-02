@@ -268,11 +268,13 @@ impl RawLock {
     }
 
     /// Let the lock go, and wake a thread that waits for it, if one may: in a build of one
-    /// thread none can, and the release is one store.
+    /// thread none can, and the release is one store. Out of line: the exchange, its test and the
+    /// wake's call were a copy at each of the image's releases, where a site keeps a call, as a
+    /// release of the host's mutex is a call.
     ///
     /// # Safety
     /// The calling thread holds the lock.
-    #[inline]
+    #[inline(never)]
     pub unsafe fn unlock(&self) {
         if cfg!(feature = "one-thread") {
             self.state.store(UNLOCKED, Ordering::Release);
