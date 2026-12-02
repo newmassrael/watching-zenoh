@@ -1,0 +1,21 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint", "watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the Qzk reds of the Zephyr kit images. The admin node's declare and report each run through one body of their own (64f1347643, 13cd6e10f2): AdminCore::report leaves wz_app_main (3824 to 2614 B) for one out-of-line body of 1178 B, which takes 1600 B off the worst direct-call chain (10416 to 8816) and 1016 B off the static bound (11316 to 10300). The main stack follows the overlay's own rule, a quarter free over the bound in units of 64, from 15104 to 13760 bytes, so the image holds 1344 bytes less RAM. The other rows move with what their commits changed: the clock rule's anchor (3fc3740817), the config pattern written by the writer's own type (5430c1b73d), the forge runtime rows with the chain walk (fdc0f57a8e), read-only data counted in the moved codec rows (b84003b00a), and the text owners, where wz_session_mcu gains and C wz_ loses the report body. On main a7f32f5648 the four client images and the admin image bound 8 bytes less than on the branch's old base, so their rows move by that.
+'''
+changes = '''
+- crates/wz-session-mcu/src/slot_admin.rs: declare and report through one body each
+- crates/wz-admin/src/admin_config_space.rs: the config pattern written by the writer's own type
+- deploy/resource_budget.json: bound and chain rows of the kit images (admin 10292, clients 2712/2712/2736/2984)
+- deploy/text_budget.json: text owner figures, wz_session_mcu 30632 and C wz_ 7848 for the admin image
+- deploy/stack_call_contracts.json: the clock rule anchored where the clock is read
+- scripts/lib/stack_frame_gate.py: the admin image's chain peak 9832 to 8816
+- deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf: CONFIG_MAIN_STACK_SIZE 15104 to 13760
+'''
+verification = '''
+- run-ci.sh --layer Qzk on the branch rebased onto origin/main a7f32f5648: pass (154 s)
+- symbol diff of zephyr-admin-fixed-tls ELFs at fdc0f57a8e and de49296449: exactly two symbols change, wz_app_main -1210 and AdminCore::report +1178
+- stack chain fdc0f57a8e 10416, de49296449 8816; stack bound 10292 on main's base
+'''
+carry = '''
+- the main stack's RAM drop of 1344 bytes is not held by any RAM or bss row of the admin image; none exists to move
+'''
