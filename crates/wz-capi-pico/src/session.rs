@@ -172,6 +172,27 @@ pub(crate) fn group_endpoint<'a>(
         .filter(|endpoint| is_group_endpoint(endpoint))
 }
 
+/// The group a session joins of the locators `listen` and `connect` ([`group_endpoint`]), read
+/// of the first locator pico's open opens a transport on: the cooperative engine's open passes
+/// over a unicast locator pico's reading refuses ([`opens`]), so a group after one is the
+/// session's transport, as pico's walk goes on to it (`vendor/zenoh-pico/src/net/session.c` @
+/// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`). The tokio engine's runtime passes over none.
+#[cfg(any(
+    not(feature = "engine-tokio"),
+    not(feature = "multicast-transport"),
+    feature = "device-requires"
+))]
+pub(crate) fn opened_group<'a>(
+    listen: Option<&'a str>,
+    connect: crate::config::KeyValues<'a>,
+) -> Option<&'a str> {
+    #[cfg(not(feature = "engine-tokio"))]
+    let opened = |endpoint: &&str| is_group_endpoint(endpoint) || opens(endpoint);
+    #[cfg(feature = "engine-tokio")]
+    let opened = |_: &&str| true;
+    group_endpoint(listen.filter(opened), connect.iter().find(opened))
+}
+
 /// The batch size a unicast session of this ABI advertises in its InitSyn, on either engine:
 /// pico's `BATCH_UNICAST_SIZE` as the open's snapshot `limits` holds it
 /// (`PICO_UNICAST_BATCH_BYTES`).
@@ -1269,6 +1290,9 @@ pub(crate) fn transport_refused(cfg: &ConfigState) -> Option<ZResult> {
 pub(crate) struct OpenReading<'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: OpenConfig<'cfg>,
+    /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
+    #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+    pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
     zid: Option<SessionZid>,
     /// The TLS material the config's keys name, resolved to PEM bytes ([`resolve_tls_config`]).
@@ -1315,9 +1339,17 @@ pub(crate) enum OpenRefused {
     /// refuses the locator.
     #[cfg(not(feature = "multicast-transport"))]
     Group,
-    /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`).
+    /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`)
+    /// where pico's open fails on it ([`judged_endpoints`]), or a listener passed over with no
+    /// endpoint left to connect to.
     #[cfg(not(feature = "engine-tokio"))]
     Endpoint(ZResult),
+    /// More than one listen locator ([`OpenConfig::listens`]).
+    Listens,
+    /// A value of the keys of how pico's open goes on past an endpoint it could not open that
+    /// pico's reading refuses ([`open_persistence`]).
+    #[cfg(not(feature = "engine-tokio"))]
+    Persistence(ZResult),
 }
 
 impl OpenRefused {
@@ -1327,6 +1359,9 @@ impl OpenRefused {
             Self::Mode(code) | Self::Zid(code) | Self::Resolution(code) | Self::KeyIds(code) => {
                 code
             }
+            #[cfg(not(feature = "engine-tokio"))]
+            Self::Persistence(code) => code,
+            Self::Listens => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
             #[cfg(feature = "app-transport")]
             Self::NotCarried(code) | Self::NoTransport(code) => code,
             #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
@@ -1407,19 +1442,29 @@ pub(crate) fn read_open<'cfg>(
     // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
     // the group is the session's one transport.
     #[cfg(any(not(feature = "multicast-transport"), not(feature = "engine-tokio")))]
-    let group = group_endpoint(open.listen, open.connect.first());
+    let group = opened_group(open.listen, open.connect);
     #[cfg(not(feature = "multicast-transport"))]
     if group.is_some() {
         return Err(OpenRefused::Group);
     }
-    #[cfg(not(feature = "engine-tokio"))]
-    if group.is_none() {
-        for endpoint in open.listen.into_iter().chain(open.connect.iter()) {
-            crate::endpoint::checked_endpoint(endpoint).map_err(OpenRefused::Endpoint)?;
-        }
+    // pico's open takes one locator to listen on, and refuses a second, which its read of the
+    // key's values hands it from a key of the listen key's bucket held before it
+    // (`crate::config::KeyValues`).
+    if open.listens > 1 {
+        return Err(OpenRefused::Listens);
     }
+    // How the open goes on past an endpoint it could not open, read after the listen locators are
+    // counted, as pico reads it.
+    // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
+    // of these keys.
+    #[cfg(not(feature = "engine-tokio"))]
+    let persistence = open_persistence(cfg, open.dial_whatami).map_err(OpenRefused::Persistence)?;
+    #[cfg(not(feature = "engine-tokio"))]
+    judged_endpoints(&open, &persistence, group).map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
+        #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+        persistence,
         zid,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
         tls,
@@ -1467,6 +1512,9 @@ unsafe fn open_request(
     let mut stated = crate::config_limits::Stated::OPENING;
     let OpenReading {
         open,
+        // Read for the door that describes the open.
+        #[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+            persistence: _,
         zid,
         #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
         tls,
@@ -1589,6 +1637,9 @@ pub(crate) struct OpenConfig<'cfg> {
     /// inserted first ([`crate::config::KeyValues`]); none for a config that states none.
     pub(crate) connect: crate::config::KeyValues<'cfg>,
     pub(crate) listen: Option<&'cfg str>,
+    /// How many listen locators pico's open reads, the first of them `listen`: a key of the
+    /// listen key's bucket held before it is read as a second ([`crate::config::KeyValues`]).
+    pub(crate) listens: usize,
     pub(crate) dial_whatami: WhatAmI,
     /// The text of `Z_CONFIG_SESSION_ZID_KEY`, if the config states one: the id the session opens
     /// on. Read by [`session_zid`], which says whether pico's reader could take it.
@@ -1715,6 +1766,202 @@ mod zid_tests {
     }
 }
 
+/// How pico's open goes on past an endpoint it could not open, as its config states it: how long
+/// it tries the locator it listens on and those it connects to again, in milliseconds (`0` once,
+/// `-1` without end), and whether it fails when one is not opened by then
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_locators,`).
+#[cfg(not(feature = "engine-tokio"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenPersistence {
+    pub(crate) listen_timeout_ms: i32,
+    pub(crate) listen_exit_on_failure: bool,
+    pub(crate) connect_timeout_ms: i32,
+    pub(crate) connect_exit_on_failure: bool,
+}
+
+#[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+impl OpenPersistence {
+    /// Whether an open that listens (`listens`) and dials (`dials`) under these fails when it
+    /// reaches none of the locators it dials, and when it cannot listen: told to, or where the
+    /// other opened no transport either (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
+    pub(crate) fn must_succeed(&self, listens: bool, dials: bool) -> (bool, bool) {
+        (
+            !listens || self.connect_exit_on_failure,
+            !dials || self.listen_exit_on_failure,
+        )
+    }
+}
+
+/// Read [`OpenPersistence`] off `cfg` for a session of `whatami`, refusing a value pico's reading
+/// refuses with `_Z_ERR_CONFIG_INVALID_VALUE`: a timeout that is not a 32-bit integer or is below
+/// `-1`, a flag that is neither `true` nor `false`. The keys are read with the unstable API
+/// alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`, in its order: the listen
+/// timeout, the listen flag, the connect timeout, the connect flag; a key the config does not
+/// state is its default, which a client's connect flag is `true` of and a peer's `false`
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
+#[cfg(not(feature = "engine-tokio"))]
+fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersistence, ZResult> {
+    #[cfg(feature = "unstable-api")]
+    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
+        use crate::config::{
+            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
+            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
+        };
+        [
+            Z_CONFIG_LISTEN_TIMEOUT_KEY,
+            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
+            Z_CONFIG_CONNECT_TIMEOUT_KEY,
+            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
+        ]
+        .map(|key| cfg.get(key))
+    };
+    #[cfg(not(feature = "unstable-api"))]
+    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
+        let _ = cfg;
+        [None::<&str>; 4]
+    };
+    let listen_timeout_ms = open_timeout(listen_timeout)?;
+    let listen_exit_on_failure = open_flag(listen_exit, true)?;
+    let connect_timeout_ms = open_timeout(connect_timeout)?;
+    let connect_exit_on_failure = open_flag(connect_exit, whatami == WhatAmI::Client)?;
+    Ok(OpenPersistence {
+        listen_timeout_ms,
+        listen_exit_on_failure,
+        connect_timeout_ms,
+        connect_exit_on_failure,
+    })
+}
+
+/// A timeout of the open as pico reads it: none stated is `0`; one stated is a decimal 32-bit
+/// integer, a sign before it or none, as `_z_str_parse_i32` reads it
+/// (`vendor/zenoh-pico/src/utils/string.c` @ `bool _z_str_parse_i32(const char *s, int32_t *out) {`),
+/// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
+/// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
+#[cfg(not(feature = "engine-tokio"))]
+fn open_timeout(stated: Option<&str>) -> Result<i32, ZResult> {
+    match stated.map_or(Some(0), |text| text.parse::<i32>().ok()) {
+        Some(ms) if ms >= -1 => Ok(ms),
+        _ => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+    }
+}
+
+/// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
+/// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
+/// `bool _z_str_parse_bool(const char *s, bool *out) {`).
+#[cfg(not(feature = "engine-tokio"))]
+fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
+    match stated {
+        None => Ok(default),
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(_) => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+    }
+}
+
+/// Whether pico's open opens a link to `endpoint` at all: one its reading of a locator refuses
+/// (`crate::endpoint::checked_endpoint`) is passed over, as pico's open marks a locator it could
+/// not open for a reason no retry changes failed and goes on to the next
+/// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+/// The tokio engine's runtime reads every endpoint, and passes over none here.
+#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
+fn opens(endpoint: &&str) -> bool {
+    #[cfg(not(feature = "engine-tokio"))]
+    {
+        crate::endpoint::checked_endpoint(endpoint).is_ok()
+    }
+    #[cfg(feature = "engine-tokio")]
+    {
+        let _ = endpoint;
+        true
+    }
+}
+
+/// The connect locators of `connect` an open dials, in its order: those pico's open opens a link
+/// to ([`opens`]).
+#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
+pub(crate) fn dialled_endpoints<'a>(
+    connect: crate::config::KeyValues<'a>,
+) -> impl Iterator<Item = &'a str> + Clone + 'a {
+    connect.iter().filter(opens)
+}
+
+/// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
+/// pico's open passes it over ([`opens`]), which an open that is not told to fail on it does
+/// ([`judged_endpoints`]).
+#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
+pub(crate) fn listened_endpoint(listen: Option<&str>) -> Option<&str> {
+    listen.filter(|endpoint| is_group_endpoint(endpoint) || opens(endpoint))
+}
+
+/// What pico's open does with the unicast endpoints of `open` it cannot read, under
+/// `persistence`, before anything is opened: the code it fails with, where it fails.
+///
+/// A listen locator it cannot read fails the open where it is told to fail on a listener it
+/// cannot open (`listen_exit_on_failure`, the default) and is passed over otherwise
+/// (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). A connect locator it
+/// cannot read is passed over ([`opens`]); the open fails when every one is so and no listener
+/// opened, with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
+/// `return last_non_retryable_ret;`), and with no listener and no connect locator at all it opened
+/// no transport (`vendor/zenoh-pico/src/net/session.c` @
+/// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`). A peer told
+/// to fail when it cannot reach a connect locator (`connect_exit_on_failure`) fails on such a
+/// one: on the first where no listener opened, as its walk returns at the first it cannot read
+/// past the ones that did not answer, and on the last where one did, as its pass adding the
+/// connect locators as peers returns the last (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `last_non_retryable_ret = peer_ret;`). A client's flag is not read for its walk
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t ret = _z_open_connect_locator(zn, &pending_peers, zid, config, timeout_ms, false, &connect_result);`).
+/// Where a connect locator before the first it cannot read would answer, pico's peer told to fail
+/// adds the rest as peers and fails on the last such one; this reading, which opens nothing,
+/// answers the first. A group the open joins (`group`, [`opened_group`]) is its one transport,
+/// and only a listen locator passed over before it is judged.
+#[cfg(not(feature = "engine-tokio"))]
+fn judged_endpoints(
+    open: &OpenConfig<'_>,
+    persistence: &OpenPersistence,
+    group: Option<&str>,
+) -> Result<(), ZResult> {
+    if group.is_some() && group == open.listen {
+        return Ok(());
+    }
+    let listening = match open.listen.map(crate::endpoint::checked_endpoint) {
+        Some(Err(code)) if persistence.listen_exit_on_failure => return Err(code),
+        Some(Err(_)) | None => false,
+        Some(Ok(())) => true,
+    };
+    // A group the first connect locator opened is the session's one transport.
+    if group.is_some() {
+        return Ok(());
+    }
+    let (mut first, mut last, mut dials) = (None, None, false);
+    for endpoint in open.connect.iter() {
+        match crate::endpoint::checked_endpoint(endpoint) {
+            Ok(()) => dials = true,
+            Err(code) => {
+                if first.is_none() {
+                    first = Some(code);
+                }
+                last = Some(code);
+            }
+        }
+    }
+    if let (Some(first), Some(last)) = (first, last) {
+        if persistence.connect_exit_on_failure && open.dial_whatami == WhatAmI::Peer {
+            return Err(if listening { last } else { first });
+        }
+        if !listening && !dials {
+            return Err(last);
+        }
+    }
+    if open.listen.is_some() && !listening && open.connect.is_empty() {
+        return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
+    }
+    Ok(())
+}
+
 /// Read [`OpenConfig`] off `cfg`, refusing a mode pico refuses.
 ///
 /// The dial role's whatami is the config's mode, as pico's `_z_config_get_mode` reads it: none or
@@ -1736,6 +1983,7 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
     Ok(OpenConfig {
         connect,
         listen,
+        listens: cfg.values(Z_CONFIG_LISTEN_KEY).iter().count(),
         dial_whatami,
         zid: cfg.get(Z_CONFIG_SESSION_ZID_KEY),
     })
@@ -1752,8 +2000,299 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
 fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&str>) {
     (
         cfg.values(Z_CONFIG_CONNECT_KEY),
-        cfg.get(Z_CONFIG_LISTEN_KEY),
+        cfg.values(Z_CONFIG_LISTEN_KEY).first(),
     )
+}
+
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod open_persistence_tests {
+    use super::{
+        dialled_endpoints, judged_endpoints, open_config, open_flag, open_persistence,
+        open_timeout, opened_group, ConfigState, OpenPersistence, WhatAmI, ZResult,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
+    };
+    use crate::endpoint::checked_endpoint;
+    use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_TRANSPORT_OPEN_FAILED};
+
+    const GOOD: &str = "tcp/127.0.0.1:7447";
+    const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
+    /// A scheme no build has a link for.
+    const UNKNOWN: &str = "quic/127.0.0.1:7447";
+    /// A config pair pico's reading refuses.
+    const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
+    const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
+
+    /// An open told to go on past every locator it cannot open.
+    const PASSING: OpenPersistence = OpenPersistence {
+        listen_timeout_ms: 0,
+        listen_exit_on_failure: false,
+        connect_timeout_ms: 0,
+        connect_exit_on_failure: false,
+    };
+    /// An open told to fail on each.
+    const EXITING: OpenPersistence = OpenPersistence {
+        listen_exit_on_failure: true,
+        connect_exit_on_failure: true,
+        ..PASSING
+    };
+
+    fn config(entries: &[(u8, &str)]) -> ConfigState {
+        let mut cfg = ConfigState::default();
+        for (key, value) in entries {
+            assert_eq!(cfg.insert(*key, value), crate::result::Z_OK);
+        }
+        cfg
+    }
+
+    fn code(endpoint: &str) -> ZResult {
+        checked_endpoint(endpoint).expect_err("the reading refuses it")
+    }
+
+    fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
+        let cfg = config(entries);
+        let open = open_config(&cfg).expect("a mode pico takes");
+        judged_endpoints(&open, &persistence, opened_group(open.listen, open.connect))
+    }
+
+    /// A timeout is a 32-bit integer, a sign before it or not, and at least `-1`; none stated is
+    /// `0`. Turned red by a reading that takes another form or a value below `-1`.
+    #[test]
+    fn a_timeout_is_read_as_pico_reads_it() {
+        assert_eq!(open_timeout(None), Ok(0));
+        for (text, ms) in [("-1", -1), ("0", 0), ("+5", 5), ("2147483647", i32::MAX)] {
+            assert_eq!(open_timeout(Some(text)), Ok(ms), "{text}");
+        }
+        for text in ["-2", "", "x", "1.5", " 5", "2147483648"] {
+            assert_eq!(
+                open_timeout(Some(text)),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{text}"
+            );
+        }
+    }
+
+    /// A flag is `true` or `false` exactly; none stated is its default. Turned red by a reading
+    /// that takes another spelling.
+    #[test]
+    fn a_flag_is_read_as_pico_reads_it() {
+        assert_eq!(open_flag(None, true), Ok(true));
+        assert_eq!(open_flag(None, false), Ok(false));
+        assert_eq!(open_flag(Some("true"), false), Ok(true));
+        assert_eq!(open_flag(Some("false"), true), Ok(false));
+        for text in ["True", "1", "", "yes"] {
+            assert_eq!(
+                open_flag(Some(text), true),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{text}"
+            );
+        }
+    }
+
+    /// With nothing stated a session tries each locator once, fails on a listener it cannot
+    /// open, and a client fails on a dial a peer goes on past. Turned red by a default of another
+    /// role's, or by a timeout other than `0`.
+    #[test]
+    fn nothing_stated_is_the_roles_defaults() {
+        let client = open_persistence(&ConfigState::default(), WhatAmI::Client);
+        assert_eq!(
+            client,
+            Ok(OpenPersistence {
+                listen_exit_on_failure: true,
+                connect_exit_on_failure: true,
+                ..PASSING
+            })
+        );
+        let peer = open_persistence(&ConfigState::default(), WhatAmI::Peer);
+        assert_eq!(
+            peer,
+            Ok(OpenPersistence {
+                listen_exit_on_failure: true,
+                ..PASSING
+            })
+        );
+    }
+
+    /// The four keys are read with the unstable API, and a value pico refuses is refused. Turned
+    /// red by a key read under another's number, or a refused value let through.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn the_stated_keys_are_read_with_the_unstable_api() {
+        use crate::config::{
+            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
+            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
+        };
+        let stated = [
+            (Z_CONFIG_LISTEN_TIMEOUT_KEY, "250"),
+            (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "false"),
+            (Z_CONFIG_CONNECT_TIMEOUT_KEY, "-1"),
+            (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "true"),
+        ];
+        assert_eq!(
+            open_persistence(&config(&stated), WhatAmI::Peer),
+            Ok(OpenPersistence {
+                listen_timeout_ms: 250,
+                listen_exit_on_failure: false,
+                connect_timeout_ms: -1,
+                connect_exit_on_failure: true,
+            })
+        );
+        for refused in [
+            (Z_CONFIG_LISTEN_TIMEOUT_KEY, "-2"),
+            (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "no"),
+            (Z_CONFIG_CONNECT_TIMEOUT_KEY, "soon"),
+            (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "TRUE"),
+        ] {
+            assert_eq!(
+                open_persistence(&config(&[refused]), WhatAmI::Client),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// Without the unstable API pico reads none of the keys, so what they state is the defaults.
+    /// Turned red by a key read in a build without it.
+    #[cfg(not(feature = "unstable-api"))]
+    #[test]
+    fn the_stated_keys_are_not_read_without_the_unstable_api() {
+        let stated = [(0x57, "-2"), (0x58, "no"), (0x59, "250"), (0x5A, "false")];
+        assert_eq!(
+            open_persistence(&config(&stated), WhatAmI::Peer),
+            open_persistence(&ConfigState::default(), WhatAmI::Peer)
+        );
+    }
+
+    /// The connect locators an open dials are those the reading takes, in the order pico tries
+    /// them. Turned red by a filter that keeps a refused one or reorders them.
+    #[test]
+    fn the_dialled_locators_pass_over_those_the_reading_refuses() {
+        let cfg = config(&[
+            (Z_CONFIG_CONNECT_KEY, GOOD),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+            (Z_CONFIG_CONNECT_KEY, ALSO_GOOD),
+            (Z_CONFIG_CONNECT_KEY, UNREAD),
+        ]);
+        assert_eq!(
+            dialled_endpoints(cfg.values(Z_CONFIG_CONNECT_KEY)).collect::<Vec<_>>(),
+            [ALSO_GOOD, GOOD]
+        );
+    }
+
+    /// A connect locator the reading refuses is passed over while another is left to dial, by a
+    /// client whatever its flag and by a peer not told to fail; with none left the open fails
+    /// with the code of the last. Turned red by an open that refuses the first it cannot read, or
+    /// answers another's code.
+    #[test]
+    fn a_refused_connect_locator_is_passed_over_and_the_last_is_answered_when_none_is_left() {
+        let mixed = [
+            (Z_CONFIG_CONNECT_KEY, GOOD),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+        ];
+        assert_eq!(judged(&mixed, EXITING), Ok(()), "a client");
+        let peer = [(Z_CONFIG_MODE_KEY, "peer"), mixed[0], mixed[1]];
+        assert_eq!(judged(&peer, PASSING), Ok(()), "a peer");
+        let none_left = [
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+            (Z_CONFIG_CONNECT_KEY, UNREAD),
+        ];
+        assert_ne!(
+            code(UNKNOWN),
+            code(UNREAD),
+            "CONTROL: two codes to tell apart"
+        );
+        assert_eq!(judged(&none_left, PASSING), Err(code(UNKNOWN)));
+    }
+
+    /// A peer told to fail on a connect locator it cannot reach fails on one the reading refuses:
+    /// on the first it tries where it listens on nothing, and on the last where it listens.
+    /// Turned red by a peer that goes on past it, or answers the other end's code.
+    #[test]
+    fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
+        let connects = [
+            (Z_CONFIG_CONNECT_KEY, GOOD),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+            (Z_CONFIG_CONNECT_KEY, UNREAD),
+        ];
+        let dialling = [
+            (Z_CONFIG_MODE_KEY, "peer"),
+            connects[0],
+            connects[1],
+            connects[2],
+        ];
+        assert_eq!(judged(&dialling, EXITING), Err(code(UNREAD)));
+        let listening = [
+            (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0"),
+            connects[0],
+            connects[1],
+            connects[2],
+        ];
+        assert_eq!(judged(&listening, EXITING), Err(code(UNKNOWN)));
+        assert_eq!(
+            judged(&listening, PASSING),
+            Ok(()),
+            "CONTROL: not told to fail"
+        );
+    }
+
+    /// A listen locator the reading refuses fails an open told to fail on it, and is passed over
+    /// otherwise, the open then going on to its connect locators, and failing as one that opened
+    /// no transport where it has none. Turned red by a listener refused or passed over the other
+    /// way round.
+    #[test]
+    fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
+        let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
+        assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
+        assert_eq!(judged(&alone, PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
+        let dialling = [(Z_CONFIG_LISTEN_KEY, UNKNOWN), (Z_CONFIG_CONNECT_KEY, GOOD)];
+        assert_eq!(judged(&dialling, PASSING), Ok(()));
+    }
+
+    /// The group a session joins is read of the first locator pico opens a transport on: one past
+    /// a connect locator the reading refuses, or past a listen locator it refuses, and none beside
+    /// a unicast listener. Turned red by a group read of a refused locator's place.
+    #[test]
+    fn the_group_is_read_past_the_locators_the_reading_refuses() {
+        let cfg = config(&[
+            (Z_CONFIG_CONNECT_KEY, GROUP),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+        ]);
+        let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+        assert_eq!(opened_group(None, connect), Some(GROUP));
+        assert_eq!(opened_group(Some(UNKNOWN), connect), Some(GROUP));
+        assert_eq!(opened_group(Some(GOOD), connect), None);
+        assert_eq!(opened_group(Some(GROUP), connect), Some(GROUP));
+    }
+
+    /// What the device must give for the open to succeed follows the flags: a dial where nothing
+    /// is listened on or the peer is told to fail on it, a listener where it is told to or nothing
+    /// is dialled. Turned red by a flag read for the other side.
+    #[cfg(feature = "device-requires")]
+    #[test]
+    fn what_must_succeed_follows_the_flags() {
+        assert_eq!(PASSING.must_succeed(false, true), (true, false));
+        assert_eq!(PASSING.must_succeed(true, true), (false, false));
+        assert_eq!(PASSING.must_succeed(true, false), (false, true));
+        assert_eq!(EXITING.must_succeed(true, true), (true, true));
+    }
+
+    /// Without the peer role a second listen locator is never read; with it, a key of the listen
+    /// key's bucket held before the listen locator hands pico's open a second, which it refuses.
+    /// Turned red by a reading that counts the listen key's own value alone.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_second_listen_locator_is_refused() {
+        // A key pico's open does not read, in the listen key's bucket.
+        const MATE: u8 = 0x62;
+        let mut stated = crate::config_limits::Stated::OPENING;
+        let two = config(&[(MATE, "x"), (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")]);
+        assert_eq!(
+            super::read_open(&two, &mut stated).err(),
+            Some(super::OpenRefused::Listens)
+        );
+        let one = config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0"), (MATE, "x")]);
+        let mut stated = crate::config_limits::Stated::OPENING;
+        assert_eq!(super::read_open(&one, &mut stated).err(), None);
+    }
 }
 
 #[cfg(test)]
@@ -2720,6 +3259,76 @@ fn stated_dials<'v, 'a>(
     views.get(..written).unwrap_or_default()
 }
 
+/// The first `written` of the scout's locators `views` the open dials, kept in their order at
+/// the head of `views`: those pico's reading refuses are passed over, as pico's walk over the
+/// locators a scout found passes over one it cannot open, and when every one is so the open fails
+/// with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
+/// `return last_non_retryable_ret;`).
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "scout", feature = "scout-mcu")
+))]
+fn dialled_found<'v, 'a>(
+    views: &'v mut [&'a str],
+    written: usize,
+) -> Result<&'v [&'a str], ZResult> {
+    let (mut kept, mut last): (usize, Option<ZResult>) = (0, None);
+    for at in 0..written {
+        let Some(&text) = views.get(at) else {
+            break;
+        };
+        match crate::endpoint::checked_endpoint(text) {
+            Ok(()) => {
+                if let Some(slot) = views.get_mut(kept) {
+                    *slot = text;
+                }
+                kept = kept.saturating_add(1);
+            }
+            Err(code) => last = Some(code),
+        }
+    }
+    match last {
+        Some(code) if kept == 0 => Err(code),
+        _ => Ok(views.get(..kept).unwrap_or_default()),
+    }
+}
+
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    any(feature = "scout", feature = "scout-mcu")
+))]
+mod dialled_found_tests {
+    use super::dialled_found;
+    use crate::endpoint::checked_endpoint;
+
+    const GOOD: &str = "tcp/127.0.0.1:7447";
+    const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
+    const UNKNOWN: &str = "quic/127.0.0.1:7447";
+    const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
+
+    /// The scout's locators the reading takes are dialled in their order, the others passed over,
+    /// and with none taken the open fails with the code of the last. Turned red by a refused
+    /// locator kept, one past `written` read, or the first's code answered.
+    #[test]
+    fn the_found_locators_the_reading_refuses_are_passed_over() {
+        let mut views = [UNKNOWN, GOOD, UNREAD, ALSO_GOOD];
+        assert_eq!(dialled_found(&mut views, 4), Ok(&[GOOD, ALSO_GOOD][..]));
+        let mut views = [UNKNOWN, GOOD, UNREAD, ALSO_GOOD];
+        assert_eq!(
+            dialled_found(&mut views, 1),
+            Err(checked_endpoint(UNKNOWN).unwrap_err())
+        );
+        let mut views = [UNKNOWN, UNREAD, GOOD];
+        assert_eq!(
+            dialled_found(&mut views, 2),
+            Err(checked_endpoint(UNREAD).unwrap_err())
+        );
+        let mut views = [GOOD];
+        assert_eq!(dialled_found(&mut views, 0), Ok(&[][..]));
+    }
+}
+
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod unicast_endpoint_tests {
     use super::{stated_dials, unicast_endpoints, REGION_DIALS};
@@ -2828,24 +3437,118 @@ const fn dial_role_shape(
     ))
 }
 
+/// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
+/// each a peer of its own: one where its region dials more than one endpoint. A region that dials
+/// one holds no face besides the dial role's for such a peer, and its shape is the dial role's,
+/// which an open asks first; a second region of it would be laid out and never taken.
+#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+const DIALLED_PEER_SHAPES: usize = if REGION_DIALS > 1 { 1 } else { 0 };
+
 /// The shape of a peer's session that listens on nothing and dials several endpoints, each a peer
 /// of its own ([`dial_set`]): one that dials at most the endpoints its region holds, admitting a
 /// face for each besides the first that its limits admit ([`dialled_peer_faces`]), under `policy`.
+/// None where the build holds no such shape ([`DIALLED_PEER_SHAPES`]).
 #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
 const fn dialled_peer_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    if DIALLED_PEER_SHAPES == 0 {
+        return None;
+    }
     let faces = match dialled_peer_faces(limits) {
         Ok(faces) => faces,
-        Err(refused) => return Err(refused),
+        Err(refused) => return Some(Err(refused)),
     };
-    Ok(wz_capi_coop::arena::PlanShape::dialling(
+    Some(Ok(wz_capi_coop::arena::PlanShape::dialling(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
         policy,
-    ))
+    )))
+}
+
+/// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
+/// build holds. A build whose shapes number other than `N` is refused where it is compiled: its
+/// regions are laid out by this list when it is.
+#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+const fn listed_shapes<const N: usize>(
+    first: Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>,
+    listed: &[Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>>],
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; N] {
+    let mut shapes = [first; N];
+    let mut slots: &mut [Result<
+        wz_capi_coop::arena::PlanShape,
+        wz_capi_coop::arena::ArenaRefused,
+    >] = match shapes.split_first_mut() {
+        Some((_, after)) => after,
+        None => &mut [],
+    };
+    let mut rest = listed;
+    let mut past = false;
+    while let Some((shape, more)) = rest.split_first() {
+        if let Some(shape) = *shape {
+            // Moved out and given back, as a reborrow would hold `slots` past the loop.
+            let held = slots;
+            match held.split_first_mut() {
+                Some((slot, after)) => {
+                    *slot = shape;
+                    slots = after;
+                }
+                None => {
+                    past = true;
+                    slots = &mut [];
+                }
+            }
+        }
+        rest = more;
+    }
+    assert!(
+        !past && slots.is_empty(),
+        "the build's shapes number other than its regions"
+    );
+    shapes
+}
+
+#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+mod listed_shapes_tests {
+    use super::{listed_shapes, SessionPolicy};
+    use wz_capi_coop::arena::{ArenaRefused, PlanShape};
+
+    fn dialling(endpoints: usize) -> Result<PlanShape, ArenaRefused> {
+        Ok(PlanShape::dial_only(
+            endpoints,
+            1024,
+            &SessionPolicy::defaults(),
+        ))
+    }
+
+    /// The shapes a build holds are listed after the first in their order, and one the build does
+    /// not hold takes no region. Turned red by a list that keeps a place for a shape the build
+    /// does not hold, or one that writes the shapes out of order.
+    #[test]
+    fn the_shapes_a_build_holds_follow_the_first_in_order() {
+        let shapes: [_; 3] =
+            listed_shapes(dialling(1), &[Some(dialling(2)), None, Some(dialling(3))]);
+        assert_eq!(shapes, [dialling(1), dialling(2), dialling(3)]);
+        let alone: [_; 1] = listed_shapes(dialling(1), &[None]);
+        assert_eq!(alone, [dialling(1)]);
+    }
+
+    /// A list whose shapes number other than its regions is refused, not padded with the first or
+    /// cut short. Turned red by a list that leaves a region the first's shape.
+    #[test]
+    #[should_panic(expected = "the build's shapes number other than its regions")]
+    fn a_list_short_of_its_regions_is_refused() {
+        let _: [_; 3] = listed_shapes(dialling(1), &[Some(dialling(2)), None]);
+    }
+
+    /// See [`a_list_short_of_its_regions_is_refused`]: a shape past the last region is refused.
+    #[test]
+    #[should_panic(expected = "the build's shapes number other than its regions")]
+    fn a_list_past_its_regions_is_refused() {
+        let _: [_; 2] = listed_shapes(dialling(1), &[Some(dialling(2)), Some(dialling(3))]);
+    }
 }
 
 /// The shape of a session that listens on one stream endpoint and, where `dials`, dials as well,
@@ -2905,7 +3608,8 @@ const fn group_shape(
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
 /// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a peer that
-/// dials several endpoints each a peer of its own, a stream listener that dials and one that does
+/// dials several endpoints each a peer of its own where its region dials several
+/// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
 /// `multicast-transport`, a group's member. A client build opens the dial role's alone.
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "peer")))]
@@ -2925,13 +3629,16 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 4] {
-    [
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
+       3 + DIALLED_PEER_SHAPES] {
+    listed_shapes(
         dial_role_shape(limits, policy),
-        dialled_peer_shape(limits, policy),
-        listener_shape(limits, true, policy),
-        listener_shape(limits, false, policy),
-    ]
+        &[
+            dialled_peer_shape(limits, policy),
+            Some(listener_shape(limits, true, policy)),
+            Some(listener_shape(limits, false, policy)),
+        ],
+    )
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -2942,15 +3649,18 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 6] {
-    [
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
+       5 + DIALLED_PEER_SHAPES] {
+    listed_shapes(
         dial_role_shape(limits, policy),
-        dialled_peer_shape(limits, policy),
-        listener_shape(limits, true, policy),
-        listener_shape(limits, false, policy),
-        udp_listener_shape(limits, true, policy),
-        udp_listener_shape(limits, false, policy),
-    ]
+        &[
+            dialled_peer_shape(limits, policy),
+            Some(listener_shape(limits, true, policy)),
+            Some(listener_shape(limits, false, policy)),
+            Some(udp_listener_shape(limits, true, policy)),
+            Some(udp_listener_shape(limits, false, policy)),
+        ],
+    )
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -2961,14 +3671,17 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 5] {
-    [
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
+       4 + DIALLED_PEER_SHAPES] {
+    listed_shapes(
         dial_role_shape(limits, policy),
-        dialled_peer_shape(limits, policy),
-        listener_shape(limits, true, policy),
-        listener_shape(limits, false, policy),
-        group_shape(limits, policy),
-    ]
+        &[
+            dialled_peer_shape(limits, policy),
+            Some(listener_shape(limits, true, policy)),
+            Some(listener_shape(limits, false, policy)),
+            Some(group_shape(limits, policy)),
+        ],
+    )
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -2979,16 +3692,19 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 7] {
-    [
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
+       6 + DIALLED_PEER_SHAPES] {
+    listed_shapes(
         dial_role_shape(limits, policy),
-        dialled_peer_shape(limits, policy),
-        listener_shape(limits, true, policy),
-        listener_shape(limits, false, policy),
-        udp_listener_shape(limits, true, policy),
-        udp_listener_shape(limits, false, policy),
-        group_shape(limits, policy),
-    ]
+        &[
+            dialled_peer_shape(limits, policy),
+            Some(listener_shape(limits, true, policy)),
+            Some(listener_shape(limits, false, policy)),
+            Some(udp_listener_shape(limits, true, policy)),
+            Some(udp_listener_shape(limits, false, policy)),
+            Some(group_shape(limits, policy)),
+        ],
+    )
 }
 
 /// How many shapes of session the build opens ([`preset_shapes`]).
@@ -3375,6 +4091,14 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // not judged again.
     let config = request.config;
     let (stated, listen) = endpoint_keys(&config);
+    // The locator pico opens its one transport on, when it names a group, is joined as that
+    // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
+    // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
+    // transport was refused one by the open's reading (`read_open`).
+    let group = opened_group(listen, stated);
+    // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
+    // locator it cannot open; `read_open` refused the config where the open fails on it.
+    let listen = listened_endpoint(listen);
     // The scouted node's locators, as views of the window's row, read once: a scout runs only for
     // a config that states no endpoint, so they are the dial's whole list when there are any.
     let scouted = request.scouted;
@@ -3385,27 +4109,18 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         let written = scouted
             .as_ref()
             .map_or(0, |node| node.views(&mut found_views));
-        found_views.get(..written).unwrap_or_default()
+        // The scout's answer is read as the stated endpoints are, before anything is opened.
+        match dialled_found(&mut found_views, written) {
+            Ok(found) => found,
+            Err(code) => return code,
+        }
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let found: &[&str] = &[];
-    // The scout's answer is judged as the open's reading judged the stated endpoints, as pico's
-    // link of the scheme reads each, before anything is opened: read where the views lie, once.
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    for endpoint in found {
-        if let Err(code) = crate::endpoint::checked_endpoint(endpoint) {
-            return code;
-        }
-    }
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
     #[cfg(not(feature = "peer"))]
     debug_assert!(listen.is_none());
-    // The locator pico opens its one transport on, when it names a group, is joined as that
-    // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
-    // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
-    // transport was refused one by the open's reading (`read_open`).
-    let group = group_endpoint(listen, stated.first());
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
@@ -3419,8 +4134,9 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // connect locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
     // `// First, try to open the optional listen locator.`).
     #[cfg(feature = "admin-space")]
-    let transport_endpoint = listen
-        .or(stated.first())
+    let transport_endpoint = group
+        .or(listen)
+        .or_else(|| dialled_endpoints(stated).next())
         .or_else(|| found.first().copied())
         .map(String::from);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
@@ -3449,10 +4165,13 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let dial_list = if joins_a_group {
         wz_capi_coop::open_source::Counted::default()
     } else {
-        wz_capi_coop::open_source::Counted::of(stated.iter().chain(found.iter().copied()))
+        wz_capi_coop::open_source::Counted::of(
+            dialled_endpoints(stated).chain(found.iter().copied()),
+        )
     };
     let (unicast_listens, unicast_dials) = (listen_list.count, dial_list.count);
-    let dial_set = dial_set(dial_whatami, !joins_a_group && !stated.is_empty());
+    let dials_stated = dialled_endpoints(stated).next().is_some();
+    let dial_set = dial_set(dial_whatami, !joins_a_group && dials_stated);
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
     // reads into one of its `BATCH_UNICAST_SIZE`: no peer's batch is larger once the two have
     // negotiated, and a node pays its batch for each link and not the largest datagram.
@@ -3471,7 +4190,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
         group.or(listen),
-        !stated.is_empty() || !found.is_empty(),
+        dials_stated || !found.is_empty(),
         if unicast_listens == 0 { max_faces } else { 0 },
         &tx_queue,
         &limits,
@@ -3605,7 +4324,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let dial_texts: &[&str] = if joins_a_group {
         &[]
     } else {
-        stated_dials(stated.iter(), &mut dial_views)
+        stated_dials(dialled_endpoints(stated), &mut dial_views)
     };
     let listen_text = listen.filter(|_| !joins_a_group);
     let found: &[&str] = if joins_a_group { &[] } else { found };

@@ -97,6 +97,29 @@ pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY: u8 = 0x55;
 /// `tls/127.0.0.1:<port>` while their bundled cert names `localhost`.
 pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 
+/// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY` (unstable API): how long the open tries the locators it
+/// connects to again, in milliseconds, `0` once and `-1` without end
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_CONNECT_TIMEOUT_KEY 0x57`).
+#[cfg(feature = "unstable-api")]
+pub const Z_CONFIG_CONNECT_TIMEOUT_KEY: u8 = 0x57;
+/// pico `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY` (unstable API): whether the open fails when it
+/// does not reach a locator it connects to by that timeout
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY 0x58`).
+#[cfg(feature = "unstable-api")]
+pub const Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY: u8 = 0x58;
+/// pico `Z_CONFIG_LISTEN_TIMEOUT_KEY` (unstable API): how long the open tries the locator it
+/// listens on again (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_LISTEN_TIMEOUT_KEY 0x59`).
+#[cfg(feature = "unstable-api")]
+pub const Z_CONFIG_LISTEN_TIMEOUT_KEY: u8 = 0x59;
+/// pico `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY` (unstable API): whether the open fails when it
+/// cannot listen on that locator by that timeout
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY 0x5A`).
+#[cfg(feature = "unstable-api")]
+pub const Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
+
 /// The table of a config's keys and the text their values lie in, in a module of its own so that
 /// only its methods write the text: the invariant [`ConfigEntries::get`] reads by is theirs to
 /// keep and no other code of the crate's can break it.
@@ -119,6 +142,14 @@ mod entries {
         len: u32,
     }
 
+    /// The buckets of zenoh-pico's map of a config's keys, sixteen
+    /// (`vendor/zenoh-pico/include/zenoh-pico/collections/intmap.h` @
+    /// `#define _Z_DEFAULT_INT_MAP_CAPACITY 16`), as the mask of a key's bucket: the map hashes a
+    /// key to itself and takes its bucket as the hash modulo the buckets, which for a power of two
+    /// is the key's low bits (`vendor/zenoh-pico/src/collections/hashmap.c` @
+    /// `size_t idx = map->_f_hash(k) % map->_capacity;`).
+    const BUCKET_MASK: u8 = 0x0F;
+
     /// The numbered keys of a config and their values, each value NUL-terminated in one text.
     ///
     /// The terminator is stored rather than appended per read because [`super::zp_config_get`]
@@ -137,9 +168,9 @@ mod entries {
     /// the few endpoints an open's config holds), and zenoh-pico's config takes no more than
     /// its values either.
     ///
-    /// A key is held in one row, which an insert of the key replaces the value of, or, for a key
-    /// whose every value is kept ([`Self::push`]), in a row for each value, in the order they were
-    /// inserted.
+    /// A key is held in one row, which an insert of the key takes out and holds the new value in
+    /// last, or, for a key whose every value is kept ([`Self::push`]), in a row for each value, in
+    /// the order they were inserted.
     ///
     /// The invariant [`Self::get`] reads by: `held` and `end` are never past their storage, the
     /// rows before `held` and the bytes of the text before `end` are written, and the bytes each
@@ -148,8 +179,8 @@ mod entries {
     /// an empty table holds no row and a copy writes what its source holds, so a value is read back
     /// as the text it was written as, with no second check of its bytes.
     pub(crate) struct ConfigEntries {
-        /// The rows held, the first `held` of the rows: each key replaced in place in the order it
-        /// was first inserted, and each value pushed in the order it was pushed.
+        /// The rows held, the first `held` of the rows, in the order their values were inserted
+        /// last: a replaced key's row last, and each value pushed in the order it was pushed.
         rows: [MaybeUninit<Row>; caps::CONFIG_ENTRIES],
         held: usize,
         /// The values' places, from the start up to `end`.
@@ -258,15 +289,25 @@ mod entries {
             self.walk(key).next()
         }
 
-        /// The values held under `key`, the last pushed first, in the order zenoh-pico's map walks
-        /// the values it pushed under one key (`vendor/zenoh-pico/src/protocol/config.c` @
-        /// `_z_list_t *cfg_list = _z_str_intmap_get_all(ps, key);`): each push is put at the head
-        /// of the list (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`).
+        /// The values zenoh-pico's open reads under `key`, in its order: the value held last
+        /// under the key, then every value held before it whose key shares its bucket
+        /// ([`BUCKET_MASK`]), the values of other keys among them. zenoh-pico's map keeps each
+        /// bucket as a list, the value held last at its head
+        /// (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`), and its read of
+        /// every value of a key hands back the list from the first of the key's on
+        /// (`vendor/zenoh-pico/src/collections/hashmap.c` @
+        /// `return _z_list_find(map->_vals[idx], map->_f_equals, &e);`), which its open takes
+        /// whole as the key's values (`vendor/zenoh-pico/src/protocol/config.c` @
+        /// `_z_list_t *cfg_list = _z_str_intmap_get_all(ps, key);`). So a connect locator held
+        /// after `Z_CONFIG_TLS_ENABLE_MTLS_KEY` is read with that key's value after it, as pico
+        /// reads it; one held before it is read alone.
         pub(super) fn walk(&self, key: u8) -> impl Iterator<Item = &str> + Clone + '_ {
+            let bucket = key & BUCKET_MASK;
             self.held_rows()
                 .iter()
                 .rev()
-                .filter(move |row| row.key == key)
+                .skip_while(move |row| row.key != key)
+                .filter(move |row| row.key & BUCKET_MASK == bucket)
                 .filter_map(|row| self.row_value(row))
         }
 
@@ -276,11 +317,15 @@ mod entries {
                 .map(|stored| stored.as_ptr().cast::<c_char>())
         }
 
-        /// Keeps `value` under `key`, in place of the value the key held, or
+        /// Keeps `value` under `key` in place of the value the key held last, or
         /// `Z_ERR_CONFIG_FAILED_INSERT` when a new key finds no row or the value no room, the
-        /// table then as it was.
+        /// table then as it was. The value is held last of all, its key's row taken out of where
+        /// it stood, as zenoh-pico's insert drops the key's first entry from its bucket and
+        /// pushes the new one at the bucket's head (`vendor/zenoh-pico/src/collections/hashmap.c`
+        /// @ `_z_hashmap_remove(map, k, f_f);`), which moves where the key's value is read among
+        /// the values of the keys of its bucket ([`Self::walk`]).
         pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
-            let found = self.held_rows().iter().position(|row| row.key == key);
+            let found = self.held_rows().iter().rposition(|row| row.key == key);
             self.write(found, key, value)
         }
 
@@ -291,27 +336,31 @@ mod entries {
             self.write(None, key, value)
         }
 
-        /// Writes `value` under `key` into the held row `found`, or into a new row past the held
-        /// ones for `None`.
-        fn write(&mut self, found: Option<usize>, key: u8, value: &str) -> ZResult {
+        /// Writes `value` under `key` into a row past the held ones, the held row `replaced`
+        /// taken out first where there is one.
+        fn write(&mut self, replaced: Option<usize>, key: u8, value: &str) -> ZResult {
             // Every refusal is taken before anything is written, so a refused insert leaves the
             // table as it was; each index is read checked, so no refusal of the config's is a
             // panic.
             let Some(need) = value.len().checked_add(1) else {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             };
-            if found.is_none() && self.held >= self.rows.len() {
+            // The row the value takes: the last, the row it replaces taken out of those before.
+            let last = match replaced {
+                Some(_) => self.held.saturating_sub(1),
+                None => self.held,
+            };
+            if last >= self.rows.len() {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
             // The value goes past every value held: the place is none when the text after the last
             // value is short for it, and the insert is refused.
             let start = self.end;
-            let (Some(place), Some(slot)) = (
-                self.text
-                    .get_mut(start..)
-                    .and_then(|rest| rest.get_mut(..need)),
-                self.rows.get_mut(found.unwrap_or(self.held)),
-            ) else {
+            let Some(place) = self
+                .text
+                .get_mut(start..)
+                .and_then(|rest| rest.get_mut(..need))
+            else {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             };
             if let Some((terminator, body)) = place.split_last_mut() {
@@ -320,15 +369,22 @@ mod entries {
                 }
                 *terminator = MaybeUninit::new(0);
             }
-            *slot = MaybeUninit::new(Row {
-                key,
-                start: start as u32,
-                len: need as u32,
-            });
-            if found.is_none() {
-                // A new key was refused above unless a row past the held ones was free.
-                self.held = self.held.saturating_add(1);
+            // The rows held after the replaced one move down over it, in their order; their values
+            // stay where they lie in the text.
+            if let Some(at) = replaced {
+                if let Some(rows) = self.rows.get_mut(at..self.held) {
+                    rows.rotate_left(1);
+                }
             }
+            if let Some(slot) = self.rows.get_mut(last) {
+                *slot = MaybeUninit::new(Row {
+                    key,
+                    start: start as u32,
+                    len: need as u32,
+                });
+            }
+            // A row past the held ones was free unless the insert was refused above.
+            self.held = last.saturating_add(1);
             self.end = start.saturating_add(need);
             Z_OK
         }
@@ -443,9 +499,10 @@ mod entries {
 
 pub(crate) use entries::ConfigEntries;
 
-/// Every value a config holds under one key, the last inserted first, read where the config holds
+/// Every value zenoh-pico's open reads under one key, the last inserted first and the values of
+/// its bucket held before it after them (`ConfigEntries::walk`), read where the config holds
 /// them: the endpoints it states to connect to ([`Z_CONFIG_CONNECT_KEY`]), in the order
-/// zenoh-pico's open tries them.
+/// zenoh-pico's open tries them, and to listen on ([`Z_CONFIG_LISTEN_KEY`]).
 #[derive(Clone, Copy)]
 pub(crate) struct KeyValues<'a> {
     entries: &'a ConfigEntries,
@@ -501,7 +558,7 @@ impl ConfigState {
         self.entries.get(key)
     }
 
-    /// Every value held under `key`, the last inserted first.
+    /// Every value zenoh-pico's open reads under `key`, the last inserted first ([`KeyValues`]).
     pub(crate) fn values(&self, key: u8) -> KeyValues<'_> {
         KeyValues {
             entries: &self.entries,
@@ -974,6 +1031,83 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["tcp/10.0.0.2:7447", "tcp/10.0.0.1:7447"]
         );
+    }
+
+    /// The values of a key read back as zenoh-pico's open reads them off its map: the key's last
+    /// value, then every value held before it whose key shares its bucket, another key's among
+    /// them; a key of another bucket, and a value held after the key's last, are not read. An
+    /// insert that replaces a key's value holds it last, so a bucket's other key replaced after
+    /// the connect locators is read among them no more. Turned red by a read of the key's own
+    /// values alone (`ConfigEntries::walk`'s bucket), or a replacement kept where the key stood
+    /// (`ConfigEntries::insert`'s `rposition` and the rotation in `write`).
+    #[test]
+    fn a_keys_values_are_read_with_its_buckets_values_held_before_it() {
+        let mut state = ConfigState::default();
+        let connect = |state: &ConfigState| {
+            state
+                .values(Z_CONFIG_CONNECT_KEY)
+                .iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(state.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"), Z_OK);
+        assert_eq!(
+            state.insert(Z_CONFIG_CONNECT_KEY, "tcp/10.0.0.1:7447"),
+            Z_OK
+        );
+        assert_eq!(connect(&state), ["tcp/10.0.0.1:7447", "true"]);
+        assert_eq!(state.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
+        assert_eq!(
+            state.insert(Z_CONFIG_CONNECT_KEY, "tcp/10.0.0.2:7447"),
+            Z_OK
+        );
+        assert_eq!(
+            connect(&state),
+            ["tcp/10.0.0.2:7447", "tcp/10.0.0.1:7447", "true"],
+            "the mode's bucket is another"
+        );
+        assert_eq!(state.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "false"), Z_OK);
+        assert_eq!(
+            connect(&state),
+            ["tcp/10.0.0.2:7447", "tcp/10.0.0.1:7447"],
+            "the replaced value is held last, after the connect locators"
+        );
+        assert_eq!(state.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("false"));
+        assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), Some("tcp/10.0.0.2:7447"));
+        assert_eq!(state.get(Z_CONFIG_MODE_KEY), Some("peer"));
+    }
+
+    /// The listen key is read as the connect key is: a key of its bucket held before it is a second
+    /// listen locator, which pico's open counts, and none when it is held after. Turned red by a
+    /// read of the listen key's own value alone.
+    #[test]
+    fn a_listen_locator_is_read_with_its_buckets_values_held_before_it() {
+        let mut before = ConfigState::default();
+        assert_eq!(
+            before.insert(Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, "key.pem"),
+            Z_OK
+        );
+        assert_eq!(before.insert(Z_CONFIG_LISTEN_KEY, "tcp/0.0.0.0:7447"), Z_OK);
+        assert_eq!(
+            before
+                .values(Z_CONFIG_LISTEN_KEY)
+                .iter()
+                .collect::<Vec<_>>(),
+            ["tcp/0.0.0.0:7447", "key.pem"]
+        );
+        let mut after = ConfigState::default();
+        assert_eq!(after.insert(Z_CONFIG_LISTEN_KEY, "tcp/0.0.0.0:7447"), Z_OK);
+        assert_eq!(
+            after.insert(Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, "key.pem"),
+            Z_OK
+        );
+        assert_eq!(
+            after.values(Z_CONFIG_LISTEN_KEY).iter().collect::<Vec<_>>(),
+            ["tcp/0.0.0.0:7447"]
+        );
+        assert!(ConfigState::default()
+            .values(Z_CONFIG_LISTEN_KEY)
+            .is_empty());
     }
 
     /// A pushed value takes a row of its own, so one past the config's rows is refused and the
