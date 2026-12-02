@@ -2000,6 +2000,24 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         .subscribers
                         .mapping_spaces_over(self.tables.own_space()),
                 );
+                // The answer to a queryables Interest is read off the queryables at the drain,
+                // so only the Interest is kept until then.
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "query-queryable",
+                    feature = "declare-queryable",
+                    feature = "interest-answer",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
+                if let Some(interest) = record.interest() {
+                    peers.queries.owe_queryables_answer(
+                        interest,
+                        peers
+                            .subscribers
+                            .mapping_spaces_over(self.tables.own_space())
+                            .from_sender(record.sender()),
+                    );
+                }
             }
             RecordKind::Response | RecordKind::ResponseFinal => {
                 #[cfg(any(
@@ -2547,6 +2565,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 }
             }
         }
+        #[cfg(all(
+            feature = "alloc",
+            feature = "query-queryable",
+            feature = "declare-queryable",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        ))]
+        if let Some(owed) = peers.queries.take_queryables_answer() {
+            if owed.final_only {
+                sink.send_declare_final_reply(owed.interest_id);
+            } else {
+                crate::query::LocalQueryables::answer_queryable_interest(
+                    self.tables.queryables(),
+                    owed.interest_id,
+                    owed.pattern,
+                    owed.aggregate,
+                    owed.to,
+                    sink,
+                );
+            }
+        }
     }
 
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
@@ -2582,6 +2620,16 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
     #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
     {
         staged |= !peers.token_answers.is_empty();
+    }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    {
+        staged |= peers.queries.owes_queryables_answer();
     }
     #[cfg(feature = "liveliness-get")]
     {

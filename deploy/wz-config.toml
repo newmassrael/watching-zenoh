@@ -6802,9 +6802,11 @@ deployment whose peers declare nothing.
 # that build. Each is generated into `PROFILES` (crates/wz-session-core/src/policy_generated.rs)
 # and into the enum of `zext/profile` in the schema.
 #
-# `standard` states every policy a document may state at its `default`, upstream's behaviour, so a
-# document that names it behaves as the original even where the build states other defaults
-# (`WZ_POLICY_<NAME>`); `wz_config.py --check` holds it to every policy's default.
+# Every profile states every policy a document may state, so a document that names one opens the
+# same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
+# declared later is stated in each profile in the change that declares it. `standard` states each
+# at its `default`, upstream's behaviour, so a document that names it behaves as the original;
+# `wz_config.py --check` holds every profile to every policy and `standard` to every default.
 [[profile]]
 id = "standard"
 help = '''
@@ -6849,6 +6851,56 @@ handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
+
+# `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
+# and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
+[[profile]]
+id = "fixed-keys"
+help = '''
+For a deployment whose nodes share one dictionary of key ids and send no
+declarations: keys go on the wire by their id, a peer that echoes no handshake
+cookie can open, a node's zid starts with its own address and decides crossing
+dials by it, the write filter asks no peer, a query on an id nobody declared is
+answered at once, and a reconnect replays this node's declarations in turns.
+Every other policy is at upstream's behaviour, as in standard. A document that
+names it also states the key ids and the node's own address.
+'''
+
+[profile.policies]
+multicast-loopback = "os-default"
+tx-no-progress-deadline = "off"
+tx-expiry-keeps-session = "off"
+declaration-sync-pacing = "on"
+datagram-fragment-pacing = "off"
+multicast-link-requires-iface = "off"
+reliable-gap-reconnect = "off"
+entity-link-restriction = "off"
+targeted-query = "off"
+publisher-admission-retry = "off"
+multi-route-atomic-tx = "off"
+entity-timestamp-opt-in = "off"
+reply-auto-timestamp = "off"
+subscriber-overload = "block"
+key-set = "open"
+sn-resolution = "bits-32"
+supervision-after-expiry = "latch"
+e2e-supervision-notify = "status-only"
+replay-reply-shape = "frame-per-sample"
+replay-serve-holds-sends = "off"
+replay-live-before-answer = "deliver"
+event-ring-full = "overwrite-oldest"
+clock-quality-stamping = "always"
+routing-face-drive = "task-per-face"
+routing-table-sharing = "rwlock"
+reassembly-pool-overflow = "reject"
+link-tie-order = "zid-bytes"
+query-unanswerable-final = "empty-final"
+zid-derivation = "address-ports"
+handshake-stray-message = "fail"
+handshake-cookie = "fixed"
+key-wire-form = "shared"
+held-publish-drop = "held-faces"
+write-filter-scope = "off"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

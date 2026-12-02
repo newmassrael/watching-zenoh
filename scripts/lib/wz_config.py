@@ -2248,8 +2248,10 @@ DOCUMENT_TRANSPORTS = ("system", "application")
 def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
     """A profile is a named set of policy values a run-time document starts from (`zext/profile`):
     each value is one the declaration gives its policy, and no policy the build alone decides is
-    in it. Whether the build's domain allows a value is the open's question, not this one. The
-    profile `standard` states every policy a document may state, each at its `default`."""
+    in it. Whether the build's domain allows a value is the open's question, not this one. Every
+    profile states every policy a document may state, so a document that names one opens the same
+    session whatever defaults its build states, and a policy declared later reaches a profile only
+    as a value that profile states; `standard` states each at its `default`."""
     out: list[str] = []
     ids = [p.get("id") for p in profiles]
     if len(ids) != len(set(ids)):
@@ -2288,12 +2290,12 @@ def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
                 continue
             if not isinstance(value, str) or value not in values:
                 out.append(f"{where}: {value!r} is not a value of `{pid}` ({', '.join(values)})")
+        missing = [p.get("id") for p in policies
+                   if p.get("binding") != "build" and p.get("id") not in stated]
+        if missing:
+            out.append(f"{where}: states every policy a document may state, and leaves out "
+                       f"{', '.join(str(m) for m in missing)}")
         if name == STANDARD_PROFILE:
-            missing = [p.get("id") for p in policies
-                       if p.get("binding") != "build" and p.get("id") not in stated]
-            if missing:
-                out.append(f"{where}: states every policy a document may state, and leaves out "
-                           f"{', '.join(str(m) for m in missing)}")
             for pid, value in stated.items():
                 pol = by_id.get(pid)
                 if pol is not None and value != pol.get("default"):
@@ -5820,11 +5822,12 @@ wire-mode = "os-default"
 [[profile]]
 id = "quiet"
 help = '''
-Flush early, wire left alone.
+Flush early, wire off.
 '''
 
 [profile.policies]
 eager-flush = "on"
+wire-mode = "off"
 """
 
 
@@ -6948,6 +6951,10 @@ def cmd_selftest() -> int:
            profile_refused('wire-mode = "os-default"\n', "",
                            "profile `standard`: states every policy a document may state, and "
                            "leaves out wire-mode"))
+    expect("any other profile that leaves out a policy a document may state is refused",
+           profile_refused('wire-mode = "off"\n', "",
+                           "profile `quiet`: states every policy a document may state, and "
+                           "leaves out wire-mode"))
     expect("the standard profile that states a policy off its default is refused",
            profile_refused('wire-mode = "os-default"', 'wire-mode = "on"',
                            "profile `standard`: states `wire-mode` = 'on', and its default, "
@@ -6968,10 +6975,11 @@ def cmd_selftest() -> int:
     expect("a profile id that is not lowercase words is refused",
            profile_refused('id = "quiet"', 'id = "Quiet_One"', "an id is lowercase words"))
     expect("a profile with no help is refused",
-           profile_refused("help = '''\nFlush early, wire left alone.\n'''\n", "", "it has no help"))
+           profile_refused("help = '''\nFlush early, wire off.\n'''\n", "", "it has no help"))
     expect("the reader puts a profile's values in the last profile opened",
            [p["policies"] for p in read_decl_toml(PROFILE_SAMPLE)["profile"]]
-           == [{"eager-flush": "off", "wire-mode": "os-default"}, {"eager-flush": "on"}])
+           == [{"eager-flush": "off", "wire-mode": "os-default"},
+               {"eager-flush": "on", "wire-mode": "off"}])
     expect("a `[a.b]` table of a plain table is read as TOML reads it",
            read_decl_toml('[t]\nk = "v"\n[t.u]\nw = 1\n') == {"t": {"k": "v", "u": {"w": 1}}})
     expect("a `[a.b]` table before any `a` defines `a`, as TOML does, and one of a value is refused",
@@ -6999,9 +7007,10 @@ def cmd_selftest() -> int:
                "    statements: &[\n        Statement::new(\"wire-mode\", \"os-default\"),\n"
                "        Statement::new(\"eager-flush\", \"off\"),\n    ],\n};\n" in rprofiles
            and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n    statements: &[\n"
+               "        Statement::new(\"wire-mode\", \"off\"),\n"
                "        Statement::new(\"eager-flush\", \"on\"),\n    ],\n};\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
-           "/// The profile `quiet`: Flush early, wire left alone.\nconst PROFILE_QUIET" in rprofiles
+           "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
            and "pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n" in rprofiles)
     expect("a statement past rustfmt's call width goes one argument a line",
            rust_statement("p" * 50, "v" * 20)

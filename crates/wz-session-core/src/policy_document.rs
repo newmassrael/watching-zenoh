@@ -2784,6 +2784,52 @@ mod tests {
         assert_eq!(Profile::find("no-such-profile"), None);
     }
 
+    /// The values `fixed-keys` states apart from `standard`, each argued in
+    /// docs/design/fixed-keys-profile.md.
+    const FIXED_KEYS_APART: [(&str, &str); 7] = [
+        ("declaration-sync-pacing", "on"),
+        ("link-tie-order", "zid-bytes"),
+        ("query-unanswerable-final", "empty-final"),
+        ("zid-derivation", "address-ports"),
+        ("handshake-cookie", "fixed"),
+        ("key-wire-form", "shared"),
+        ("write-filter-scope", "off"),
+    ];
+
+    /// `fixed-keys` states every policy once, as `standard` does, and differs from it in the
+    /// seven values of its class and in no other: a value moved in the declaration, or a policy
+    /// added to one profile and not the other, turns this red.
+    #[test]
+    fn the_fixed_keys_profile_is_standard_but_for_its_seven_values() {
+        let standard = Profile::find("standard").expect("declared");
+        let fixed = Profile::find("fixed-keys").expect("declared");
+        assert_eq!(fixed.statements.len(), POLICY_COUNT);
+        let rows = fixed
+            .statements
+            .iter()
+            .zip(standard.statements.iter())
+            .zip(POLICIES.iter());
+        for ((statement, base), entry) in rows {
+            assert_eq!(statement.policy, entry.id());
+            assert_eq!(base.policy, entry.id());
+            assert!(entry.values().contains(&statement.value), "{statement:?}");
+            let apart = FIXED_KEYS_APART
+                .iter()
+                .find(|(policy, _)| *policy == statement.policy);
+            match apart {
+                Some((_, value)) => assert_eq!(statement.value, *value, "{statement:?}"),
+                None => assert_eq!(statement.value, base.value, "{statement:?}"),
+            }
+        }
+        for (policy, _) in FIXED_KEYS_APART {
+            assert!(
+                fixed.statements.iter().any(|s| s.policy == policy),
+                "{policy} is stated"
+            );
+        }
+        assert_eq!(fixed.layer().origin, Origin::Profile("fixed-keys"));
+    }
+
     #[test]
     fn an_empty_value_set_reads_as_no_value() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3432,6 +3478,44 @@ mod tests {
             }
         }
 
+        /// A document that names `fixed-keys` resolves each value of its class from the profile,
+        /// and the document's own policies still override one of them.
+        #[test]
+        fn a_document_naming_fixed_keys_resolves_its_values_from_the_profile() {
+            let fixed = Profile::find("fixed-keys").expect("declared");
+            let allowed = fixed.statements.iter().all(|statement| {
+                POLICIES
+                    .iter()
+                    .find(|entry| entry.id() == statement.policy)
+                    .is_some_and(|entry| entry.domain().contains(statement.value))
+            });
+            let tree = parse(
+                r#"{ zext: { profile: "fixed-keys", policies: { "write-filter-scope": "link" } } }"#,
+            )
+            .unwrap();
+            let resolved = resolve_document(SessionPolicy::defaults(), &tree);
+            if !allowed {
+                // The build leaves a value of the profile out of a domain: the profile is refused.
+                assert!(resolved.is_err());
+                return;
+            }
+            let resolved = resolved.expect("every value of the fixed-keys profile allowed");
+            let origin = |policy| resolved.provenance.origin(policy);
+            assert_eq!(origin("write-filter-scope"), Some(Origin::Document));
+            for (policy, value) in FIXED_KEYS_APART {
+                let entry = POLICIES
+                    .iter()
+                    .find(|entry| entry.id() == policy)
+                    .expect("declared");
+                if policy == "write-filter-scope" {
+                    assert_eq!(entry.value_in(&resolved.policy), "link");
+                    continue;
+                }
+                assert_eq!(origin(policy), Some(Origin::Profile("fixed-keys")));
+                assert_eq!(entry.value_in(&resolved.policy), value, "{policy}");
+            }
+        }
+
         #[test]
         fn a_profile_the_build_does_not_have_is_refused() {
             let tree = parse(r#"{ zext: { profile: "no-such-profile" } }"#).unwrap();
@@ -3446,7 +3530,7 @@ mod tests {
             assert_eq!(
                 format!("{refusal}"),
                 "the document names the profile `no-such-profile`, and the build has no such \
-                 profile (its profiles: `standard`)"
+                 profile (its profiles: `standard`, `fixed-keys`)"
             );
         }
 
