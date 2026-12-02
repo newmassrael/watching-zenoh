@@ -1827,6 +1827,22 @@ def await_line(proc: Process, role: str, keys: tuple[str, ...], seconds: float) 
         time.sleep(0.05)
 
 
+def run_stands(foreign: float, traced: bool) -> bool:
+    """Whether a run's result stands, given the share of the pinned CPUs something else used. A timed run
+    stands only on quiet CPUs: its figures are what a cell judges. A run under --trace-text stands at once:
+    nothing judges its figures (a traced run is refused as a result), and what it is for, the functions each
+    process executed, a busy host does not change; running it again would only repeat the trace, each time
+    under callgrind, and the run-text pass would outlast its job's time on any shared host."""
+    return traced or foreign <= FOREIGN_LIMIT
+
+
+def searches_no_drop(arm: str, traced: bool) -> bool:
+    """Whether a reference's saturating run that lost puts is searched down to its no-drop rate. The search
+    is a figure (RFC 2544 throughput); a traced run has no figure to give, and its saturating run already
+    executed the code the trace is for, so it ends there as a lost cell with its profile written."""
+    return arm in REFERENCE_ARMS and not traced
+
+
 class Matrix:
     def __init__(self, args: argparse.Namespace, run: pathlib.Path, absent: dict[tuple[str, str], str]):
         self.args = args
@@ -1862,7 +1878,8 @@ class Matrix:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
         runs): the figures and the share of those CPUs something else used. A Lost from the body ends the
         cell at once, but for one of `quiet_losses` (each carrying its run's processes as `procs`), which
-        stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise."""
+        stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise.
+        Under --trace-text the first run stands whatever the share (run_stands says why)."""
         shares = []
         for _ in range(MAX_RUNS):
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
@@ -1874,7 +1891,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if foreign <= FOREIGN_LIMIT:
+            if run_stands(foreign, bool(self.args.trace_text)):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1992,7 +2009,7 @@ class Matrix:
             figures, foreign = self.thr(binary, transport, batching, size, tag)
             return figures, foreign, {}
         except Undelivered as lost:
-            if arm not in REFERENCE_ARMS:
+            if not searches_no_drop(arm, bool(self.args.trace_text)):
                 raise
 
             def paced(rate: float) -> tuple[dict, float]:
@@ -3856,6 +3873,13 @@ def cmd_selftest() -> int:
         return False
 
     expect("a disturbed run ends the search, never a failed rate", search_disturbed())
+    expect("a timed run stands only on quiet CPUs, a traced run on any",
+           run_stands(FOREIGN_LIMIT, False) and not run_stands(FOREIGN_LIMIT * 2 + 0.01, False)
+           and run_stands(0.9, True) and run_stands(0.0, True))
+    expect("only an untraced reference is searched to its no-drop rate",
+           all(searches_no_drop(a, False) for a in REFERENCE_ARMS)
+           and not any(searches_no_drop(a, True) for a in REFERENCE_ARMS)
+           and not searches_no_drop("W", False))
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
