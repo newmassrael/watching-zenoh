@@ -3853,7 +3853,9 @@ mod key_text_tests {
 
 // The cooperative engine, which keeps a key arena: a session the build opens as `z_open` opens it,
 // listening on the loopback, its engine the build's own `Engine`. The room a test needs is made by
-// filling the session's arena, as a program's own keys fill it, not by a smaller arena.
+// filling the session's arena, as a program's own keys fill it, not by a smaller arena. Where the
+// tables take their memory on use (`tables-on-use`) the session keeps no arena, and only the
+// tests that read no arena's room run.
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 mod arena_key_tests {
     use super::*;
@@ -3878,7 +3880,13 @@ mod arena_key_tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The session's key arena, which the cooperative engine always keeps.
+    /// The session's key arena, which the cooperative engine keeps where its tables are laid out at
+    /// the open.
+    // On use the session keeps no key arena: each key is a copy of its own, refused only past
+    // `MAX_KEYEXPR_BYTES` or by a full heap (`wz-capi-coop`'s `SessionKeys` on use), so a fill to
+    // the arena's room would never end. The room these read is the arena's, of the forms that
+    // lay their tables out at the open.
+    #[cfg(not(feature = "tables-on-use"))]
     fn keys(engine: &crate::session::EngineHold) -> &dyn SessionKeys {
         super::key_arena(engine).expect("the cooperative engine keeps a key arena")
     }
@@ -3898,6 +3906,7 @@ mod arena_key_tests {
     }
 
     /// `text` held in the session's key arena, or why not.
+    #[cfg(not(feature = "tables-on-use"))]
     fn hold(engine: &crate::session::EngineHold, text: &str) -> Result<HeldKey, KeyNotHeld> {
         keys(engine)
             .key(KeyAsk::Hold(text))
@@ -3905,12 +3914,14 @@ mod arena_key_tests {
     }
 
     /// Let go of `key`.
+    #[cfg(not(feature = "tables-on-use"))]
     fn release(engine: &crate::session::EngineHold, key: HeldKey) {
         assert!(matches!(keys(engine).key(KeyAsk::Release(key)), Ok(None)));
     }
 
     /// Keys of `len` bytes, each a text of its own and so a block of its own (a text the arena
     /// keeps already is that block shared), held until the arena has no room for one more.
+    #[cfg(not(feature = "tables-on-use"))]
     fn fill_with(engine: &crate::session::EngineHold, len: usize) -> Vec<HeldKey> {
         let mut held = Vec::new();
         loop {
@@ -3932,6 +3943,7 @@ mod arena_key_tests {
     /// byte, the shortest block, until no key at all has room; then give back the `room` keys of
     /// `len` bytes held last. The arena is left with the room of `room` such keys and none for any
     /// other: a key no longer than `len` takes one of those blocks or is refused.
+    #[cfg(not(feature = "tables-on-use"))]
     fn fill_leaving(engine: &crate::session::EngineHold, len: usize, room: usize) -> Vec<HeldKey> {
         let mut held = fill_with(engine, len);
         assert!(
@@ -3947,6 +3959,7 @@ mod arena_key_tests {
     }
 
     /// Give back every key [`fill_leaving`] held.
+    #[cfg(not(feature = "tables-on-use"))]
     fn give_back(engine: &crate::session::EngineHold, held: Vec<HeldKey>) {
         for key in held {
             release(engine, key);
@@ -3954,6 +3967,7 @@ mod arena_key_tests {
     }
 
     /// Whether the session's key arena has room for one more key of `len` bytes, asked and let go.
+    #[cfg(not(feature = "tables-on-use"))]
     fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
         match hold(engine, &"k".repeat(len)) {
             Ok(key) => {
@@ -3969,6 +3983,7 @@ mod arena_key_tests {
     /// after it. Its share reads
     /// it after the first holder is gone.
     #[test]
+    #[cfg(not(feature = "tables-on-use"))]
     fn a_whole_declaration_and_its_key_take_one_block() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 2);
@@ -3993,6 +4008,7 @@ mod arena_key_tests {
     /// which lets the declaration go with the first holder, or by a wire key that takes one (the
     /// block still taken once the last key is dropped).
     #[test]
+    #[cfg(not(feature = "tables-on-use"))]
     fn a_declaration_lasts_as_long_as_its_last_holder() {
         let (session, engine) = listening();
         // The arena keeps room for one key of the declared one's length, which the declaration
@@ -4028,6 +4044,7 @@ mod arena_key_tests {
     /// slot 2 is not the row, by a copy that takes no hold (the declaration's block back after the
     /// first drop), or by a wire key that does not read the row's id.
     #[test]
+    #[cfg(not(feature = "tables-on-use"))]
     fn a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original() {
         let (session, engine) = listening();
         let text = "demo/row/a";
@@ -4116,10 +4133,21 @@ mod arena_key_tests {
         };
         assert_eq!(copied.row_address(), row, "the copy declared nothing new");
         assert_eq!(count.holds(), held + 1, "and took one count at the row");
+        // Where the tables take their memory on use no arena keeps a block to share: each key is a
+        // copy of its own, the same text in another allocation.
+        #[cfg(not(feature = "tables-on-use"))]
         assert!(
             core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
             "the copy keeps the text's block"
         );
+        #[cfg(feature = "tables-on-use")]
+        {
+            assert_eq!(kept.literal(), copied.literal(), "the copy keeps the text");
+            assert!(
+                !core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
+                "a copy of its own on use"
+            );
+        }
 
         let declaration = kept.declaration.as_ref().expect("declared whole");
         // SAFETY: the count is the head of the declaration's row, which stands while the key
@@ -4286,6 +4314,7 @@ mod arena_key_tests {
     /// that holds it while the named one still stands, and is dropped giving nothing back. Turned
     /// red by a named key that takes a hold, which keeps the declaration past its last holder.
     #[test]
+    #[cfg(not(feature = "tables-on-use"))]
     fn a_wire_key_holds_no_declaration() {
         let (session, engine) = listening();
         let text = "demo/hold/named";
@@ -4309,6 +4338,7 @@ mod arena_key_tests {
     /// Keys declared and let go of, many times past the room the arena has left, each take the
     /// block the one before gave back.
     #[test]
+    #[cfg(not(feature = "tables-on-use"))]
     fn declarations_past_the_arena_take_the_blocks_given_back() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 1);
@@ -4327,7 +4357,8 @@ mod arena_key_tests {
 
     /// A share of a key is one more holder of its block and of its declaration. Turned red by a
     /// share that drops the declaration (the count, the row) or keeps the text anywhere but the
-    /// key's block.
+    /// key's block; on use, where each key is a copy of its own, by a share that keeps another
+    /// text or the same allocation.
     #[test]
     fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         use wz_session_core::session_tables::KeyexprCount;
@@ -4339,11 +4370,22 @@ mod arena_key_tests {
         let holds = count.holds();
         let copy = key.share().expect("a share");
         assert!(copy.literal.is_session());
+        // On use the share is a copy of its own, the same text in another allocation.
+        #[cfg(not(feature = "tables-on-use"))]
         assert_eq!(
             copy.literal().as_ptr(),
             key.literal().as_ptr(),
             "the key's block"
         );
+        #[cfg(feature = "tables-on-use")]
+        {
+            assert_eq!(copy.literal(), key.literal(), "the key's text");
+            assert_ne!(
+                copy.literal().as_ptr(),
+                key.literal().as_ptr(),
+                "a copy of its own on use"
+            );
+        }
         assert_eq!(
             copy.row_address(),
             key.row_address(),
