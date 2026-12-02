@@ -301,6 +301,8 @@ pub fn timestamp_order_key(ts: &TimestampHint) -> (u64, [u8; 16]) {
 /// `timestamp_order_key`). The single comparison the storage newer-wins
 /// gate keys off.
 #[cfg(feature = "alloc")]
+// Out of line: each newer-wins gate inlined both order keys and their comparison.
+#[inline(never)]
 pub fn timestamp_strictly_newer(a: &TimestampHint, b: &TimestampHint) -> bool {
     timestamp_order_key(a) > timestamp_order_key(b)
 }
