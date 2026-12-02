@@ -7381,6 +7381,17 @@ jobs:
   # percent of the budget with the setup, and every other shard of those runs was cancelled at the
   # 1800 s limit, so it judged nothing. Ten shards carry some 123 configurations each, near 1,000 s
   # of docs at the rate the finished shards read. PREDICTION, for the next run to judge.
+  #
+  # DEALT BY CRATE (hosted runs 46568505412 to 46700106111). Dealt one configuration in turn to
+  # each shard, the ten read 1,078 to 1,604 s of docs where they finished, one or two of every
+  # run's ten were cancelled at the 1800 s limit, so settle never had a complete partition, and
+  # the lane cost 261 to 278 job-minutes a run. Every shard documented nearly every crate and so
+  # checked nearly every crate's dependencies again: in shard 0 of 46700106111, `wz` spent 91 s on
+  # 2 configurations. The gate now deals a crate's configurations to one shard together (a crate
+  # heavier than a shard's share in contiguous runs), heaviest first to the least loaded shard, by
+  # the seconds per configuration in `scripts/lib/c1bzr_crate_weights.tsv`. PREDICTION: under 261
+  # job-minutes and no shard cancelled, judged from the next run's jobs API; that run's shard
+  # logs refresh the weights (`reduced_docs_gate.py weights`).
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/10)
     runs-on: ubuntu-22.04
