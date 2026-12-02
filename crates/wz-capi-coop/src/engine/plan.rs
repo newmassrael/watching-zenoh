@@ -39,17 +39,11 @@ use super::replay::Told;
 /// told by the next part of the turn.
 pub(super) const PLAN_ENTRIES: usize = 15;
 
-/// The bytes of text one plan holds: the key of an entity and the rest of it after a declaration
-/// copied apart, whatever the session's longest key.
-pub(super) const PLAN_TEXT: usize = 2 * caps::MAX_KEYEXPR_BYTES;
-
-/// The slots of the session's room: the build's `PLAN_SLOTS`, of which the session's own value
-/// takes the first.
-pub(super) const SLOTS: usize = caps::PLAN_SLOTS;
-
-// A face's word of a slot keeps the plan's entries told it as bits, and the room its free slots.
+// A face's word of a slot keeps the plan's entries told it as bits, and the room its free slots
+// one bit each: the room holds the build's `PLAN_SLOTS`, of which the session's own value takes
+// the first (`PlanRoom::init_at`).
 const _: () = assert!(PLAN_ENTRIES < ENTRY_BITS as usize);
-const _: () = assert!(SLOTS >= 1 && SLOTS <= 64);
+const _: () = assert!(caps::PLAN_SLOTS >= 1 && caps::PLAN_SLOTS <= 64);
 
 /// The bits of a face's word of a slot that name the entries it is told, the highest of them
 /// set in every leg ([`LEG`]).
@@ -93,7 +87,9 @@ pub(super) struct Entry {
 pub(super) struct Plan {
     entries: [MaybeUninit<Entry>; PLAN_ENTRIES],
     len: usize,
-    text: [MaybeUninit<u8>; PLAN_TEXT],
+    /// The key of an entity and the rest of it after a declaration copied apart, whatever the
+    /// session's longest key.
+    text: [MaybeUninit<u8>; 2 * caps::MAX_KEYEXPR_BYTES],
     text_len: usize,
 }
 
@@ -172,7 +168,7 @@ pub(super) struct FaceLegs {
     link: AtomicU64,
     /// For each slot: its ticket, the link it was decided on and the entries the face is told,
     /// none while the slot's plan has no leg to the face.
-    owed: [AtomicU64; SLOTS],
+    owed: [AtomicU64; caps::PLAN_SLOTS],
 }
 
 /// One face's leg of a plan, as its word holds it.
@@ -216,10 +212,7 @@ impl FaceLegs {
             addr_of_mut!((*at).next).write(AtomicU64::new(0));
             addr_of_mut!((*at).turn).write(AtomicU64::new(0));
             addr_of_mut!((*at).link).write(AtomicU64::new(0));
-            let owed = addr_of_mut!((*at).owed).cast::<AtomicU64>();
-            for slot in 0..SLOTS {
-                owed.add(slot).write(AtomicU64::new(0));
-            }
+            addr_of_mut!((*at).owed).write([const { AtomicU64::new(0) }; caps::PLAN_SLOTS]);
         }
     }
 
@@ -342,7 +335,7 @@ pub(super) enum OnFull {
 /// The session's plans, one slot each, and the one wait object of the session's writers: what a
 /// writer whose face's turn has not come, or an operation that found no slot free, waits on.
 pub(super) struct PlanRoom {
-    plans: [UnsafeCell<Plan>; SLOTS],
+    plans: [UnsafeCell<Plan>; caps::PLAN_SLOTS],
     /// One bit for each slot of the session's own value, set while it is free.
     free: AtomicU64,
     /// How often a ticket advanced or a slot came free while a writer waited, under its lock: a
@@ -370,14 +363,16 @@ impl PlanRoom {
     /// without being dropped. The room is not moved from `at` until it is dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>, slots: usize) {
         let at = at.as_ptr();
-        let slots = slots.clamp(1, SLOTS);
+        // SAFETY: a place of the room's field, made with no read of what it holds.
+        let plans = unsafe { addr_of_mut!((*at).plans) } as *mut [UnsafeCell<Plan>];
+        let slots = slots.clamp(1, plans.len());
         let free = (0..slots).fold(0u64, |free, slot| free | (1 << slot));
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            let plans = addr_of_mut!((*at).plans).cast::<UnsafeCell<Plan>>();
-            for slot in 0..SLOTS {
-                Plan::init_at(UnsafeCell::raw_get(plans.add(slot)));
+            let first = plans.cast::<UnsafeCell<Plan>>();
+            for slot in 0..plans.len() {
+                Plan::init_at(UnsafeCell::raw_get(first.add(slot)));
             }
             addr_of_mut!((*at).free).write(AtomicU64::new(free));
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).moves)), |moves| {
@@ -387,6 +382,12 @@ impl PlanRoom {
             addr_of_mut!((*at).waiting).write(AtomicUsize::new(0));
             addr_of_mut!((*at).refused).write(AtomicU64::new(0));
         }
+    }
+
+    /// The slots the room holds: the session's own, and the build's past them, which no operation
+    /// takes and a walk of every slot's leg reads as holding none.
+    pub(super) fn slots_held(&self) -> usize {
+        self.plans.len()
     }
 
     /// A free slot, its plan empty: at once where one is free, else as `on_full` says, waiting
@@ -628,7 +629,7 @@ mod tests {
         assert_eq!(plan.text(span), "home/kitchen");
         assert_eq!(plan.text(span.tail(7).unwrap()), "kitchen");
         assert_eq!(span.tail(13), None, "longer than the text");
-        let long = "x".repeat(PLAN_TEXT);
+        let long = "x".repeat(plan.text.len());
         assert_eq!(plan.copy(&long), None, "past the room left");
         assert_eq!(
             plan.text(span),

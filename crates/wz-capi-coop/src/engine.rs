@@ -11673,13 +11673,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let reply_keys = core.engine.config.reply_keys;
         let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
         let idle_wait_ms = core.engine.config.idle_wait_ms;
-        // The slots the session's value names, at most the build's, of which the room holds that
-        // many; a value of no bound is the build's.
+        // The slots the session's value names, at most the room's, which holds the build's; a
+        // value of no bound takes every slot the room holds (`PlanRoom::init_at`).
         #[cfg(wz_plans)]
         let plan_slots = resolve_limits(&core.engine.config)
             .plan_slots()
             .most()
-            .unwrap_or(plan::SLOTS);
+            .unwrap_or(usize::MAX);
         #[cfg(feature = "threads")]
         let reader_wake = core.engine.wake.as_ref().map(|wake| wake.waker.clone());
         #[cfg(wz_round)]

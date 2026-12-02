@@ -113,6 +113,7 @@ def declared_pending(decl: dict) -> dict[str, str]:
 #: stay a read of the build. One line per allowed site.
 ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-session-core/src/pubsub.rs", "_", "a build-time assertion on the storage the constant sizes: a fixed table's rows fit the u16 positions of the match cache"),
+    ("crates/wz-capi-coop/src/engine/plan.rs", "_", "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots"),
     ("crates/wz-app-frame/src/message_catalog.rs", "limits_with_messages", "the catalog's door reads a deployment's catalog with no session in reach, so it judges a message's replay depth against the build's REPLAY_DEPTH_MAX; the replay cache made on a session judges it again against that session's"),
     ("crates/wz-session-core/src/reply_stage.rs", "payload_most", "a reply stage of a policy that enforces its capacity sized its arena for MAX_PENDING_REPLIES replies of this payload, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past what that arena was sized for"),
     ("crates/wz-session-core/src/lent_control.rs", "NAMED_KEYEXPR_BYTES", "the length of the body array a NamedKeyexpr holds (header, widest id, a key of the build's capacity); the constructor refuses past the session's quota, which the domain keeps at most that capacity"),

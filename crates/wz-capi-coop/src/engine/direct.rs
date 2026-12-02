@@ -7144,7 +7144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         let mut owes_final = refused.owes_final;
-        for other in (0..plan::SLOTS).filter(|&other| other != slot) {
+        for other in (0..self.plans.slots_held()).filter(|&other| other != slot) {
             let Some(leg) = face.legs.leg(other) else {
                 continue;
             };
