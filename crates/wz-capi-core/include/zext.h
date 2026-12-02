@@ -2061,6 +2061,61 @@ z_result_t zext_session_hold_transmit(const z_loaned_session_t *session,
                                       bool hold, uint32_t timeout_ms);
 #endif
 
+#if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
+/* The kinds of entity a zext_declaration_t names: each element's callback,
+ * options and entity point at that kind's moved closure, options and owned
+ * handle, as its declare door takes them: a subscriber's
+ * z_moved_closure_sample_t, z_subscriber_options_t and z_owned_subscriber_t;
+ * a queryable's z_moved_closure_query_t, z_queryable_options_t and
+ * z_owned_queryable_t; a publisher's z_publisher_options_t and
+ * z_owned_publisher_t; a token's z_liveliness_token_options_t and
+ * z_owned_liveliness_token_t. A publisher and a token take no callback. */
+#define ZEXT_DECLARE_SUBSCRIBER 0
+#define ZEXT_DECLARE_QUERYABLE 1
+#define ZEXT_DECLARE_PUBLISHER 2
+#define ZEXT_DECLARE_TOKEN 3
+
+/* One entity of a session opened with its declarations. Sized by the program
+ * as the structs above are: every element states sizeof the struct it was
+ * compiled with, the same in every element. options NULL takes the kind's
+ * defaults. */
+typedef struct zext_declaration_t {
+    size_t struct_size;
+    uint8_t kind; /* ZEXT_DECLARE_* */
+    const z_loaned_keyexpr_t *keyexpr;
+    void *callback;
+    void *options;
+    void *entity;
+} zext_declaration_t;
+
+/* z_open, with every entity of the count elements of declarations declared
+ * into the session before any of its links is opened, so each link's first
+ * telling of the session's declarations carries the whole set; each element's
+ * entity is written when the open succeeds. A step that fails undoes every
+ * step before it, the last first, and the session is not opened: every entity
+ * is left null, every callback dropped, the config consumed, and the answer is
+ * the failed step's (z_open's, or the kind's declare door's). Before anything
+ * is taken: Z_ERR_NULL for a NULL session, a NULL array of a count, a NULL
+ * keyexpr or entity, or no callback for a subscriber or a queryable; Z_EINVAL
+ * for a struct_size short of the struct or not the same in every element, a
+ * kind no ZEXT_DECLARE_* names, or a callback given to a publisher or a token;
+ * ZEXT_ERR_UNSUPPORTED for a kind this build does not declare, and on the
+ * tokio engine. */
+z_result_t zext_open_declared(z_owned_session_t *session,
+                              z_moved_config_t *config,
+                              const z_open_options_t *options,
+                              zext_declaration_t *declarations, size_t count);
+
+/* Undeclare the entities of the count elements of declarations, the last
+ * first, each through its kind's undeclare door (its entity left null; a null
+ * entity is passed over), then z_close the session. Every step is made; the
+ * answer is the first step's that was not Z_OK. Z_ERR_NULL for a NULL session
+ * or a NULL array of a count; Z_EINVAL for an array whose sizes
+ * zext_open_declared refuses, nothing undeclared then. */
+z_result_t zext_close_declared(z_loaned_session_t *session,
+                               zext_declaration_t *declarations, size_t count);
+#endif
+
 /* ================================================ callbacks
  *
  * This section states how the cooperative engine calls a program's

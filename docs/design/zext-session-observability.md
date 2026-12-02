@@ -429,9 +429,21 @@ z_result_t zext_close_declared(z_loaned_session_t *session, zext_declaration_t *
 `zext_open_declared` makes the session and declares every entity before the session's first link is
 up, so every peer is told the whole set in its first replay; a step that fails undoes every step
 before it, in reverse, and the session is not opened: every handle is left null and every closure is
-dropped. `zext_close_declared` undeclares the entities and closes the session; a step that cannot be
-finished now (a callback of the session still running on another thread) leaves the entities and the
-session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
+dropped. `zext_close_declared` undeclares the entities, the last first, and closes the session; every
+step is made and the call answers the first step's code that was not `Z_OK`.
+
+**Engines.** The cooperative engine assembles the session with its links held back
+(`CoopEngine::assemble`), the pico open declares each element through its kind's own declare door,
+and only then opens the links (`CoopDrive::open_links`), which is the open's own last step
+(`open_assembled_until`) made later: no link exists while the entities are declared, so the replay
+of each link reads them all off the tables. A refusal of the links, of the read task or of the admin
+space after the declarations undoes them before the session is dropped. The tokio engine opens no
+session held back and answers `ZEXT_ERR_UNSUPPORTED` (`docs/c-abi-engine-and-memory.md`, P5): the
+door judges the array, drops every closure and consumes the config first, as on every refusal.
+
+**Its switch.** `open-declared`, off by default and in the zenoh-pico preset, as zenoh-pico has no such
+door; the capability is declared in `deploy/wz-config.toml` and the release library carries it once a
+profile names it with its size row.
 
 ## 10. Order and what needs a ruling
 
@@ -452,7 +464,7 @@ session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
     the pico objects that hold them, whose sizes are pico's and need a ruling to grow.
   - 8: landed in its own commit, on the forms section 8 names; the single-threaded arm, the round
     and the tokio engine refuse it.
-  - 9: an open that holds its links until its declarations are in, so the first replay of every
-    link carries the whole set, on both engines.
+  - 9: landed in its own commit on the cooperative engine; the tokio engine refuses it. Its close
+    answers the first failed step's code rather than leaving the entities for a later call.
 - The generated configuration (the Kconfig, the `WZ_FEATURE_*` defines) and the ABI baselines are
   written by the integration.

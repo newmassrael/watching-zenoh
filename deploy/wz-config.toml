@@ -1464,6 +1464,20 @@ abis = ["core", "pico"]
 implies = ["multi-thread"]
 help = "A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door)."
 
+# A session opened with its declarations as one step, so each link's first telling of the
+# session's declarations carries the whole set, and closed with them. Off by default: zenoh-pico
+# has no such door. The cooperative engine opens such a session; the tokio engine answers the door
+# unsupported.
+[[capability]]
+id = "open-declared"
+kconfig = "WZ_CAP_OPEN_DECLARED"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors)."
+
 # A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
 # targeted-query policy; without it no door names a target and the policy's refusal of one stays in
 # the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has

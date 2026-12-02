@@ -10491,16 +10491,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         engine: EngineHold<Self>,
         until: OpenUntil,
     ) -> Result<EngineHold<Self>, OpenError> {
+        engine.open_links_until(until)?;
+        Ok(engine)
+    }
+
+    /// Open the links of the engine [`Self::assemble`] built, as far as `until` says: what
+    /// [`Self::open_assembled_until`] and [`CoopDrive::open_links`] share.
+    fn open_links_until(&self, until: OpenUntil) -> Result<(), OpenError> {
         // Nothing holds the link up while the program's steps bring it up, so a write made
         // meanwhile goes nowhere: it is refused and counted rather than dropped unseen.
         if until == OpenUntil::DialBegun {
-            engine
-                .unlinked_writes
-                .refused
-                .store(true, Ordering::Relaxed);
+            self.unlinked_writes.refused.store(true, Ordering::Relaxed);
         }
-        engine.open_links(until)?;
-        Ok(engine)
+        self.open_links(until)
     }
 
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
@@ -18616,6 +18619,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopDrive<L, C> {
     /// [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
         SessionDrive::step_once(self.engine_ref(), most_ms)
+    }
+
+    /// Open the links of a session whose engine [`CoopEngine::assemble`] built and that was made
+    /// a drive with its links not yet opened, as far as `until` says, as
+    /// [`CoopEngine::open_assembled_until`] opens them: what the program declared on the session
+    /// meanwhile is held by its tables, so each link's first replay carries the whole of it. Called
+    /// once, on such a drive alone; a refusal leaves the session to be closed.
+    pub fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
+        self.engine_ref().open_links_until(until)
     }
 
     /// [`SessionDrive::hold_transmit`].

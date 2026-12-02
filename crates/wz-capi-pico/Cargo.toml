@@ -965,6 +965,11 @@ link-facts = ["connectivity", "wz-capi-core?/link-facts", "wz-capi-coop?/link-fa
 # held. Named by no release profile; the cooperative engine keeps the hold in its multi-threaded
 # arm, and every other build answers the door unsupported.
 transmit-hold = ["multi-thread", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
+# `open-declared`: `zext_open_declared` and `zext_close_declared`, a session opened with its
+# declarations as one step, so each link's first telling of the session's declarations carries
+# the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
+# cooperative engine opens such a session and the tokio engine answers it unsupported.
+open-declared = ["wz-capi-core?/open-declared"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
