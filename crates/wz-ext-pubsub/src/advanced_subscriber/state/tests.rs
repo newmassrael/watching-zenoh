@@ -1623,6 +1623,17 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
     }
 }
 
+/// What one entry of the staging's queue of what the engine had no room for takes, on a 64-bit
+/// target: every hold-back span carries `kept_outs` of them, so a field added to `KeptOut` or to
+/// what it carries (`Ask`, `EntityGlobalId`) grows every span by that many times its bytes, and
+/// this says so before a span size does. Turned red by any such growth.
+#[cfg(all(feature = "engine-host", target_pointer_width = "64"))]
+#[test]
+fn a_staging_entry_takes_the_bytes_a_span_is_sized_by() {
+    assert_eq!(core::mem::size_of::<Option<KeptOut>>(), 56);
+    assert_eq!(core::mem::size_of::<Option<usize>>(), 16);
+}
+
 /// A hole the staging keeps joins the last hole of its source while no sample of that source was
 /// kept after it, so a source's holes stay in their order with its samples; another source's
 /// sample between them does not part them. Holes of distinct sources past `holes_bound` are
