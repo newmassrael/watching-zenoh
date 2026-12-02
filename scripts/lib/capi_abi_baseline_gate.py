@@ -39,6 +39,32 @@ records, and refuses breaks unless the baseline is not frozen and --reason names
 baseline's changes list). --check refuses a baseline that no longer matches the headers, a baseline
 whose revision is not the source's, and a committed baseline change that --write would have refused.
 
+## Formats
+
+A baseline records the format its facts are spelled in. Format 2 (FORMAT_VERSION) writes a pointer's
+own qualifier after its star (char *const) and keys a struct, union or enum that a typedef of its
+own name names as struct <T> on every target. Format 1 wrote every qualifier in front, so char *const
+and const char * were both "const char *", and keyed such a type by its tag, which a Windows
+target's compiler also gives an anonymous struct. Format 1's text therefore cannot be turned back
+into format 2's: the probe spells the headers in both notations from one reading of their DWARF,
+and a baseline of format 1 is compared with the headers' format 1 spelling, so a change of notation
+alone is no change. --write rewrites such a baseline in format 2 and records NOTATION_CHANGE in its
+changes. --check judges a committed change of format against the headers' own reading in both
+notations, so without the pinned compiler that judgement is deferred.
+
+## An erratum of a frozen baseline
+
+A frozen ABI holds what a program can link. A function the headers declared and the arm never
+exported was never linkable, so a frozen baseline may lose it when all three of these hold, which
+--write checks and --check checks again in a committed baseline:
+  1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
+  2. zext.h still declares each removed function, only under #if blocks that name capability macros
+     (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
+     declaration is not in zext.h preprocessed with that config.h for that target;
+  3. --reason names why.
+The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
+reason. Any other break of a frozen baseline is refused as before.
+
 ## C++ linkage (design section 7)
 
 A C++ program built against the same headers links the library's C names only where the headers
@@ -72,7 +98,7 @@ BASELINES = ROOT / "docs" / "abi" / "capi-pico"
 REVISION_RS = ROOT / "crates" / "wz-capi-pico" / "src" / "revision.rs"
 REVISION_RE = re.compile(r"WZ_CAPI_PICO_ABI_REVISION\s*:\s*u32\s*=\s*(\d+)")
 FORMAT = "wz-capi-abi-baseline"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
 # One compiler for every target, pinned, so a baseline is the same bytes on every machine: gcc and
 # clang spell a type's name differently in DWARF ('long int', 'long'), and two versions of one may
@@ -131,10 +157,21 @@ FN_PREFIXES = ("z_", "zp_", "zext_")
 MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
+# A probe's facts carry their format 1 spelling under this key, beside the kinds (section Formats).
+NOTATION_1 = "notation_1"
+NOTATION_CHANGE = "format 2: notation"
+ERRATUM = "declared, never exported by this arm"
+REMOVED_RE = re.compile(r"function (\S+) removed")
+ERRATUM_MARK = "wz_abi_erratum_"
+CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
 
 
 class Refusal(Exception):
     pass
+
+
+class Unjudged(Exception):
+    """A judgement that needs the pinned compiler, which this machine lacks: deferred, not passed."""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -359,8 +396,10 @@ def ref(value: str | None) -> int | None:
 class Model:
     """The layouts a probe's public names reach by value, named as C spells them."""
 
-    def __init__(self, dies: dict[int, dict]):
+    def __init__(self, dies: dict[int, dict], legacy: bool = False):
         self.dies = dies
+        # Format 1's notation (section Formats): every qualifier in front, a type keyed by its tag.
+        self.legacy = legacy
         self.types: dict[str, str] = {}
         # An anonymous struct, union or enum is named by the typedef that names it, so two
         # anonymous types of one size never share a key. Every name a typedef gives a type is
@@ -382,7 +421,7 @@ class Model:
         which is spelled in full where it is used."""
         d = self.dies[off]
         kw, name = TAG_KW[d["tag"]], d["attrs"].get("DW_AT_name")
-        if name and name in self.typedef_names.get(off, ()):
+        if name and not self.legacy and name in self.typedef_names.get(off, ()):
             return f"{kw} <{name}>"
         if name:
             return f"{kw} {name}"
@@ -412,6 +451,8 @@ class Model:
             if by_value and "DW_AT_declaration" not in a:
                 self.define(off)
             return label
+        if tag in QUALIFIERS and self.legacy:
+            return QUALIFIERS[tag] + self.spell(self.of(d), by_value)
         if tag in QUALIFIERS:
             # A qualifier of a pointer follows its star, as C writes it (char *const); one of
             # any other type precedes it (const char).
@@ -490,7 +531,14 @@ class Model:
 
 def facts_of(dies: dict[int, dict], functions: set[str], ints: dict[str, str],
              texts: dict[str, str]) -> dict:
-    model = Model(dies)
+    """The facts in this format's notation, and the same facts in format 1's under NOTATION_1."""
+    return {**spelled_facts(Model(dies), functions, ints, texts),
+            NOTATION_1: spelled_facts(Model(dies, legacy=True), functions, ints, texts)}
+
+
+def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
+                  texts: dict[str, str]) -> dict:
+    dies = model.dies
     fns = {}
     for d in dies.values():
         a = d["attrs"]
@@ -544,6 +592,134 @@ def probe(arm_header: str, target: str) -> dict:
         work = pathlib.Path(tmp)
         includes, dirs = stage(work, arm_header, target)
         return probe_in(work, TARGETS[target]["flags"], ["-std=gnu11", *includes], dirs)
+
+
+# ---------------------------------------------------------------------------------------------
+# The guard of a declaration (section An erratum)
+
+def code_of(lines: list[str]) -> list[str]:
+    """Each line without its comments, so a function a comment names is not taken for its
+    declaration."""
+    out, in_block = [], False
+    for line in lines:
+        kept, i = "", 0
+        while i < len(line):
+            if in_block:
+                end = line.find("*/", i)
+                if end < 0:
+                    i = len(line)
+                else:
+                    in_block, i = False, end + 2
+            elif line.startswith("/*", i):
+                in_block, i = True, i + 2
+            elif line.startswith("//", i):
+                i = len(line)
+            else:
+                kept += line[i]
+                i += 1
+        out.append(kept)
+    return out
+
+
+def enclosing_conditions(code: list[str], at: int) -> list[str]:
+    """The #if blocks line 'at' is inside, outermost first, each as the condition its branch
+    stands on (an #elif or #else branch on its block's earlier conditions being false), without
+    the header's include guard."""
+    # Each block: the conditions of its earlier branches, and the condition of the branch in force.
+    frames: list[list] = []
+    guard = None
+    i = 0
+    while i < at:
+        text = code[i]
+        while text.rstrip().endswith("\\") and i + 1 < at:
+            i += 1
+            text = text.rstrip()[:-1] + " " + code[i]
+        m = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif|define)\b(.*)", text)
+        i += 1
+        if not m:
+            continue
+        kw, rest = m.group(1), " ".join(m.group(2).split())
+        if kw == "define":
+            if guard is None and frames == [[[], f"!defined({rest})"]]:
+                guard = frames[0]
+        elif kw == "if":
+            frames.append([[], rest])
+        elif kw == "ifdef":
+            frames.append([[], f"defined({rest})"])
+        elif kw == "ifndef":
+            frames.append([[], f"!defined({rest})"])
+        elif kw in ("elif", "else") and frames:
+            frames[-1][0].append(frames[-1][1])
+            frames[-1][1] = rest if kw == "elif" else ""
+        elif kw == "endif" and frames:
+            frames.pop()
+    return [" && ".join([f"!({c})" for c in earlier] + ([current] if current else []))
+            for earlier, current in (f for f in frames if f is not guard)]
+
+
+def capability_condition(condition: str) -> bool:
+    """Whether 'condition' names capability macros and nothing else."""
+    names = set(re.findall(r"[A-Za-z_]\w*", condition)) - {"defined"}
+    return bool(names) and all(CAPABILITY_MACRO_RE.fullmatch(n) for n in names)
+
+
+def guard_proof(header: str, names: list[str], preprocess) -> dict[str, str | None]:
+    """For each function in 'names': None when 'header' declares it only under capability guards
+    that 'preprocess' (the header's text preprocessed as one arm and target read it) turns off;
+    otherwise why not. A marker line is put before each declaration, so the preprocessor itself
+    says whether the declaration is in the arm's reading."""
+    lines = header.splitlines()
+    code = code_of(lines)
+    proof: dict[str, str | None] = {}
+    marks: dict[int, str] = {}
+    for name in names:
+        at = next((i for i, c in enumerate(code) if not c.lstrip().startswith("#")
+                   and re.search(rf"\b{re.escape(name)}\s*\(", c)), None)
+        if at is None:
+            proof[name] = "the headers declare no such function"
+            continue
+        conditions = enclosing_conditions(code, at)
+        other = [c for c in conditions if not capability_condition(c)]
+        if not conditions:
+            proof[name] = "declared under no guard"
+        elif other:
+            proof[name] = f"declared under #if {other[0]}, which names more than capability macros"
+        else:
+            marks[at] = name
+    if marks:
+        marked = []
+        for i, line in enumerate(lines):
+            if i in marks:
+                marked.append(ERRATUM_MARK + marks[i])
+            marked.append(line)
+        seen = set(re.findall(ERRATUM_MARK + r"(\w+)", preprocess("\n".join(marked) + "\n")))
+        for at, name in marks.items():
+            proof[name] = (f"the arm's config.h turns its guard on: "
+                           f"{' && '.join(enclosing_conditions(code, at))}" if name in seen else None)
+    return proof
+
+
+def preprocessed(work: pathlib.Path, target_flags: list[str], flags: list[str]) -> str:
+    return run([ZIG, "cc", *target_flags, "-E", "-P", *flags, "probe_head.c"], work)
+
+
+def guard_prover(arm_header: str, target: str, why_not: str | None):
+    """The guard proof of the shipped zext.h for one arm and target: the arm's config.h and the
+    target's platform, as the probe reads them, with the marked copy of zext.h ahead of the shipped
+    one on the include path. Without the pinned compiler it raises Unjudged."""
+    def prove(names: list[str]) -> dict[str, str | None]:
+        if why_not:
+            raise Unjudged(why_not)
+
+        def preprocess(marked: str) -> str:
+            with tempfile.TemporaryDirectory() as tmp:
+                work = pathlib.Path(tmp)
+                includes, _ = stage(work, arm_header, target)
+                (work / "overlay" / "zext.h").write_text(marked, encoding="utf-8")
+                return preprocessed(work, TARGETS[target]["flags"], ["-std=gnu11", *includes])
+
+        return guard_proof((EXT_INCLUDE / "zext.h").read_text(encoding="utf-8"), names, preprocess)
+    return prove
 
 
 # ---------------------------------------------------------------------------------------------
@@ -684,29 +860,78 @@ def load(path: pathlib.Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None) -> tuple[dict, list[str]]:
-    """The baseline --write makes from 'facts', and the refusals that keep it from writing."""
+def current(facts: dict) -> dict:
+    """The kinds of 'facts' (a probe's or a baseline's), in their own notation."""
+    return {k: facts.get(k, {}) for k in KINDS}
+
+
+def in_notation(base: dict, facts: dict) -> dict:
+    """A probe's 'facts' in the notation of the format 'base' was written in."""
+    version = base.get("version")
+    if version == FORMAT_VERSION:
+        return current(facts)
+    if version == 1:
+        return facts[NOTATION_1]
+    raise Refusal(f"a baseline of format {version}, which this gate does not read")
+
+
+def erratum_of(breaks: list[str], reason: str | None, prove) -> tuple[list[str], str]:
+    """The functions a frozen baseline drops as an erratum (section An erratum), or no function
+    and why the breaks are not one. 'prove' maps the removed functions to their guard proof."""
+    others = [b for b in breaks if not REMOVED_RE.fullmatch(b)]
+    if others:
+        return [], f"a change other than a function's removal: {others[0]}"
+    names = [REMOVED_RE.fullmatch(b).group(1) for b in breaks]
+    if not reason:
+        return [], "no --reason names why"
+    if prove is None:
+        return [], "no guard of the headers was read"
+    proof = prove(names)
+    unproven = [f"{n}: {proof.get(n, 'not read')}" for n in names
+                if n not in proof or proof[n] is not None]
+    if unproven:
+        return [], (f"{len(unproven)} function(s) not declared under a guard the arm turns off; "
+                    f"first: {unproven[0]}")
+    return names, ""
+
+
+def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
+                prove=None) -> tuple[dict, list[str]]:
+    """The baseline --write makes from 'facts' (a probe's), and the refusals that keep it from
+    writing. 'prove' reads the guards of removed functions for an erratum (guard_prover)."""
     if old is None:
         return {"format": FORMAT, "version": FORMAT_VERSION, "revision": rev, "frozen": False,
-                "open_enums": sorted(OPEN_ENUMS), "changes": [], **facts}, []
-    adds, breaks = classify(old, facts, set(old.get("open_enums", [])))
-    refusals = []
+                "open_enums": sorted(OPEN_ENUMS), "changes": [], **current(facts)}, []
+    adds, breaks = classify(old, in_notation(old, facts), set(old.get("open_enums", [])))
+    refusals, erratum = [], []
     if adds and rev <= old["revision"]:
         refusals.append(f"{len(adds)} addition(s) but WZ_CAPI_PICO_ABI_REVISION is {rev}, as the "
                         f"baseline records: move it; first: {adds[0]}")
     if breaks and old.get("frozen"):
-        refusals.append(f"{len(breaks)} break(s) of a frozen ABI; first: {breaks[0]}")
+        erratum, why_not = erratum_of(breaks, reason, prove)
+        if not erratum:
+            refusals.append(f"{len(breaks)} break(s) of a frozen ABI, not an erratum ({why_not}); "
+                            f"first: {breaks[0]}")
     elif breaks and not reason:
         refusals.append(f"{len(breaks)} break(s) need --reason; first: {breaks[0]}")
-    doc = dict(old, revision=rev, open_enums=sorted(set(old.get("open_enums", [])) | OPEN_ENUMS),
-               **facts)
-    if breaks and reason:
-        doc["changes"] = [*old.get("changes", []), {"revision": rev, "reason": reason, "breaks": breaks}]
+    doc = dict(old, version=FORMAT_VERSION, revision=rev,
+               open_enums=sorted(set(old.get("open_enums", [])) | OPEN_ENUMS), **current(facts))
+    changes = list(old.get("changes", []))
+    if old.get("version") != FORMAT_VERSION:
+        changes.append({"revision": rev, "reason": NOTATION_CHANGE})
+    if erratum:
+        changes.append({"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum})
+    elif breaks and reason:
+        changes.append({"revision": rev, "reason": reason, "breaks": breaks})
+    doc["changes"] = changes
     return doc, refusals
 
 
-def judge_history(before: dict | None, after: dict) -> list[str]:
-    """A committed baseline's own change, judged as --write judges one."""
+def judge_history(before: dict | None, after: dict, facts: dict | None = None,
+                  prove=None) -> list[str]:
+    """A committed baseline's own change, judged as --write judges one. A change of format is
+    judged against 'facts', the probe of the headers the baseline is for (Unjudged without it),
+    since only that reading holds both notations; 'prove' reads an erratum's guards."""
     if before is None:
         return []
     if before.get("frozen") and not after.get("frozen"):
@@ -714,9 +939,24 @@ def judge_history(before: dict | None, after: dict) -> list[str]:
     if set(before.get("open_enums", [])) - set(after.get("open_enums", [])):
         return ["an open enum was closed"]
     new_changes = after.get("changes", [])[len(before.get("changes", [])):]
-    reason = new_changes[-1].get("reason") if new_changes else None
-    facts = {k: after.get(k, {}) for k in KINDS}
-    return judge_write(before, facts, after.get("revision", 0), reason)[1]
+    stated = [c for c in new_changes if c.get("reason") != NOTATION_CHANGE]
+    reason = stated[-1].get("reason") if stated else None
+    if after.get("version") == before.get("version"):
+        read = {**current(after), NOTATION_1: current(after)}
+    elif after.get("version") != FORMAT_VERSION:
+        return [f"moved from format {before.get('version')} to {after.get('version')}, which this "
+                "gate does not write"]
+    elif facts is None:
+        raise Unjudged("a change of format is judged against the headers' own reading, which "
+                       "needs the pinned compiler")
+    elif current(after) != current(facts):
+        return [f"rewritten in format {FORMAT_VERSION} with facts that are not the headers' reading, "
+                "so its change of notation cannot be judged"]
+    elif len(new_changes) == len(stated):
+        return [f"rewritten in format {FORMAT_VERSION} without {NOTATION_CHANGE!r} in its changes"]
+    else:
+        read = facts
+    return judge_write(before, read, after.get("revision", 0), reason, prove)[1]
 
 
 def committed(path: pathlib.Path, rev: str) -> dict | None:
@@ -817,12 +1057,19 @@ def cmd_check(against: str | None) -> int:
             findings.append(f"{path.name}: records revision {base.get('revision')}, the source "
                             f"states {rev}: rewrite it with --write")
         if since:
-            findings += [f"{path.name} since {since[:10]}: {r}"
-                         for r in judge_history(committed(path, since), base)]
+            try:
+                findings += [f"{path.name} since {since[:10]}: {r}"
+                             for r in judge_history(committed(path, since), base,
+                                                    facts.get((arm, target)),
+                                                    guard_prover(spec["header"], target, why_not))]
+            except Unjudged as err:
+                deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
+                                f"judged: {err}")
         if why_not:
             deferred.append(f"{arm} on {target}: {why_not}")
             continue
-        adds, breaks = classify(base, facts[(arm, target)], set(base.get("open_enums", [])))
+        adds, breaks = classify(base, in_notation(base, facts[(arm, target)]),
+                                set(base.get("open_enums", [])))
         findings += [f"{path.name}: {line}" for line in breaks[:20]]
         if len(breaks) > 20:
             findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
@@ -903,7 +1150,8 @@ def cmd_write(reason: str | None) -> int:
             refusals.append(f"{arm} on {target}: {why_not}")
             continue
         path = baseline_path(arm, target)
-        doc, why = judge_write(load(path), facts[(arm, target)], rev, reason)
+        doc, why = judge_write(load(path), facts[(arm, target)], rev, reason,
+                               guard_prover(spec["header"], target, None))
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -937,7 +1185,21 @@ SELFTEST_SPELLING = SELFTEST_INCLUDES + """const char *z_time_now_as_str(char *c
 int zext_config_key_ids(void *config, const uint16_t *ids, const char *const *keys, size_t count);
 typedef struct { int32_t a; } z_anon_t;
 int z_anon_take(z_anon_t in);
+typedef struct z_named_t { int32_t a; } z_named_t;
+int z_named_take(z_named_t in);
 """
+# A door under a capability guard, one under a switch that is no capability, and one under none,
+# for the erratum of a frozen baseline; GATED_ON is the arm's config.h that turns the first on (a
+# WZ_ macro, which no baseline records, so turning it off changes no recorded macro).
+SELFTEST_GUARDED = SELFTEST_INCLUDES + """int z_kept(int32_t a);
+#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+int z_gated(int32_t a);
+#endif
+#if defined(Z_OTHER_SWITCH)
+int z_other(int32_t a);
+#endif
+"""
+GATED_ON = "#define WZ_FEATURE_GATED 1\n"
 
 
 def selftest_dies(struct_name: str | None) -> dict[int, dict]:
@@ -964,6 +1226,19 @@ def selftest_facts(header: str) -> dict:
         return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
 
 
+def selftest_prover(header: str):
+    """The guard proof of a fixture header, preprocessed as it is: its own first lines are the
+    arm's config.h."""
+    def prove(names: list[str]) -> dict[str, str | None]:
+        def preprocess(marked: str) -> str:
+            with tempfile.TemporaryDirectory() as tmp:
+                work = pathlib.Path(tmp)
+                (work / "probe_head.c").write_text(marked, encoding="utf-8")
+                return preprocessed(work, TARGETS["x86_64-linux-gnu"]["flags"], [])
+        return guard_proof(header, names, preprocess)
+    return prove
+
+
 def selftest_linkage(header: str) -> list[str]:
     """The C++ linkage findings of a fixture header, over the functions its C probe accepts."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -985,6 +1260,18 @@ def cmd_selftest() -> int:
            and Model(selftest_dies("z_bytes_t")).label(1) == "struct <z_bytes_t>")
     expect("a struct of a tag no typedef shares is keyed by its tag",
            Model(selftest_dies("z_tag_s")).label(1) == "struct z_tag_s")
+    expect("format 1 keyed a typedef-named struct by the tag each target gives it",
+           Model(selftest_dies(None), legacy=True).label(1) == "struct <z_bytes_t>"
+           and Model(selftest_dies("z_bytes_t"), legacy=True).label(1) == "struct z_bytes_t")
+    nested = code_of(["#ifndef H", "#define H", "/* int z_f(void); in a comment */",
+                      "#if defined(A) && \\", "    A == 1", "#else", "int z_f(void);", "#endif",
+                      "#endif"])
+    expect("a declaration's guards are read without the include guard, an #else as its #if false",
+           enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a guard of capability macros alone is a capability guard, any other name is not",
+           capability_condition("defined(WZ_FEATURE_X) && WZ_FEATURE_X == 1 && Z_FEATURE_Q == 1")
+           and not capability_condition("!(defined(A) && A == 1)")
+           and not capability_condition("defined(__cplusplus)"))
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
@@ -1005,6 +1292,57 @@ def cmd_selftest() -> int:
     expect("an anonymous struct passed by value is frozen under its typedef's key",
            "struct <z_anon_t>" in spelled["types"]
            and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")
+    old_spelling = spelled[NOTATION_1]
+    expect("format 1's notation is read as format 1 wrote it: every qualifier in front",
+           old_spelling["functions"].get("z_time_now_as_str")
+           == "const char * z_time_now_as_str(const char *, unsigned long)"
+           and old_spelling["functions"].get("zext_config_key_ids")
+           == "int zext_config_key_ids(void *, const uint16_t *, const const char * *, size_t)")
+    expect("format 1 keys a struct by its tag, format 2 by the typedef of its own name",
+           "struct z_named_t" in old_spelling["types"] and "struct <z_named_t>" in spelled["types"])
+    v1 = {"format": FORMAT, "version": 1, "revision": 1, "frozen": True,
+          "open_enums": sorted(OPEN_ENUMS), "changes": [], **old_spelling}
+    migrated, why = judge_write(v1, spelled, 1, None)
+    expect("a frozen format 1 baseline of the same headers holds without a revision move", not why)
+    expect("a format 1 baseline is rewritten as the format 2 facts of the same headers",
+           current(v1) != current(spelled) and current(migrated) == current(spelled)
+           and migrated["version"] == FORMAT_VERSION
+           and migrated["changes"] == [{"revision": 1, "reason": NOTATION_CHANGE}])
+    expect("a committed change of format is judged against the headers' reading",
+           judge_history(v1, migrated, spelled) == []
+           and judge_history(v1, dict(migrated, changes=[]), spelled) != []
+           and judge_history(v1, dict(migrated, functions={}), spelled) != [])
+    try:
+        judge_history(v1, migrated)
+        expect("a change of format with no reading of the headers is not judged", False)
+    except Unjudged:
+        pass
+    broken = dict(v1, functions=dict(v1["functions"],
+                                     z_time_now_as_str="const char * z_time_now_as_str(void)"))
+    expect("a format 1 baseline the headers break is refused as before",
+           bool(judge_write(broken, spelled, 1, "fixture")[1]))
+    gated, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_GUARDED), 1, None)
+    gated["frozen"] = True
+    gated_off = selftest_facts(SELFTEST_GUARDED)
+    dropped, why = judge_write(gated, gated_off, 1, "fixture", selftest_prover(SELFTEST_GUARDED))
+    expect("a frozen function declared under a guard the arm turns off is dropped as an erratum",
+           not why and "z_gated" in gated["functions"] and "z_gated" not in dropped["functions"]
+           and dropped["changes"] == [{"revision": 1, "reason": "fixture", "erratum": ERRATUM,
+                                       "functions": ["z_gated"]}])
+    expect("an erratum whose guard the arm turns on is refused",
+           bool(judge_write(gated, gated_off, 1, "fixture",
+                            selftest_prover(GATED_ON + SELFTEST_GUARDED))[1]))
+    resigned = selftest_facts(SELFTEST_GUARDED.replace("int z_kept(int32_t a);", "int z_kept(int64_t a);"))
+    expect("an erratum beside a changed prototype is refused",
+           bool(judge_write(gated, resigned, 1, "fixture", selftest_prover(SELFTEST_GUARDED))[1]))
+    expect("an erratum without a reason is refused",
+           bool(judge_write(gated, gated_off, 1, None, selftest_prover(SELFTEST_GUARDED))[1]))
+    expect("a committed erratum is judged by the same guards",
+           judge_history(gated, dropped, prove=selftest_prover(SELFTEST_GUARDED)) == []
+           and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
+    proof = selftest_prover(SELFTEST_GUARDED)(["z_gated", "z_other", "z_kept", "z_absent"])
+    expect("only a declaration under capability guards the arm turns off is proven",
+           proof["z_gated"] is None and all(proof[n] for n in ("z_other", "z_kept", "z_absent")))
     first = selftest_facts(SELFTEST_HEADER)
     expect("the function was read", first["functions"].get("z_take")
            == "int z_take(const z_sized_t *, z_plain_t)")
@@ -1045,7 +1383,7 @@ def cmd_selftest() -> int:
     expect("a renumbered enumerator is a break", refused(swap("Z_OPEN_B = 1 }", "Z_OPEN_B = 7 }")))
     expect("a changed macro value is a break", refused(swap("#define Z_LIMIT 16", "#define Z_LIMIT 32")))
     expect("a changed text macro is a break", refused(swap('"name"', '"other"')))
-    edited = dict(base, revision=2, **selftest_facts(gone))
+    edited = dict(base, revision=2, **current(selftest_facts(gone)))
     expect("a hand-edited baseline that dropped a function is refused", judge_history(base, edited) != [])
     reasoned = dict(edited, changes=[{"revision": 2, "reason": "fixture", "breaks": []}])
     expect("a committed break with its reason is accepted", judge_history(base, reasoned) == [])
