@@ -11659,6 +11659,32 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 4848": {
+      "decision_summary": "Owner 2026-12-02 ruled that the C ABI interface is fixed before size and feature work, by the most long-term-correct structure. The surface is frozen the way semantic versioning and libabigail freeze an ABI: every shipped target is judged, including the 32-bit Windows package (x86-windows, ILP32, MSVC i686 layout, on the new windows-x86-msvc platform row), every enum of the shipped headers is declared open (each is a zenoh protocol or zenoh-pico API domain that upstream has extended, as congestion control gained BLOCK_FIRST), and the baselines are marked frozen at revision 7. Extensions in flight only add doors, so they land after the freeze as additions that move the revision. debt-capi-surface-not-frozen is paid.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: target x86-windows; OPEN_ENUMS with undeclared_enums() findings; --freeze, refused unless --check passes with every pair judged; selftest cases for the enum declaration.",
+        "deploy/wz-config.toml: platform row windows-x86-msvc (i686-pc-windows-msvc).",
+        "docs/abi/capi-pico: 14 baselines (3 new x86-windows) at revision 7, open_enums recorded, frozen.",
+        "docs/design/capi-abi-baseline.md: the x86 target, the open-enum rule, the freeze at revision 7.",
+        "Store: debt-capi-surface-not-frozen deprecated as PAID."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --selftest PASS; --check PASS revision 7, 14 baseline(s), 0 deferred.",
+        "Negative check after the freeze: changing ZEXT_ERR_UNSUPPORTED from -3 to -99 made --check FAIL on every baseline and --write refuse with \"break(s) of a frozen ABI\"; the header was restored and --check passes again.",
+        "x86-windows layout read as ILP32 (zext_session_step_report_t size 20).",
+        "wz_config --check: 7 platforms agree with rustc. round_fed_gate_reach, gate_provenance_lint, armed_skip_guard, release_proof_ledger_gate, drop_in_header_gate pass.",
+        "validate-workspace before and after the store change: T1 orphan 14, new +0; entries 4839, sections 266."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Extension lanes (chan, pubopt, linkset, keyroute) land after the freeze as additions: each moves WZ_CAPI_PICO_ABI_REVISION and rewrites the baselines with --write; their door design is reviewed before landing, since a door freezes when it lands.",
+        "debt-capi-package-library-name-fixed closes when the Platform job package-windows-pinned-library runs green.",
+        "Platform reds not repaid here: the C ABI jobs (windows, macos), the C ABI examples (windows, ubuntu) and the Windows package builds fail in their own steps."
+      ]
     }
   },
   "inventory_entries": {
