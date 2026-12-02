@@ -841,6 +841,11 @@ mod tests {
         // SAFETY: the lines name the pair's two lists and the rows beside them, aligned, which
         // nothing but the pair reaches.
         unsafe { crate::bounded::place_seqs(region, LINES.seq_lines()) };
+        // Reached again once placed: the placing writes through the block's pointer, which ends
+        // the reference made from it before.
+        // SAFETY: the block is the `OnePair` placed just above, which nothing else reaches until
+        // it goes back below.
+        let one = unsafe { &mut *block.cast::<OnePair>() };
         one.pair
             .limit_to(crate::limits::SessionLimits::BUILD.max_decl_observers_held());
         for _ in 0..caps::MAX_DECL_OBSERVERS {

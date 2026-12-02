@@ -749,15 +749,19 @@ type PlacedGroup<K, C, G> = (
     GroupDriverHold<K, G>,
 );
 
-/// `held`, a group's driver the session's links hold, placed in a row of its own: the place the
-/// group's walk sends through and the typed hold on the driver. `None` when the heap has no room
-/// for the row's gate.
+/// `held`, a group's driver the session's links hold, placed on a gate of `gates`, the runtime's
+/// table: the place the group's walk sends through and the typed hold on the driver. `None` when
+/// the heap has no room for another chunk of the table.
 ///
 /// # Safety
 ///
 /// As for `place_held`: every copy of the place is let go of, or never read again, before the
-/// typed hold is dropped, as the group's transmit state does with the pair (`GroupTxCore::placed`).
-unsafe fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
+/// last count on the table goes, the typed hold's among them, as the group's transmit state does
+/// with the pair (`GroupTxCore::placed`).
+unsafe fn place_group<K, C, G>(
+    held: HeldGroup<K, G>,
+    gates: &wz_runtime_coop::gates::GatesRef,
+) -> Option<PlacedGroup<K, C, G>>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,
@@ -765,12 +769,16 @@ where
 {
     // SAFETY: this function's contract is `place_held`'s.
     unsafe {
-        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(held)
+        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(
+            held, gates,
+        )
     }
 }
 
 /// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
-pub(super) type HoldGroup<K, G> = fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
+///
+/// Unsafe to call: the driver's reference is read only while its owner lives (`HoldsLink::hold`).
+pub(super) type HoldGroup<K, G> = unsafe fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
 
 /// A group's transmit state, in the runtime the engine's links run on, over its typed driver, its
 /// sink the type the links' sessions send through (`K`, `SinkOf`): the driver is held as a link of
@@ -1291,6 +1299,9 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The session limits the session's open resolved: the group's replies are held to them.
     pub(super) limits: SessionLimits,
     pub(super) pace: PaceRef,
+    /// A count on the runtime's gate table the group's driver is placed on a gate of
+    /// (`wz_runtime_coop::gates`), which its typed hold keeps.
+    pub(super) gates: wz_runtime_coop::gates::GatesRef,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -1584,6 +1595,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             policy,
             limits,
             pace,
+            gates,
             #[cfg(feature = "queryable")]
             generation,
         } = joining;
@@ -1626,7 +1638,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                         room,
                         link: sender,
                     },
-                    |driver| place_group::<K, C, G>(hold(driver)?),
+                    |driver| place_group::<K, C, G>(hold(driver)?, &gates),
                 )
             })
         }?;
@@ -3377,6 +3389,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
     }
 
+    /// Name the group's input to a wait over the session's links again, after a read waited in
+    /// the group's receive (`GroupReceive::rest_input_wait`).
+    pub(super) fn rest_input_wait(&mut self) {
+        // SAFETY: as `Self::place_mut`.
+        if let Some(rx) = unsafe { self.row.place.as_mut() }.receive_mut() {
+            rx.rest_input_wait();
+        }
+    }
+
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
         self.place().read_to_bound()
@@ -3813,15 +3834,16 @@ pub(super) fn dispatch<
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, replies);
-            for (rid, qos) in super::registry::take_pending_final_rids(
+            super::registry::drain_pending_finals(
                 &hand.state.matching,
                 &mut hand.state.faces,
                 face,
-            ) {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    replies.send_response_final(rid, qos);
-                }
-            }
+                &mut |rid, qos| {
+                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
+                        replies.send_response_final(rid, qos);
+                    }
+                },
+            );
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }
@@ -3912,6 +3934,39 @@ pub(super) fn read_awaited(
         if !reads.read_to_bound() || now_us >= deadline_us || reads.owed(now_us) {
             return false;
         }
+    }
+}
+
+/// The longest a read waits in a group's receive with the session's wake left out of its wait
+/// ([`awaited_alone`]), in milliseconds: what the wake would have ended at once (a get another
+/// thread asks, a stop of the read task, the session's close) is served no later, as zenoh-pico's
+/// read task serves it once its socket's default timeout ends a receive
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_CONFIG_SOCKET_TIMEOUT 100`).
+#[cfg(not(wz_round))]
+pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
+
+/// How long a read's wait `on`, bounded at `ms` milliseconds, waits in a group's receive
+/// ([`read_awaited`]), or `None` where it is made on its entries: its one link input is a group's
+/// whose receive `awaits` it, and nothing lies beside it but the session's wake `wake`, which then
+/// leaves the wait, whose bound is then at most [`WAKE_LEFT_MOST_MS`]. A read that waited on both
+/// would make two system calls a datagram, the wait and the receive, and turn the whole session
+/// after each, where zenoh-pico's read task makes one receive a datagram. `wake` is `None` where
+/// the wake must stay (a clock the program moves, whose word only the wake carries) or the
+/// session has none.
+#[cfg(not(wz_round))]
+pub(super) fn awaited_alone(
+    on: &mut alloc::vec::Vec<LinkWait>,
+    ms: u32,
+    wake: Option<LinkWait>,
+    awaits: impl Fn(&LinkWait) -> bool,
+) -> Option<u32> {
+    match on.as_slice() {
+        [only] => awaits(only).then_some(ms),
+        [only, beside] if wake.is_some_and(|wake| wake == *beside) && awaits(only) => {
+            on.truncate(1);
+            Some(ms.min(WAKE_LEFT_MOST_MS))
+        }
+        _ => None,
     }
 }
 
@@ -4348,6 +4403,86 @@ mod side_tests {
             none.waits,
             [(100, 0)],
             "no wait again for a datagram no step took"
+        );
+    }
+}
+
+#[cfg(all(test, not(wz_round)))]
+mod awaited_alone_tests {
+    use super::*;
+    use alloc::vec;
+
+    /// The group's socket, which its receive waits on.
+    const GROUP: LinkWait = LinkWait::input(WaitOn::Socket(7));
+    /// The session's wake.
+    const WAKE: LinkWait = LinkWait::input(WaitOn::Wake(3));
+
+    fn group_awaits(wait: &LinkWait) -> bool {
+        *wait == GROUP
+    }
+
+    /// A wait on the group's input alone is answered in its receive, and one on the group's input
+    /// with the session's wake beside it too, the wake left out of it and its bound held to
+    /// `WAKE_LEFT_MOST_MS`. Turned red by a wait that keeps the wake beside a group it answers in
+    /// the receive (`awaited_alone` without its truncate), by one that still waits on both, or by
+    /// one that waits its whole bound with no wake to end it (a close of a quiet session would
+    /// wait it out).
+    #[test]
+    fn a_wait_on_a_group_and_the_wake_is_answered_in_the_groups_receive() {
+        let mut alone = vec![GROUP];
+        assert_eq!(
+            awaited_alone(&mut alone, 5_000, Some(WAKE), group_awaits),
+            Some(5_000),
+            "a wait with no wake keeps its whole bound"
+        );
+        assert_eq!(alone, [GROUP]);
+        let mut beside = vec![GROUP, WAKE];
+        assert_eq!(
+            awaited_alone(&mut beside, 5_000, Some(WAKE), group_awaits),
+            Some(WAKE_LEFT_MOST_MS),
+            "what the wake ends is served within the bound"
+        );
+        assert_eq!(beside, [GROUP], "the wake left the wait");
+        let mut short = vec![GROUP, WAKE];
+        assert_eq!(
+            awaited_alone(&mut short, 30, Some(WAKE), group_awaits),
+            Some(30)
+        );
+    }
+
+    /// The wake stays, and the wait is made on its entries, where the session must keep it (no
+    /// wake given), where another link or port lies beside the group, where what lies beside the
+    /// group is not the session's wake, and where the group's receive does not wait. Turned red by
+    /// a wait that leaves out a wake the program's clock needs, or answers in one group's receive a
+    /// wait that also has another link to read.
+    #[test]
+    fn the_wake_stays_where_the_wait_is_not_the_groups_alone() {
+        let mut kept = vec![GROUP, WAKE];
+        assert_eq!(awaited_alone(&mut kept, 5_000, None, group_awaits), None);
+        assert_eq!(kept, [GROUP, WAKE], "a wake the session must keep");
+        let other = LinkWait::input(WaitOn::Socket(9));
+        let mut links = vec![other, GROUP, WAKE];
+        assert_eq!(
+            awaited_alone(&mut links, 5_000, Some(WAKE), group_awaits),
+            None
+        );
+        assert_eq!(links.len(), 3);
+        let mut not_the_wake = vec![GROUP, other];
+        assert_eq!(
+            awaited_alone(&mut not_the_wake, 5_000, Some(WAKE), group_awaits),
+            None
+        );
+        assert_eq!(not_the_wake, [GROUP, other]);
+        let mut unwaited = vec![GROUP, WAKE];
+        assert_eq!(
+            awaited_alone(&mut unwaited, 5_000, Some(WAKE), |_| false),
+            None
+        );
+        assert_eq!(unwaited, [GROUP, WAKE], "a receive that does not wait");
+        let mut none = vec![];
+        assert_eq!(
+            awaited_alone(&mut none, 5_000, Some(WAKE), group_awaits),
+            None
         );
     }
 }
@@ -5204,6 +5339,7 @@ mod place_tests {
     /// What makes a transmit state over a row's transport, its driver waiting with `pace`.
     fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowCore> {
         move |link| {
+            let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
             let hold: HoldGroup<dyn wz_session_core::link::BoxedLinkDriver, Noted> =
                 <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
                     FaceDriver<Noted>,
@@ -5229,7 +5365,7 @@ mod place_tests {
                             dyn wz_session_core::link::BoxedLinkDriver,
                             Frozen,
                             Noted,
-                        >(hold(driver)?)
+                        >(hold(driver)?, &gates)
                     },
                 )
             }

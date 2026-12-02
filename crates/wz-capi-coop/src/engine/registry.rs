@@ -48,8 +48,6 @@
 use super::decl_watch::WatchObserver;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::RowCounts;
-#[cfg(feature = "queryable")]
-use wz_session_core::bounded::Static;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::{Arena, LendRefused, RowCount, TableLender};
 use wz_session_core::driver_loop::InPlaceRecord;
@@ -64,8 +62,6 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
-#[cfg(feature = "queryable")]
-use wz_session_core::reply_stage::FinalStage;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use wz_session_core::slot_observer::NoOtherPeers;
@@ -217,11 +213,20 @@ impl Sets {
         sets::SetSource::reserved(arena, keys, peers, limits, header).map(Self::of)
     }
 
-    /// The session's table of its faces over the places these sets reserved, none held, these
-    /// sets building each face's set as the face takes a place: a face's place and its rows lie
-    /// in one run.
+    /// Write at `at` the session's table of its faces over the places these sets reserved, none
+    /// held, these sets building each face's set as the face takes a place, a face's place and its
+    /// rows lying in one run, the groups' members in `members` (`group`): written where it lies,
+    /// never in a frame.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
+    /// what it held is overwritten without a drop.
     #[cfg(wz_face_spans)]
-    pub(super) fn face_table<Rec>(self) -> FaceTable<Rec> {
+    pub(super) unsafe fn write_face_table<Rec>(
+        self,
+        at: NonNull<FaceTable<Rec>>,
+        #[cfg(feature = "group")] members: FacePeerRows,
+    ) {
         const {
             assert!(
                 core::mem::align_of::<FacePlace<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
@@ -237,7 +242,10 @@ impl Sets {
         // the arena's alignment and of at least a place's bytes before the next one's span; the
         // arena outlives the table, and only the table reaches a place.
         let places = unsafe { wz_session_core::face_table::Strided::over(blocks, stride, count) };
-        FaceTable::made_by(places, self)
+        #[cfg(not(feature = "group"))]
+        let members = wz_session_core::face_table::NoPeers;
+        // SAFETY: the caller's contract.
+        unsafe { FaceTable::write_in(at, places, self, members) };
     }
 
     /// The sets' part that builds each face's set from `source`.
@@ -715,8 +723,22 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
     FacePlaceStore<Rec>,
     FACE_PLACES,
     Sets,
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES>,
+    FacePeerRows,
 >;
+
+/// The rows of the peers of the face table, a group's members, lying apart from the table: lent
+/// from the session's arena after its head at the open where faces come and go, taken at the first
+/// member where the tables take their memory on use. Inline, at the build's bound of every group's
+/// members, they made the table a value of tens of kilobytes that each frame of the open held
+/// while writing it.
+#[cfg(feature = "group")]
+pub(super) type FacePeerRows =
+    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, crate::FacePolicy>;
+
+/// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
+/// (`crate::arena::ArenaPart::FacePeers`).
+#[cfg(all(feature = "group", wz_face_spans))]
+pub(crate) const FACE_PEER_ROW_BYTES: usize = FacePeerRows::ROW_BYTES;
 
 /// The rows of the peers of the face table: the members of every group the plan counts.
 #[cfg(feature = "group")]
@@ -845,7 +867,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 /// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
 #[cfg(any(feature = "listen", feature = "group"))]
 struct BesideSets<'a, Rec>(
-    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>, FACE_PLACES>,
+    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 );
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1456,22 +1478,24 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         .is_some_and(|face| face.peer.remote_subscribers.initial_declarations_final())
 }
 
-/// The `Final`s the queries of face `face` owe its peer, each with the QoS of its query, taken so
-/// the caller sends them once the last callback that may still answer has.
+/// Hand each `Final` the queries of face `face` owe its peer, with the QoS of its query, to
+/// `each`, taken so the caller sends them once the last callback that may still answer has. The
+/// `Final`s are read where the face's stage holds them (`FinalStage::hand_owed`), so no table of
+/// the build's length is moved through the caller's frame (R4800).
 // Out of line: its callers are compiled once for each kind of face (a link's records and a
-// group's), and the face's lookup and the stage's move are the same for every kind.
+// group's), and the face's lookup and the stage's walk are the same for every kind.
 #[cfg(feature = "queryable")]
 #[inline(never)]
-pub(super) fn take_pending_final_rids(
+pub(super) fn drain_pending_finals(
     matching: &MatchingRead,
     faces: &mut dyn FaceSets,
     face: HeldFace,
-) -> FinalStage<Static> {
+    each: &mut dyn FnMut(wz_session_core::wire_id::RequestId, wz_session_core::sample::QosLevel),
+) {
     matching.wrote();
-    faces
-        .set_mut(face)
-        .map(|set| set.peer.finals.take_owed())
-        .unwrap_or_default()
+    if let Some(set) = faces.set_mut(face) {
+        set.peer.finals.hand_owed(each);
+    }
 }
 
 /// The row of the image's allowance the session found for face `face`'s peer
@@ -1756,7 +1780,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// Drain what the last [`Self::dispatch_record`] of face `face` staged, EXCEPT the `Final`s
     /// the queries owe: the replies, the answers to the peer's interests and the terminated-get
     /// prunes leave through `actions`. The `Final`s are taken with
-    /// [`take_pending_final_rids`].
+    /// [`drain_pending_finals`].
     #[cfg(feature = "queryable")]
     pub(super) fn flush_pending_replies<S>(&mut self, face: HeldFace, actions: &S)
     where
@@ -3211,9 +3235,27 @@ mod tests {
                 core::mem::size_of::<FacePlace<()>>(),
             )?;
             let departed = Departed::lent(arena.arena_mut(), keys, peers.owed_tokens())?;
+            #[cfg(feature = "group")]
+            let members = {
+                let mut lend = TableLender::new(arena.arena_mut());
+                let members = FacePeerRows::lent(&mut lend, GROUP_PEERS);
+                lend.finish()?;
+                members
+            };
             let app = placed::RegistryRegion::bind(registry, &limits, &rows);
-            let table = sets.face_table::<()>();
-            super::test_faces::state_of(app, departed, table, keys, Default::default())
+            let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                #[cfg(feature = "group")]
+                members,
+            );
+            super::test_faces::state_of(
+                app,
+                departed,
+                table.assume_init(),
+                keys,
+                Default::default(),
+            )
         };
         Ok(Held {
             state,
@@ -3246,6 +3288,21 @@ mod tests {
             pools,
             dial,
         }
+    }
+
+    /// The table of faces holds its members' rows by a handle to them and not inline: the open
+    /// writes the table in a frame, and rows inline at the build's bound of every group's members
+    /// carried tens of kilobytes through the frames of the open, on the stack of the program that
+    /// opens the session. Turned red by member rows held inline in the table.
+    #[cfg(feature = "group")]
+    #[test]
+    fn the_face_table_holds_its_members_rows_apart() {
+        let inline = FacePeerRows::ROW_BYTES * GROUP_PEERS;
+        assert!(
+            core::mem::size_of::<FaceTable<()>>() < inline,
+            "a table of {} bytes holds the {inline} of its members' rows",
+            core::mem::size_of::<FaceTable<()>>()
+        );
     }
 
     /// Hold what a walk lent through `lines` at `base`, a value of `size` bytes, to the lines:

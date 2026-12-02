@@ -13445,6 +13445,47 @@ async fn a_liveliness_get_channel_carries_replies_then_closes_at_final() {
     assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
 }
 
+/// A session that reads reply keys as zenoh-pico does judges each token a liveliness get receives
+/// against the key it asked under and drops one outside it; the CONTROL, a session that reads them
+/// as zenoh does, hands both on, as zenoh's session hands a token on unjudged. Turned red by
+/// `liveliness_get` keeping no key gate in zenoh-pico's dialect, or keeping one in zenoh's.
+#[cfg(feature = "liveliness-get")]
+#[tokio::test]
+async fn a_pico_dialect_liveliness_get_drops_a_token_off_its_key() {
+    use wz_session_core::reply_acceptance::ReplyKeyDialect;
+    for (dialect, expected) in [
+        (ReplyKeyDialect::Zenoh, vec!["live/token/a", "other/stray"]),
+        (ReplyKeyDialect::Pico, vec!["live/token/a"]),
+    ] {
+        let (session, _driver) = build_session();
+        let session = session.with_reply_keys(dialect);
+        mark_session_established(&session);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let got = seen.clone();
+        let interest_id = session
+            .liveliness_get(
+                "live/**",
+                LivelinessGetOptions::default(),
+                move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
+                    got.lock().unwrap().push(reply.keyexpr().to_owned());
+                },
+                |_| {},
+            )
+            .expect("an established session registers the get");
+        {
+            let obs = session.observer();
+            let mut obs = obs.lock().unwrap();
+            for token in ["live/token/a", "other/stray"] {
+                obs.face()
+                    .liveliness_gets
+                    .dispatch_reply_borrowed(interest_id, token);
+            }
+        }
+        session.drain_deferred_fires();
+        assert_eq!(*seen.lock().unwrap(), expected, "{dialect:?}");
+    }
+}
+
 /// R311ll (Finding B) — the `liveliness_get` rollback is unregister-only
 /// (a get correlates by FRESH interest_id, so no reply can stage in the
 /// register->send window). A failed wire emit must still drop the pending
@@ -13711,12 +13752,10 @@ fn declare_liveliness_subscriber_aliased_pre_established_returns_err_without_wir
         .actions()
         .send_declare_keyexpr(7, "liveliness/dev7")
         .expect("hardcoded canonical literal keyexpr");
+    // The condition under test: a session mid-handshake, the re-handshake of a reopen, which
+    // keeps the declared keyexpr and is no longer established.
+    session.actions().reset_for_reopen();
     let baseline_frames = driver.frame_count();
-    // The condition under test: the stamp of a session mid-handshake, none.
-    session
-        .actions()
-        .link
-        .fact_established_at(|slot| *slot = None);
     let err = session.declare_liveliness_subscriber_aliased(
         7,
         None,

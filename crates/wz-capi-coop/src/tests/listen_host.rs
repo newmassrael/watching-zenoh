@@ -22,11 +22,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
-    FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine, SubscriberSink, WireKey,
+    BatchStep, FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine,
+    SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
@@ -84,7 +86,7 @@ fn read_state(side: &Engine) -> String {
         "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
          kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
          quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}, \
-         not quiet at looks: {}",
+         not quiet at looks: {}, keep-alives sent {}",
         load(&takes.quiet_waits_begun),
         load(&takes.quiet_waits_ended),
         load(&takes.quiet_wait_bound_ms),
@@ -103,6 +105,7 @@ fn read_state(side: &Engine) -> String {
         side.owes_write(),
         side.quiet_due_word(),
         takes.not_quiet_named(),
+        load(&takes.keep_alives),
     )
 }
 
@@ -378,6 +381,68 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
     );
 }
 
+/// A listener's read task reads the faces' dues only for a wait it gathers under the session's
+/// lock: the passes of a run of puts waited for on the kept set read none, whose wait the faces'
+/// quiet deadlines bound. CONTROL: the run went on the kept set, one wait there for every two
+/// puts at least. Turned red by a pump that reads the faces' dues at each pass's end, whether the
+/// next pass gathers its wait or not (`CoopEngine::pump`), which a received message paid in a
+/// walk of the face table.
+#[test]
+fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc2);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let from = heard.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (kept, gathers, dues) = (
+        read(&takes.kept_waits),
+        read(&takes.pass_gathers),
+        read(&takes.pass_wait_dues),
+    );
+    for n in 1..=PUTS {
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let kept = read(&takes.kept_waits) - kept;
+    let gathers = read(&takes.pass_gathers) - gathers;
+    let dues = read(&takes.pass_wait_dues) - dues;
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} waits on the kept set for {PUTS} batches"
+    );
+    assert!(
+        dues <= gathers,
+        "{dues} readings of the faces' dues for {gathers} waits gathered and {kept} kept"
+    );
+}
+
 /// A connection that arrives while the listener reads its one face quietly ends that read at
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
@@ -565,6 +630,89 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
     assert!(
         listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
         "CONTROL: the listener read quietly between the KeepAlives"
+    );
+}
+
+/// A client that puts back to back for three of its leases, each put a hold of its session and
+/// the puts batched in windows of a millisecond as a throughput loop batches them, keeps its link
+/// to the listener, and every put that answered success is heard there; none fails under congestion
+/// control block. The CONTROL is the puts heard before the run, which the client knew the
+/// listener's subscriber for. Turned red by a client whose read task the putting thread keeps from
+/// the session's lock for a lease (`wz_host_sync::RawLock`, which lets a released lock go to
+/// whichever thread takes it first): the listener's keep-alives lie unread, the client takes its
+/// peer for lost, and the puts after answer success and reach nobody.
+#[test]
+fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
+    const LEASE_MS: u64 = 1_000;
+    const KEY: &str = "demo/quiet/thr";
+    let (listener, endpoint) = listening(|config| config.lease_ms = LEASE_MS);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc5),
+        lease_ms: LEASE_MS,
+        ..client_config()
+    }));
+    until_known_on(&peer, KEY);
+    put_on(&peer, KEY);
+    until("CONTROL: a put heard", || heard.load(Ordering::SeqCst) == 1);
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let payload = [0x5a_u8; 64];
+    let (mut sent, mut failed) = (1_usize, 0_usize);
+    let started = Instant::now();
+    let mut window = Instant::now();
+    peer.batch_all(BatchStep::Start);
+    while started.elapsed() < Duration::from_millis(3 * LEASE_MS) {
+        match peer.publish_on_wire_all(KEY, &WireKey::literal(), &payload, &opts) {
+            Ok(_) => sent += 1,
+            Err(_) => failed += 1,
+        }
+        if window.elapsed() >= Duration::from_millis(1) {
+            peer.batch_all(BatchStep::Stop);
+            peer.batch_all(BatchStep::Start);
+            window = Instant::now();
+        }
+    }
+    peer.batch_all(BatchStep::Stop);
+    // What the client's link still holds reaches the listener; a link lost does not come back,
+    // as the client dials nothing again.
+    let drained = Instant::now() + STALL;
+    while heard.load(Ordering::SeqCst) < sent && peer.faces_up() == 1 && Instant::now() < drained {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(failed, 0, "a put under congestion control block failed");
+    // Why a link ended, as each side's reads saw it, and what each read task counted of itself:
+    // what a lost link is read by.
+    let ends = |side: &Engine| std::format!("{:?}; {}", side.takes.link_ends(), read_state(side));
+    assert_eq!(
+        (peer.faces_up(), listener.faces_up()),
+        (1, 1),
+        "the client lost its link while it put ({sent} sent, {failed} failed, {} heard)\n \
+         client: {}\n listener: {}",
+        heard.load(Ordering::SeqCst),
+        ends(&peer),
+        ends(&listener)
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        sent,
+        "puts that answered success were not heard"
     );
 }
 

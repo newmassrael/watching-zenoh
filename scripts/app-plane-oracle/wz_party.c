@@ -47,6 +47,11 @@
 #pragma weak zext_config_document
 
 #define MAX_FRAMES 256
+/* The entity counts every role opens with, each within the bound of every build of the library. */
+#define PARTY_LIMITS                                                                              \
+    "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_QUERYABLES=2,MAX_QUERIERS=2,MAX_PENDING_QUERIES=2," \
+    "MAX_LIVELINESS_SUBSCRIPTIONS=2,MAX_LOCAL_TOKENS=2,MAX_MATCHING_LISTENERS=2,"                 \
+    "MAX_DECLARED_KEYEXPRS=8"
 #define MAX_PARAMS 32
 #define WAIT_MS 30000
 #define STEP_MS 10
@@ -331,6 +336,15 @@ static int open_session(z_owned_session_t *session, const char *how, const char 
         if (attempt > 0) z_sleep_ms(100);
         z_owned_config_t config;
         z_config_default(&config);
+        /* A session of the library opens its tables at the counts zenoh-pico's parity examples
+         * declare (one subscriber, one publisher) and refuses a declaration past them, and a role
+         * here holds more: a probe subscriber beside its frames' entity, a replay cache's
+         * publisher and queryable. A library without the limits key holds it unread. */
+        z_result_t limits = zp_config_insert(z_config_loan_mut(&config), ZEXT_CONFIG_LIMITS_KEY, PARTY_LIMITS);
+        if (limits != Z_OK) {
+            z_config_drop(z_config_move(&config));
+            return refused("limits", limits, NULL);
+        }
         if (listening) {
             zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
         } else {

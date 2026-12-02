@@ -35,7 +35,7 @@
 use wz_runtime_coop::executor::SpawnRefusal;
 pub use wz_runtime_coop::session_drive::SlotStack;
 use wz_runtime_coop::session_drive::{
-    spawn_pump, LinkOpenError, PumpRef, PumpSlots, SessionDriveConfig, SessionSpawnRefused,
+    spawn_pump_with, LinkOpenError, PumpRef, PumpSlots, SessionDriveConfig, SessionSpawnRefused,
 };
 use wz_runtime_coop::session_runtime::{new_session_in_slot, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -168,8 +168,8 @@ where
     /// `None` for a dialled one.
     ///
     /// `on_event` is made from the session's own handle, since an application layer is written
-    /// against the handle of the session it serves, once the session's slot and pump are built:
-    /// a pump cell that refuses leaves no layer made.
+    /// against the handle of the session it serves, once the session's slot, pump and task cell
+    /// are taken: a table that refuses leaves no layer made.
     ///
     /// A refusal at any step returns what that step and the ones before it took: the driver, the
     /// entropy source, the lane and the handle are dropped, so the slot, the cell and the lane
@@ -260,9 +260,11 @@ where
 
     /// Make the session's application layer from its handle and run its pump as a task. Never
     /// inlined, for the stack: the layer holds the session's application tables (a getter's
-    /// pending queries among them), and made in [`Self::open_claimed`] it is a value in the
-    /// frame that builds the pump, under the pump's build, its first engine turn and that turn's
-    /// send, the deepest path a dial takes. Made here, it is beside that path and not on it.
+    /// pending queries among them), and the task's future holds the layer, so a frame that
+    /// builds the future is that size; in [`Self::open_claimed`] it would sit under the pump's
+    /// build, its first engine turn and that turn's send, the deepest path a dial takes. The
+    /// layer is made by the spawn, in the future it is part of, so no frame here holds it
+    /// beside that future, and a task table that refuses makes none.
     #[inline(never)]
     fn spawn_session<F>(
         &self,
@@ -273,9 +275,9 @@ where
     where
         F: EventSink + 'static,
     {
-        spawn_pump(&self.local, pump, on_event(actions)).map_err(|refused| match refused {
+        spawn_pump_with(&self.local, pump, || on_event(actions)).map_err(|refused| match refused {
             SessionSpawnRefused::Task(why) => OpenRefused::Task(why),
-            // `spawn_pump` is handed a pump that is already claimed, so the pump table cannot be
+            // `spawn_pump_with` is handed a pump that is already claimed, so the pump table cannot be
             // what refuses it.
             SessionSpawnRefused::NoPumpCell => OpenRefused::PumpCell,
         })

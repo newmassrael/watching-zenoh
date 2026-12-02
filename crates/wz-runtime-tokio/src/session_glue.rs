@@ -1468,8 +1468,44 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
 }
 
 /// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
-/// the receive hands a frame (`deliver_frame_at_for_test`).
-#[cfg(test)]
+/// the receive hands a frame (`deliver_frame_at_for_test`). Built where a test that hands
+/// frames is: the gate is the union of its callers' gates (a Push delivered, a subscriber's or a
+/// queryable's declaration or interest, a query answered, a liveliness token, a reconnect's
+/// interest), so that no feature set builds it without a caller, nor a caller without it.
+#[cfg(all(
+    test,
+    any(
+        all(feature = "codec-push", feature = "pubsub-put"),
+        feature = "declare-subscriber",
+        all(feature = "query-queryable", feature = "codec-response-final"),
+        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
+        all(
+            feature = "query-queryable",
+            feature = "declare-queryable",
+            feature = "declare-final",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "session-matching",
+            feature = "query-queryable",
+            feature = "declare-queryable"
+        ),
+        all(feature = "session-reconnect", feature = "declare-interest"),
+        all(
+            feature = "transport-multicast",
+            feature = "codec-push",
+            feature = "declare-interest",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "transport-multicast",
+            feature = "transport-unicast",
+            feature = "codec-push",
+            feature = "query-get",
+            feature = "codec-response-final"
+        )
+    )
+))]
 pub(crate) fn deliver_frame_for_test(
     messages: &[NetworkMessage],
     on_event: impl FnMut(IterationEvent<'_, '_>),
@@ -1479,8 +1515,42 @@ pub(crate) fn deliver_frame_for_test(
 
 /// Hand `messages`, the records of a frame a test wrote owned, `reliable` and at `sn`, to
 /// `on_event` as the receive hands a frame: encoded, and each record lent where the frame lies
-/// (`driver_loop::lend_batch`).
-#[cfg(test)]
+/// (`driver_loop::lend_batch`). Gated as `deliver_frame_for_test`, which calls it; every test
+/// that names a reliability or an SN is under that gate too.
+#[cfg(all(
+    test,
+    any(
+        all(feature = "codec-push", feature = "pubsub-put"),
+        feature = "declare-subscriber",
+        all(feature = "query-queryable", feature = "codec-response-final"),
+        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
+        all(
+            feature = "query-queryable",
+            feature = "declare-queryable",
+            feature = "declare-final",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "session-matching",
+            feature = "query-queryable",
+            feature = "declare-queryable"
+        ),
+        all(feature = "session-reconnect", feature = "declare-interest"),
+        all(
+            feature = "transport-multicast",
+            feature = "codec-push",
+            feature = "declare-interest",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "transport-multicast",
+            feature = "transport-unicast",
+            feature = "codec-push",
+            feature = "query-get",
+            feature = "codec-response-final"
+        )
+    )
+))]
 pub(crate) fn deliver_frame_at_for_test(
     messages: &[NetworkMessage],
     reliable: bool,
@@ -2181,13 +2251,18 @@ impl Turn {
 
 #[cfg(test)]
 mod turn_tests {
-    use super::{DriveSink, Turn, TURN_UNIT_BUDGET};
+    use super::{Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
     use std::sync::Arc;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
-    use wz_session_core::link::LostCause;
-    use wz_session_core::network_message::NetworkMessage;
-    use wz_session_core::qos::Priority;
+    // What the charging tests read, each a Push's frame.
+    #[cfg(feature = "codec-push")]
+    use {
+        super::DriveSink,
+        wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent},
+        wz_session_core::link::LostCause,
+        wz_session_core::network_message::NetworkMessage,
+        wz_session_core::qos::Priority,
+    };
 
     /// How many times charging `units` to `turn` suspends the task before it returns, which
     /// is how many rounds the other tasks of the thread get.
@@ -4541,7 +4616,12 @@ mod negotiated_mtu_tests {
         );
         // Peer InitAck advertises 512 — a conforming reduction (< own 1024).
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 512);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions.negotiated_batch_mtu(),
@@ -4559,7 +4639,12 @@ mod negotiated_mtu_tests {
         // Peer 0 (an unconfigured wz peer advertises its params verbatim)
         // is the same sentinel: contributes the ceiling, not 0.
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 0);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions.negotiated_batch_mtu(),
@@ -4578,7 +4663,12 @@ mod negotiated_mtu_tests {
         let (actions, driver) =
             crate::test_fixtures::handshaking_actions_with_params(fixture_session_init_params());
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 64);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
 
         let value: Vec<u8> = (0..200u32).map(|i| (i * 3) as u8).collect();
@@ -4618,7 +4708,12 @@ mod negotiated_mtu_tests {
         let (actions, driver) =
             crate::test_fixtures::recording_actions_length_prefixed(fixture_session_init_params());
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, BATCH as u16);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(actions.negotiated_batch_mtu(), BATCH);
         assert_eq!(actions.batch_envelope_bytes(), length);
@@ -4664,7 +4759,12 @@ mod negotiated_mtu_tests {
             COMPANION,
         );
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, BATCH as u16);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions
@@ -4715,7 +4815,12 @@ mod negotiated_mtu_tests {
 
         let (plain, _) =
             crate::test_fixtures::recording_actions_length_prefixed(fixture_session_init_params());
-        plain.handle_inbound(&wire).expect("parse InitAck");
+        plain.admit_init(
+            &plain
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         plain.enter_established();
         let reliable = plain.negotiated_tx_limits_for(Reliability::Reliable);
         assert!(reliable.is_some(), "established, the limits are settled");
@@ -4781,9 +4886,12 @@ mod derived_initial_sn_tests {
     fn opensyn_announces_the_derived_origin_not_zero() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-            .expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                .expect("parse InitAck")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4810,9 +4918,12 @@ mod derived_initial_sn_tests {
     fn openack_announces_the_derived_origin_not_zero() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initsyn_wire())
-            .expect("parse InitSyn");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initsyn_wire())
+                .expect("parse InitSyn")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(true, None, ExtChainRole::OpenAck)
@@ -4843,9 +4954,12 @@ mod derived_initial_sn_tests {
     fn the_announced_origin_is_the_first_minted_frame_sn() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-            .expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                .expect("parse InitAck")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4878,7 +4992,12 @@ mod derived_initial_sn_tests {
             // Overwrite the crafted InitAck's 4-byte zid in place (offset 3:
             // header, version, cbyte, then the zid).
             wire[3..7].copy_from_slice(peer_zid);
-            actions.handle_inbound(&wire).expect("parse InitAck");
+            actions.admit_init(
+                &actions
+                    .handle_inbound(&wire)
+                    .expect("parse InitAck")
+                    .control_facts(),
+            );
             announced_initial_sn(
                 &actions
                     .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4903,9 +5022,12 @@ mod derived_initial_sn_tests {
         let attempt = || {
             let (actions, _driver) =
                 crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-            actions
-                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-                .expect("parse InitAck");
+            actions.admit_init(
+                &actions
+                    .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                    .expect("parse InitAck")
+                    .control_facts(),
+            );
             announced_initial_sn(
                 &actions
                     .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -8524,8 +8646,9 @@ mod reconnect_tx_tests {
             .send_declare_keyexpr(7, "home/base")
             .expect("declare keyexpr");
 
-        // Stamp the handshake-scoped slots the open path would populate.
-        actions.link.fact_established_at(|slot| *slot = Some(42));
+        // Stamp the handshake-scoped slots the open path would populate, the establishment as
+        // the machine's `Established` entry makes it.
+        actions.enter_established();
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
@@ -8542,6 +8665,10 @@ mod reconnect_tx_tests {
         assert!(
             !actions.is_established(),
             "reset must drop Established so declare gates hold until re-handshake"
+        );
+        assert!(
+            !actions.handshake_completed(),
+            "the replacement transport has completed no handshake"
         );
         assert!(
             !actions.link.lease_armed(),

@@ -65,6 +65,8 @@ impl<T> OneThreadLock<T> {
     /// The value, held until the guard drops. A take while it is held waits until it is not.
     /// Out of line: each door of the session takes it, as each called the host's lock it stands
     /// in for, and its guard is let go out of line too (`CoreGuard`'s drop).
+    // Called where the form's take is (`LockForm::lock`).
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     #[inline(never)]
     pub(super) fn lock(&self) -> OneThreadGuard<'_, T> {
         debug_assert!(
@@ -78,6 +80,7 @@ impl<T> OneThreadLock<T> {
     }
 
     /// The value, held until the guard drops; `None` while it is held.
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     pub(super) fn try_lock(&self) -> Option<OneThreadGuard<'_, T>> {
         self.take().then(|| OneThreadGuard { lock: self })
     }
@@ -88,6 +91,7 @@ impl<T> OneThreadLock<T> {
     }
 
     /// Mark the value held, when it is not: whether it was taken.
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     fn take(&self) -> bool {
         if self.held.load(Ordering::Acquire) {
             return false;

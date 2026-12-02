@@ -154,6 +154,12 @@ impl<P: Storage, R> FaceRow<P, R> {
         self.peer.queries.set_unanswerable_final(value);
     }
 
+    /// How the face's session reads which reply keys a query of its peer accepts: the dialect of
+    /// the API the session was opened through, held by the face from its link on.
+    pub fn read_reply_keys_in(&mut self, dialect: crate::reply_acceptance::ReplyKeyDialect) {
+        self.peer.queries.set_reply_keys(dialect);
+    }
+
     /// Read in the face's tables the key ids every node of the deployment shares: an id the peer
     /// never declared, and that no declaration of this session holds, is read on every plane. The
     /// dictionary is the session's, so each link the face is opened over installs the same one

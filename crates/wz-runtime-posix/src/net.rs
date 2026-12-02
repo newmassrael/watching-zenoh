@@ -567,9 +567,9 @@ pub(crate) fn set_flag(fd: c_int, level: c_int, name: c_int) -> Result<(), c_int
 
 /// Make `fd` non-blocking or blocking (`fcntl(F_SETFL, O_NONBLOCK)`): the `errno` when the kernel
 /// refuses. A socket is made this way and not by a flag of `socket` or `accept4`, which Neutrino
-/// does not have: the one call is the same on both kernels, and a connection a non-blocking
-/// listener hands over is made blocking here whether the kernel's accept passed the flag on (the
-/// BSD one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
+/// does not have: the one call is the same on both kernels, and a connection a listener hands over
+/// is made non-blocking here whether the kernel's accept passed the listener's flag on (the BSD
+/// one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
 /// set it, and the two calls with their reads of `errno` are one copy.
 #[inline(never)]
 pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {

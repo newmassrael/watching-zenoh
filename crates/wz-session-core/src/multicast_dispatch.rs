@@ -136,8 +136,8 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
 /// id, and the generated constructor refuses a text that is not an XML Nmtoken). Constants, so
 /// that refusal is never met.
-const MULTICAST_PEER_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-multicast-peer");
-const MULTICAST_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-session-multicast");
+const MULTICAST_PEER_SESSION_ID: SessionId = sce_rust_runtime::session_id!("multicast-peer");
+const MULTICAST_SESSION_ID: SessionId = sce_rust_runtime::session_id!("session-multicast");
 // §5.21 routing-namespace — the per-session egress prefix + the per-PEER stateful
 // ingress decorator live ON the dispatcher (the only always-`&mut` per-session
 // multicast handle, the multicast mirror of the unicast `SessionLinkActions`

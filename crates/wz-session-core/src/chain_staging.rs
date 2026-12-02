@@ -224,6 +224,14 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// every Router in the tree runs.
     fn available(&self) -> usize;
 
+    /// Whether a chain that starts now finds a buffer: the one question a reader that can leave
+    /// a fragment unread asks before it is ingested (`ReassemblyDispatcher::start_waits_for_buffer`).
+    /// Provided by [`Self::available`]; an arena whose count is a walk answers it with a walk
+    /// that stops at the first free buffer.
+    fn has_room(&self) -> bool {
+        self.available() > 0
+    }
+
     /// Hand a COMPLETED chain's staging up as shared storage, consuming the
     /// handle, or give the handle back (`Err`) when this arena cannot.
     ///
@@ -619,6 +627,13 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
             .cells
             .map_or(0, |cells| cells.capacity().saturating_sub(cells.in_use()));
         self.chains.saturating_sub(self.held()).min(free)
+    }
+
+    // Out of line: the reader's question before a fragment's ingest and the face's question
+    // whether its held input is read again both ask it, and each would carry the two walks.
+    #[inline(never)]
+    fn has_room(&self) -> bool {
+        self.held() < self.chains && self.cells.is_some_and(|cells| cells.has_free())
     }
 }
 

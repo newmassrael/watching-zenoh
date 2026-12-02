@@ -17,6 +17,11 @@ use super::keyexpr_chunk_matches;
 use super::keyexpr_chunk_intersects;
 use super::keyexpr_chunk_includes;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x3be2e8f6efb4540b;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool) -> u8 {

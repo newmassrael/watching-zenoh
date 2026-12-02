@@ -13,6 +13,11 @@
 
 use super::abi_gate_verdict;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x24673dfbf2b32b85;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn volume_abi_verdict(host_major: u32, volume_major: u32, host_minor: u32, volume_minor: u32, host_vtable_size: u32, volume_vtable_size: u32, host_vtable_align: u32, volume_vtable_align: u32, host_entry_size: u32, volume_entry_size: u32, host_entry_align: u32, volume_entry_align: u32) -> u8 {

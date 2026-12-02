@@ -79,6 +79,23 @@ use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+mod placed_rows;
+pub use placed_rows::PlacedRows;
+mod placed_text;
+pub use placed_text::{PlacedBytes, PlacedText};
+
+/// `N`, read as data: the room of a table whose storage the build sized `N`, loaded from memory
+/// where the code that reads it runs, so that code is one body whatever `N` is (R4800: a
+/// capacity is data, not code). A volatile read of the constant: the compiler neither folds it into
+/// an instruction (a compare's immediate, whose encoding grows past 127) nor proves a bound of it
+/// (a walk unrolled, or dropped, for a table of one), which a plain `N` lets it do. It costs one
+/// load where a plain `N` costs an immediate.
+#[inline(always)]
+pub fn room<const N: usize>() -> usize {
+    // SAFETY: a read of a `usize` in its place, aligned and valid: the constant `N`, promoted.
+    unsafe { core::ptr::read_volatile(&N) }
+}
+
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
 /// the declared capacity `N` is refused. `false` means the `Heap` policy, on
 /// which `N` is advisory and no push fails.
@@ -837,7 +854,7 @@ impl Storage for Static {
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Static>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = heapless::String<{ crate::caps::MAX_KEYEXPR_BYTES }>;
     type KeyLen = crate::caps::KeyLen;
     type Keys = InlineKeys;
@@ -882,7 +899,7 @@ impl Storage for Lent {
     type Seq<T, const N: usize> = LentSeq<T>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Lent>;
     // A working text (a key being canonized) is on the stack; what a row keeps is its `Key`.
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
@@ -929,7 +946,7 @@ impl Storage for Region {
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
     type Rows<T, const N: usize> = BoundedVec<T, N, Region>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
@@ -974,7 +991,7 @@ impl Storage for OnUse {
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
     type Rows<T, const N: usize> = BoundedVec<T, N, OnUse>;
-    type Text<const N: usize> = heapless::String<N>;
+    type Text<const N: usize> = PlacedText<N>;
     type Key = crate::on_use::HeapKey;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::on_use::BudgetKeys;
@@ -1368,6 +1385,136 @@ impl<T, const N: usize> BoundedVec<T, N, Lent> {
         seq.len = seq.len.saturating_add(1);
         // SAFETY: the caller's contract: `write` left a whole value in the row.
         Some(unsafe { row.assume_init_mut() })
+    }
+}
+
+/// Where one pin of a table puts the calls it begins (`SessionTables::pin_subscribers`): how
+/// many more fit, and each one put after the last.
+pub trait PinRoom<T> {
+    /// How many more values are guaranteed to fit.
+    fn room_left(&self) -> usize;
+
+    /// Put `value` after the last; handed back where none fits.
+    fn put(&mut self, value: T) -> Result<(), T>;
+}
+
+impl<T, const N: usize, P: Storage> PinRoom<T> for BoundedVec<T, N, P> {
+    fn room_left(&self) -> usize {
+        self.free_slots()
+    }
+
+    fn put(&mut self, value: T) -> Result<(), T> {
+        self.push(value).map_err(|CapacityFull(value)| value)
+    }
+}
+
+/// Room for at most `N` calls one pin begins, taken in the order it put them ([`Self::take`]) as
+/// the walk that makes them goes: a table of the static policy whose rows are written only as calls
+/// are put in. Made in the frame of every delivery, so its rows are left unwritten where a
+/// `heapless::Vec` of the same rows is written whole by its empty value: a hundred calls of sixteen
+/// bytes, about 100 instructions of `memset` for every sample handed.
+///
+/// Its counts lie first and every walk reads the calls through them, so no walk is compiled against
+/// `N`: only [`PinRoom::put`] asks the room, as a value read from memory ([`room`]). A table of one
+/// call is walked by the code a table of a hundred is (R4800: a capacity is data, not code).
+// `repr(C)`: the counts lie first, at the same offsets for every `N`.
+#[repr(C)]
+pub struct PinnedCalls<T, const N: usize> {
+    /// The calls put since the walk last took them all: the first rows of the storage.
+    put: usize,
+    /// How many of those the walk took, the first of them.
+    taken: usize,
+    rows: [core::mem::MaybeUninit<T>; N],
+}
+
+impl<T, const N: usize> PinnedCalls<T, N> {
+    /// No calls, with nothing of the rows written.
+    #[inline(always)]
+    pub fn new() -> Self {
+        Self {
+            put: 0,
+            taken: 0,
+            rows: [const { core::mem::MaybeUninit::uninit() }; N],
+        }
+    }
+
+    /// How many calls it holds: put and not yet taken.
+    pub fn len(&self) -> usize {
+        self.put.saturating_sub(self.taken)
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Take the first call put and not yet taken, in the order the pin put them. Once every call
+    /// is taken, `None`, and the storage is empty again for the next pin.
+    pub fn take(&mut self) -> Option<T> {
+        if self.taken >= self.put {
+            self.put = 0;
+            self.taken = 0;
+            return None;
+        }
+        let at = self.taken;
+        self.taken = at.saturating_add(1);
+        // SAFETY: `at` is below `put`, which is at most the room `put` was checked against, `N`,
+        // so the row lies in the storage; the rows from `taken` to `put` were written by `put`
+        // and not taken since, and `taken` is moved past this one, so it is read once and dropped
+        // by nothing else.
+        Some(unsafe { self.rows.as_ptr().cast::<T>().add(at).read() })
+    }
+}
+
+impl<T, const N: usize> Default for PinnedCalls<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> PinRoom<T> for PinnedCalls<T, N> {
+    fn room_left(&self) -> usize {
+        room::<N>().saturating_sub(self.put)
+    }
+
+    fn put(&mut self, value: T) -> Result<(), T> {
+        if self.put >= room::<N>() {
+            return Err(value);
+        }
+        // SAFETY: `put` is below the room, `N`, so the row lies in the storage, and it holds no
+        // value: the rows from `put` on were never written or were taken.
+        unsafe {
+            self.rows
+                .as_mut_ptr()
+                .cast::<T>()
+                .add(self.put)
+                .write(value)
+        };
+        // Below `N`, checked above.
+        self.put = self.put.saturating_add(1);
+        Ok(())
+    }
+}
+
+impl<T, const N: usize> Drop for PinnedCalls<T, N> {
+    fn drop(&mut self) {
+        if !core::mem::needs_drop::<T>() {
+            return;
+        }
+        let held = self.len();
+        let first = self.taken;
+        self.put = 0;
+        self.taken = 0;
+        // SAFETY: the `held` rows from `first` were written by `put` and not taken, `size_of::<T>()`
+        // apart, and no count covers them now, so each is dropped once, by `drop_row::<T>`.
+        unsafe {
+            drop_rows(
+                self.rows.as_mut_ptr().cast::<T>().add(first).cast::<u8>(),
+                held,
+                core::mem::size_of::<T>(),
+                drop_row::<T>,
+            );
+        }
     }
 }
 
@@ -2042,6 +2189,8 @@ impl SeqPlace {
 /// For each place: a [`LentSeq`] of a table of rows of some `T` lies at `seq` in the region and
 /// holds no value; the `room` rows of `T` from `rows` lie in the region, are aligned for `T`, and
 /// are reached by nothing but that table for as long as it lives; no two places name the same rows.
+/// No reference into the region is held across the call: the tables are written through
+/// `region`, so a reference made before it is not one to use after it.
 pub unsafe fn place_seqs(region: NonNull<u8>, places: &[SeqPlace]) {
     for place in places {
         // SAFETY: the caller's contract: a sequence lies at `seq` in the region and its `room`
@@ -3337,7 +3486,7 @@ impl<const N: usize> BoundedString<N, Static> {
     /// An empty string of the static policy. `const`; see [`BoundedVec::new_static`].
     pub const fn new_static() -> Self {
         Self {
-            inner: heapless::String::new(),
+            inner: PlacedText::new(),
         }
     }
 }
@@ -4999,12 +5148,17 @@ mod tests {
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
         let region = NonNull::new(block.cast::<TwoTables>()).expect("the test allocator answers");
-        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty.
-        let tables = unsafe { &mut *region.as_ptr() };
-        assert!(tables.names.is_empty() && tables.words.is_empty() && tables.inline.is_empty());
+        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty;
+        // nothing writes it while this reference is read.
+        let zeroed = unsafe { region.as_ref() };
+        assert!(zeroed.names.is_empty() && zeroed.words.is_empty() && zeroed.inline.is_empty());
         // SAFETY: the description names the region's two tables and their own rows, aligned
         // (`SeqPlace::of`), which nothing else reaches while the tables live.
         unsafe { place_seqs(region.cast::<u8>(), &TWO_TABLES) };
+        // The tables are reached only once placed: the placing writes through the region's
+        // pointer, which ends every reference made from that pointer before it.
+        // SAFETY: the region is placed, and nothing but these tables reaches it while they live.
+        let tables = unsafe { &mut *region.as_ptr() };
         for name in 0..4 {
             assert!(tables.names.push(name).is_ok());
         }
@@ -5257,5 +5411,78 @@ mod region_held_tests {
             3,
             "a count past the rows is held to them"
         );
+    }
+}
+
+#[cfg(test)]
+mod pinned_calls_tests {
+    use super::*;
+    use alloc::rc::Rc;
+    use alloc::vec::Vec;
+
+    /// A value that counts its drops in `drops`.
+    struct Counted(u32, Rc<Cell<u32>>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    /// Calls are put in order until the room is full, a call past it handed back, and are taken
+    /// in the order they were put; once all are taken the room is whole again. Turned red by a room
+    /// that takes a call past `N` (`PinnedCalls::put` without its bound), counts its room wrong,
+    /// takes calls out of order, or keeps its counts past the walk that took them all.
+    #[test]
+    fn calls_put_until_full_are_taken_in_their_order() {
+        let mut calls = PinnedCalls::<u32, 3>::new();
+        assert!(calls.is_empty());
+        assert_eq!(calls.room_left(), 3);
+        for call in 1..=3 {
+            assert_eq!(calls.put(call), Ok(()));
+        }
+        assert_eq!(calls.room_left(), 0);
+        assert_eq!(calls.put(4), Err(4), "a call past the room is handed back");
+        assert_eq!(calls.len(), 3);
+        let mut taken = Vec::new();
+        while let Some(call) = calls.take() {
+            taken.push(call);
+        }
+        assert_eq!(taken, [1, 2, 3]);
+        assert!(calls.is_empty());
+        assert_eq!(calls.room_left(), 3, "the room is whole again");
+    }
+
+    /// The calls still held when the room goes are dropped once each, and a call taken out is
+    /// dropped by its taker alone; a room nothing was put in drops nothing. Turned red by a room
+    /// that drops an unwritten row or a call it handed out (`PinnedCalls`'s drop past its
+    /// length), or leaks the calls it holds.
+    #[test]
+    fn a_room_drops_the_calls_it_holds_once_and_no_unwritten_row() {
+        let drops = Rc::new(Cell::new(0));
+        let empty = PinnedCalls::<Counted, 4>::new();
+        drop(empty);
+        assert_eq!(drops.get(), 0, "CONTROL: an empty room drops nothing");
+        let mut calls = PinnedCalls::<Counted, 4>::new();
+        for at in 0..3 {
+            assert!(calls.put(Counted(at, Rc::clone(&drops))).is_ok());
+        }
+        let first = calls.take().expect("the first call");
+        assert_eq!(first.0, 0);
+        drop(first);
+        assert_eq!(drops.get(), 1, "the call taken out, by its taker");
+        drop(calls);
+        assert_eq!(drops.get(), 3, "the two left, once each");
+    }
+
+    /// A static table is a room too: what a pin into one puts is pushed, and a full one hands the
+    /// call back.
+    #[test]
+    fn a_static_table_is_a_pin_room() {
+        let mut table = BoundedVec::<u32, 1, Static>::new_static();
+        assert_eq!(PinRoom::room_left(&table), 1);
+        assert_eq!(table.put(7), Ok(()));
+        assert_eq!(table.put(8), Err(8));
+        assert_eq!(table.pop(), Some(7));
     }
 }

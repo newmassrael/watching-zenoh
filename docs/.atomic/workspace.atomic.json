@@ -10727,6 +10727,673 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4803": {
+      "decision_summary": "The effect of the link fault policies on the release pico library is measured and recorded in docs/link-policy-effects.md: tx-expiry-keeps-session turns the Block samples a stall past the deadline loses while answering Z_OK (up to about 33,000 a run) into refusals and keeps the session; tx-no-progress-deadline caps a Block wait at 1.0 s and is meant to be used with it; held-publish-drop, reliable-gap-reconnect and publisher-admission-retry have no effect the release library can show today, each owed by a debt; and against zenoh-pico in peer mode wz waits on a full link, delivers every Block sample, answers Drop puts truthfully and reconnects within 20 ms with every loss reported, where zenoh-pico delivers about a third and does not come back.",
+      "changes_bullets": [
+        "docs/link-policy-effects.md: Results (reading and the whole table), engine reach column updated from the measurement.",
+        "Register: debt-congestion-reliability-policies-unmeasured deprecated (paid); debt-coop-reads-no-retry-or-gap-reconnect reason states the measured no-effect of reliable-gap-reconnect; debt-tx-expiry-loses-answered-samples added (OPEN, RELEASE-BLOCKING)."
+      ],
+      "verification_bullets": [
+        "scripts/measure-link-policies.sh --repeats 3 on pc2 at b1377b6227: rc 0, six rows each 1 passed (control held), 224 runs, 18 setup errors all wz peer S4 (one connect endpoint, owed).",
+        "validate-workspace rc 0 after the three inventory moves; prose-name and upstream-citation-anchor gates pass on the note."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "debt-tx-expiry-loses-answered-samples: find where answered Block samples go when an expiry keeps the session.",
+        "S4 on wz waits on debt-pico-connect-keeps-one-endpoint; step B of the owner limits decision (debt-pico-preset-table-in-code) is in verification."
+      ]
+    },
+    "Round 4804": {
+      "decision_summary": "Refuse a declaration whose row the node's shared half refuses. Since e31c084374 every face of a session takes its declarations from the plane's one copy; a refusal of that copy (a table opened at a small count) was swallowed, the C door answered success, and the entity was kept with nothing behind it: never announced, never delivered to. Found by the application-plane oracle (peer-sends silent since that commit; bisected: last good 9a157ac60f, first bad e31c084374). The oracle's wz party now states the counts it opens with and names why an open is refused.",
+      "changes_bullets": [
+        "crates/wz-capi-core: subscriber, queryable, token and liveliness-subscriber declarations are refused as TableFull, with their reserved key-expression holds given back, when the shared half refuses the row.",
+        "crates/wz-capi-core tests: a session opened under MAX_SUBSCRIPTIONS 1 refuses its second subscription; an accepted face is told both subscriptions by dictionary id, under default policies and under fixed-keys.",
+        "scripts/app-plane-oracle: wz's party states its entity counts through ZEXT_CONFIG_LIMITS_KEY, runs with WZ_CAPI_LOG=1 so an open refusal names its cause, an opt-in RELAY records each run's bytes, and a lane deriving the zid from addresses without an owned address is refused before building."
+      ],
+      "verification_bullets": [
+        "Application-plane oracle on 3b6a3a8ce9 against the 11-25 deployment pins (party 567cb2b, lane-hmc-proposed-owned): 3 checks, 14 aspects, 0 failed, both directions.",
+        "Before the fix, at e31c084374: peer-sends never delivered (relay record: the probe subscriber was never announced).",
+        "wz-capi-core lib tests 307 passed; face_reception_tests 10 passed with shared-key-ids; clippy --all-targets -D warnings with shared-key-ids clean.",
+        "oracle selftest PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "fixed-keys-profile-1201 (eeaa314bf4: an open with address-derived zid and no owned address answers ZEXT_ERR_NO_OWNED_ADDRESS) lands after this; then the three fixed-keys oracle lanes are re-run."
+      ]
+    },
+    "Round 4805": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the contract of zext_transport_t and the table of a transport's links are modelled as a promise and a protocol that refines it; the four defects of the table the model found are fixed in the same landing.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/app_link_table.rs: the table counts the calls of the program's it let through on each link (calls_out), lets one through at a time (begin_send answers Busy, next_due passes over a link with a call out), frees no row with one out, clears the drained a released link owed, and marks a writable during a send (writable_since_send) in place of a count and its copy; reserve_open and drained_done added.",
+        "crates/wz-session-core/src/app_transport.rs: the host opens through reserve_open and reports a drained's return with drained_done.",
+        "docs/formal/app-transport/: AppTransportService.tla, AppTransport.tla, 12 configurations, README.md, models.json; docs/formal/README.md names the directory.",
+        "docs/.atomic/workspace.atomic.json: active row debt-app-transport-formal-proof-incomplete (Apalache inductive invariant, TLAPS proof, parts not modelled)."
+      ],
+      "verification_bullets": [
+        "TLC 1.7.4: AppTransport.cfg 256833 distinct states, AppTransport_datagram.cfg 245217 and AppTransport_live.cfg 30241 hold with Refines; each of the nine configurations with a part taken out violates the invariant or property models.json declares.",
+        "cargo test -p wz-session-core --features app-link --lib app_link: 66 passed, five of them new, each named after the configuration it mirrors.",
+        "cargo test -p wz-runtime-coop --features app-link app_link: 25 passed; -p wz-runtime-tokio --features transport-link-app app_link: 12 passed; -p wz-capi-pico --features app-transport,object-pool --test it app_transport: 9 passed; clippy -p wz-session-core --features app-link --all-targets -D warnings clean.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The stress test of Layer S (stability.rs) still answers -78 at z_bytes_copy_from_buf after this change, as before it (debt-pico-stability-put-refused-out-of-memory); the pico session limits change of another lane is re-measured against it."
+      ]
+    },
+    "Round 4806": {
+      "decision_summary": "Measure where the release-shaped pico ABI stands against zenoh-pico 1.10.2 built with the same switches, cell by cell, and give every cell it loses a lane and a debt.\n\nLinux: the matrix of docs/pico-perf-matrix.md (scripts/pico-compare.sh perf 3 8,64,1024 as bx --command pico-perf, the host held alone) at e359527c85, arm W the library built as zenoh-pico's preset on the cooperative engine, no_std. Windows x64: the release DLL (profile host-peer-ext, single form, cooperative engine, no_std) built from 3870e5a84b with the handle-layout fix 0b84f720e0, run with scripts/host-bench/windows/perf_matrix.ps1 at 3 repetitions. A verdict is the 95% bootstrap interval of the wz/pico cost ratio: WIN wholly below 1, LOSS wholly above, TIE otherwise; below 1 is wz ahead for every figure.\n\nAgainst the 2026-11-25 reading (wz tcp rtt p50 33 to 39 us against 23 to 25, batching-on small throughput 190k against 2.16M msg/s): on Linux the tcp rtt p50 is now 13.0 to 16.5 us against 12.5 to 14.3 (every row TIE, points 1.03 to 1.19), batching-on throughput 5.02M against 3.91M msg/s at 8 B and 4.48M against 2.40M at 64 B (WIN). On Windows every tcp rtt row WINS (0.87 to 0.92).\n\nLost cells: Linux rss_kib, all 21 rows, 1.068 to 1.093; Linux multicast off rtt 8 B p50 1.279 and p99 1.361; Windows multicast off rtt 8 B p99 1.002 and multicast on rtt 1024 B pong cpu 1.036. Each is a release-blocking debt with a lane. The RSS lane found the cause and lands its first step here: a face table held its group peers' rows (352 rows of 112 B) inline, so open built two frames of 79,800 and 42,568 B on the caller's stack and the main stack went resident to 140 KiB; the rows now lie apart in the arena, written as peers take them, and the main stack reads 20 to 28 KiB against zenoh-pico's 20 to 24, rss_kib 1.033 to 1.039. The multicast lane has the costs: a received message 7,248 Ir against 3,527, a put 2,506 against 2,389.\n\nThe measurement found two defects of wz. The program transport's throughput cells all failed: a stream link of a build without owed stream writes failed when what it held passed the receive bound (2050 B in the preset) instead of waiting for room, which zext.h asks of a library-driven session; it now holds what fits and waits. And the probe handed in up to 64 KiB per call, which the door refuses past the bound; it now cuts the call. The second defect is not fixed: on a busy host the publisher's reading thread never takes the session lock during a tight put loop, the session's lease runs out about 9 s in, and puts answered as sent are lost, on Linux and Windows alike. It is a release-blocking debt with a lane. Windows unicast throughput cells could not be measured: their pinned CPUs read foreign use the runner does not cause; that is a debt too.\n\nLinux table (median W, median P, cost ratio, interval, verdict):\ntcp/off/rtt/8 rtt_p50_us: W 15.62 P 13.76 cost 1.136 [0.791, 1.457] TIE\ntcp/off/rtt/8 rtt_p99_us: W 19.77 P 18.01 cost 1.098 [0.773, 1.484] TIE\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 7869 P 7996 cost 0.984 [0.857, 1.563] TIE\ntcp/off/rtt/8 rss_kib: W 5288 P 4840 cost 1.093 [1.078, 1.099] LOSS\ntcp/off/rtt/64 rtt_p50_us: W 12.99 P 12.55 cost 1.035 [0.702, 1.387] TIE\ntcp/off/rtt/64 rtt_p99_us: W 16.21 P 15.73 cost 1.030 [0.024, 1.380] TIE\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 7206 P 6722 cost 1.072 [0.907, 1.203] TIE\ntcp/off/rtt/64 rss_kib: W 5236 P 4836 cost 1.083 [1.078, 1.099] LOSS\ntcp/off/rtt/1024 rtt_p50_us: W 13.77 P 13.34 cost 1.033 [0.871, 1.142] TIE\ntcp/off/rtt/1024 rtt_p99_us: W 17.84 P 18.98 cost 0.940 [0.863, 1.169] TIE\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 7501 P 7319 cost 1.025 [0.878, 1.225] TIE\ntcp/off/rtt/1024 rss_kib: W 5276 P 4848 cost 1.088 [1.076, 1.097] LOSS\ntcp/off/thr/8 msgs_per_s: W 2.821e+05 P 2.544e+05 cost 0.902 [0.821, 1.032] TIE\ntcp/off/thr/8 cpu_ns_per_msg: W 6730 P 7332 cost 0.918 [0.874, 1.055] TIE\ntcp/off/thr/8 rss_kib: W 5268 P 4840 cost 1.088 [1.083, 1.091] LOSS\ntcp/off/thr/64 msgs_per_s: W 2.826e+05 P 2.628e+05 cost 0.930 [0.907, 1.207] TIE\ntcp/off/thr/64 cpu_ns_per_msg: W 6638 P 7061 cost 0.940 [0.904, 1.190] TIE\ntcp/off/thr/64 rss_kib: W 5268 P 4840 cost 1.088 [1.084, 1.092] LOSS\ntcp/off/thr/1024 msgs_per_s: W 2.673e+05 P 1.819e+05 no verdict (too-few)\ntcp/off/thr/1024 cpu_ns_per_msg: W 4789 P 7344 no verdict (too-few)\ntcp/off/thr/1024 rss_kib: W 5264 P 4836 no verdict (too-few)\ntcp/on/rtt/8 rtt_p50_us: W 15.55 P 13.1 cost 1.187 [0.935, 1.224] TIE\ntcp/on/rtt/8 rtt_p99_us: W 20.21 P 16.49 cost 1.225 [0.946, 1.322] TIE\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 7321 P 6807 cost 1.075 [0.983, 1.312] TIE\ntcp/on/rtt/8 rss_kib: W 5244 P 4840 cost 1.083 [1.078, 1.098] LOSS\ntcp/on/rtt/64 rtt_p50_us: W 16.51 P 14.31 cost 1.154 [0.817, 1.264] TIE\ntcp/on/rtt/64 rtt_p99_us: W 22.07 P 19.29 cost 1.144 [0.854, 1.167] TIE\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 8809 P 7497 cost 1.175 [0.789, 1.281] TIE\ntcp/on/rtt/64 rss_kib: W 5292 P 4840 cost 1.093 [1.090, 1.097] LOSS\ntcp/on/rtt/1024 rtt_p50_us: W 16.39 P 14.12 cost 1.160 [0.894, 1.203] TIE\ntcp/on/rtt/1024 rtt_p99_us: W 23.65 P 18.45 cost 1.282 [0.829, 1.380] TIE\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 8346 P 7842 cost 1.064 [0.861, 1.190] TIE\ntcp/on/rtt/1024 rss_kib: W 5244 P 4844 cost 1.083 [1.078, 1.095] LOSS\ntcp/on/thr/8 msgs_per_s: W 5.021e+06 P 3.912e+06 cost 0.779 [0.649, 0.987] WIN\ntcp/on/thr/8 cpu_ns_per_msg: W 351 P 485.5 cost 0.723 [0.676, 0.915] WIN\ntcp/on/thr/8 rss_kib: W 5268 P 4836 cost 1.089 [1.085, 1.091] LOSS\ntcp/on/thr/64 msgs_per_s: W 4.48e+06 P 2.4e+06 cost 0.536 [0.529, 0.651] WIN\ntcp/on/thr/64 cpu_ns_per_msg: W 398.7 P 657.4 cost 0.606 [0.552, 0.775] WIN\ntcp/on/thr/64 rss_kib: W 5264 P 4840 cost 1.088 [1.084, 1.090] LOSS\ntcp/on/thr/1024 msgs_per_s: W 2.472e+05 P 2.232e+05 no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W 7711 P 7123 no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W 5272 P 4840 no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 14.37 P 11.23 cost 1.279 [1.069, 1.728] LOSS\nmulticast/off/rtt/8 rtt_p99_us: W 20.54 P 15.09 cost 1.361 [1.121, 1.944] LOSS\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 7594 P 6492 cost 1.170 [0.917, 1.309] TIE\nmulticast/off/rtt/8 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.083] LOSS\nmulticast/off/rtt/64 rtt_p50_us: W 13.14 P 11.22 cost 1.171 [0.756, 1.604] TIE\nmulticast/off/rtt/64 rtt_p99_us: W 17.59 P 14.9 cost 1.181 [0.785, 1.869] TIE\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 7621 P 6462 cost 1.179 [0.838, 1.417] TIE\nmulticast/off/rtt/64 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.071] LOSS\nmulticast/off/rtt/1024 rtt_p50_us: W 13.95 P 11.73 cost 1.189 [0.716, 1.577] TIE\nmulticast/off/rtt/1024 rtt_p99_us: W 19.76 P 16.37 cost 1.207 [0.694, 2.456] TIE\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 8293 P 6929 cost 1.197 [0.818, 1.286] TIE\nmulticast/off/rtt/1024 rss_kib: W 5192 P 4856 cost 1.069 [1.067, 1.072] LOSS\nmulticast/off/thr/8 msgs_per_s: W 3.275e+05 P 2.09e+05 cost 0.638 [0.540, 1.061] TIE\nmulticast/off/thr/8 cpu_ns_per_msg: W 5198 P 9528 cost 0.546 [0.439, 0.815] WIN\nmulticast/off/thr/8 rss_kib: W 5232 P 4848 cost 1.079 [1.077, 1.080] LOSS\nmulticast/off/thr/64 msgs_per_s: W 3.2e+05 P 2.415e+05 cost 0.755 [0.673, 0.962] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 5341 P 8777 cost 0.608 [0.515, 0.769] WIN\nmulticast/off/thr/64 rss_kib: W 5236 P 4852 cost 1.079 [1.077, 1.084] LOSS\nmulticast/off/thr/1024 msgs_per_s: W 3.017e+05 P 2.435e+05 cost 0.807 [0.791, 1.022] TIE\nmulticast/off/thr/1024 cpu_ns_per_msg: W 5643 P 8713 cost 0.648 [0.637, 0.793] WIN\nmulticast/off/thr/1024 rss_kib: W 5236 P 4856 cost 1.078 [1.077, 1.081] LOSS\nmulticast/on/rtt/8 rtt_p50_us: W 16.45 P 11.39 cost 1.444 [0.997, 1.676] TIE\nmulticast/on/rtt/8 rtt_p99_us: W 21.68 P 14.7 cost 1.475 [0.882, 1.575] TIE\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 7213 P 6057 cost 1.191 [0.889, 1.511] TIE\nmulticast/on/rtt/8 rss_kib: W 5264 P 4852 cost 1.085 [1.068, 1.087] LOSS\nmulticast/on/rtt/64 rtt_p50_us: W 14.12 P 12.13 cost 1.164 [0.817, 1.475] TIE\nmulticast/on/rtt/64 rtt_p99_us: W 18.05 P 16.45 cost 1.098 [0.723, 2.494] TIE\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 6923 P 6122 cost 1.131 [0.864, 1.472] TIE\nmulticast/on/rtt/64 rss_kib: W 5196 P 4856 cost 1.070 [1.065, 1.087] LOSS\nmulticast/on/rtt/1024 rtt_p50_us: W 15.2 P 12.66 cost 1.201 [0.990, 1.814] TIE\nmulticast/on/rtt/1024 rtt_p99_us: W 21.49 P 16 cost 1.343 [0.904, 1.833] TIE\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 7621 P 6429 cost 1.185 [0.855, 1.621] TIE\nmulticast/on/rtt/1024 rss_kib: W 5188 P 4856 cost 1.068 [1.067, 1.089] LOSS\nmulticast/on/thr/8 msgs_per_s: W 4.102e+06 P 3.786e+06 cost 0.923 [0.803, 1.010] TIE\nmulticast/on/thr/8 cpu_ns_per_msg: W 470.7 P 508.6 cost 0.925 [0.815, 0.989] WIN\nmulticast/on/thr/8 rss_kib: W 5228 P 4852 cost 1.077 [1.076, 1.078] LOSS\nmulticast/on/thr/64 msgs_per_s: W 3.156e+06 P 2.267e+06 cost 0.718 [0.643, 0.998] WIN\nmulticast/on/thr/64 cpu_ns_per_msg: W 603 P 901.4 cost 0.669 [0.606, 0.899] WIN\nmulticast/on/thr/64 rss_kib: W 5236 P 4852 cost 1.079 [1.077, 1.082] LOSS\nmulticast/on/thr/1024 msgs_per_s: W 3.089e+05 P 2.295e+05 cost 0.743 [0.659, 0.998] WIN\nmulticast/on/thr/1024 cpu_ns_per_msg: W 5693 P 8989 cost 0.633 [0.533, 0.794] WIN\nmulticast/on/thr/1024 rss_kib: W 5232 P 4852 cost 1.078 [1.077, 1.081] LOSS\n\nWindows x64 table:\ntcp/off/rtt/8 rtt_p50_us: W 44.3 P 48.6 cost 0.912 [0.908, 0.916] WIN\ntcp/off/rtt/8 rtt_p99_us: W 55.1 P 61.7 cost 0.893 [0.870, 0.901] WIN\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 3.033e+04 P 3.191e+04 cost 0.950 [0.875, 0.981] WIN\ntcp/off/rtt/8 rss_kib: W 1.179e+04 P 1.178e+04 cost 1.001 [0.997, 1.004] TIE\ntcp/off/rtt/64 rtt_p50_us: W 44.4 P 48.7 cost 0.912 [0.904, 0.916] WIN\ntcp/off/rtt/64 rtt_p99_us: W 55.4 P 62.6 cost 0.885 [0.863, 0.903] WIN\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 2.888e+04 P 3.271e+04 cost 0.883 [0.861, 0.903] WIN\ntcp/off/rtt/64 rss_kib: W 1.179e+04 P 1.175e+04 cost 1.003 [1.000, 1.004] TIE\ntcp/off/rtt/1024 rtt_p50_us: W 44.9 P 49.5 cost 0.907 [0.905, 0.913] WIN\ntcp/off/rtt/1024 rtt_p99_us: W 57.2 P 64.3 cost 0.890 [0.860, 0.949] WIN\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 2.976e+04 P 3.285e+04 cost 0.906 [0.816, 0.968] WIN\ntcp/off/rtt/1024 rss_kib: W 1.18e+04 P 1.18e+04 cost 1.000 [0.997, 1.003] TIE\ntcp/off/thr/8 msgs_per_s: W - P - no verdict (too-few)\ntcp/off/thr/8 cpu_ns_per_msg: W - P - no verdict (too-few)\ntcp/off/thr/8 rss_kib: W - P - no verdict (too-few)\ntcp/off/thr/64 msgs_per_s: W 4.594e+04 P 4.554e+04 no verdict (too-few)\ntcp/off/thr/64 cpu_ns_per_msg: W 2.76e+04 P 2.96e+04 no verdict (too-few)\ntcp/off/thr/64 rss_kib: W 1.151e+04 P 1.158e+04 no verdict (too-few)\ntcp/off/thr/1024 msgs_per_s: W - P 4.352e+04 no verdict (too-few)\ntcp/off/thr/1024 cpu_ns_per_msg: W - P 3.106e+04 no verdict (too-few)\ntcp/off/thr/1024 rss_kib: W - P 1.159e+04 no verdict (too-few)\ntcp/on/rtt/8 rtt_p50_us: W 45.1 P 49.3 cost 0.915 [0.911, 0.919] WIN\ntcp/on/rtt/8 rtt_p99_us: W 57.1 P 64.9 cost 0.880 [0.869, 0.944] WIN\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 2.948e+04 P 3.268e+04 cost 0.902 [0.845, 0.995] WIN\ntcp/on/rtt/8 rss_kib: W 1.178e+04 P 1.178e+04 cost 0.999 [0.998, 1.004] TIE\ntcp/on/rtt/64 rtt_p50_us: W 45.2 P 49.3 cost 0.917 [0.915, 0.923] WIN\ntcp/on/rtt/64 rtt_p99_us: W 56.6 P 65.1 cost 0.869 [0.853, 0.973] WIN\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 3.007e+04 P 3.159e+04 cost 0.952 [0.861, 1.021] TIE\ntcp/on/rtt/64 rss_kib: W 1.18e+04 P 1.178e+04 cost 1.002 [0.999, 1.004] TIE\ntcp/on/rtt/1024 rtt_p50_us: W 45.9 P 50 cost 0.918 [0.913, 0.926] WIN\ntcp/on/rtt/1024 rtt_p99_us: W 56.3 P 63.7 cost 0.884 [0.813, 0.907] WIN\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 2.988e+04 P 3.196e+04 cost 0.935 [0.919, 1.052] TIE\ntcp/on/rtt/1024 rss_kib: W 1.178e+04 P 1.178e+04 cost 1.000 [0.997, 1.003] TIE\ntcp/on/thr/8 msgs_per_s: W 2.918e+06 P 2.728e+06 cost 0.935 [0.928, 0.993] WIN\ntcp/on/thr/8 cpu_ns_per_msg: W 642.7 P 640.3 cost 1.004 [0.980, 1.055] TIE\ntcp/on/thr/8 rss_kib: W 1.155e+04 P 1.16e+04 cost 0.996 [0.991, 0.997] WIN\ntcp/on/thr/64 msgs_per_s: W 1.048e+06 P 9.121e+05 cost 0.870 [0.784, 0.915] WIN\ntcp/on/thr/64 cpu_ns_per_msg: W 1408 P 1455 cost 0.968 [0.941, 1.049] TIE\ntcp/on/thr/64 rss_kib: W 1.152e+04 P 1.164e+04 cost 0.989 [0.988, 0.991] WIN\ntcp/on/thr/1024 msgs_per_s: W - P - no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W - P - no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W - P - no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 265.3 P 265.1 cost 1.001 [0.994, 1.003] TIE\nmulticast/off/rtt/8 rtt_p99_us: W 313.9 P 313.2 cost 1.002 [1.001, 1.013] LOSS\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 1.885e+05 P 1.856e+05 cost 1.015 [0.938, 1.070] TIE\nmulticast/off/rtt/8 rss_kib: W 1.17e+04 P 1.421e+04 cost 0.823 [0.822, 0.824] WIN\nmulticast/off/rtt/64 rtt_p50_us: W 265.7 P 266.5 cost 0.997 [0.992, 1.014] TIE\nmulticast/off/rtt/64 rtt_p99_us: W 318.3 P 315.7 cost 1.008 [0.978, 1.046] TIE\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 1.801e+05 P 1.876e+05 cost 0.960 [0.889, 1.042] TIE\nmulticast/off/rtt/64 rss_kib: W 1.173e+04 P 1.418e+04 cost 0.827 [0.825, 0.829] WIN\nmulticast/off/rtt/1024 rtt_p50_us: W 265.9 P 266 cost 1.000 [0.999, 1.007] TIE\nmulticast/off/rtt/1024 rtt_p99_us: W 329.8 P 328.7 cost 1.003 [0.942, 1.035] TIE\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 1.924e+05 P 1.869e+05 cost 1.030 [0.928, 1.074] TIE\nmulticast/off/rtt/1024 rss_kib: W 1.17e+04 P 1.42e+04 cost 0.824 [0.822, 0.826] WIN\nmulticast/off/thr/8 msgs_per_s: W 5617 P 5508 cost 0.981 [0.966, 0.987] WIN\nmulticast/off/thr/8 cpu_ns_per_msg: W 1.865e+05 P 1.906e+05 cost 0.979 [0.928, 1.016] TIE\nmulticast/off/thr/8 rss_kib: W 1.138e+04 P 1.4e+04 cost 0.813 [0.812, 0.818] WIN\nmulticast/off/thr/64 msgs_per_s: W 5630 P 5506 cost 0.978 [0.975, 0.989] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 1.851e+05 P 1.897e+05 cost 0.976 [0.961, 0.988] WIN\nmulticast/off/thr/64 rss_kib: W 1.144e+04 P 1.399e+04 cost 0.818 [0.813, 0.818] WIN\nmulticast/off/thr/1024 msgs_per_s: W 5380 P 5237 cost 0.973 [0.951, 0.985] WIN\nmulticast/off/thr/1024 cpu_ns_per_msg: W 1.861e+05 P 1.869e+05 cost 0.996 [0.964, 1.003] TIE\nmulticast/off/thr/1024 rss_kib: W 1.143e+04 P 1.398e+04 cost 0.818 [0.816, 0.818] WIN\nmulticast/on/rtt/8 rtt_p50_us: W 267 P 266.6 cost 1.002 [0.998, 1.027] TIE\nmulticast/on/rtt/8 rtt_p99_us: W 318 P 323 cost 0.985 [0.965, 1.039] TIE\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 1.886e+05 P 1.851e+05 cost 1.019 [0.922, 1.057] TIE\nmulticast/on/rtt/8 rss_kib: W 1.168e+04 P 1.416e+04 cost 0.825 [0.824, 0.827] WIN\nmulticast/on/rtt/64 rtt_p50_us: W 266.3 P 267 cost 0.997 [0.997, 1.007] TIE\nmulticast/on/rtt/64 rtt_p99_us: W 320.4 P 318 cost 1.008 [0.968, 1.126] TIE\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 1.893e+05 P 1.85e+05 cost 1.023 [0.959, 1.033] TIE\nmulticast/on/rtt/64 rss_kib: W 1.172e+04 P 1.419e+04 cost 0.826 [0.823, 0.826] WIN\nmulticast/on/rtt/1024 rtt_p50_us: W 267.3 P 266.6 cost 1.003 [0.999, 1.004] TIE\nmulticast/on/rtt/1024 rtt_p99_us: W 319.7 P 327.6 cost 0.976 [0.929, 1.002] TIE\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 1.934e+05 P 1.867e+05 cost 1.036 [1.005, 1.046] LOSS\nmulticast/on/rtt/1024 rss_kib: W 1.173e+04 P 1.42e+04 cost 0.826 [0.824, 0.828] WIN\nmulticast/on/thr/8 msgs_per_s: W 3.579e+05 P 2.424e+05 cost 0.677 [0.634, 0.698] WIN\nmulticast/on/thr/8 cpu_ns_per_msg: W 3005 P 4173 cost 0.720 [0.697, 0.743] WIN\nmulticast/on/thr/8 rss_kib: W 1.145e+04 P 1.4e+04 cost 0.818 [0.815, 0.820] WIN\nmulticast/on/thr/64 msgs_per_s: W 1.067e+05 P 8.072e+04 cost 0.757 [0.737, 0.765] WIN\nmulticast/on/thr/64 cpu_ns_per_msg: W 9623 P 1.227e+04 cost 0.784 [0.740, 0.794] WIN\nmulticast/on/thr/64 rss_kib: W 1.143e+04 P 1.398e+04 cost 0.817 [0.814, 0.819] WIN\nmulticast/on/thr/1024 msgs_per_s: W 5473 P 5177 cost 0.946 [0.923, 0.971] WIN\nmulticast/on/thr/1024 cpu_ns_per_msg: W 1.891e+05 P 1.879e+05 cost 1.006 [0.997, 1.018] TIE\nmulticast/on/thr/1024 rss_kib: W 1.142e+04 P 1.398e+04 cost 0.817 [0.813, 0.820] WIN",
+      "changes_bullets": [
+        "scripts/host-bench/perf_probe.c: the program transport hands in at most what the link takes, halving a call Z_EINVAL refuses; another refusal is said and closes the link.",
+        "crates/wz-session-core/src/app_link_table.rs: hold_remainder_within holds the front that fits the bound and says how much; crates/wz-runtime-coop/src/app_link.rs: Held::send_all and AppStreamSocket::write return what was taken, so write_all waits for room.",
+        "crates/wz-session-core/src/face_table.rs: PeerRows takes its rows from a storage of its own, lent or taken on use; FaceTable::made_with.",
+        "crates/wz-capi-coop/src/arena.rs, engine.rs, engine/registry.rs: ArenaPart::FacePeers, one row per member of each group the session joins, lent beside the face table.",
+        "docs/design/rss-parity.md: the resident set of the pico ABI against zenoh-pico, part by part, and the steps that close it.",
+        "Inventory: debt-pico-rss-above-zenoh-pico, debt-pico-multicast-round-trip-and-receive-cost, debt-windows-perf-unicast-throughput-unmeasured, debt-coop-reliable-puts-lost-on-a-busy-host."
+      ],
+      "verification_bullets": [
+        "Linux matrix: bx --command pico-perf at e359527c85, host held alone, 3 repetitions; readings by perf_matrix.readings over its perf.json. The table deploy/pico_perf_ceiling.json has no row filled, so --gate --without-external reads FAIL on every row by its own sentence.",
+        "Windows x64 matrix: pico_windows_package.py --build OUT --profile host-peer-ext --arch x64 --form single, perf_matrix.py windows-plan PKG PKG plan.json, perf_matrix.ps1 -Mode all -Reps 3 -ClientCpus 2,3,4,5 -ServerCpus 6,7,8,9; 152 measured, 28 disturbed, 36 not applicable.",
+        "Program transport: env PICO_CMP_PERF_TRANSPORTS=program bash scripts/pico-compare.sh perf 1 8,64,1024 before the fix lost every throughput cell; after it lost none (batching on 8 B 5.82M msg/s, off 8 B 1.26M).",
+        "Program transport tests: wz-session-core --features app-link app_link_table 62 passed; wz-runtime-coop app_link 39 passed with and without default features; clippy -D warnings on both crates.",
+        "RSS step: PERF_SMAPS=1 tcp and multicast rtt 8 B, 3 repetitions, both arms on one host: main stack 20-28 KiB (was 140), rss_kib cost 1.033-1.039 (was 1.068-1.093).",
+        "RSS step tests: wz-session-core face_table 15 passed, wz-capi-coop 523 and 398 passed in two feature sets, wz-capi-pico 623 passed; clippy -D warnings on each.",
+        "Tail loss: a reordered due walk (read the first held unit, then judge the lease) was tested under four CPU hogs on the pinned CPUs and did not stop the loss, so it is not landed."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Windows x86 and x64 matrices at dff81b9d55 are running; their table is the next round.",
+        "Lane: reliable puts lost on a busy host (reader starved of the session lock during a put loop).",
+        "Lane: multicast receive and round trip (a received message 7,248 Ir against 3,527).",
+        "Lane: RSS, library text resident 480 KiB against 272.",
+        "Windows unicast throughput cells: attribute the foreign CPU use with an ETW trace of one cell."
+      ]
+    },
+    "Round 4807": {
+      "decision_summary": "Repay the pre-push round_fed_gates reds main carried after Round 4787 (19 gates on 11e78ecbb, four more from later landings): census rows for added or moved files (capi-coop column, filter_scope, link_sets, once_rows into runtime-coop, pump_rows, pico link_sets and door_links, session-core face_table and others), system-layer rows and column and ports-book tests moved into the sim world, dead face-departures legs dropped, own-space witness tests on the remote decl table, doc-merge and narrow-vle rows of retired readers, tokio sockets that are no wz link classified, pico options read through typed fns, the replication recipe read from code, self-report trackers named, and limit_read: the session key bound read from the engine, storage-sizing reads allowed with reasons, a kind's build bound kept as its share of the one table. Two debts registered: the round wait blind to link deadlines, the pico hub listeners read from the build.",
+      "changes_bullets": [
+        "scripts/lib: released_port_gate, limit_read_gate ALLOWED rows with reasons, narrow_vle_read_census rows dropped, replication_fingerprint_recipe_gate strips comments, self_report_lint baseline, pico_upstream_programs citations, nondefault-tests-gate face-departures legs dropped.",
+        "wz-runtime-tokio: seam and tuning markers on the face waker and handed-over TCP read; wz-session-core: record readers' docs, own-space witness tests; wz-capi-port: SessionEngine::longest_key refuses a key past the session's bound before its prefix is declared.",
+        "wz-capi-pico: queryable_asks, transport_listener_history, link_listener_asks; wz-capi-coop: column and ports-book tests over the sim world; wz-runtime-coop: pool buffer constant, unused params import; wz-capi-core: no-liveliness test under cfg(test).",
+        "docs: zenoh-logic-as-sce-kinds files.md, S5, S7, S10, crates.md rows; deterministic-tests system-layer.tsv rows; docs/.atomic two debt rows."
+      ],
+      "verification_bullets": [
+        "Every round_fed_gates entry of .githooks/pre-push and upstream_citation_anchor_gate --resolve-if-pinned run on this branch: all pass but silent_skip_gate (capi-core faces.rs:15566 fixed-keys test from e3defacc75, whose profile is on an unlanded branch; told its owners).",
+        "Through bx on pc2: clippy --all-targets -D warnings of wz-session-core, wz-capi-port, wz-capi-core, wz-capi-coop, wz-capi-pico, wz-ext-pubsub, wz-runtime-coop, wz-runtime-tokio rc 0; tests coop 384, core 2064, pico 625, runtime-coop lib pass; cargo fmt --check clean.",
+        "session_tables tests 160 pass after the of_kind change was taken back (a region table no open limited lost its per-kind bound); key_past tests 6 pass."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "silent_skip_gate stays red until the fixed-keys profile lands with its test changed to expect; debt-pico-hub-listeners-read-the-build and debt-coop-round-wait-blind-to-link-deadlines open."
+      ]
+    },
+    "Round 4808": {
+      "decision_summary": "The code of the pico C library is held to be the same at every capacity its build states (owner direction 2026-12-01: a capacity is data, not code). A new Layer C1cs leg, scripts/lib/capacity_text_gate.py, builds each pico size case with every bound limit at the build defaults and at an MCU image's values (deploy/zephyr-capi-pico/prj.conf) and compares their text function by function, an integer generic argument read as one function; deploy/capacity_text.json carries today's capacity-dependent functions (131 over three cases, 9,411 bytes of difference) as a shrink-only ratchet. Bytes, not instructions, are compared: four functions in five differed instruction by instruction through register choice and copies, which says nothing a size reads.",
+      "changes_bullets": [
+        "scripts/lib/capacity_text_gate.py (new), deploy/capacity_text.json (new): the gate and its table.",
+        "scripts/run-ci.sh: Layer C1cs leg capacity_text_gate after the inline copies gate, C0 selftest leg; scripts/lib/round_fed_gate_reach.py: its row.",
+        "scripts/lib/link_policy_table.py: cites R4800, the round that filed it."
+      ],
+      "verification_bullets": [
+        "capacity_text_gate.py --check passes on the fleet, whole and as shard 1 of 2; --selftest 19 checks pass with controls.",
+        "Layer A passes; Layer C0's failing legs are main's (each failed on main at 08:37 too) except python_floor_lint, which this item's first commit moved and its last one fixed (0 findings).",
+        "Measured: pico-api-coop-nostd 78 functions differ (+2,779 bytes net), pico-peer-coop 34 (+329), pico-client-coop-nostd 19 (+119)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The carried functions are refactored to one body over a slice with the capacity read from the session snapshot (two branches in progress); each lowers its rows. Step B of the owner limits decision lands once the functions it moves no longer move."
+      ]
+    },
+    "Round 4809": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the protocol model of the program's transport gets its inductive invariant, checked by Apalache; the TLAPS proof for every size is the remaining part of the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport.tla: IndInv (TypeOK and IndRest: 8 global and 36 per-link conjuncts, each named), Apalache type annotations; AppTransportService.tla annotated.",
+        "docs/formal/app-transport/apalache/AppTransportInductive.tla: two sizes of constants, a bounded TypeOK and Safety; README.md says how to run the obligations.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete narrowed to the TLAPS proof and the parts not modelled."
+      ],
+      "verification_bullets": [
+        "Apalache 0.63.0: base, step and implies of IndInv each end EXITCODE: OK at one stream link and at a stream and a datagram link.",
+        "TLC 1.7.4: all 12 configurations of models.json answer as declared (holding runs 256833, 245217 and 30241 distinct states).",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The TLAPS proof of IndInv runs from fingerprints; its failing obligations (writer actions and TypeOK of several actions in the first run) are the next item of the debt."
+      ]
+    },
+    "Round 4810": {
+      "decision_summary": "The tables the capacity text gate named are walked as one body over a slice whose length the table keeps in memory: wz_session_core::bounded::PlacedRows<T, N> (storage sized by the build, rows made, walked and dropped through one body each, made in place with no frame of the table's size) holds the connectivity hub's listener rows, the extension listener rows, the hello table, the face table's kinds and peer chains, and the face table drops over its kept count; a held encoding writes its schema in place; the two relations of a get's legs are typed alike. The code that moves with a capacity falls from 131 functions and 9,411 bytes of difference to 96 and 2,568, and the Windows twin's net text difference between a host's and an MCU's capacities from +2,779 to +2 bytes.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/bounded/placed_rows.rs (new), bounded.rs, face_table.rs, get_legs.rs, scouting_host.rs, sample.rs.",
+        "crates/wz-capi-pico/src/connectivity.rs, session_ext.rs; crates/wz-capi-port/src/ext_listeners.rs; crates/wz-capi-coop/src/engine/registry.rs; crates/wz-runtime-coop/src/faces.rs.",
+        "deploy/capacity_text.json: the carry the gate reads now (five rows rose 9-181 B where inlining moved once the walks went out of line); scripts/lib/limit_read_gate.py: connectivity rows dropped, the doubled QUERY_LEGS row kept once.",
+        "crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs: each test takes its program permit first (a main red of 71af6a393e)."
+      ],
+      "verification_bullets": [
+        "capacity_text_gate.py --check and --selftest pass; limit_read_gate.py --check and --selftest pass.",
+        "Layer C1pc passes (both engines, it, clippy) on the integration branch.",
+        "Per crate through bx: wz-session-core --lib 2075 passed; wz-capi-port ext_listeners 9 and 10 (reentrant); wz-capi-coop --lib (group,query,liveliness-get) 513 passed; wz-capi-pico connectivity 12; check and clippy -D warnings of each crate and feature set touched."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "96 functions still move with a capacity (deploy/capacity_text.json); among them put_on_group_rows (a FaceSlots bitset passed by value) and frames that grow with a table (look, hand_history, call_queryables).",
+        "Step B of the owner limits decision (branch pico-preset-1201) lands on top of this once the gate reads its moved functions as carried or gone."
+      ]
+    },
+    "Round 4811": {
+      "decision_summary": "Fix the defect Round 4806 found and could not fix: on a busy host the cooperative engine lost puts it answered as sent on a reliable stream under congestion control block, on Linux and on Windows alike, while zenoh-pico 1.10.2 lost none in the same cells.\n\nA face's read step served the session's time (the lease judgement and the keep-alive it owes) only where its walk began or where it took nothing. A side reading a run of input that did not end, the listener under a saturating publisher, therefore sent no keep-alive for as long as the run lasted, and the publisher's lease ran out; the publisher then lost its subscriber and answered every later put as sent with no face awake. While the publisher's reading thread lost the session lock to a put loop that took it again at once, no lease judgement ran at all on that side, which hid the defect on an idle host and turned a busy one into a 9-second cliff (the 10 s lease after the last read before the loop).\n\nThree changes pay it. The due walk reads the first unit the link holds before it judges the lease. A run of input reads the session clock at every unit and serves the session's time when it comes, as the transport's own turn does. And the session lock is taken in turns once a take waits, so a put that releases the lock and takes it again does not pass a waiting reader; a take that finds no one waiting costs one atomic load more than before. A handoff on every lock of the library (wz-host-sync) was tried first and withdrawn: the library's owe-then-try pattern reads a failed try as a holder that will see the debt, which a handed lock breaks.\n\nThe landing of Round 4806 merged its item with a conflict in the store and kept the tip's side, so the four debts that round filed never reached main. This round files them again, files the busy-host loss as paid, and files the dropping merge as a debt of its own.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/face_read/walk.rs: a Due walk reads its first held unit before serve; a run of input reads FaceRx::time_now at every unit and serves the session's time when it is due.",
+        "crates/wz-runtime-coop/src/session_drive.rs: SessionPump and LinkSession now_ms, the clock a face read asks between units.",
+        "crates/wz-capi-coop/src/engine.rs: SessionTurns on CoreLock, takes in turns once one waits, try_lock refused while a take waits; engine/direct.rs LinkRx::time_now.",
+        "crates/wz-capi-coop/src/tests/listen_host.rs: a client putting back to back for 3 s at a 1 s lease keeps its link and every put answered as sent is heard; on failure it names why each side ended and the keep-alives each sent.",
+        "Inventory: debt-pico-rss-above-zenoh-pico, debt-pico-multicast-round-trip-and-receive-cost, debt-windows-perf-unicast-throughput-unmeasured filed again; debt-coop-reliable-puts-lost-on-a-busy-host filed as paid; debt-land-merge-drops-store-entries."
+      ],
+      "verification_bullets": [
+        "wz-session-core face_read 15 passed with storage-profile and session-unicast, including the run-of-input test that fails before the change; clippy -D warnings.",
+        "wz-capi-coop 386 passed by default, session_turns 2 passed, listen_host 14 passed in 20 of 20 runs with listen, query, queryable and threads; clippy -D warnings with those features; wz-runtime-coop lib and clippy; wz-capi-pico 625 passed and clippy.",
+        "Without the fixes the back-to-back test passes 20 of 20 on an idle host, so it holds the read turn, not the original loss; with the lock turns alone it failed 1 of 20 (client Lease(Expired), 1,416,711 sent and 10,224 heard), which located the keep-alive defect.",
+        "Busy host, one Linux machine, four nice-5 CPU hogs on the pinned CPUs, scripts/pico-compare.sh perf 5 64 with tcp, batching on, thr: before, puts lost in 2 of 5 repetitions (481 and 629); with the walk order alone, 3 of 5 (up to 26,855,980); after, 0 of 5 at 6.10 to 6.71 M msg/s."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Windows x64 and x86 matrices re-read the busy-host cells with a package built after this landing.",
+        "The landing queue integrator: merge a store conflict entry by entry (debt-land-merge-drops-store-entries), owned by the bx queue.",
+        "Multicast lane mcast-lane-1201: receive 3,372 Ir against 3,527, its rtt matrix is being measured before it lands."
+      ]
+    },
+    "Round 4812": {
+      "decision_summary": "Step B of the owner's limits decision of 2026-12-01: no preset table lives in code (SessionLimits::PICO_PRESET is no longer generated), the pico preset's Kconfig states only bounds zenoh-pico itself has (MAX_FACES, UDP_PORT_SLOTS, MAX_TASKS, MAX_ACCEPT_PENDING, RX_POOL_BUFFERS, TX_POOL_SLOTS, APP_LINK_QUEUE_BYTES), each reason citing zenoh-pico, which wz_config.py now refuses a preset without; the two MCU images state the other values in their own Kconfig, unchanged value for value. With the tables walked as one body over a slice (Round of item 372), the larger capacities this moves the size cases to cost no code: the Windows twin's session text falls 1,768 bytes. The capacity text gate prints a row a landing tightened and refuses nothing for it.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: [limit.pico_preset] kept on 7 limits with zenoh-pico citations; scripts/lib/wz_config.py: the rule, the citation check and its selftest, PICO_PRESET no longer emitted; regenerated limits_generated.rs, Kconfig.limits, Kconfig.capabilities, zenoh-pico_defconfig.",
+        "deploy/zephyr-capi-pico/prj.conf and zephyr-mcu-speed/arm_w.conf state their own 25 and 24 values.",
+        "Code and tests that read PICO_PRESET read BUILD or a stated snapshot (session-core limits, limit_corpus, limit_binding; capi-coop arena tests; capi-pico session_memory_door); docs/c-abi-engine-and-memory.md notes Q3 superseded.",
+        "scripts/lib/capacity_text_gate.py: a tighter row is printed, not refused; deploy/capacity_text.json: the carry now read.",
+        "Register: debt-pico-preset-table-in-code paid by this item."
+      ],
+      "verification_bullets": [
+        "Every limit of the two MCU images and of the zenoh-pico defconfig compared before and after with kconfiglib: the MCU images unchanged (122 values each); the defconfig moves only the 37 values zenoh-pico bounds by no count, to the build's.",
+        "wz_config.py --check, --selftest (580 arms) and --check-presets pass; Layer C1pc passes; wz-session-core limit tests, wz-capi-coop arena tests, clippy of both pass.",
+        "Layer C1cs against main at the same base: sessions text of every pico coop case falls (Windows twin 244,739 to 242,971; peer 80,192 to 80,017; client 60,989 to 60,786; on-use 68,543 to 68,372), connectivity 7,082 to 7,039; its other failing legs are main's and each failed at the base too.",
+        "capacity_text_gate.py --selftest passes; --measure reads 55, 22 and 17 functions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "94 functions still move with a capacity; CoopEngine::look grew on main (34 to 58 B) before this item: its frame holds a value sized by a table.",
+        "Main's C1cs ratchets (sessions, connectivity, inline copies) are red at the base; this item lowers each it touches."
+      ]
+    },
+    "Round 4813": {
+      "decision_summary": "Merge the atomic store key by key when the landing queue merges an item whose store conflicts with the tip, so an item's store mutations can no longer vanish on landing.\n\nRound 4806's item lost its four inventory entries: the integrator took the tip's side of a conflict in docs/.atomic/workspace.atomic.json because the file is declared a derive output, and re-deriving a cumulative store does not bring an item's own entries back. bx (484209fa) now refuses such an item instead, and runs a merge program a repository declares per path. This round gives the store its program: every keyed collection of the AtomicStore merges entry by entry against the common ancestor, one side's change is taken, and a key both sides changed differently, a deletion against an edit, or a schema generation or scalar both sides changed is refused by name, which the queue reports as the conflict. Entries merge whole, not field by field, because a section's fields carry invariants together. The ledger's sealed segments are not cumulative files and stay out of the declaration; their rows in the main file merge by file. A copy that is not in the store's own serialization is refused rather than rewritten, so a merge that changes nothing reproduces the file byte for byte. It lands on its own, as the queue merges with the base's version of the program.",
+      "changes_bullets": [
+        "scripts/lib/atomic_store_merge.py: the three-way merge of the store, driver form O A B P and --selftest.",
+        "bx.toml: [land.merge.atomic-store] declares the driver for docs/.atomic/workspace.atomic.json.",
+        "scripts/run-ci.sh: Layer C0 runs the merge selftest.",
+        "Inventory: debt-land-merge-drops-store-entries says both halves are in place and what pays it in full."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/atomic_store_merge.py --selftest: 27 cases ok, including refusals by key and byte-for-byte round trips of the main file and the 9 ledger segments.",
+        "Item 368 three-way (ancestor e359527c85, tip 33a46681ac, item 0c035d5821): rc 0, 396 inventory entries (387 + 5 + 4), and mnemosyne-cli validate-workspace on the tip tree with the merged store: T1 new +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "An item whose store conflicts with the tip, landed through the queue, pays the debt in full."
+      ]
+    },
+    "Round 4814": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the inductive invariant of the program transport's protocol is proved with TLAPS for every number of links, writers and bytes; the refinement of the promise for every size and the parts not modelled remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransportProof.tla: InitIndInv, StepIndInv (one case per action, split into the typing, global and per-link conjuncts, with lemmas for the three writer actions), IndInvSafe and SpecIndInv.",
+        "docs/formal/app-transport/AppTransport.tla: every UNCHANGED names its variables flat instead of the grouped tuples, which the SMT backend could not unfold; README.md says how to run the proof.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete left with the TLAPS refinement proof and the parts not modelled."
+      ],
+      "verification_bullets": [
+        "tlapm (1.6.0-pre at 8759f9cb, built from source) --method smt --stretch 5 on AppTransportProof.tla with no cache: All 5928 obligations proved.",
+        "TLC 1.7.4 after the UNCHANGED change: AppTransport.cfg 256833 and AppTransport_live.cfg 30241 distinct states, as before.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The TLAPS proof of Refines (the protocol refines AppTransportService under StOf and CallOf) is the next item of the debt."
+      ]
+    },
+    "Round 4815": {
+      "decision_summary": "Owner instruction 2026-12-01 (repay every red no other session owns): the reds of hosted run 46581468226 and of the local gates on main are repaid as one integration: the codegen lanes (B, B2, F), test layers C1ak, C1c, C1m, C1bk and E, Layer Vmiri (three Stacked Borrows faults) and the kit images' rows (Qzb chains, the admin image's bound and text). The slot reply table keeps the boxed slots c16f10b447 chose: a refused reply is refused before it is boxed, and the tests state one box a held reply.",
+      "changes_bullets": [
+        "codegen: each generated unit in a module of its own (one document digest a unit), out/ regenerated, backends that refuse the Query entry's variant named, footprint witness of codec-keep-alive by the read the demo links.",
+        "Vmiri: a placed region's tables reached after placing it, a row's lend cell borrowed shared across a pump step, the cells whose actions point into them marked !Unpin.",
+        "runtime-tokio and integration: the shm reactor ends with the last thing it polls, frame test helpers gated by their callers, the iface arm's device picked from the test's netns.",
+        "session-core and session-lwip: lent record classes built where the walk is, MappingSpaces imported only where named, one-kind payloads and a group test's Push read by let.",
+        "session-mcu: a session's layer made inside its pump's future (the zephyr-fixed chain 16032 to 11352), a slot reply refused before it is boxed; C1ak, C1c and C1m guards held to the tests added.",
+        "deploy rows: zephyr-fixed and zephyr-fixed-tcp chains, admin image bound 11316 and text 356088 with owners."
+      ],
+      "verification_bullets": [
+        "run-ci.sh --layer B, F, C1ak, C1c, C1bk, C1m and E on the integration tree: pass (C1m and C1bk again after the last fixes).",
+        "run-ci.sh --layer Vmiri on the Miri lane: pass, 139, 106, 42, 50 and 16 tests.",
+        "kit-lane.sh build of the eight Zephyr images on the integration tree after the rebase: every stack, bound and text gate holds; the parent of the layer fix reads the zephyr-fixed chain 16032.",
+        "resource_budget_gate.py --check: 8 images held; stack_frame_gate.py --selftest OK; cargo fmt --check of the touched crates.",
+        "validate-workspace: T1 orphan total 14 before and after."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "rfc--sce-forge-extensions-for-wire-protocol-synthesis/5.j-codegen-backend-coverage"
+      ],
+      "carry_forward_bullets": [
+        "Layer Bc waits on the SCE fix of the tag-except lowering, then the pin moves and the UNLOWERED_ON rows go.",
+        "C1co not reproduced locally; zping line 956 not attributed.",
+        "Vtsan leaves deploy/soft_jobs.json after two consecutive green completed main runs."
+      ]
+    },
+    "Round 4816": {
+      "decision_summary": "Land the multicast round-trip lane and record where the release stands after Rounds 4806 and 4811: Linux on a tree carrying the lane, Windows x86 on the release DLL built at dff81b9d55.\n\nThe lane rebuilds the group receive path so a datagram costs what zenoh-pico's costs. A session that reads only its group waited on the group socket and the session's wake together, so every datagram cost a poll, a recvfrom and a recvfrom that answered EAGAIN, then a whole pump; it now waits in the group receive itself, bounded at 100 ms where the session's wake is left out, the bound zenoh-pico's socket timeout has. A waiting read asks for its turn off the session's due word without the lock; a group step keeps its hold across events no plane reads, hands a member's Push under that hold, and ends a frame that owes no drain without letting go; and the calls a delivery pins go into rows written only as calls arrive, where a fixed vector zeroed 1,608 bytes a message. A received message now costs 3,372 Ir against zenoh-pico's 3,527 (it was 7,248).\n\nLinux (host held alone; the run reached its four hours after waiting for the host and measured 255 of 288 cells, every wz cell measured, none lost): no multicast rtt row loses any more; tcp batching-on throughput wins (5.71M against 5.00M msg/s at 8 B, 5.33M against 3.35M at 64 B); rss_kib still loses on every row (1.029 to 1.060), and tcp rtt loses in five rows (p50 1.175 and 1.194), which instruction counts trace to a unicast receive that costs 1.04 of zenoh-pico's and was there before Round 4811, and a get that costs 1.15; that is a new release-blocking debt with a lane.\n\nWindows x86 (dff81b9d55, before Rounds 4806 and 4811): every tcp rtt p50 wins (0.92 to 0.94), tcp batching-on throughput wins, multicast rss wins (0.89) while tcp rss loses (1.006 to 1.016), and multicast rtt loses by 0.6 to 6 percent in four rows; no cell was lost to a defect of wz. The Windows x64 and x86 matrices of a package built at main after this landing re-read every row.\n\nLinux table:\ntcp/off/rtt/8 rtt_p50_us: W 11.31 P 11.36 cost 0.996 [0.828, 1.314] TIE\ntcp/off/rtt/8 rtt_p99_us: W 14.59 P 13.53 cost 1.079 [0.787, 1.490] TIE\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 6125 P 6170 cost 0.993 [0.806, 1.317] TIE\ntcp/off/rtt/8 rss_kib: W 5040 P 4896 cost 1.029 [1.022, 1.056] LOSS\ntcp/off/rtt/64 rtt_p50_us: W 12.8 P 10.95 cost 1.169 [0.807, 1.436] TIE\ntcp/off/rtt/64 rtt_p99_us: W 16.88 P 18.04 cost 0.936 [0.772, 1.380] TIE\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 6729 P 6218 cost 1.082 [0.895, 1.349] TIE\ntcp/off/rtt/64 rss_kib: W 5044 P 4896 cost 1.030 [1.025, 1.052] LOSS\ntcp/off/rtt/1024 rtt_p50_us: W 14.71 P 12.32 cost 1.194 [1.079, 1.259] LOSS\ntcp/off/rtt/1024 rtt_p99_us: W 18.32 P 17.03 cost 1.076 [1.003, 1.232] LOSS\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 7009 P 6108 cost 1.148 [0.941, 1.309] TIE\ntcp/off/rtt/1024 rss_kib: W 5044 P 4900 cost 1.029 [1.021, 1.058] LOSS\ntcp/off/thr/8 msgs_per_s: W 3.072e+05 P 2.794e+05 cost 0.909 [0.810, 1.123] TIE\ntcp/off/thr/8 cpu_ns_per_msg: W 6063 P 6683 cost 0.907 [0.826, 1.117] TIE\ntcp/off/thr/8 rss_kib: W 5088 P 4888 cost 1.041 [1.037, 1.042] LOSS\ntcp/off/thr/64 msgs_per_s: W 3.069e+05 P 3.338e+05 cost 1.088 [0.920, 1.148] TIE\ntcp/off/thr/64 cpu_ns_per_msg: W 6233 P 5649 cost 1.103 [0.959, 1.137] TIE\ntcp/off/thr/64 rss_kib: W 5096 P 4892 cost 1.042 [1.038, 1.043] LOSS\ntcp/off/thr/1024 msgs_per_s: W 9.427e+05 P 2.405e+05 cost 0.255 [0.168, 0.889] WIN\ntcp/off/thr/1024 cpu_ns_per_msg: W 2054 P 6041 cost 0.340 [0.202, 1.092] TIE\ntcp/off/thr/1024 rss_kib: W 5096 P 4888 cost 1.043 [1.038, 1.043] LOSS\ntcp/on/rtt/8 rtt_p50_us: W 14.38 P 12.24 cost 1.175 [1.134, 1.249] LOSS\ntcp/on/rtt/8 rtt_p99_us: W 17.63 P 15.21 cost 1.159 [1.053, 1.333] LOSS\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 6945 P 5943 cost 1.168 [1.062, 1.238] LOSS\ntcp/on/rtt/8 rss_kib: W 5168 P 4896 cost 1.056 [1.048, 1.057] LOSS\ntcp/on/rtt/64 rtt_p50_us: W 12.74 P 12.21 cost 1.044 [0.771, 1.490] TIE\ntcp/on/rtt/64 rtt_p99_us: W 17.26 P 15.34 cost 1.126 [0.732, 1.436] TIE\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 6872 P 6119 cost 1.123 [1.031, 1.248] LOSS\ntcp/on/rtt/64 rss_kib: W 5156 P 4892 cost 1.054 [1.029, 1.070] LOSS\ntcp/on/rtt/1024 rtt_p50_us: W 13.69 P 10.78 cost 1.269 [0.955, 1.320] TIE\ntcp/on/rtt/1024 rtt_p99_us: W 17.47 P 14.05 cost 1.243 [0.919, 1.291] TIE\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 7050 P 6362 cost 1.108 [1.055, 1.242] LOSS\ntcp/on/rtt/1024 rss_kib: W 5180 P 4900 cost 1.057 [1.051, 1.069] LOSS\ntcp/on/thr/8 msgs_per_s: W 5.708e+06 P 5.003e+06 cost 0.876 [0.585, 0.945] WIN\ntcp/on/thr/8 cpu_ns_per_msg: W 312.9 P 375.3 cost 0.834 [0.759, 0.852] WIN\ntcp/on/thr/8 rss_kib: W 5092 P 4896 cost 1.040 [1.037, 1.042] LOSS\ntcp/on/thr/64 msgs_per_s: W 5.328e+06 P 3.349e+06 cost 0.628 [0.601, 0.710] WIN\ntcp/on/thr/64 cpu_ns_per_msg: W 344.2 P 535.7 cost 0.643 [0.589, 0.688] WIN\ntcp/on/thr/64 rss_kib: W 5100 P 4888 cost 1.043 [1.039, 1.044] LOSS\ntcp/on/thr/1024 msgs_per_s: W 6.475e+05 P 1.885e+05 no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W 2751 P 5858 no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W 5100 P 4884 no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 10.51 P 9.907 cost 1.061 [0.977, 1.405] TIE\nmulticast/off/rtt/8 rtt_p99_us: W 13.11 P 12.9 cost 1.016 [0.928, 1.364] TIE\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 5590 P 5670 cost 0.986 [0.835, 1.117] TIE\nmulticast/off/rtt/8 rss_kib: W 5192 P 4904 cost 1.059 [1.023, 1.061] LOSS\nmulticast/off/rtt/64 rtt_p50_us: W 10.31 P 12.62 cost 0.817 [0.686, 1.156] TIE\nmulticast/off/rtt/64 rtt_p99_us: W 12.4 P 15.87 cost 0.782 [0.684, 1.270] TIE\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 5514 P 6020 cost 0.916 [0.878, 1.073] TIE\nmulticast/off/rtt/64 rss_kib: W 5200 P 4908 cost 1.059 [1.021, 1.073] LOSS\nmulticast/off/rtt/1024 rtt_p50_us: W 12.6 P 10.57 cost 1.192 [0.978, 1.320] TIE\nmulticast/off/rtt/1024 rtt_p99_us: W 15.87 P 13.5 cost 1.176 [0.914, 1.395] TIE\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 5411 P 5791 cost 0.934 [0.804, 1.096] TIE\nmulticast/off/rtt/1024 rss_kib: W 5200 P 4904 cost 1.060 [1.021, 1.061] LOSS\nmulticast/off/thr/8 msgs_per_s: W 3.474e+05 P 2.832e+05 cost 0.815 [0.778, 0.952] WIN\nmulticast/off/thr/8 cpu_ns_per_msg: W 4568 P 7870 cost 0.580 [0.570, 0.697] WIN\nmulticast/off/thr/8 rss_kib: W 5060 P 4900 cost 1.033 [1.032, 1.035] LOSS\nmulticast/off/thr/64 msgs_per_s: W 3.335e+05 P 2.908e+05 cost 0.872 [0.739, 0.949] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 4732 P 7421 cost 0.638 [0.568, 0.705] WIN\nmulticast/off/thr/64 rss_kib: W 5064 P 4904 cost 1.033 [1.033, 1.033] LOSS\nmulticast/off/thr/1024 msgs_per_s: W 3.119e+05 P 2.617e+05 cost 0.839 [0.632, 1.036] TIE\nmulticast/off/thr/1024 cpu_ns_per_msg: W 5164 P 8114 cost 0.636 [0.483, 0.796] WIN\nmulticast/off/thr/1024 rss_kib: W 5064 P 4900 cost 1.033 [1.033, 1.035] LOSS\nmulticast/on/rtt/8 rtt_p50_us: W 12.54 P 10.98 cost 1.142 [0.795, 1.251] TIE\nmulticast/on/rtt/8 rtt_p99_us: W 16.59 P 14.59 cost 1.137 [0.816, 1.452] TIE\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 5943 P 6178 cost 0.962 [0.786, 1.086] TIE\nmulticast/on/rtt/8 rss_kib: W 5196 P 4908 cost 1.059 [1.020, 1.062] LOSS\nmulticast/on/rtt/64 rtt_p50_us: W 11.09 P 9.809 no verdict (too-few)\nmulticast/on/rtt/64 rtt_p99_us: W 14.44 P 12.38 no verdict (too-few)\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 5327 P 5802 no verdict (too-few)\nmulticast/on/rtt/64 rss_kib: W 5198 P 4910 no verdict (too-few)\nmulticast/on/rtt/1024 rtt_p50_us: W 11.04 P 10.2 no verdict (too-few)\nmulticast/on/rtt/1024 rtt_p99_us: W 14.67 P 13.08 no verdict (too-few)\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 5822 P 5738 no verdict (too-few)\nmulticast/on/rtt/1024 rss_kib: W 5100 P 4904 no verdict (too-few)\nmulticast/on/thr/8 msgs_per_s: W 4.989e+06 P 4.187e+06 no verdict (too-few)\nmulticast/on/thr/8 cpu_ns_per_msg: W 397.8 P 471.7 no verdict (too-few)\nmulticast/on/thr/8 rss_kib: W 5058 P 4900 no verdict (too-few)\nmulticast/on/thr/64 msgs_per_s: W 3.499e+06 P 2.71e+06 no verdict (too-few)\nmulticast/on/thr/64 cpu_ns_per_msg: W 532.4 P 752 no verdict (too-few)\nmulticast/on/thr/64 rss_kib: W 5062 P 4902 no verdict (too-few)\nmulticast/on/thr/1024 msgs_per_s: W 3.096e+05 P 2.785e+05 no verdict (too-few)\nmulticast/on/thr/1024 cpu_ns_per_msg: W 5223 P 7745 no verdict (too-few)\nmulticast/on/thr/1024 rss_kib: W 5064 P 4906 no verdict (too-few)\n\nWindows x86 table:\ntcp/off/rtt/8 rtt_p50_us: W 46.6 P 50.3 cost 0.926 [0.906, 0.932] WIN\ntcp/off/rtt/8 rtt_p99_us: W 61.1 P 67.6 cost 0.904 [0.532, 0.972] WIN\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 3.287e+04 P 3.395e+04 cost 0.968 [0.843, 1.084] TIE\ntcp/off/rtt/8 rss_kib: W 1.399e+04 P 1.379e+04 cost 1.015 [1.014, 1.016] LOSS\ntcp/off/rtt/64 rtt_p50_us: W 46.8 P 50.3 cost 0.930 [0.912, 0.938] WIN\ntcp/off/rtt/64 rtt_p99_us: W 59.6 P 63.2 cost 0.943 [0.876, 1.177] TIE\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 2.966e+04 P 3.473e+04 cost 0.854 [0.799, 0.916] WIN\ntcp/off/rtt/64 rss_kib: W 1.4e+04 P 1.379e+04 cost 1.016 [1.014, 1.017] LOSS\ntcp/off/rtt/1024 rtt_p50_us: W 47.4 P 51.4 cost 0.922 [0.920, 0.926] WIN\ntcp/off/rtt/1024 rtt_p99_us: W 59.9 P 67.1 cost 0.893 [0.805, 0.945] WIN\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 3.186e+04 P 3.527e+04 cost 0.903 [0.855, 1.017] TIE\ntcp/off/rtt/1024 rss_kib: W 1.399e+04 P 1.378e+04 cost 1.015 [1.011, 1.017] LOSS\ntcp/off/thr/8 msgs_per_s: W - P - no verdict (too-few)\ntcp/off/thr/8 cpu_ns_per_msg: W - P - no verdict (too-few)\ntcp/off/thr/8 rss_kib: W - P - no verdict (too-few)\ntcp/off/thr/64 msgs_per_s: W 4.636e+04 P 4.269e+04 no verdict (too-few)\ntcp/off/thr/64 cpu_ns_per_msg: W 2.872e+04 P 3.074e+04 no verdict (too-few)\ntcp/off/thr/64 rss_kib: W 1.376e+04 P 1.358e+04 no verdict (too-few)\ntcp/off/thr/1024 msgs_per_s: W 4.28e+04 P 4.17e+04 no verdict (too-few)\ntcp/off/thr/1024 cpu_ns_per_msg: W 2.954e+04 P 3.073e+04 no verdict (too-few)\ntcp/off/thr/1024 rss_kib: W 1.374e+04 P 1.364e+04 no verdict (too-few)\ntcp/on/rtt/8 rtt_p50_us: W 47.9 P 50.8 cost 0.943 [0.941, 0.943] WIN\ntcp/on/rtt/8 rtt_p99_us: W 59.4 P 63.6 cost 0.934 [0.898, 0.984] WIN\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 3.047e+04 P 3.282e+04 cost 0.928 [0.918, 0.986] WIN\ntcp/on/rtt/8 rss_kib: W 1.4e+04 P 1.378e+04 cost 1.016 [1.015, 1.017] LOSS\ntcp/on/rtt/64 rtt_p50_us: W 47.9 P 51 cost 0.939 [0.932, 0.945] WIN\ntcp/on/rtt/64 rtt_p99_us: W 60.7 P 66.3 cost 0.916 [0.859, 0.968] WIN\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 3.111e+04 P 3.407e+04 cost 0.913 [0.848, 1.041] TIE\ntcp/on/rtt/64 rss_kib: W 1.4e+04 P 1.378e+04 cost 1.016 [1.013, 1.018] LOSS\ntcp/on/rtt/1024 rtt_p50_us: W 48.3 P 51.6 cost 0.936 [0.934, 0.951] WIN\ntcp/on/rtt/1024 rtt_p99_us: W 60.6 P 71.5 cost 0.848 [0.819, 0.852] WIN\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 3.041e+04 P 3.577e+04 cost 0.850 [0.800, 0.900] WIN\ntcp/on/rtt/1024 rss_kib: W 1.401e+04 P 1.379e+04 cost 1.016 [1.013, 1.018] LOSS\ntcp/on/thr/8 msgs_per_s: W 2.818e+06 P 2.653e+06 cost 0.942 [0.937, 0.959] WIN\ntcp/on/thr/8 cpu_ns_per_msg: W 689.3 P 744.8 cost 0.925 [0.919, 0.942] WIN\ntcp/on/thr/8 rss_kib: W 1.372e+04 P 1.364e+04 cost 1.006 [1.003, 1.012] LOSS\ntcp/on/thr/64 msgs_per_s: W 1.06e+06 P 8.722e+05 cost 0.823 [0.637, 0.855] WIN\ntcp/on/thr/64 cpu_ns_per_msg: W 1540 P 1663 cost 0.926 [0.908, 0.957] WIN\ntcp/on/thr/64 rss_kib: W 1.379e+04 P 1.362e+04 cost 1.012 [1.005, 1.013] LOSS\ntcp/on/thr/1024 msgs_per_s: W 4.607e+04 P 4.306e+04 no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W 2.818e+04 P 3.156e+04 no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W 1.374e+04 P 1.36e+04 no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 267.6 P 266.3 cost 1.005 [0.996, 1.007] TIE\nmulticast/off/rtt/8 rtt_p99_us: W 317.2 P 319.4 cost 0.993 [0.969, 1.005] TIE\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 1.789e+05 P 1.831e+05 cost 0.977 [0.909, 1.091] TIE\nmulticast/off/rtt/8 rss_kib: W 1.384e+04 P 1.552e+04 cost 0.892 [0.890, 0.892] WIN\nmulticast/off/rtt/64 rtt_p50_us: W 268.6 P 267 cost 1.006 [1.000, 1.008] TIE\nmulticast/off/rtt/64 rtt_p99_us: W 316.1 P 317.8 cost 0.995 [0.973, 1.030] TIE\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 1.814e+05 P 1.813e+05 cost 1.000 [0.938, 1.080] TIE\nmulticast/off/rtt/64 rss_kib: W 1.385e+04 P 1.556e+04 cost 0.890 [0.890, 0.892] WIN\nmulticast/off/rtt/1024 rtt_p50_us: W 269 P 267.5 cost 1.006 [1.004, 1.009] LOSS\nmulticast/off/rtt/1024 rtt_p99_us: W 318.8 P 327.2 cost 0.974 [0.941, 0.997] WIN\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 1.912e+05 P 1.881e+05 cost 1.017 [1.000, 1.034] TIE\nmulticast/off/rtt/1024 rss_kib: W 1.387e+04 P 1.556e+04 cost 0.892 [0.890, 0.892] WIN\nmulticast/off/thr/8 msgs_per_s: W 5559 P 5467 cost 0.983 [0.980, 0.988] WIN\nmulticast/off/thr/8 cpu_ns_per_msg: W 1.88e+05 P 1.898e+05 cost 0.990 [0.962, 1.009] TIE\nmulticast/off/thr/8 rss_kib: W 1.359e+04 P 1.534e+04 cost 0.886 [0.885, 0.888] WIN\nmulticast/off/thr/64 msgs_per_s: W 5549 P 5451 cost 0.982 [0.970, 0.994] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 1.884e+05 P 1.858e+05 cost 1.014 [0.982, 1.026] TIE\nmulticast/off/thr/64 rss_kib: W 1.358e+04 P 1.535e+04 cost 0.885 [0.884, 0.886] WIN\nmulticast/off/thr/1024 msgs_per_s: W 5312 P 5211 cost 0.981 [0.971, 1.029] TIE\nmulticast/off/thr/1024 cpu_ns_per_msg: W 1.89e+05 P 1.927e+05 cost 0.981 [0.917, 1.007] TIE\nmulticast/off/thr/1024 rss_kib: W 1.361e+04 P 1.533e+04 cost 0.888 [0.883, 0.891] WIN\nmulticast/on/rtt/8 rtt_p50_us: W 268.9 P 267.1 cost 1.007 [0.999, 1.020] TIE\nmulticast/on/rtt/8 rtt_p99_us: W 328.9 P 318.9 cost 1.031 [1.012, 1.094] LOSS\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 1.955e+05 P 1.9e+05 cost 1.029 [0.975, 1.077] TIE\nmulticast/on/rtt/8 rss_kib: W 1.386e+04 P 1.554e+04 cost 0.892 [0.889, 0.893] WIN\nmulticast/on/rtt/64 rtt_p50_us: W 269.6 P 267.6 cost 1.007 [1.003, 1.020] LOSS\nmulticast/on/rtt/64 rtt_p99_us: W 326.2 P 329.6 cost 0.990 [0.964, 1.073] TIE\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 1.961e+05 P 1.845e+05 cost 1.063 [1.009, 1.110] LOSS\nmulticast/on/rtt/64 rss_kib: W 1.386e+04 P 1.555e+04 cost 0.891 [0.888, 0.892] WIN\nmulticast/on/rtt/1024 rtt_p50_us: W 270.3 P 268.3 cost 1.007 [1.000, 1.017] LOSS\nmulticast/on/rtt/1024 rtt_p99_us: W 323.2 P 328 cost 0.985 [0.947, 1.017] TIE\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 1.951e+05 P 1.896e+05 cost 1.029 [0.975, 1.101] TIE\nmulticast/on/rtt/1024 rss_kib: W 1.387e+04 P 1.556e+04 cost 0.891 [0.889, 0.894] WIN\nmulticast/on/thr/8 msgs_per_s: W 3.544e+05 P 2.326e+05 cost 0.656 [0.632, 0.680] WIN\nmulticast/on/thr/8 cpu_ns_per_msg: W 3112 P 4500 cost 0.692 [0.649, 0.709] WIN\nmulticast/on/thr/8 rss_kib: W 1.363e+04 P 1.536e+04 cost 0.887 [0.886, 0.889] WIN\nmulticast/on/thr/64 msgs_per_s: W 1.067e+05 P 7.925e+04 cost 0.743 [0.709, 0.816] WIN\nmulticast/on/thr/64 cpu_ns_per_msg: W 9497 P 1.285e+04 cost 0.739 [0.730, 0.753] WIN\nmulticast/on/thr/64 rss_kib: W 1.36e+04 P 1.534e+04 cost 0.886 [0.884, 0.888] WIN\nmulticast/on/thr/1024 msgs_per_s: W 5319 P 5240 cost 0.985 [0.936, 1.035] TIE\nmulticast/on/thr/1024 cpu_ns_per_msg: W 1.907e+05 P 1.889e+05 cost 1.010 [0.971, 1.026] TIE\nmulticast/on/thr/1024 rss_kib: W 1.361e+04 P 1.536e+04 cost 0.886 [0.886, 0.888] WIN",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/group.rs, engine.rs, engine/direct.rs, engine/pinned.rs: a group read waits in its receive beside the session wake, asks its turn off the due word, and keeps the step hold across events no plane reads, a member Push and a frame end that owes no drain.",
+        "crates/wz-session-core/src/bounded.rs, session_tables.rs: PinRoom and PinnedCalls, the calls a delivery pins in rows written as they arrive.",
+        "docs/design/multicast-rtt.md: the multicast round trip, step by step, with each step measured or reasoned.",
+        "Inventory: debt-pico-multicast-round-trip-and-receive-cost partly paid, debt-pico-rss-above-zenoh-pico re-read, debt-pico-unicast-receive-and-get-cost filed."
+      ],
+      "verification_bullets": [
+        "wz-session-core lib 2078 passed; wz-capi-coop 386 passed by default and 665 with group-host, query, queryable, app-transport, listen and liveliness; wz-capi-pico 625 passed; clippy -D warnings on each; listen_host 20 of 20 runs.",
+        "subprofile with PICO_CMP_TRANSPORT=multicast, 8 B, 12000 at 10000 a second: W 3,371.8 Ir a message net against P 3,526.8, one recvfrom a message on both.",
+        "Linux matrix: bx --command pico-perf on this tree, host alone, 3 repetitions, ended by its 4 h timeout at 255 of 288 cells; readings by perf_matrix.readings over its cells.",
+        "Windows x86 matrix: pico_windows_package.py --build OUT --profile host-peer-ext --arch x86 --form single at dff81b9d55, perf_matrix.ps1 -Mode all -Reps 3; 164 measured, 16 disturbed, 36 not applicable.",
+        "tcp subprofile and opprofile on cab6c01961, fa699854a4 and this tree: receive 4,272, 4,288 and 4,206 Ir against 4,043; put 2,320, 2,333 and 2,333 against 2,375; get 13,192, 13,407 and 13,426 against 11,672."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "Windows x64 and x86 matrices of a package built at main after this landing.",
+        "Lane: unicast receive and get cost (debt-pico-unicast-receive-and-get-cost).",
+        "Lane: RSS step 2, the library text resident 480 KiB against 272."
+      ]
+    },
+    "Round 4817": {
+      "decision_summary": "A build of the cooperative engine's tests with group-host and without app-transport failed after the multicast lane landed: the accessor tests::group reads to ask whether a waiting read owes its session a turn was built wherever group and threads were, while the module that reads it is built only with app-transport as well and not in the round form, so the accessor was dead code and the crate's deny of it refused the build. The accessor is now built under its reader's own conditions.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: group_read_owed carries tests::group's cfg (test, not wz_round, group, app-transport, threads)."
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-coop --features group-host --all-targets rc 0 (it failed on group_read_owed before); clippy -D warnings with group-host, with group-host plus app-transport, query and queryable, and by default; the woken tests 8 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4818": {
+      "decision_summary": "Cut the cost of a received unicast message below zenoh-pico's. Round 4813's matrix lost the tcp round trip in five rows, and instruction counts traced it to the read task's pass around each datagram, not to the datagram's handling, which already cost less than zenoh-pico's frame handling (2,384 Ir against 2,704): the pass cost 1,822 against 1,338. Three costs of that pass go. The ready entries a wait found moved by value through the pump four times a datagram (136 bytes each); the pump now holds one run of them for the pass and lends it. The faces' dues were read at the start of every pump and the end of every pass even where the next wait went to the kept set; they are read only where a pass gathers a wait under the lock. And the runtime read the clock before asking its timer queue for the next deadline; it reads it only when a timer is set. A received message now costs 3,931 Ir against zenoh-pico's 4,035 (it cost 4,206). The get is not yet paid: 1.13 of zenoh-pico's on both sides, its steps designed in docs/design/unicast-rtt.md.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: ReadyRun held by the pump and lent to quiet_pass and pass_on_kept, PassReading, QuietPass borrows the run; pass_wait_due reads the faces' dues only for a gathered wait.",
+        "crates/wz-capi-coop/src/engine.rs: Takes pass_gathers and pass_wait_dues for the tests; tests/listen_host.rs: a pass on the kept set reads no due of the faces.",
+        "crates/wz-runtime-coop/src/runtime_impl.rs: time_to_next_timer_us reads the clock only with a timer set, with its test.",
+        "docs/design/unicast-rtt.md: the unicast receive and the get beside zenoh-pico, the steps taken and the steps left.",
+        "Inventory: debt-pico-unicast-receive-and-get-cost partly paid."
+      ],
+      "verification_bullets": [
+        "subprofile with PICO_CMP_TRANSPORT=tcp, 8 B, 12000 at 10000 a second: W 3,930.7 Ir a message net against P 4,035.4 (before: 4,205.6 against 4,041.8).",
+        "opprofile with PICO_CMP_TRANSPORT=tcp: get op 13,161.6 against 11,666.7, peer 11,451.8 against 10,163.1, put 2,332.8 against 2,375.1.",
+        "wz-capi-coop listen, query, queryable lib tests 78 passed, 386 by default; wz-runtime-coop alloc runtime_impl 18 passed; wz-capi-pico 625 passed; clippy -D warnings on each; wz-capi-coop group-host all-targets check rc 0."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the get (steps G1 to G3) and the receive steps U4, U6 and U7 of docs/design/unicast-rtt.md."
+      ]
+    },
+    "Round 4819": {
+      "decision_summary": "Cut the cost of a received unicast message below zenoh-pico's. Round 4816's Linux matrix lost the tcp round trip in five rows, and instruction counts traced it to the read task's pass around each datagram, not to the datagram's handling, which already cost less than zenoh-pico's frame handling (2,384 Ir against 2,704): the pass cost 1,822 against 1,338. Three costs of that pass go. The ready entries a wait found moved by value through the pump four times a datagram (136 bytes each); the pump now holds one run of them for the pass and lends it. The faces' dues were read at the start of every pump and the end of every pass even where the next wait went to the kept set; they are read only where a pass gathers a wait under the lock. And the runtime read the clock before asking its timer queue for the next deadline; it reads it only when a timer is set. A received message now costs 3,931 Ir against zenoh-pico's 4,035 (it cost 4,206). The get is not yet paid: 1.13 of zenoh-pico's on both sides, its steps designed in docs/design/unicast-rtt.md.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: ReadyRun held by the pump and lent to quiet_pass and pass_on_kept, PassReading, QuietPass borrows the run; pass_wait_due reads the faces' dues only for a gathered wait.",
+        "crates/wz-capi-coop/src/engine.rs: Takes pass_gathers and pass_wait_dues for the tests; tests/listen_host.rs: a pass on the kept set reads no due of the faces.",
+        "crates/wz-runtime-coop/src/runtime_impl.rs: time_to_next_timer_us reads the clock only with a timer set, with its test.",
+        "docs/design/unicast-rtt.md: the unicast receive and the get beside zenoh-pico, the steps taken and the steps left.",
+        "Inventory: debt-pico-unicast-receive-and-get-cost partly paid."
+      ],
+      "verification_bullets": [
+        "subprofile with PICO_CMP_TRANSPORT=tcp, 8 B, 12000 at 10000 a second: W 3,930.7 Ir a message net against P 4,035.4 (before: 4,205.6 against 4,041.8).",
+        "opprofile with PICO_CMP_TRANSPORT=tcp: get op 13,161.6 against 11,666.7, peer 11,451.8 against 10,163.1, put 2,332.8 against 2,375.1.",
+        "wz-capi-coop listen, query, queryable lib tests 78 passed, 386 by default; wz-runtime-coop alloc runtime_impl 18 passed; wz-capi-pico 625 passed; clippy -D warnings on each; wz-capi-coop group-host all-targets check rc 0."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the get (steps G1 to G3) and the receive steps U4, U6 and U7 of docs/design/unicast-rtt.md."
+      ]
+    },
+    "Round 4820": {
+      "decision_summary": "Take the next steps of the get and the unicast receive toward zenoh-pico's cost, after Round 4819 brought a received message below it and left the get at 1.13 on both sides.\n\nAn operation that held the faces' send places tried every row the face table had made, entering a critical section for each, so a peer with one face and ten places tried 22 times for a reply and its final; it now tries the rows a read walks and no others. A get found its next face up with one walk of the places and then looked at that face's reach with another; one walk now reads both. An empty parameter list went through split and trim to find a consolidation time range; it is answered at once. A read that handed every record in its walk entered the delivery anyway; in a build without the round it reads each queue's word first and enters none when nothing is owed. And a query pinned the queryables it reaches into a fixed vector that zeroed and moved 808 bytes; it pins them into rows written as calls come, as Round 4816 did for subscribers.\n\nA get now costs 12,953 Ir against zenoh-pico's 11,666 (1.11) and the queryable side answering it 10,441 against 10,165 (1.03); a received message 3,867 against 4,042 (0.96). What is left of the get is the door itself, its leg hold and a 1,306-byte reply area zeroed per ended get, set out in docs/design/unicast-rtt.md. The same measurement found that main's open now costs 55,171 Ir against zenoh-pico's 49,847 (1.11) where it cost 38,137 (0.77) before; this lane does not cause it (its own tree reads 54,147), and its source is being bisected over the landings in between.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: hold_faces tries the walked rows alone; places_tried_by_an_operation for the listener test, built under its cfg.",
+        "crates/wz-capi-coop/src/engine.rs: next_face_on reads link, reach and id in one walk; deliver is not entered when owes_delivery reads nothing owed (builds without the round).",
+        "crates/wz-session-core/src/selector_params.rs: param_value answers an empty list with no walk.",
+        "crates/wz-session-core/src/session_tables.rs, query/pinned.rs, crates/wz-capi-coop/src/engine/queries.rs: pin_queryables takes any PinRoom, the coop engine pins into PinnedCalls.",
+        "docs/design/unicast-rtt.md: the get steps made and what is left.",
+        "Inventory: debt-pico-unicast-receive-and-get-cost says what these steps paid."
+      ],
+      "verification_bullets": [
+        "opprofile with PICO_CMP_TRANSPORT=tcp: get op 12,953.0 against 11,665.9, peer 10,441.0 against 10,164.9; on main without this lane 13,151.0 and 11,442.7.",
+        "subprofile with PICO_CMP_TRANSPORT=tcp, 8 B: 3,866.8 Ir a message net against 4,042.3.",
+        "wz-capi-coop 544 passed with listen, query, queryable, 644 with group-host and app-transport added, 387 by default; wz-session-core lib 2076; wz-capi-pico 625; clippy -D warnings on each; group-host all-targets check rc 0; listen_host 10 of 10 runs."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the get door, its leg hold and the zeroed reply area (docs/design/unicast-rtt.md section 3).",
+        "Bisect the open regression on main (55,171 Ir against 38,137) over the landings after fa699854a4."
+      ]
+    },
+    "Round 4821": {
+      "decision_summary": "File the open regression the unicast lane's measurement found, so it is paid before the first release and does not ride on as a number nobody owns. z_open of the release-shaped pico ABI cost 0.76 of zenoh-pico's at fa699854a4 and costs 1.10 since the landing that kept only zenoh-pico's own bounds in the pico preset; the bisect over the landings in between puts the whole difference in one memset of 17,009 Ir per open, storage sized by the wz-own limits that now take wz's defaults in the preset. The owner's decision on the preset's bounds stands; the debt is that open writes storage it has not used, and a lane is on it.",
+      "changes_bullets": [
+        "Inventory: debt-pico-open-zeroes-unused-storage."
+      ],
+      "verification_bullets": [
+        "opprofile open with PICO_CMP_TRANSPORT=tcp on one host: fa699854a4 W 37,903.1 against P 50,044.7 (0.76), no memset in the top functions; 6b79f443e3 W 55,219.7 against P 50,021.1 (1.10), memset 17,009 Ir self; main ef43048a42 W 55,170.9 net (1.11)."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "Lane open-zero-1201: open writes only the storage it uses, with a test that fails if the zeroing returns."
+      ]
+    },
+    "Round 4822": {
+      "decision_summary": "Pay the open regression filed in the round before: z_open of the release-shaped pico ABI cost 1.10 of zenoh-pico's after the pico preset kept only zenoh-pico's own bounds, where it cost 0.76. The bisect had put the difference in one memset; a callgrind caller tree puts that memset in z_config_default, which zeroed the config's whole row table and text area, sized by CONFIG_ENTRIES and CONFIG_TEXT_BYTES that grew with the preset's change from 8 to 32 and from 256 to 16,384. A config holds a mode and an endpoint or two. Its rows and text are now written only as it takes them, a copy copies what its source holds, and every read goes through the two accessors that know where the written part ends; the preset's bounds stay as the owner decided. Open costs 37,983 Ir again against zenoh-pico's 50,037 (0.76), and a config no longer makes its whole text area resident.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/config.rs: ConfigEntries rows and text as MaybeUninit, write_empty writes the two counts, write_copy and Clone copy what is held, held_rows and written_text; tests that fill the storage with a pattern and fail if an empty table, an insert or a copy writes past what is held.",
+        "docs/design/config-written-as-taken.md: a config writes what it holds, not its bounds.",
+        "Inventory: debt-pico-open-zeroes-unused-storage closed."
+      ],
+      "verification_bullets": [
+        "opprofile open with PICO_CMP_TRANSPORT=tcp: W 37,982.8 Ir against P 50,037.4 (0.76), no memset among the top functions; before the fix 55,219.7 against 50,021.1.",
+        "wz-capi-pico 627 passed and clippy -D warnings; Miri is not installed on the measuring host, so the hosted Miri layer judges the new unsafe reads."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "Re-read rss_kib on Linux with PERF_SMAPS=1 after this landing (a config's text area no longer resident)."
+      ]
+    },
+    "Round 4823": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): that the program transport's protocol refines its promise is proved with TLAPS for every number of links, writers and bytes; the parts the model leaves out remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransportRefinement.tla: InitRefInv and StepRefInv (RefInv inductive given IndInv), InitRef, StepRef (one case per action, the mapped value of the action's link before and after and every other link's unchanged, lifted to the four mapped functions), Refinement (Spec => S!Spec) and SpecRefines.",
+        "docs/formal/app-transport/AppTransport.tla: RefInv (R1 to R6), the facts the promise's guards read; StOf and CallOf as chains of IF, which name the value TLC chose from the CASE they were; the mapped functions AbsSt, AbsCall, AbsCloseCalled and AbsDrainOwed. AppTransportService.tla: every UNCHANGED names its variables flat. README.md: the refinement, its mapping table and how to run its proof.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete left with the parts not modelled."
+      ],
+      "verification_bullets": [
+        "tlapm (1.6.0-pre at 8759f9cb) --method smt --stretch 5 on AppTransportRefinement.tla with no cache: All 2556 obligations proved.",
+        "tlapm on AppTransportProof.tla against the changed AppTransport.tla: All 5928 obligations proved.",
+        "TLC 1.7.4: all twelve configurations answer as models.json declares (AppTransport.cfg 256833, datagram 245217 and live 30241 distinct states, as before); RefInv holds at AppTransport.cfg and AppTransport_datagram.cfg.",
+        "Apalache 0.63.0: base, step and implies at ConstInit and ConstInitWide, EXITCODE OK.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The parts the model leaves out (listeners and accepted links, groups and sources, the writer remainder, the drive thread of the application-driven mode, the host's order across links) are the next item of the debt."
+      ]
+    },
+    "Round 4824": {
+      "decision_summary": "The code of the pico C library moves with a capacity in fewer places: a table, a text and a key held to a build's capacity keep their counts ahead of their storage, read their room as a value (wz_session_core::bounded::room, a volatile read of the constant), and are made, filled and walked where they lie instead of being returned or moved by value. PinnedCalls takes its calls in the order they were put through a cursor (no reverse, no walk bounded by N); PlacedBytes and PlacedText (length first) back BoundedString's fixed policies, FixedText and NamedKeyexpr; NamedKeyexpr, the advanced subscriber's keys and the publisher detection key are written in place; a face's owed Finals are handed out where its stage holds them (FinalStage::hand_owed); BoundedEncoding, FaceTable, PeerRows and the advanced subscriber's shared part lay their capacity-sized storage last. The carry falls from 93 functions and 3,247 bytes of difference on main to 38 and 830.",
+      "changes_bullets": [
+        "crates/wz-session-core: bounded.rs (room, PinnedCalls by cursor), bounded/placed_text.rs (new: PlacedBytes, PlacedText), text_out.rs, lent_control.rs, reply_stage.rs, sample.rs, face_table.rs, session_actions.rs, multicast_tx.rs, limits.rs, query/pinned.rs.",
+        "crates/wz-capi-coop: engine/pinned.rs, engine/queries.rs (calls taken in order, borrowed), engine/registry.rs, engine/direct.rs, engine/group.rs, engine.rs (Finals handed in place).",
+        "crates/wz-ext-pubsub: advanced_ke.rs, advanced_subscriber/host.rs and its tests (keys written in place, the shared part's sized parts last).",
+        "crates/wz-capi-pico: advanced.rs (the detection key written in place, the kept core last).",
+        "deploy/capacity_text.json: the carry the gate reads now."
+      ],
+      "verification_bullets": [
+        "capacity_text_gate.py --selftest passes; its Layer C1cs leg passes against the table this item writes (api 26 functions, peer 5, client 7).",
+        "Layer C1pc passes; per crate through bx: wz-session-core --lib 2079 passed, wz-ext-pubsub --all-features --lib 179 passed and clean under valgrind, wz-capi-coop --lib (group,query,liveliness-get) 519 passed; clippy -D warnings of the three.",
+        "Layer C1cs against main at the same base (012d86a82d): sessions text falls in every coop case (api 244,646 to 244,045; peer 79,213 to 79,084; client 60,315 to 60,275; on-use 67,833 to 67,770) and codec 67,786 to 67,172; its failing legs are main's and each failed at the base, and no row that passed at the base fails.",
+        "valgrind found main's a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing reading the freed subscriber part (the script engine called a retracted row's sink); fixed in the script, which now calls no retracted row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "38 functions still move with a capacity (api 26 / 754 B, peer 5 / 27 B, client 7 / 49 B): field offsets of the engine's state behind its inline tables (PartsAt::init, hand_history, admit_to, put_on_group_rows), and frames that hold a capacity-sized local (a pin's room, a key's text), whose frame adjustment and slots no layout keeps the same while the storage stays on the stack.",
+        "declare_subscriber_state's row rose 19 to 30 B; hand_peer_token (6 B) and hand_lent_push_held (6 and 22 B, uncarried on main already) are carried: each is such a frame.",
+        "Rows main's C1cs already fails moved a little: inline copies of PlacedRows::as_slice 640 to 826 B (the face table's kinds now lie after its peers); size ledger links 17,981 to 18,010 B. One table of face places holding each place's kind and peer chain takes both back."
+      ]
+    },
+    "Round 4825": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the program transport's protocol is checked with TLC on a stream link and a datagram link at once, so the host's order across links is covered; listeners and accepted links, groups, the writer remainder and the drive thread remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport_two_links.cfg and AppTransport_two_links_live.cfg: a stream and a datagram link at once, one byte each way, one writer; every invariant and Refines, and under LiveSpec Unblocks, DrainedTold and Forgotten for each link.",
+        "docs/formal/app-transport/models.json and README.md: the two runs; the host's order across links leaves the list of parts not modelled.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete without the host's order across links."
+      ],
+      "verification_bullets": [
+        "TLC 1.7.4: AppTransport_two_links.cfg holds, 667097 distinct states; AppTransport_two_links_live.cfg holds, 667097 distinct states, temporal properties checked.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "Listeners and accepted links, groups and their sources, the writer remainder and the drive thread of the application-driven mode are the next items of the transport debt."
+      ]
+    },
+    "Round 4826": {
+      "decision_summary": "Make the Windows lib tests of the runtime-posix crate pass. Both failures had never passed on Windows: the crate's tests did not compile there before e82e83b9ed (OwnedLink had no input_wait), and both failed from the first commit where they did. One was the test: it took the pump out of an opened link and let the rest go, and the rest held the owner of the cell the pump reads, so the pump read a cell whose owner had released it; debug builds caught it by the cell's generation check, a release build would have read freed memory. The test now holds the opened link whole, as the cooperative stack's own test does. The other was the runtime: a stream's end on Windows is an FD_CLOSE that WSAEventSelect records once and no call re-enables, while each read reset the socket's event, so a peer that sent bytes and closed had its end recorded while the bytes were still queued and lost at the next read; the wait never woke for it. A read now takes the socket's records with WSAEnumNetworkEvents, latches the end, and keeps the event set once the end is latched, so the end stays told as poll tells it on Linux.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/links.rs: the tests hold the OpenedLink whole while its pump is read.",
+        "crates/wz-runtime-posix/src/windows/mod.rs: SocketEvent::before_read takes the socket's network events, latches FD_CLOSE in ended and keeps the event set after it; stream.rs and net.rs call it with the socket; a test that the end after the bytes were read is told and stays told."
+      ],
+      "verification_bullets": [
+        "Windows x64 host, cargo test -p wz-runtime-posix --features host-multicast --lib: 71 passed in 5 of 5 runs (main feb11aee31 without the fixes: 68 passed, 2 failed in 3 of 3 runs); default features 65 passed.",
+        "cargo check and clippy -D warnings for x86_64-pc-windows-msvc, with host-multicast and by default."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4827": {
+      "decision_summary": "Fix a Windows-only defect the multicast round-trip lane of Round 4816 opened, and record the Windows x64 and x86 matrices of the release DLL built at 6c7c1fb1e1, the first main carrying Rounds 4806, 4811 and 4816.\n\nOn Windows a socket waited by WSAEventSelect cannot be read blocking, so the first read that waits in a group's receive detaches the socket's event; the group's entry in the wait over the session's links was made once at join, so any later wait over the links (a second link, a port to ask, a program that moves the clock) waited on an event the socket no longer signals: it slept to its bound with datagrams queued, or spun on an event left set. A read that waited in the group's receive now leaves that owed, and the next wait over the links names the group's input to its socket again first (GroupReceive::rest_input_wait, the Windows socket's select_again); on POSIX the descriptor is waited as it is and the call does nothing.\n\nWindows x64 (149 measured, 31 disturbed, 36 not applicable): 43 rows win, 19 tie, 7 lose, no cell lost to a defect of wz. Every tcp rtt row wins; the losses are multicast rtt p50 by 0.5 to 1.1 percent with both arms near 265 us and one pong cpu row 1.052, and tcp batching-on 8 B cpu per message 1.035. Windows x86 (160 measured, 20 disturbed): 44 win, 25 tie, 3 lose, all multicast rtt p50 by 0.4 to 0.7 percent; the tcp rss rows that lost at dff81b9d55 no longer do. The multicast and unicast debts carry these numbers; the next Windows reading puts the zenoh-pico preset package beside the release one.\n\nWindows x64 table:\ntcp/off/rtt/8 rtt_p50_us: W 44.7 P 48.9 cost 0.914 [0.914, 0.924] WIN\ntcp/off/rtt/8 rtt_p99_us: W 55.3 P 62.4 cost 0.886 [0.849, 0.933] WIN\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 2.94e+04 P 3.321e+04 cost 0.885 [0.856, 0.981] WIN\ntcp/off/rtt/8 rss_kib: W 1.157e+04 P 1.178e+04 cost 0.982 [0.980, 0.985] WIN\ntcp/off/rtt/64 rtt_p50_us: W 44.9 P 49 cost 0.916 [0.912, 0.924] WIN\ntcp/off/rtt/64 rtt_p99_us: W 55.9 P 61.9 cost 0.903 [0.866, 0.929] WIN\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 2.927e+04 P 3.244e+04 cost 0.902 [0.872, 0.921] WIN\ntcp/off/rtt/64 rss_kib: W 1.157e+04 P 1.175e+04 cost 0.984 [0.981, 0.989] WIN\ntcp/off/rtt/1024 rtt_p50_us: W 45.4 P 49.4 cost 0.919 [0.917, 0.931] WIN\ntcp/off/rtt/1024 rtt_p99_us: W 56.7 P 64.1 cost 0.885 [0.862, 0.928] WIN\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 2.936e+04 P 3.229e+04 cost 0.909 [0.886, 0.980] WIN\ntcp/off/rtt/1024 rss_kib: W 1.159e+04 P 1.18e+04 cost 0.983 [0.977, 0.984] WIN\ntcp/off/thr/8 msgs_per_s: W - P 4.953e+04 no verdict (too-few)\ntcp/off/thr/8 cpu_ns_per_msg: W - P 2.707e+04 no verdict (too-few)\ntcp/off/thr/8 rss_kib: W - P 1.155e+04 no verdict (too-few)\ntcp/off/thr/64 msgs_per_s: W - P - no verdict (too-few)\ntcp/off/thr/64 cpu_ns_per_msg: W - P - no verdict (too-few)\ntcp/off/thr/64 rss_kib: W - P - no verdict (too-few)\ntcp/off/thr/1024 msgs_per_s: W - P 4.322e+04 no verdict (too-few)\ntcp/off/thr/1024 cpu_ns_per_msg: W - P 3.086e+04 no verdict (too-few)\ntcp/off/thr/1024 rss_kib: W - P 1.161e+04 no verdict (too-few)\ntcp/on/rtt/8 rtt_p50_us: W 46 P 49.3 cost 0.933 [0.931, 0.972] WIN\ntcp/on/rtt/8 rtt_p99_us: W 57.2 P 63.4 cost 0.902 [0.898, 0.942] WIN\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 2.785e+04 P 3.37e+04 cost 0.826 [0.807, 1.030] TIE\ntcp/on/rtt/8 rss_kib: W 1.159e+04 P 1.178e+04 cost 0.984 [0.982, 0.985] WIN\ntcp/on/rtt/64 rtt_p50_us: W 46.2 P 49.5 cost 0.933 [0.931, 0.941] WIN\ntcp/on/rtt/64 rtt_p99_us: W 57.1 P 64.8 cost 0.881 [0.850, 0.919] WIN\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 3.029e+04 P 3.413e+04 cost 0.887 [0.879, 0.947] WIN\ntcp/on/rtt/64 rss_kib: W 1.159e+04 P 1.179e+04 cost 0.983 [0.981, 0.987] WIN\ntcp/on/rtt/1024 rtt_p50_us: W 46.6 P 49.9 cost 0.934 [0.919, 0.938] WIN\ntcp/on/rtt/1024 rtt_p99_us: W 61.1 P 62.8 cost 0.973 [0.959, 1.019] TIE\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 3.025e+04 P 3.296e+04 cost 0.918 [0.834, 1.046] TIE\ntcp/on/rtt/1024 rss_kib: W 1.16e+04 P 1.18e+04 cost 0.983 [0.982, 0.985] WIN\ntcp/on/thr/8 msgs_per_s: W 2.82e+06 P 2.823e+06 cost 1.001 [0.993, 1.011] TIE\ntcp/on/thr/8 cpu_ns_per_msg: W 659.3 P 636.8 cost 1.035 [1.013, 1.046] LOSS\ntcp/on/thr/8 rss_kib: W 1.136e+04 P 1.16e+04 cost 0.980 [0.977, 0.984] WIN\ntcp/on/thr/64 msgs_per_s: W 1.036e+06 P 9.007e+05 no verdict (too-few)\ntcp/on/thr/64 cpu_ns_per_msg: W 1454 P 1432 no verdict (too-few)\ntcp/on/thr/64 rss_kib: W 1.137e+04 P 1.162e+04 no verdict (too-few)\ntcp/on/thr/1024 msgs_per_s: W 4.666e+04 P - no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W 2.835e+04 P - no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W 1.137e+04 P - no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 266 P 264 cost 1.008 [0.998, 1.012] TIE\nmulticast/off/rtt/8 rtt_p99_us: W 320.8 P 312.3 cost 1.027 [0.983, 1.061] TIE\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 1.893e+05 P 1.829e+05 cost 1.035 [0.931, 1.063] TIE\nmulticast/off/rtt/8 rss_kib: W 1.152e+04 P 1.418e+04 cost 0.812 [0.810, 0.814] WIN\nmulticast/off/rtt/64 rtt_p50_us: W 265.4 P 264.8 cost 1.002 [0.999, 1.008] TIE\nmulticast/off/rtt/64 rtt_p99_us: W 314.8 P 322.6 cost 0.976 [0.962, 0.986] WIN\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 1.888e+05 P 1.83e+05 cost 1.032 [0.992, 1.076] TIE\nmulticast/off/rtt/64 rss_kib: W 1.152e+04 P 1.42e+04 cost 0.811 [0.810, 0.812] WIN\nmulticast/off/rtt/1024 rtt_p50_us: W 267.4 P 265.6 cost 1.007 [1.002, 1.010] LOSS\nmulticast/off/rtt/1024 rtt_p99_us: W 327.6 P 317.9 cost 1.031 [1.009, 1.092] LOSS\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 1.894e+05 P 1.827e+05 cost 1.037 [0.998, 1.091] TIE\nmulticast/off/rtt/1024 rss_kib: W 1.152e+04 P 1.422e+04 cost 0.810 [0.810, 0.813] WIN\nmulticast/off/thr/8 msgs_per_s: W 5575 P 5515 cost 0.989 [0.982, 0.997] WIN\nmulticast/off/thr/8 cpu_ns_per_msg: W 1.837e+05 P 1.856e+05 cost 0.990 [0.969, 1.036] TIE\nmulticast/off/thr/8 rss_kib: W 1.12e+04 P 1.398e+04 cost 0.801 [0.798, 0.804] WIN\nmulticast/off/thr/64 msgs_per_s: W 5588 P 5522 cost 0.988 [0.978, 0.996] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 1.887e+05 P 1.877e+05 cost 1.005 [0.969, 1.012] TIE\nmulticast/off/thr/64 rss_kib: W 1.123e+04 P 1.4e+04 cost 0.802 [0.800, 0.804] WIN\nmulticast/off/thr/1024 msgs_per_s: W 5315 P 5243 cost 0.986 [0.981, 0.999] WIN\nmulticast/off/thr/1024 cpu_ns_per_msg: W 1.882e+05 P 1.888e+05 cost 0.996 [0.961, 1.028] TIE\nmulticast/off/thr/1024 rss_kib: W 1.123e+04 P 1.399e+04 cost 0.803 [0.802, 0.806] WIN\nmulticast/on/rtt/8 rtt_p50_us: W 267.4 P 265.4 cost 1.008 [1.004, 1.011] LOSS\nmulticast/on/rtt/8 rtt_p99_us: W 315.7 P 311.3 cost 1.014 [0.993, 1.042] TIE\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 1.868e+05 P 1.872e+05 cost 0.998 [0.978, 1.026] TIE\nmulticast/on/rtt/8 rss_kib: W 1.146e+04 P 1.419e+04 cost 0.808 [0.808, 0.812] WIN\nmulticast/on/rtt/64 rtt_p50_us: W 268.5 P 265.7 cost 1.011 [1.009, 1.017] LOSS\nmulticast/on/rtt/64 rtt_p99_us: W 318.6 P 314.8 cost 1.012 [0.948, 1.035] TIE\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 1.909e+05 P 1.877e+05 cost 1.017 [0.941, 1.073] TIE\nmulticast/on/rtt/64 rss_kib: W 1.15e+04 P 1.42e+04 cost 0.810 [0.808, 0.812] WIN\nmulticast/on/rtt/1024 rtt_p50_us: W 267.8 P 266.4 cost 1.005 [1.003, 1.012] LOSS\nmulticast/on/rtt/1024 rtt_p99_us: W 327 P 318.2 cost 1.028 [0.963, 1.131] TIE\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 1.949e+05 P 1.853e+05 cost 1.052 [1.020, 1.112] LOSS\nmulticast/on/rtt/1024 rss_kib: W 1.151e+04 P 1.421e+04 cost 0.810 [0.808, 0.812] WIN\nmulticast/on/thr/8 msgs_per_s: W 3.591e+05 P 2.449e+05 cost 0.682 [0.652, 0.690] WIN\nmulticast/on/thr/8 cpu_ns_per_msg: W 2932 P 4188 cost 0.700 [0.695, 0.719] WIN\nmulticast/on/thr/8 rss_kib: W 1.123e+04 P 1.401e+04 cost 0.801 [0.801, 0.803] WIN\nmulticast/on/thr/64 msgs_per_s: W 1.078e+05 P 8.281e+04 cost 0.768 [0.721, 0.786] WIN\nmulticast/on/thr/64 cpu_ns_per_msg: W 9344 P 1.239e+04 cost 0.754 [0.742, 0.778] WIN\nmulticast/on/thr/64 rss_kib: W 1.124e+04 P 1.4e+04 cost 0.803 [0.800, 0.805] WIN\nmulticast/on/thr/1024 msgs_per_s: W 5373 P 5277 cost 0.982 [0.944, 0.996] WIN\nmulticast/on/thr/1024 cpu_ns_per_msg: W 1.878e+05 P 1.882e+05 cost 0.998 [0.956, 1.010] TIE\nmulticast/on/thr/1024 rss_kib: W 1.123e+04 P 1.401e+04 cost 0.801 [0.800, 0.803] WIN\n\nWindows x86 table:\ntcp/off/rtt/8 rtt_p50_us: W 47.2 P 50.4 cost 0.937 [0.931, 0.942] WIN\ntcp/off/rtt/8 rtt_p99_us: W 61.7 P 64.4 cost 0.958 [0.821, 0.978] WIN\ntcp/off/rtt/8 pong_cpu_ns_per_rtt: W 3.223e+04 P 3.524e+04 cost 0.915 [0.868, 0.919] WIN\ntcp/off/rtt/8 rss_kib: W 1.375e+04 P 1.379e+04 cost 0.997 [0.997, 0.997] WIN\ntcp/off/rtt/64 rtt_p50_us: W 47 P 50.4 cost 0.933 [0.931, 0.937] WIN\ntcp/off/rtt/64 rtt_p99_us: W 59.2 P 64.7 cost 0.915 [0.900, 1.002] TIE\ntcp/off/rtt/64 pong_cpu_ns_per_rtt: W 3.023e+04 P 3.326e+04 cost 0.909 [0.816, 0.942] WIN\ntcp/off/rtt/64 rss_kib: W 1.376e+04 P 1.38e+04 cost 0.997 [0.995, 0.999] WIN\ntcp/off/rtt/1024 rtt_p50_us: W 47.8 P 51.1 cost 0.935 [0.926, 0.941] WIN\ntcp/off/rtt/1024 rtt_p99_us: W 58.1 P 66.5 cost 0.874 [0.820, 0.952] WIN\ntcp/off/rtt/1024 pong_cpu_ns_per_rtt: W 3.048e+04 P 3.638e+04 cost 0.838 [0.723, 0.895] WIN\ntcp/off/rtt/1024 rss_kib: W 1.376e+04 P 1.378e+04 cost 0.999 [0.996, 1.000] WIN\ntcp/off/thr/8 msgs_per_s: W - P - no verdict (too-few)\ntcp/off/thr/8 cpu_ns_per_msg: W - P - no verdict (too-few)\ntcp/off/thr/8 rss_kib: W - P - no verdict (too-few)\ntcp/off/thr/64 msgs_per_s: W - P 4.267e+04 no verdict (too-few)\ntcp/off/thr/64 cpu_ns_per_msg: W - P 3.189e+04 no verdict (too-few)\ntcp/off/thr/64 rss_kib: W - P 1.358e+04 no verdict (too-few)\ntcp/off/thr/1024 msgs_per_s: W 4.759e+04 P 4.411e+04 no verdict (too-few)\ntcp/off/thr/1024 cpu_ns_per_msg: W 2.87e+04 P 3.179e+04 no verdict (too-few)\ntcp/off/thr/1024 rss_kib: W 1.352e+04 P 1.36e+04 no verdict (too-few)\ntcp/on/rtt/8 rtt_p50_us: W 48.2 P 51 cost 0.945 [0.936, 0.951] WIN\ntcp/on/rtt/8 rtt_p99_us: W 59.3 P 65.8 cost 0.901 [0.816, 1.043] TIE\ntcp/on/rtt/8 pong_cpu_ns_per_rtt: W 3.09e+04 P 3.55e+04 cost 0.871 [0.841, 0.936] WIN\ntcp/on/rtt/8 rss_kib: W 1.376e+04 P 1.378e+04 cost 0.999 [0.997, 0.999] WIN\ntcp/on/rtt/64 rtt_p50_us: W 48.4 P 51 cost 0.949 [0.943, 0.949] WIN\ntcp/on/rtt/64 rtt_p99_us: W 60.8 P 65.2 cost 0.933 [0.921, 0.959] WIN\ntcp/on/rtt/64 pong_cpu_ns_per_rtt: W 3.135e+04 P 3.282e+04 cost 0.955 [0.850, 1.073] TIE\ntcp/on/rtt/64 rss_kib: W 1.375e+04 P 1.379e+04 cost 0.997 [0.995, 1.001] TIE\ntcp/on/rtt/1024 rtt_p50_us: W 48.7 P 51.5 cost 0.946 [0.942, 0.951] WIN\ntcp/on/rtt/1024 rtt_p99_us: W 61 P 72 cost 0.847 [0.820, 1.124] TIE\ntcp/on/rtt/1024 pong_cpu_ns_per_rtt: W 3.361e+04 P 3.506e+04 cost 0.959 [0.942, 0.992] WIN\ntcp/on/rtt/1024 rss_kib: W 1.378e+04 P 1.379e+04 cost 0.999 [0.996, 1.002] TIE\ntcp/on/thr/8 msgs_per_s: W 2.786e+06 P 2.69e+06 cost 0.965 [0.916, 0.968] WIN\ntcp/on/thr/8 cpu_ns_per_msg: W 687.1 P 738.4 cost 0.931 [0.928, 0.934] WIN\ntcp/on/thr/8 rss_kib: W 1.354e+04 P 1.362e+04 cost 0.994 [0.988, 0.996] WIN\ntcp/on/thr/64 msgs_per_s: W 1.056e+06 P 8.681e+05 cost 0.822 [0.794, 0.861] WIN\ntcp/on/thr/64 cpu_ns_per_msg: W 1496 P 1584 cost 0.944 [0.899, 0.980] WIN\ntcp/on/thr/64 rss_kib: W 1.354e+04 P 1.362e+04 cost 0.994 [0.991, 0.994] WIN\ntcp/on/thr/1024 msgs_per_s: W - P 4.525e+04 no verdict (too-few)\ntcp/on/thr/1024 cpu_ns_per_msg: W - P 3.075e+04 no verdict (too-few)\ntcp/on/thr/1024 rss_kib: W - P 1.358e+04 no verdict (too-few)\nmulticast/off/rtt/8 rtt_p50_us: W 267 P 265.4 cost 1.006 [0.998, 1.009] TIE\nmulticast/off/rtt/8 rtt_p99_us: W 310.9 P 314.1 cost 0.990 [0.954, 1.020] TIE\nmulticast/off/rtt/8 pong_cpu_ns_per_rtt: W 1.901e+05 P 1.917e+05 cost 0.991 [0.967, 1.092] TIE\nmulticast/off/rtt/8 rss_kib: W 1.362e+04 P 1.554e+04 cost 0.876 [0.874, 0.877] WIN\nmulticast/off/rtt/64 rtt_p50_us: W 266.2 P 265.1 cost 1.004 [1.003, 1.006] LOSS\nmulticast/off/rtt/64 rtt_p99_us: W 312.6 P 313 cost 0.999 [0.931, 1.019] TIE\nmulticast/off/rtt/64 pong_cpu_ns_per_rtt: W 1.86e+05 P 1.901e+05 cost 0.979 [0.930, 1.058] TIE\nmulticast/off/rtt/64 rss_kib: W 1.364e+04 P 1.554e+04 cost 0.877 [0.873, 0.879] WIN\nmulticast/off/rtt/1024 rtt_p50_us: W 267.6 P 267.1 cost 1.002 [0.999, 1.008] TIE\nmulticast/off/rtt/1024 rtt_p99_us: W 311.8 P 323.1 cost 0.965 [0.880, 0.984] WIN\nmulticast/off/rtt/1024 pong_cpu_ns_per_rtt: W 1.868e+05 P 1.938e+05 cost 0.964 [0.953, 1.066] TIE\nmulticast/off/rtt/1024 rss_kib: W 1.364e+04 P 1.554e+04 cost 0.877 [0.875, 0.880] WIN\nmulticast/off/thr/8 msgs_per_s: W 5560 P 5495 cost 0.988 [0.983, 1.000] WIN\nmulticast/off/thr/8 cpu_ns_per_msg: W 1.882e+05 P 1.908e+05 cost 0.986 [0.969, 1.016] TIE\nmulticast/off/thr/8 rss_kib: W 1.336e+04 P 1.533e+04 cost 0.872 [0.870, 0.874] WIN\nmulticast/off/thr/64 msgs_per_s: W 5566 P 5509 cost 0.990 [0.982, 0.995] WIN\nmulticast/off/thr/64 cpu_ns_per_msg: W 1.881e+05 P 1.901e+05 cost 0.989 [0.968, 1.027] TIE\nmulticast/off/thr/64 rss_kib: W 1.336e+04 P 1.533e+04 cost 0.872 [0.870, 0.873] WIN\nmulticast/off/thr/1024 msgs_per_s: W 5302 P 5235 cost 0.987 [0.655, 1.053] TIE\nmulticast/off/thr/1024 cpu_ns_per_msg: W 1.872e+05 P 1.906e+05 cost 0.982 [0.946, 1.030] TIE\nmulticast/off/thr/1024 rss_kib: W 1.334e+04 P 1.534e+04 cost 0.869 [0.868, 0.876] WIN\nmulticast/on/rtt/8 rtt_p50_us: W 268.5 P 265.8 cost 1.010 [1.000, 1.015] TIE\nmulticast/on/rtt/8 rtt_p99_us: W 313 P 320.4 cost 0.977 [0.874, 1.021] TIE\nmulticast/on/rtt/8 pong_cpu_ns_per_rtt: W 1.876e+05 P 1.88e+05 cost 0.998 [0.970, 1.023] TIE\nmulticast/on/rtt/8 rss_kib: W 1.364e+04 P 1.553e+04 cost 0.878 [0.875, 0.880] WIN\nmulticast/on/rtt/64 rtt_p50_us: W 268.7 P 266.8 cost 1.007 [1.003, 1.009] LOSS\nmulticast/on/rtt/64 rtt_p99_us: W 315.7 P 316 cost 0.999 [0.980, 1.046] TIE\nmulticast/on/rtt/64 pong_cpu_ns_per_rtt: W 1.885e+05 P 1.9e+05 cost 0.992 [0.929, 1.000] WIN\nmulticast/on/rtt/64 rss_kib: W 1.363e+04 P 1.554e+04 cost 0.877 [0.876, 0.880] WIN\nmulticast/on/rtt/1024 rtt_p50_us: W 268.4 P 267.2 cost 1.004 [1.003, 1.005] LOSS\nmulticast/on/rtt/1024 rtt_p99_us: W 321.5 P 315.6 cost 1.019 [1.000, 1.023] TIE\nmulticast/on/rtt/1024 pong_cpu_ns_per_rtt: W 1.975e+05 P 1.881e+05 cost 1.050 [0.973, 1.083] TIE\nmulticast/on/rtt/1024 rss_kib: W 1.362e+04 P 1.556e+04 cost 0.875 [0.874, 0.879] WIN\nmulticast/on/thr/8 msgs_per_s: W 3.581e+05 P 2.417e+05 cost 0.675 [0.620, 0.683] WIN\nmulticast/on/thr/8 cpu_ns_per_msg: W 3041 P 4636 cost 0.656 [0.646, 0.678] WIN\nmulticast/on/thr/8 rss_kib: W 1.336e+04 P 1.534e+04 cost 0.871 [0.868, 0.873] WIN\nmulticast/on/thr/64 msgs_per_s: W 1.073e+05 P 8.019e+04 cost 0.747 [0.738, 0.768] WIN\nmulticast/on/thr/64 cpu_ns_per_msg: W 9419 P 1.263e+04 cost 0.746 [0.728, 0.762] WIN\nmulticast/on/thr/64 rss_kib: W 1.338e+04 P 1.534e+04 cost 0.872 [0.869, 0.874] WIN\nmulticast/on/thr/1024 msgs_per_s: W 5281 P 5280 cost 1.000 [0.949, 1.036] TIE\nmulticast/on/thr/1024 cpu_ns_per_msg: W 1.888e+05 P 1.877e+05 cost 1.006 [0.997, 1.025] TIE\nmulticast/on/thr/1024 rss_kib: W 1.338e+04 P 1.534e+04 cost 0.872 [0.871, 0.873] WIN",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/group_transport.rs: GroupReceive::rest_input_wait, passed through Box and Either; crates/wz-runtime-posix/src/multicast.rs and group.rs: HostGroupReceive and MulticastSocket rest_input_wait, a no-op by default; crates/wz-runtime-posix/src/windows/net.rs and mod.rs: the Windows socket's select_again.",
+        "crates/wz-capi-coop/src/engine.rs and engine/direct.rs: groups_rest_owed, set by a read that waited in a group's receive and paid before a wait over the links.",
+        "docs/design/multicast-rtt-windows.md: the multicast round trip on Windows, read per datagram, and the steps left.",
+        "Inventory: debt-pico-multicast-round-trip-and-receive-cost and debt-pico-unicast-receive-and-get-cost carry the Windows readings."
+      ],
+      "verification_bullets": [
+        "Windows x64 host: cargo test -p wz-runtime-posix --features host-multicast --lib with this change, a_socket_whose_receive_waited_is_named_to_its_wait_again passes (the crate's two other Windows failures are paid by their own round).",
+        "Linux: wz-capi-coop 670 passed with group-host, query, queryable, app-transport, listen, liveliness and 387 by default, including a wait over the links after one in a group's receive names the group's input once; wz-runtime-coop 395, wz-runtime-posix host-multicast 131, wz-capi-pico 627; clippy -D warnings on each, the Windows target included.",
+        "Windows matrices: pico_windows_package.py --build OUT --profile host-peer-ext --arch x64 and x86 --form single at 6c7c1fb1e1, perf_matrix.py windows-plan from a checkout of that commit, perf_matrix.ps1 -Mode all -Reps 3 -ClientCpus 2,3,4,5 -ServerCpus 6,7,8,9."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Windows multicast rtt with the zenoh-pico preset package beside the release one, transports multicast, workload rtt.",
+        "Count the SO_RCVTIMEO re-arms per round trip on the pong side (step W2 of docs/design/multicast-rtt-windows.md)."
+      ]
+    },
+    "Round 4828": {
+      "decision_summary": "Wave int-1202 lands the main reds of 12-01 and the lanes that repay them: a session-wide reassembly pool sized by REASSEMBLY_CHAINS that holds a reliable start unread when no buffer is free (a reliable message is never dropped with no sequence gap), the second-link rule a listening build applies to two links to one node, gate tables owned per session, the established/handshake-completed reads split off one EstablishPhase, the SCE pin 11214628035 with per-document digest checks, and the nondefault gate built once per resolved feature key. Size: no case gains a new size-ledger failure and the codec row of pico-api-coop-nostd returns under its ratchet; the growth that rides on the correctness fixes in already-red sessions rows is recorded as debt with its cuts assigned (coordinator's delegated ruling: correctness ranks above size; a ratchet is never relaxed).",
+      "changes_bullets": [
+        "wz-session-core: session-wide chain staging and the reliable-start hold before the SN gate (reassembly_dispatch, chain_staging, drive); EstablishPhase as two bits with is_established and handshake_completed; the one-hook chain read and reply keys judged in the session in the dialect of the API asked.",
+        "wz-capi-coop, wz-runtime-coop: OpenedLink and the gate table owned per session; the second-link judgement by one scan; the face Router lent one step at a time (Stacked Borrows); the codec and wake fixes from main merged.",
+        "scripts: nondefault-tests-gate builds once per resolved feature key with dependency features kept; verify-codegen checks each side's SCE document digest and follows the pin's lowering; pinned-library gate fetches with the git CLI."
+      ],
+      "verification_bullets": [
+        "Nondefault tests, 4 shards, cargo driver: green on the wave; Vmiri, C1pl, slot check, wz_config --check, Layer B, reason-citation and reason-review-pin and store-reason-citation gates: pass.",
+        "size_ledger_gate --check across the four pico cases: no new failure against main; pico-api-coop-nostd codec 1.7500 (limit 1.752); pico-client-coop-nostd transport 20,664 (limit 20,797) and sessions 60,957 (main 60,958).",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-12-codec",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "Size debt riding on correctness fixes, cuts assigned: pico-api-coop-nostd sessions +1,396 and transport +1,409 (gate table join_group, second-link scan, reasm census walked twice); the reasm hold decision moves onto the census the ingest already takes; read_node compares zids in place.",
+        "Two tests failed only under the exec driver (wz-ap-demo group rejoin, zenoh get timeout); their 20-run verdict is open with the nondefault gate lane.",
+        "Main's sessions rows over the 11-30 ratchets stay debt, repaid by the structural lanes' deletions (R1b, U6-3)."
+      ]
+    },
+    "Round 4829": {
+      "decision_summary": "Pay back what Round 4811's session lock taken in turns cost in size. The turns are correct and stay: they let a reader take the lock past a publisher that releases and takes it again at once. But each site that takes the session lock got the turn's fast path and its guard inlined, so the sessions area of the pico-api-coop-nostd case, already over its ratchet, grew by 1,918 bytes, spread over close, group_turn, pump_turn, let_go_of_drained, pump and a dozen other methods. The guard came back from an out-of-line call, so each site held its pointer apart and carried a join and a move for it. A host mutex now rebuilds the guard where the lock is held (lock_by, checked in debug builds against the guard it was handed); the turn logic lives in one out-of-line body behind InTurns; and thirteen sites off the message path take the lock as one call. On the same base the area reads 243,216 bytes against 244,045, 829 back; a put still costs 2,335 Ir. The 1,089 bytes left are filed as a debt of their own.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/in_place.rs, std_lock.rs and crates/wz-capi-port/src/os.rs: Mutex::lock_by, the guard rebuilt where the lock is held, with a test that the rebuilt guard holds the lock until it drops.",
+        "crates/wz-capi-coop/src/engine.rs and engine/direct.rs: InTurns with take, try_take and a cold take_in_turn; CoreLock::lock_called at thirteen sites off the message path; a test that a take as one call waits its turn as a take in line does.",
+        "Inventory: debt-coop-session-turns-size."
+      ],
+      "verification_bullets": [
+        "C1cs and size_ledger_gate.py --measure on feb11aee31 and on this branch: pico-api-coop-nostd sessions 244,045 to 243,216, total 595,416 to 594,345; the client, on-use and peer cases unchanged.",
+        "opprofile with PICO_CMP_TRANSPORT=tcp: put 2,335.2 Ir against 2,381.5 (before 2,332.6 to 2,333.7).",
+        "wz-host-sync 49 and 57 (std) passed, wz-capi-port 119, wz-capi-coop 388 by default and 670 with group-host and app-transport, wz-capi-pico 627; clippy -D warnings on each; group-host all-targets check; listen_host 10 of 10 runs."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "debt-coop-session-turns-size: 1,089 bytes of the turns left in the sessions area."
+      ]
+    },
+    "Round 4830": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): listeners and the links the program accepts on them are in the program transport's promise and protocol, checked by TLC with a configuration failing without each of their three parts, and proved with TLAPS for every size, the proofs now one module per action; the writer remainder and the drive thread remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport.tla and AppTransportService.tla: listeners carry nothing; Accept (only on a listener that is up), TakeAccept, and a Release that lets the untaken accepted links of a listener go in the same step; parts AcceptOnlyOnUpListener, ReleaseAcceptedWithListener, ListenerCarriesNothing; IndInv L37 to L39; progress AcceptedLetGo; the promise's Accept, Take and pending.",
+        "Six configurations: accept, accept_datagram, accept_live hold; one per part fails as models.json declares. Apalache gains ConstInitAccept and IndInvRA (with RefInv).",
+        "docs/formal/app-transport/proof/: the TLAPS proofs, one module per action for IndInv and for the refinement, with a base and two modules that assemble them; README.md says how to run them; the debt keeps the writer remainder and the drive thread."
+      ],
+      "verification_bullets": [
+        "tlapm (1.6.0-pre at 8759f9cb) --method smt --stretch 5 on the 44 modules of proof/ with no cache: 9224 obligations, all proved (6674 for IndInv, 2550 for the refinement), 14 minutes.",
+        "TLC 1.7.4: all twenty configurations answer as models.json declares (accept 47938, accept_datagram 176166, accept_live 47938 distinct states; the earlier ones as before).",
+        "Apalache 0.63.0: base and step of IndInvRA and implies of Safety at ConstInit, ConstInitWide and ConstInitAccept, EXITCODE OK.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The writer remainder (the cooperative engine's lent run, one lender at a time, given back by what was taken) and the drive thread of the application-driven mode are the next items of the transport debt."
+      ]
+    },
+    "Round 4831": {
+      "decision_summary": "Owner 2026-12-02 (the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): two release-blocking debts are registered, the freeze of the shipped C surface with the debts it waits on and a baseline gate, and the size bar of the pico api build per job.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-capi-surface-not-frozen (no baseline of exports, layouts and header text, and the eleven release-blocking debts that change the surface or its behaviour), debt-pico-api-size-bar-per-job-parity (582,686 B against 280,287 B on 2026-11-30, per job the bar is parity with zenoh-pico)."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The freeze gate itself (the ABI baseline and the check that only additions covered by a size pass) is built after the debts it names are paid."
+      ]
+    },
+    "Round 4832": {
+      "decision_summary": "Let the zenoh-pico preset package of the pico ABI build on Windows again: the check every shipped file is held to refused it three ways, each a false finding. It found internal names as substrings, so a name inside a longer word counted; it listed ring as internal because third-party/ carries a copy of the published crate for QNX, and a patched copy of a published crate keeps the crate's public name (THIRD_PARTY.md, the WZ-PATCH.md beside each); and it read the crates directory inside the toolchain's own library sources (core's stdarch, in a debug DLL) as a directory of the repository, though that path is exempt as a source file name already. Names are now found standing as names (no letter or digit on either side), a path package with a WZ-PATCH.md beside its manifest is public, and a toolchain library path is exempt from the repository rule too.",
+      "changes_bullets": [
+        "scripts/lib/shipped_names.py: internal names matched with letter-and-digit boundaries; patched_copy exempts a path package with a WZ-PATCH.md beside its manifest from internal_names; a run under the toolchain's library root is exempt from the repository-directory rule; three selftest arms."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/shipped_names.py --selftest: 23 arms pass; pico_windows_package.py --selftest OK.",
+        "Windows x64 host: pico_windows_package.py --build OUT --preset zenoh-pico --arch x64 --form single was refused at main 54737847c1 (every header: an internal name ring; then the debug DLL: stdarch crates path) and builds with these changes (wz_capi_pico.dll text 563,065)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4833": {
+      "decision_summary": "A release DLL of the pico ABI's host-peer-ext package was refused by the shipped-file check for a drive path that was five bytes of its data, A:\\$4: the rule took a drive letter, a colon, a separator and one name character for a path. A build's paths always name a directory under the drive, so the rule now asks for a drive, a separator, a name and another separator; the selftest holds both the bytes that read like a drive and a real drive path.",
+      "changes_bullets": [
+        "scripts/lib/shipped_names.py: the drive-path rule asks for a directory under the drive; a selftest arm."
+      ],
+      "verification_bullets": [
+        "shipped_names.py --selftest 24 arms pass; on the Windows x64 host the host-peer-ext package no longer stops at the drive path (it stops next at a debug-DLL string handed to the capi-ship lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The debug DLL of the host-peer-ext package carries the type path of wz_runtime_coop::stream_link::NoStream in an assert_inhabited message: handed to the capi-ship lane."
+      ]
+    },
+    "Round 4834": {
+      "decision_summary": "Read the Windows multicast round trip on the zenoh-pico preset package beside the release one, to tell whether the 59 features the release package carries beyond zenoh-pico's build cost the small p50 loss Round 4816's lane left on Windows. They do not: on the preset package (main 3517e6a31b, x64, 3 repetitions) the p50 loses in four rows by 0.5 to 1.0 percent as on the release package, pong cpu ties in every row and rss wins at 0.78. The loss is a wake-up delay of about 1 to 2 us per hop, and the lane goes on in the group receive's wait (re-arming the receive timeout, the read task's wake path against zenoh-pico's).",
+      "changes_bullets": [
+        "Inventory: debt-pico-multicast-round-trip-and-receive-cost carries the preset package reading."
+      ],
+      "verification_bullets": [
+        "Windows x64: pico_windows_package.py --build OUT --preset zenoh-pico and --preset zenoh-pico --with udp-listen at 3517e6a31b, perf_matrix.py windows-plan from a checkout of that commit, perf_matrix.ps1 -Mode all -Reps 3 -Transports multicast -Workloads rtt: 36 measured, 0 lost; p50 off 8 B 1.005, on 8 B 1.010, on 64 B 1.006, on 1024 B 1.006, the others tie."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the Windows group receive's wake-up path (step W2 of docs/design/multicast-rtt-windows.md and the comparison with zenoh-pico's read task)."
+      ]
     }
   },
   "inventory_entries": {
@@ -10998,6 +11665,11 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a program transport can report only CONNECTED, CLOSED and WRITABLE and answer OK, WOULD_BLOCK, CLOSED or FAILED, so why a link failed (refused, reset, timed out, unreachable) and the stack own error number cannot reach the session, the link event listeners or a log. Paid when a door carries a cause code and the native number, and the session hands them to link_events_listeners and the log."
     },
+    "debt-app-transport-formal-proof-incomplete": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: the program transport is proved for every combination with TLA+): docs/formal/app-transport holds the promise (AppTransportService) and the protocol (AppTransport) with listeners and the links accepted on them, which TLC checks at eight sizes with twelve configurations failing without each part, the inductive invariant IndInv with RefInv that Apalache checks at three sizes, and the TLAPS proofs of proof/, which show for every number of links, listeners, accepted links, writers and bytes that IndInv holds initially, is kept by every step and implies the safety invariants (Spec => []IndInv), and that the protocol refines the promise (Spec => Refines). Groups are datagram links whose source locators the counted model does not carry. What is not yet there is the remainder of a writer that cannot wait (the cooperative engine's lent run) and the drive thread of the application-driven mode. Paid when both are in the directory and checked as models.json and README.md declare."
+    },
     "debt-atomic-tx-multicast-group-unreserved": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11059,6 +11731,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
+    },
+    "debt-capi-surface-not-frozen": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02: the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): nothing yet declares the shipped C surface (zenoh-pico.h as zenoh-pico states it, zext.h) frozen, and no gate holds a frozen surface: no baseline of exported symbols, struct layouts and header text that a later commit is compared against. It may be frozen only after the release-blocking debts that change the surface or its behaviour are paid: debt-zext-callback-tables-not-extensible (a size in every callback table), debt-pico-stability-put-refused-out-of-memory, debt-coop-bare-drop-put-waits-other-builds, debt-coop-reads-no-retry-or-gap-reconnect, debt-tx-expiry-loses-answered-samples, debt-pico-connect-keeps-one-endpoint, debt-pico-rss-above-zenoh-pico, debt-pico-api-size-bar-per-job-parity, and the three that keep a pinning repository from building the library (debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths). Paid when those are paid, the ABI baseline is committed and a gate fails any change to it that is not an addition the size field covers."
     },
     "debt-capic-default-acl-verdict-door-cost": {
       "status": "active",
@@ -11438,8 +12115,8 @@
       "reason": "OPEN 2026-11-21 (docs/upstream-parity.md D11, deploy/completeness_ratchet.json a.pico-api.shortfall = 2). Two of zenoh-pico's own API tests pass against the original and not against wz: z_api_source_info_test and z_api_admin_space_test, which call internal `_z_*` functions wz does not export. Closed when both pass on wz (the export or the equivalent public path) and the row is locked at 0."
     },
     "debt-congestion-reliability-policies-unmeasured": {
-      "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session policies that act on a full, stalled or cut link (tx-no-progress-deadline, tx-expiry-keeps-session, held-publish-drop, reliable-gap-reconnect, publisher-admission-retry) have no measured effect on the release pico library, so a deployment cannot choose their values from evidence. Paid when docs/link-policy-effects.md carries the table of each policy row against each of its scenarios (control, stall within and beyond the deadline, cut and re-dial, two faces, lossy group), in client and peer mode, at least three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls and the command that reproduced it."
+      "status": "deprecated",
+      "reason": "PAID 2026-12-01: docs/link-policy-effects.md carries the table of rows R0-R5 against S0-S5 in client and peer mode, three runs each, with the standard row and the real zenoh-pico 1.10.2 as controls, at commit b1377b6227, with the command that reproduced it. What it could not measure is owed elsewhere: held-publish-drop on two faces (S4 on wz) by debt-pico-connect-keeps-one-endpoint, publisher-admission-retry and reliable-gap-reconnect on the release library by debt-coop-reads-no-retry-or-gap-reconnect, and the departure the table found by debt-tx-expiry-loses-answered-samples."
     },
     "debt-coop-admission-held-for-drop": {
       "status": "active",
@@ -11462,12 +12139,27 @@
     },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one. reliable-gap-reconnect has no effect on the release library as measured on 2026-12-01 (docs/link-policy-effects.md, rows R0 and R5): a TCP link never jumps (S3), and on a lossy multicast group (S5) `always` loses and reports exactly what the standard row does, so the group path does not read the policy, and no reopen after a gap was observed. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
+    },
+    "debt-coop-reliable-puts-lost-on-a-busy-host": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "CLOSED (fixed, 2026-12-01): wz lost puts it answered as sent on a reliable stream under congestion control block when the host was busy. Found by the Linux matrix of Round 4806 (tcp batching on thr 64 B: 35,073 and 18,512 puts never delivered) and on a Windows x64 host (74,450, the publisher losing its subscriber 9.01 s into the loop). Cause: a face's read step served the session's time (lease judgement, keep-alive) only where its walk began or took nothing, so a side reading a run of input that did not end, the listener under a saturating publisher, sent no keep-alive while it read, and the publisher's lease expired; while the reading thread of the publisher lost the session lock to a put loop that took it again at once, no judgement ran at all, which hid it. Paid by three changes: the due walk reads the first held unit before it judges the lease; a run of input reads the clock at every unit and serves the session's time when it comes (crates/wz-session-core/src/face_read/walk.rs); and the session lock is taken in turns once a take waits, so no put passes a waiting reader (crates/wz-capi-coop/src/engine.rs SessionTurns). Held by face_read tests that fail before the change, by session_turns tests, and by listen_host a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard, 20 of 20 runs. Measured: the same cell with four CPU hogs on the pinned CPUs of one Linux host lost puts in 2 of 5 repetitions before (481, 629), 3 of 5 with the walk order alone, and 0 of 5 after (6.10 to 6.71 M msg/s). The Windows cell is re-read by the next Windows matrix built after this landing."
+    },
+    "debt-coop-round-wait-blind-to-link-deadlines": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: where the cooperative engine's links run as tasks (the round form, wz_round), each link's keep-alive and lease deadlines lie in its task, which reads them on every pass and registers no timer, so the round's wait cannot see them and bounds itself by idle_wait_ms instead: a session at rest wakes every idle_wait_ms though nothing is due, and a keep-alive is served up to idle_wait_ms late. The step report (Core::step_left_ms, landed 11e78ecbb) reports that same bound. Paid when the round's wait and the step report read each link's own next deadline (the pump's wake budget, SessionDatagramLink::uses_wake_budget / service_within, or the transport's due_ms carried to the round) at a measured per-pass cost, and a test shows a resting round sleeping until its keep-alive."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed): the round reads a sample's parts only where they lie in the datagram a link lends until its next receive (wz-session-core round.rs Table::place keeps no area to copy into), and the serial link answered the trait's provided false, so every sample with a payload was refused as unplaced. SerialDriver (wz-runtime-coop serial_link/links.rs) now answers true: its destuffing buffer is written by a receive alone, never by a service. Unit test a_lent_batch_lies_where_it_was_lent_until_the_next_receive (red with false) and files::serial_link_roundtrip 2/2 on wz-capi-pico."
+    },
+    "debt-coop-session-turns-size": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session lock taken in turns (Round 4811, the fix for reliable puts lost on a busy host) grew the size ledger's sessions area of the pico-api-coop-nostd case by 1,918 bytes (C1cs and scripts/lib/size_ledger_gate.py --measure, f0c4f4d77f against fa699854a4; client +172, peer +142), an area already over its ratchet (4.0833). The next round keeps each lock site's wait for its turn to one call (Mutex::lock_by rebuilds the guard where the lock is held, InTurns holds the turn logic in one out-of-line body, CoreLock::lock_called serves thirteen sites off the message path): 829 bytes back on the same base (feb11aee31: 244,045 to 243,216), a put unchanged at 2,335 Ir. 1,089 bytes of the turns stay. Paid when the sessions area of that case carries no byte of the turns beyond the one out-of-line body, measured on one base before and after."
     },
     "debt-d-m5": {
       "status": "active",
@@ -11534,6 +12226,11 @@
       "source": "open-debt register",
       "reason": "CLOSED R311y892 by `scripts/lib/job_budget_binding.py` (Layer C0). A job time budget is ONE fact in TWO places -- the `timeout-minutes` the RUNNER enforces, and the seconds argument `job-budget-margin.sh` grades against -- and the pair was bound only by a comment at each call site saying \"the two numbers are one fact, so move that and move this\". Nothing checked it. Move the argument alone and the gate grades against a ceiling that is not the ceiling; move `timeout-minutes` alone and a job can be CANCELLED at its real ceiling with the margin gate reporting comfort the whole way up. Found while lowering the e2e-demo job from 20 minutes to 15 (the budget FLOOR had fired on hosted runs 32323298824 and 32321994673 at 29% of 1200s), where both numbers had to be moved by hand and nothing would have spoken if only one had. Layer C0b already selftests the SCRIPT in both directions; what had no gate was the binding between its argument and the job. The lint also pins the margin step to a stamp step its own job writes, and REPORTS the population (4 of 14 jobs carry a budget gate) rather than demanding one per job, which would be arguing for work nobody has scoped."
     },
+    "debt-land-merge-drops-store-entries": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release), PARTLY PAID: the landing queue's integrator merged item 368 (ba3a1f0f50, Round 4806) onto 33a46681ac with a conflict in docs/.atomic/workspace.atomic.json and kept the tip's side, so the four inventory entries the item's commits 1302a525c5 and 0c035d5821 added never reached main (merge ab06596e17), and no gate refused it. The bx half is paid (bx 484209fa, RFC 0024 4.5b): a derive output taken from the base is derived again from the item's copy and the item is refused as a conflict when the two differ. The wz half is paid: scripts/lib/atomic_store_merge.py merges the store key by key (one side's change taken, a key both sides changed differently, a deletion against an edit, a schema or scalar both changed refused by name; the ledger layout's segments by file), declared to the queue as [land.merge.atomic-store] in bx.toml and held by its selftest in Layer C0; run on item 368's three copies (ancestor e359527c85) it keeps all 396 entries and the result validates. Paid in full when an item whose store conflicts with the tip lands through the queue and every entry of both sides is on main after it."
+    },
     "debt-link-restriction-c-abi-liveliness-get": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11586,6 +12283,11 @@
       "source": "open-debt register",
       "reason": "CLOSED 2026-12-01 by refutation with witnesses, not by a fix to this item: its premise (no e2e format; the AUTOSAR CRC polynomial absent from the sources) no longer holds. The format is a caller-supplied profile description (crates/wz-app-schema/src/e2e_profile.rs: mechanism here, constants with the caller, nothing invented, as the item required), and the CRC engine carries the published definitions with their check values as tests, CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ among them (crates/wz-app-frame/src/e2e_crc.rs published()). Protected frames are built and judged by wz_app_frame e2e_frame and e2e_judge, exported through zext_e2e_sender_* and zext_e2e_receiver_* (crates/wz-capi-core/include/zext.h), exercised by crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs and crates/wz-app-frame/src/e2e_rules_tests.rs. No deployment's fixed constants in this tree is the intended state, not a regression."
     },
+    "debt-pico-api-size-bar-per-job-parity": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). Also open: whether no-heap cells count when zenoh-pico's libc malloc does not (16-31K on the api). Paid when both builds measure at or under their bars on main with the counting rule decided, each job budgeted top-down from its zenoh-pico counterpart."
+    },
     "debt-pico-config-file-e2e-member": {
       "status": "active",
       "source": "open-debt register",
@@ -11610,9 +12312,29 @@
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (owner: wz smaller than zenoh-pico, ratchet + debt loop, docs/upstream-parity.md D9). The pico C ABI host libraries read 2.49 (cooperative client) to 7.7 (peer, default) times the text of zenoh-pico built as the same build in the same run (Layer C1cs, deploy/pico_host_ceiling.json). Each case is a ratchet row that may only move toward pico; paid largest ratio first, one case or one cause per round, the row tightened by the round's reading. Closed when every row of deploy/pico_host_ceiling.json is locked at WIN."
     },
-    "debt-pico-preset-table-in-code": {
+    "debt-pico-hub-listeners-read-the-build": {
       "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the pico C ABI still carries a preset table of its own in code (SessionLimits::PICO_PRESET, generated from [limit.pico_preset] of deploy/wz-config.toml), and of its 44 values most are reductions of what zenoh-pico bounds by no count (its examples or tests hold N: MAX_PENDING_QUERIES 2, MAX_QUERIERS 2, HELD_* and the payload pools, CONFIG_*, MAX_ADVANCED_* and others), which CONFIG_WZ_LIMITS_ZENOH_PICO=y puts into the pico preset Kconfig. Owner decision 2026-12-01: a session opens at its build's Kconfig values, no separate preset table lives in code, the pico preset defconfig states only bounds zenoh-pico itself has (Z_LISTEN_MAX_CONNECTION_NB=10 for MAX_FACES, UDP_PORT_SLOTS and MAX_TASKS; one accept at a time for MAX_ACCEPT_PENDING; and any other with a cited zenoh-pico constant or structure), each with its zenoh-pico source cited, and size is saved only through an MCU build's Kconfig. Paid when PICO_PRESET is gone from code and tests, [limit.pico_preset] holds only cited zenoh-pico bounds, and the size gates read the result."
+      "source": "open-debt register",
+      "reason": "OPEN: the pico C ABI's connectivity hub (wz-capi-pico connectivity.rs plane_limit) holds its transport and link event listeners to the build's caps value, not to the session's limits, because the zenoh-pico preset ([limit.pico_preset] in deploy/wz-config.toml) states one listener of each plane while zenoh-pico bounds them by no count, and this ABI's own tests hold two transport and three link listeners on one session (connectivity_events, pico_connectivity_diff). limit_read_gate.py ALLOWED carries the site with that reason. Paid when the preset states what zenoh-pico admits (owner's call: it moves the coop arena size) and plane_limit reads SessionLimits, the ALLOWED row removed."
+    },
+    "debt-pico-multicast-round-trip-and-receive-cost": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's. PARTLY PAID by the lane that lands in the round after Round 4811 (a group read waits in its receive beside the session wake, a waiting read asks its turn off the due word unlocked, a group step keeps its hold across events no plane reads and across a member Push, a frame owing no drain ends under the hold, pinned delivery calls left unwritten): a received message costs 3,372 Ir against 3,527 (0.96) with one recvfrom a message, and on the Linux matrix of that tree (host alone, 255 of 288 cells before its time ran out) no multicast rtt row reads LOSS (points 0.78 to 1.19, every interval across 1). Paid in full when the Windows x64 and x86 matrices of a package built after that landing read no multicast rtt LOSS. Windows release DLL at 6c7c1fb1e1 (host-peer-ext, 3 repetitions): multicast rtt p50 still loses by 0.4 to 1.1 percent (x64 off 1024 B 1.007, on 8 B 1.008, on 64 B 1.011, on 1024 B 1.005 with pong cpu 1.052; x86 off 64 B 1.004, on 64 B 1.007, on 1024 B 1.004), both arms near 265 us; the system calls a datagram costs are the same as zenoh-pico's, and the package carries 59 features the zenoh-pico build does not, so the next reading is the zenoh-pico preset package beside it. Read beside it 2026-12-02 (main 3517e6a31b, the zenoh-pico preset package with udp-listen, x64, 3 repetitions): the p50 still loses in four rows by 0.5 to 1.0 percent while pong cpu ties in every row and rss wins (0.78), so the release package's extra features are not the cause; what is left is a wake-up delay of about 1 to 2 us, not CPU."
+    },
+    "debt-pico-open-zeroes-unused-storage": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "CLOSED (fixed, 2026-12-02): z_open of the release-shaped pico ABI cost 55,220 Ir against zenoh-pico 1.10.2's 50,021 (1.10) after the landing that kept only zenoh-pico's own bounds in the pico preset, where it cost 37,903 (0.76) before. The whole difference was one memset of 16,802 Ir a call in z_config_default (callgrind caller tree, open-W-120): ConfigEntries::write_empty zeroed its row table and its text area whole, and CONFIG_TEXT_BYTES had grown from 256 to 16,384 and CONFIG_ENTRIES from 8 to 32 with the preset's change (16,768 bytes), counted in the open cell because the probe makes its config there. The preset's bounds stay as decided. Paid by crates/wz-capi-pico/src/config.rs: the rows and the text are MaybeUninit and written only as a config takes them, a copy copies what its source holds, every read goes through held_rows and written_text; two tests fill the storage with a pattern and fail if an empty table, an insert or a copy writes past what is held (docs/design/config-written-as-taken.md). Measured after: open 37,982.8 Ir against 50,037.4 (0.76), no memset among its top functions; wz-capi-pico 627 passed, clippy -D warnings."
+    },
+    "debt-pico-preset-table-in-code": {
+      "status": "deprecated",
+      "reason": "PAID 2026-12-01: SessionLimits::PICO_PRESET is no longer generated and no code reads it; [limit.pico_preset] holds only the seven bounds zenoh-pico itself has, each with its zenoh-pico citation, which wz_config.py refuses a preset without; the two MCU images state their own values in their Kconfig, unchanged value for value; the size gates read the result (the coop cases' session text falls)."
+    },
+    "debt-pico-rss-above-zenoh-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release-shaped pico ABI library (zenoh-pico preset, cooperative engine, no_std) holds more resident memory than zenoh-pico 1.10.2 built with the same switches. Linux host performance matrix at e359527c85, host held alone, 3 repetitions: every rss_kib row LOSES, 21 of 21, cost ratio 1.068 to 1.093 (W about 5,230-5,290 KiB, P about 4,836-4,856 KiB, two processes summed). Per process, from /proc/self/smaps (PERF_SMAPS=1): the main thread stack is 140 KiB resident against 24 KiB, the library text 480 KiB against 272 KiB (read-only data 44 against 132), and a wz-only anonymous mapping of 156 KiB has 92 KiB resident. Paid when the matrix (scripts/pico-compare.sh perf, docs/pico-perf-matrix.md) reads no rss_kib row as LOSS on Linux and Windows, with the smaps parts that moved named in the round that pays it. Step 1 landed in Round 4806 (face-table peer rows lent apart): the main stack reads 20 to 28 KiB against 20 to 24 and rss_kib 1.033 to 1.039; what remains is the library text, 480 KiB resident against 272 (docs/design/rss-parity.md section 4). Re-read 2026-12-01 on the Linux matrix with the multicast lane (host alone): rss_kib still LOSES, 1.029 to 1.060 over tcp and multicast rows; on Windows x86 (dff81b9d55) tcp rows lose 1.006 to 1.016 while multicast rows win 0.885 to 0.892."
     },
     "debt-pico-session-groups-unexposed": {
       "status": "active",
@@ -11623,6 +12345,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the program-transport stress test of the pico C library (crates/wz-capi-pico/tests/stability.rs, calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak, the first leg of Layer S) fails on main 345ce16f78: every worker's put is refused _Z_ERR_SYSTEM_OUT_OF_MEMORY (-78) by z_bytes_copy_from_buf (stability.rs:1379) within its 30 s bound, so Layer S stops before its allocation-fault, link QoS and leak legs run. Cause not yet read; a session default sized below the build's bound (the [limit.pico_open] counts, reverted by the owner ruling of 2026-12-01) is one candidate. Paid when the test passes on main under its seed and Layer S reaches every leg."
+    },
+    "debt-pico-unicast-receive-and-get-cost": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz's unicast receive and get cost more than zenoh-pico 1.10.2 built with the same switches, and the tcp round trip loses on Linux. Linux matrix 2026-12-01 (tree with Rounds 4806, 4811 and the multicast lane, host alone): tcp off rtt 1024 B rtt_p50 14.71 us against 12.32 (1.194 [1.079, 1.259]), tcp on rtt 8 B rtt_p50 14.38 against 12.24 (1.175 [1.134, 1.249]) and p99 1.159, pong cpu per rtt 1.108 to 1.168 on tcp batching on; Round 4806 read the same rows TIE with points 1.03 to 1.19. Instruction counts on one host (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=tcp): a received message 4,206 Ir against 4,042 (1.04; Round 4811 added 15, the rest was there before; top self costs pump 217, memcpy 178, the wait 161, msg_put read 94, ext_admit show 77), a get 13,426 against 11,672 (1.15) and its peer 11,711 against 10,165 (1.15), while a put is 0.98, declarations 0.82 to 0.85 and open 0.77. Paid when the tcp rtt rows read no LOSS on Linux and Windows and a received message and a get cost no more instructions than zenoh-pico's. PARTLY PAID (2026-12-02): a quiet pass lends the entries its wait found ready instead of moving them by value, reads the faces' dues only for a wait it gathers, and the runtime reads the clock for the next timer only with one set; a received message now costs 3,931 Ir against 4,035 (0.97). The get still costs 13,162 against 11,667 (1.13) and its peer 11,452 against 10,163 (1.13); the tcp rtt rows are re-read by the next matrix. Further (2026-12-02): an operation holds the send places of the rows a read walks and no others, a get finds its next face up and in reach in one walk, an empty parameter list is answered with no walk, a read that leaves nothing owed enters no delivery, and a query pins its calls into rows written as they come: a received message 3,867 Ir against 4,042 (0.96), a get 12,953 against 11,666 (1.11) and its peer 10,441 against 10,165 (1.03). Windows x64 release DLL at 6c7c1fb1e1: tcp batching on thr 8 B cpu per message 659 ns against 637 (1.035 [1.013, 1.046])."
     },
     "debt-prepush-round-fed-gates-red-on-main": {
       "status": "deprecated",
@@ -11708,6 +12435,10 @@
       "source": "open-debt register",
       "reason": "OPEN, NOT READ ON A REAL CAPTURE: wz-capture's per-direction send_bursts (fields revision 87, row_facts 27, tcp_facts.rs Burst and Flight) counts the new data segments and bytes of each round trip of a burst that begins after an idle of at least IDLE_RESTART_NS (200 ms) or at a seen SYN, a flight ending when the peer acknowledges the flight's first segment. It is held only by unit tests that drive the state with synthetic segments (a 300 ms idle then 10, 20 and 1 segments; a capture that joined the connection; the bounds) and by the every_word fixture; no capture of a real restart after an idle has been read through it, so the flight boundary under delayed ACKs, TSO segments and SACK recovery, and the 200 ms floor against a real RTO, are unmeasured. What closes it: read a capture holding a TCP connection that idles past its RTO and sends again (one from captures/validation, or one recorded for it), check each listed burst's flights against the segments and ACKs read by hand from the same packets, and record the result; a mismatch is fixed in tcp_facts.rs with a test built from that capture. A consumer reading send_bursts on real captures and reporting what it saw also closes it."
     },
+    "debt-tx-expiry-loses-answered-samples": {
+      "status": "active",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): with tx-expiry-keeps-session on, a stall past the blocking deadline (scenario S2 of docs/link-policy-effects.md) still loses Block samples that were answered Z_OK on the release pico library: 0-2 a run with the policy alone (R2) and 2-7 a run with tx-no-progress-deadline beside it (R3), client and peer, while the policy states that an expired message is refused and the session kept. A caller is told a sample was sent that never arrives. Paid when, in S2 under R2 and R3, every Block put answered Z_OK is a delivered sample over three runs in both modes, held by a test of the engine that reproduces the expiry with the samples queued behind it."
+    },
     "debt-undeclared-network-exts-forwarded": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11722,6 +12453,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: the Platform workflow job C ABI (windows-latest) fails the same test at f1dc5fa4f, 1eb3817e7 and dc898a1e1 (runs 45184042866, 45312531140, 45329750154): files::fragmentation_roundtrip::a_chain_up_to_the_largest_message_sent_arrives_whole panics at crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs:345 with 4000000 bytes never arrived whole at the subscriber; 126 other tests pass. The four pico library package jobs of the same workflow are red on the same heads and were not read. Nothing registers either, and the Platform runs are not part of the land queue's verdict. Closes when the 4 MB chain arrives whole on Windows (read on pc3-win, the Windows verification host) and the package jobs are read and attributed."
+    },
+    "debt-windows-perf-unicast-throughput-unmeasured": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on a Windows x64 host the performance matrix cannot measure most unicast throughput cells: their pinned CPUs read 0.2 to 6 percent foreign use (the plan's limit is 0.2), while every rtt cell and every multicast cell of the same run reads at most 0.14. Run of 2026-12-01: tcp batching off thr 13 of 18 cells disturbed, tcp on 6 of 18, udp off 6 of 9, udp on 3 of 9, and a second pass over tcp thr lost 20 of 36. Pinning the runner itself off the measured CPUs left the share unchanged, so it is not the runner. Until it is attributed the Windows table has no verdict for those rows. Paid when the foreign time of a unicast throughput cell is attributed (an ETW CPU-sampling trace of one cell), the matrix either excludes work the cell itself causes or the host stops it, and the cells measure."
     },
     "debt-windows-s3-stop-unverified": {
       "status": "active",

@@ -1169,7 +1169,7 @@
               "x-wz-wire": "none"
             },
             "REASSEMBLY_CHAINS": {
-              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open.",
+              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open: one pool for the session, whatever its faces.",
               "oneOf": [
                 {
                   "type": "integer",

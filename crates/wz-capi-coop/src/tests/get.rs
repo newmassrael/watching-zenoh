@@ -1259,9 +1259,9 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 }
 
 /// A get of either kind enters by the session's one get, its kind read as data: a build with no
-/// liveliness get refuses the tokens' kind as not built, its callback dropped once in the call,
-/// and asks no query in its place. Turned red by a get of the tokens issued as a query, or one
-/// whose callback outlives the refusal.
+/// liveliness get refuses the tokens' kind with `Refusal::NotBuilt`, its callback dropped once in
+/// the call, and asks no query in its place. Turned red by a get of the tokens issued as a query,
+/// or one whose callback outlives the refusal.
 #[cfg(not(feature = "liveliness-get"))]
 #[test]
 fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {

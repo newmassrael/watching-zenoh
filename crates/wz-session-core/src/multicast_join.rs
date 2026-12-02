@@ -874,6 +874,31 @@ mod tests {
         assert_eq!(encode_join(&p, &tx), expected);
     }
 
+    /// A JOIN whose chain ends in a mandatory entry of an identity no rule names is read whole by
+    /// `read_join`, which shows its chain to the crate's chain hook, and to the same length as the
+    /// read with no hook: the hook judges the entry and refuses none of the read. Turned red by a
+    /// read hook that refuses an entry where the read with no hook reads it.
+    #[test]
+    fn a_join_read_through_the_chain_hook_refuses_what_the_read_without_one_refuses() {
+        let silent = join_without_chain(&join0(&params(&[0x5A, 0x01])));
+        let mut beacon = silent.clone();
+        beacon[0] |= wire_const::FLAG_T_Z;
+        beacon.push(0x0f | crate::ext_header::EXT_FLAG_M);
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon);
+        let without = wz_codecs::transport_join::TransportJoinView::decode(&mut cursor)
+            .expect("the read with no hook reads the JOIN");
+        assert_eq!(
+            cursor.remaining(),
+            0,
+            "the read with no hook reads it whole"
+        );
+        let (with, len) = crate::join_decode::read_join(&beacon).expect("read_join reads it");
+        assert_eq!(len, beacon.len());
+        assert_eq!(with.header, without.header);
+        assert_eq!(with.extensions.is_some(), without.extensions.is_some());
+        assert!(with.extensions.is_some(), "the chain is read, not left out");
+    }
+
     /// A zid the cbyte cannot state never reaches the encoder: the cbyte holds
     /// the zid's length less one, so an empty zid has none, and
     /// `MulticastParams::zid` is a `SessionZid`, which refuses one where the

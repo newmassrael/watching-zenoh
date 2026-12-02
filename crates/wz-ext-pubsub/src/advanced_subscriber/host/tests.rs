@@ -57,13 +57,15 @@ type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 type Recorded = (EngineSubscriber, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u32>>>);
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (
-    SubId,
-    String,
-    WireKey,
-    Arc<SubscriberSink>,
-    Box<IdentifiedLoan>,
-);
+type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<IdentifiedLoan>);
+
+/// A subscription's sink as the script calls it: while its row stands, as an engine hands a sample
+/// to the rows a key reaches, and never once the row is retracted, whose column, and the
+/// subscriber's part the sink reads, may be let go of then (`undeclare_entity`).
+struct RowSink {
+    sink: SubscriberSink,
+    stands: core::sync::atomic::AtomicBool,
+}
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
@@ -207,19 +209,23 @@ impl Script {
     }
 
     /// The `n`th subscription's callback, called as an engine calls it: a side subscription's is
-    /// walked through the column its route names, as an engine walks it.
+    /// walked through the column its route names, as an engine walks it, and a sample for a row
+    /// retracted since is handed nothing, as an engine finds no row for it.
     fn callback(self: &Arc<Self>, n: usize) -> SampleFn {
-        let sink = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
+        let row = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
         let script = Arc::clone(self);
-        Box::new(
-            move |sample: &dyn wz_session_core::sink::SampleView| match sink.column_route() {
+        Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+            if !row.stands.load(Ordering::SeqCst) {
+                return;
+            }
+            match row.sink.column_route() {
                 Some(route) => script.walk_column(
                     route.row,
                     Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
                 ),
-                None => sink.call(sample),
-            },
-        )
+                None => row.sink.call(sample),
+            }
+        })
     }
 
     /// The `n`th liveliness subscription's callback, called as an engine calls it, a side
@@ -405,7 +411,10 @@ impl SessionEngine for Script {
                     id,
                     key,
                     wire,
-                    Arc::new(sink),
+                    Arc::new(RowSink {
+                        sink,
+                        stands: core::sync::atomic::AtomicBool::new(true),
+                    }),
                     Box::new(IdentifiedLoan::new(id)),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -438,6 +447,17 @@ impl SessionEngine for Script {
         }
     }
     fn undeclare_entity(&self, row: EntityRow) {
+        // The row goes first: no sample reaches a subscription's sink from here on, as an engine
+        // finds no row for it, so nothing reads the part its column lets go of below.
+        if let Some(record) = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| Some(s.0) == row.as_id())
+        {
+            record.3.stands.store(false, Ordering::SeqCst);
+        }
         // A subscription's column goes with its row, its place let go of once no walk holds it;
         // dropped after the table's lock.
         let column = {
@@ -524,6 +544,9 @@ impl SessionEngine for Script {
                 .find(|s| s.0 == id)
                 .map(|s| s.4.words())
         })
+    }
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
     }
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
@@ -2167,7 +2190,7 @@ fn shared_on_key(
         d.lock().unwrap().push(s.view().payload()[0])
     }));
     let handle = Arc::downgrade(&engine(script));
-    let base_keyexpr = super::fixed_key(base).expect("a key a session stores");
+    let base_keyexpr = base;
     let layout = core::alloc::Layout::new::<super::Shared<Arc<dyn SessionEngine>>>();
     // SAFETY: a part is never of size zero.
     let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })
@@ -2384,8 +2407,10 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
 #[test]
 fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let before = allocations();
-    let history = super::history_key("demo/data");
-    let recovery = super::recovery_key("demo/data", &[0x02], 7);
+    let mut history = super::FixedKey::new();
+    let mut recovery = super::FixedKey::new();
+    super::history_key(&mut history, "demo/data");
+    super::recovery_key(&mut recovery, "demo/data", &[0x02], 7);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "writing a get's key allocates nothing");
@@ -2609,10 +2634,17 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
 #[test]
 fn a_subscribers_key_is_kept_inline_and_one_too_long_is_refused() {
     let before = allocations();
-    let key = super::fixed_key("demo/data");
+    let mut key = super::FixedKey::new();
+    let kept = core::fmt::Write::write_str(&mut key, "demo/data").is_ok();
     let during = allocations() - before;
     assert_eq!(during, 0, "keeping the key allocates nothing");
-    assert_eq!(key.map(|key| key.prefix() == "demo/data"), Some(true));
+    assert!(kept && key.prefix() == "demo/data");
+    assert!(super::FixedKey::fits(
+        wz_session_core::caps::MAX_KEYEXPR_BYTES
+    ));
+    assert!(!super::FixedKey::fits(
+        wz_session_core::caps::MAX_KEYEXPR_BYTES + 1
+    ));
 
     let script = Script::new(1);
     let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
@@ -2952,10 +2984,10 @@ fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
     );
 }
 
-/// A role names the plane an engine that refuses its entity as not built lacks: the two
-/// subscriptions the subscriber plane, the late publishers' subscription and the token the
-/// liveliness plane. Turned red by a role mapped to the other plane's words, which a refusal then
-/// reports as the wrong missing plane.
+/// A role names the plane an engine lacks when it refuses the role's entity with
+/// `Refusal::NotBuilt`: the two subscriptions the subscriber plane, the late publishers'
+/// subscription and the token the liveliness plane. Turned red by a role mapped to the other
+/// plane's words, which a refusal then reports as the wrong missing plane.
 #[test]
 fn an_entity_role_names_the_plane_its_refusal_lacks() {
     for role in [EntityRole::Subscriber, EntityRole::Heartbeat] {

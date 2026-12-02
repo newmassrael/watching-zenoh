@@ -1051,7 +1051,7 @@ mod tests {
 
     /// The text a link reports as the end it writes to.
     fn dst(link: &OpenedLink<OwnedHeapLink>) -> Option<String> {
-        link.sink
+        link.sink()
             .link_endpoints()
             .map(|ends| String::from(ends.dst.as_str()))
     }
@@ -1081,12 +1081,12 @@ mod tests {
         assert_eq!(dst(&dialled).as_deref(), Some("unixpipe//tmp/p_uplink7"));
         assert_eq!(dst(&accepted).as_deref(), Some("unixpipe//tmp/p_downlink7"));
         assert_eq!(
-            dialled.sink.send_blocking(b"abc", Reliability::Reliable),
+            dialled.sink().send_blocking(b"abc", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
         let mut got = Vec::new();
         assert!(accepted
-            .pump
+            .pump()
             .recv_with(&mut |batch| got.extend_from_slice(batch)));
         assert_eq!(got, b"abc");
     }

@@ -111,20 +111,22 @@
 # counterpart is a comparison, not a second way to set the limit: a document sets a limit only under
 # `zext/limits`, and an upstream key keeps its own meaning.
 #
-# `[limit.pico_preset]` is for a limit zenoh-pico bounds by no value switch of its own, which wz
-# sizes memory by: `value` is what the pico preset holds instead of `default`, which sizes a host's
-# session, and `reason` says what of zenoh-pico's own build it holds: a constant of its own that no
-# switch sets, or else its examples and its API tests (decision Q3 of
-# docs/c-abi-engine-and-memory.md). It only lowers the default, and a limit a
-# zenoh-pico value switch anchors to has none, as its default is pico's own constant. The generated
-# Kconfig makes each preset the limit's default under one switch, which zenoh-pico's defconfig turns
-# on; a build that does not turn it on keeps the defaults.
+# `[limit.pico_preset]` states a bound zenoh-pico itself has and no value switch of its own sets, a
+# constant or a structure of its build (ten peers of a listener, one accept at a time, one receive
+# and one write buffer): `value` is that bound in place of `default`, which sizes a host's
+# session, and `reason` cites it in zenoh-pico's source (`vendor/zenoh-pico/<path>` @ `<needle>`),
+# which `wz_config.py` requires. A limit zenoh-pico bounds by no count (a list on its heap, what its
+# examples or tests happen to hold) has none: the preset does not lower it below the build's value
+# (owner decision of 2026-12-01, superseding decision Q3 of docs/c-abi-engine-and-memory.md). It
+# only lowers the default, and a limit a zenoh-pico value switch anchors to has none, as its default
+# is pico's own constant. The generated Kconfig makes each preset the limit's default under one
+# switch, which zenoh-pico's defconfig turns on; a build that does not turn it on keeps the defaults.
 #
-# A session of the pico ABI whose config states no value of a limit opens at the build's bound:
-# the preset's value where the build holds it, else the build's own (`SessionLimits::PICO_PRESET`),
-# as zenoh-pico's `Z_FEATURE_*`, lwIP's `MEMP_NUM_*` and FreeRTOS's `config*` are a build's values
-# and not a session's. A build that needs fewer, an MCU's, states fewer in its Kconfig; no session
-# default lowers them. `ZEXT_CONFIG_LIMITS_KEY` only lowers what a session opens with, and a
+# A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
+# Kconfig value (`SessionLimits::BUILD`), as zenoh-pico's `Z_FEATURE_*`, lwIP's `MEMP_NUM_*` and
+# FreeRTOS's `config*` are a build's values and not a session's. No preset table lives in code: a
+# build that needs fewer, an MCU image's, states fewer in its own Kconfig, and no session default
+# lowers them. `ZEXT_CONFIG_LIMITS_KEY` only lowers what a session opens with, and a
 # declaration past it is refused as zenoh-pico refuses one its heap has no room for.
 #
 # `open_count = true` marks a bound that counts what a session's open reserves memory for: an entity
@@ -1892,13 +1894,13 @@ kconfig = "WZ_CAP_CONFIG_LIMITS"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's config is a map
 # of numbered keys that holds a key it does not know and whose open reads none, and its tables grow
 # on the heap, so no program of it states its counts. A library without it holds the key unread
-# and opens each table of every session at the preset's bound. Read by the pico ABI's own crate on
+# and opens each table of every session at the build's value. Read by the pico ABI's own crate on
 # either engine, not a door: the key's number is in zext.h whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the preset's bound, what a statement could have raised it to."
+help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered."
 
 [[capability]]
 id = "interest-future"
@@ -2682,10 +2684,6 @@ at least 1.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
-[limit.pico_preset]
-value = 4320
-reason = "zenoh-pico keeps each key in an allocation of its own length, bounded by no count, and drops a peer's declaration its heap cannot hold. The preset is a budget of what zenoh-pico's own tests hold on one session at once: its client test declares a hundred keys under one prefix (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`, `vendor/zenoh-pico/tests/z_client_test.c` @ `const char *uri = \"demo/example/\";`), each published, subscribed, queried and answered on that one key, 14 or 15 bytes in a block of 24; with the 80 rows of what its one face's peer declares and asks at that length, 180 keys and 4,320 bytes. Every keyed row at the preset's other values holding a key of 52 bytes apart would take 718 blocks of 60 bytes and 22 of the peers', 44,400 bytes. A declaration past the budget is refused with an out-of-memory error, as zenoh-pico refuses one its heap has no room for."
-
 [[limit]]
 id = "MAX_SUBSCRIPTIONS"
 kconfig = "WZ_LIMIT_MAX_SUBSCRIPTIONS"
@@ -2835,10 +2833,6 @@ does not fit is refused and counted. It must be at least 1.
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the delivery lane of an offloaded subscriber is wz's own."
 
-[limit.pico_preset]
-value = 4768
-reason = "zenoh-pico keeps no delivery lane: it hands each sample to its callback from its receive buffer. The preset is the least lane that holds one record at the preset's other values: one record of the larger of the batch and the largest message rejoined (4096, FRAG_MAX_SIZE), with the most a sample adds to it, a key of MAX_KEYEXPR_BYTES (256), a clock id of 16 bytes and a 4-byte id for each of the 100 subscribers, 4768 bytes. A read takes a record only while the lane has that room, so at the preset a pass of the read hands on one record of a full lane before its callbacks run. The cooperative engine reserves no lane and reads none of this limit: it reads every record where it lies (crates/wz-capi-coop/src/arena.rs, LANE_ROWS)."
-
 [[limit]]
 id = "DELIVERY_LANE_CALLBACKS"
 kconfig = "WZ_LIMIT_DELIVERY_LANE_CALLBACKS"
@@ -2863,10 +2857,6 @@ least 1.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the delivery lane of an offloaded subscriber is wz's own."
-
-[limit.pico_preset]
-value = 64
-reason = "zenoh-pico keeps no delivery lane: it calls each subscriber's callback from its receive buffer. The preset is one callback for each record the round holds at the preset's DELIVERY_LANE_EVENTS (64), and above the most one record owes at the preset's other values (3 subscribers, 2 liveliness subscribers), which the gate asks room for. zenoh-pico's subscriber examples (z_sub, z_sub_thr) declare one subscriber on a session, so a round of their samples fills on its records as at the build's 256; a round of samples that each reach several fills on its callbacks sooner and is handed out sooner, and the rest of the batch waits in the link until it is emptied (RoundGate, crates/wz-capi-coop/src/round.rs), so nothing is lost and nothing is reordered."
 
 [[limit]]
 id = "MAX_QUERYABLES"
@@ -2915,10 +2905,6 @@ Issuing one more is refused while the table is full.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the queries it waits on in a map that grows with each get."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, QueryState>,`"]
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico keeps its pending gets in a list with no count; its examples wait for one get at a time, and its cancellation API test holds a get of the session and one of a querier pending at once."
 
 [[limit]]
 id = "LINK_NOTED_REQUESTS"
@@ -2995,10 +2981,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness subscribers in a map that grows with each declaration."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_subscribers: HashMap<Id, Arc<SubscriberState>>,`"]
 
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its liveliness subscribers by no count; its advanced subscriber example holds two on a session, the one its history detects late publishers with and the one it detects publishers with."
-
 [[limit]]
 id = "MAX_LOCAL_TOKENS"
 kconfig = "WZ_LIMIT_MAX_LOCAL_TOKENS"
@@ -3023,10 +3005,6 @@ Declaring one more is refused while the table is full.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the liveliness tokens a session declares."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its liveliness tokens by no count; the most its API tests hold on one session at once is two (`vendor/zenoh-pico/tests/z_api_liveliness_test.c` @ `z_owned_liveliness_token_t t1, t2;`), and each of its examples holds one."
 
 [[limit]]
 id = "MAX_PUBLISHERS"
@@ -3076,10 +3054,6 @@ while the table is full.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the queriers a session declares, and zenoh-pico has no constant for them; the default holds sixteen, more than any of zenoh-pico's own tests holds on one session at once."
 
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its queriers by no count; its examples hold one, and its queryable API test declares a second querier on the session that holds the first."
-
 [[limit]]
 id = "MAX_MATCHING_LISTENERS"
 kconfig = "WZ_LIMIT_MAX_MATCHING_LISTENERS"
@@ -3102,10 +3076,6 @@ and queriers. Declaring one more is refused while the table is full.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the matching listeners a session declares, and zenoh-pico has no constant for them; the default holds sixteen, more than any of zenoh-pico's own tests holds on one session at once."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its matching listeners by no count; its examples and its matching API test hold one at a time. A matching listener is held per publisher or querier, and the preset holds two queriers (its queryable API test declares a second), so a session listening on each of its two holds two."
 
 [[limit]]
 id = "MAX_DECL_WATCHES"
@@ -3182,10 +3152,6 @@ the table is full.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the transport events listeners a session declares, and zenoh-pico has no constant for them; the default holds four, more than any of zenoh-pico's own examples or tests holds on one session at once."
 
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its transport events listeners by no count; its info example holds one in the background, and its tests hold one at a time."
-
 [[limit]]
 id = "MAX_LINK_EVENTS_LISTENERS"
 kconfig = "WZ_LIMIT_MAX_LINK_EVENTS_LISTENERS"
@@ -3211,10 +3177,6 @@ that holds more of one kind spends nothing on the other.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the link events listeners a session declares, and zenoh-pico has no constant for them; the default holds four, more than any of zenoh-pico's own examples or tests holds on one session at once."
 
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its link events listeners by no count; its info example holds one in the background, and its tests hold one at a time."
-
 [[limit]]
 id = "MAX_DECLARED_KEYEXPRS"
 kconfig = "WZ_LIMIT_MAX_DECLARED_KEYEXPRS"
@@ -3239,10 +3201,6 @@ one more distinct key is refused while the table is full.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 8 tokens, 8 liveliness subscribers, 100 publishers, 16 queriers)."
 
-[limit.pico_preset]
-value = 306
-reason = "zenoh-pico bounds its declared keys by no count, and its client test holds a hundred on one session at once (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`, `vendor/zenoh-pico/tests/z_client_test.c` @ `z_declare_keyexpr(z_loan(s1), &expr, z_loan(ke));`); as the default is, the preset is one key for each entity the other values of the preset admit (100 subscribers, 100 queryables, 2 tokens, 2 liveliness subscribers, 100 publishers, 2 queriers)."
-
 [[limit]]
 id = "HELD_SESSIONS"
 kconfig = "WZ_LIMIT_HELD_SESSIONS"
@@ -3263,10 +3221,6 @@ program reserved none (object-pool). One more is refused at its open.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a program opens, and zenoh-pico allocates each on the heap with no constant; four lets a program hold a session per role it plays (a client, a peer, a test's two ends) with room left."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its sessions by no count; each of its examples opens one, and its API tests hold two at once, the two ends of what they check (`vendor/zenoh-pico/tests/z_api_matching_test.c` @ `assert_ok(z_open(&s2, z_config_move(&c2), NULL));`). Every entity pool is sized for these sessions, so the preset holds the entities of two."
 
 [[limit]]
 id = "CALLBACK_THREADS"
@@ -3321,10 +3275,6 @@ allocates each session it opens.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
 
-[limit.pico_preset]
-value = 2
-reason = "As HELD_SESSIONS's preset: a program of the pico C ABI holds two sessions at once, and each open session holds one row."
-
 [[limit]]
 id = "HELD_SAMPLES"
 kconfig = "WZ_LIMIT_HELD_SAMPLES"
@@ -3350,10 +3300,6 @@ is refused, its source untouched.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
 
-[limit.pico_preset]
-value = 5
-reason = "zenoh-pico bounds its samples by no count; its examples hold the most through a channel of three (`vendor/zenoh-pico/examples/unix/c11/z_pull.c` @ `size_t ring_size = 3;`, `vendor/zenoh-pico/examples/unix/c11/z_sub_channel.c` @ `z_fifo_channel_sample_new(&closure, &handler, 3);`): the three it keeps, the one handed in while it is full and the one the program took, five. Its API tests hold four at most, the samples an advanced subscriber recovers (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `for (int idx = 1; idx <= 4; idx++) {`)."
-
 [[limit]]
 id = "HELD_REPLIES"
 kconfig = "WZ_LIMIT_HELD_REPLIES"
@@ -3377,10 +3323,6 @@ itself (object-pool). One more is refused, its source untouched.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the replies a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the reply channel zenoh-pico's querier example opens full (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @ `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full and the one the program took."
-
-[limit.pico_preset]
-value = 3
-reason = "zenoh-pico bounds its replies by no count; its examples' gets are answered once by the one queryable they run beside, and the one that keeps replies in a channel keeps one (`vendor/zenoh-pico/examples/unix/c11/z_get_channel.c` @ `z_ring_channel_reply_new(&closure, &handler, 1);`): the one kept, the one handed in and the one the program took, three. Its API tests take each reply before the next get."
 
 [[limit]]
 id = "HELD_QUERIES"
@@ -3407,10 +3349,6 @@ source untouched.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
 
-[limit.pico_preset]
-value = 3
-reason = "zenoh-pico bounds its queries by no count; its example that keeps queries in a channel is asked once by each get of the one querier it runs beside (`vendor/zenoh-pico/examples/unix/c11/z_queryable_channel.c` @ `z_ring_channel_query_new(&closure, &handler, 10);`): the one kept, the one handed in and the one the program took, three. Its API tests take each query before the next get."
-
 [[limit]]
 id = "HELD_CONFIGS"
 kconfig = "WZ_LIMIT_HELD_CONFIGS"
@@ -3433,10 +3371,6 @@ refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the configs a program holds, and zenoh-pico allocates each on the heap with no constant; eight is two for each of HELD_SESSIONS's four sessions, the config an open consumes and a clone of it."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its configs by no count; each of its examples holds the one config it opens its session or runs its scout from, and two let a program keep a clone of it."
 
 [[limit]]
 id = "HELD_HELLOS"
@@ -3462,10 +3396,6 @@ refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the hellos a program keeps, and zenoh-pico allocates each clone on the heap with no constant; sixteen is MAX_SCOUT_HELLOS's default, a kept hello for each Hello one scouting window records."
-
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its kept hellos by no count; none of its examples or API tests clones a hello, its scout reading each where the callback lends it (`vendor/zenoh-pico/examples/unix/c11/z_scout.c` @ `void callback(z_loaned_hello_t *hello, void *context) {`). One keeps z_hello_clone answering for a program that keeps the hello it found."
 
 [[limit]]
 id = "PAYLOAD_SMALL_BLOCK_BYTES"
@@ -3543,10 +3473,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. 256 blocks of 64 bytes are 16 KiB, an eighth of the 128 KiB the three pools of the default hold together: eight short payloads, strings or kept query texts for each of the thirty-two payloads a host program whose threads each build theirs holds at once."
 
-[limit.pico_preset]
-value = 128
-reason = "zenoh-pico bounds its payloads by no count. 128 blocks of 64 bytes are 8 KiB, a quarter of the 32 KiB the three pools of the preset hold together: the held samples, replies and queries of its examples (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES) and their key texts carry a few tens of bytes each."
-
 [[limit]]
 id = "HELD_MEDIUM_PAYLOAD_BLOCKS"
 kconfig = "WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS"
@@ -3572,10 +3498,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Thirty-two blocks are one for each of the thirty-two payloads a host program whose threads each build theirs holds at once, more than ten sets of the three zenoh-pico's programs hold, about a quarter of the 128 KiB the three pools of the default hold together."
-
-[limit.pico_preset]
-value = 8
-reason = "zenoh-pico bounds its payloads by no count. Eight blocks of 1,040 bytes are 8 KiB, a quarter of the 32 KiB the three pools of the preset hold together: the three payloads its examples hold at once (`vendor/zenoh-pico/examples/unix/c11/z_bytes.c` @ `z_owned_bytes_t b1, b2, b3;`), the encodings they keep and the samples they take out of a channel."
 
 [[limit]]
 id = "HELD_LARGE_PAYLOAD_BLOCKS"
@@ -3604,10 +3526,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Twenty blocks of the default's 4,112 bytes (PICO_FRAG_MAX_BYTES's 4,096 and the head) are about 80 KiB, which with the two smaller pools makes the 128 KiB the default held for its payloads before the pools of blocks, a whole message for each of HELD_SAMPLES's eighteen samples and two more."
-
-[limit.pico_preset]
-value = 4
-reason = "zenoh-pico bounds its payloads by no count; the largest it holds is a whole message of FRAG_MAX_SIZE (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(FRAG_MAX_SIZE 4096 CACHE STRING`). Four blocks of 4,112 bytes are 16 KiB, half of the 32 KiB the three pools of the preset hold together, as the half the preset held for one such payload before the pools of blocks."
 
 [[limit]]
 id = "HELD_ENCODINGS"
@@ -3639,10 +3557,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the encodings a program holds, and zenoh-pico copies each schema onto the heap with no constant (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); sixteen is half of the thirty-two payloads a host program holds at once, an encoding beside every other payload it builds."
 
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico allocates only for an encoding's schema and bounds those by no count. Its examples and API tests hold one encoding with a schema at a time: each is made and moved into the put, the reply or the get it describes (`vendor/zenoh-pico/examples/unix/c11/z_pub_attachment.c` @ `z_encoding_from_str(&encoding, \"zenoh/string;utf8\");`), the encoding test drops each before it makes the next, and the alignment test's put spends its encoding before the publisher it declares next is given one (`vendor/zenoh-pico/tests/z_api_alignment_test.c` @ `_ret_pub_opt.encoding = z_move(encoding);`). The admin space test keeps a clone of each reply's encoding, which carries no schema and so takes no slot. Two hold the one in hand and the one a declared publisher keeps."
-
 [[limit]]
 id = "MAX_ENCODING_SCHEMA_BYTES"
 kconfig = "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"
@@ -3670,10 +3584,6 @@ message carries.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the schema of an encoding, and zenoh-pico copies each onto the heap at its own length (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); 255 is the longest schema the protocol carries, its length written in one byte, so the default refuses no schema a message can send."
 
-[limit.pico_preset]
-value = 32
-reason = "zenoh-pico bounds a schema by no constant; the longest its API tests and examples build is the 23 bytes of a string whose prefix names no encoding, kept whole as the schema of the default one (`vendor/zenoh-pico/tests/z_api_encoding_test.c` @ `z_encoding_from_str(&e3, \"custom_id;custom_schema\");`). Thirty-two holds it."
-
 [[limit]]
 id = "CONFIG_ENTRIES"
 kconfig = "WZ_LIMIT_CONFIG_ENTRIES"
@@ -3696,10 +3606,6 @@ it held; a key it holds is still replaced. From 1 to 255.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh configuration is a document, and zenoh-pico keeps its numbered keys in a map on its heap bounded by no count. The default holds every numbered key zenoh-pico defines at once, the 27 from 0x40 to the last (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY 0x5A`), and five more."
 
-[limit.pico_preset]
-value = 8
-reason = "zenoh-pico's map of keys is bounded by no count; the preset holds the keys of its examples without TLS: the mode and the three scouting keys its default config inserts (`vendor/zenoh-pico/src/net/config.c` @ `_zp_config_insert(ps, Z_CONFIG_MULTICAST_LOCATOR_KEY, Z_CONFIG_MULTICAST_LOCATOR_DEFAULT),`), a connect and a listen locator, the session id and what to scout for, eight, as the text of CONFIG_TEXT_BYTES's preset does."
-
 [[limit]]
 id = "MAX_SCOUT_HELLOS"
 kconfig = "WZ_LIMIT_MAX_SCOUT_HELLOS"
@@ -3721,10 +3627,6 @@ which ends at the first Hello, takes one.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico collect a window's Hellos in a list of their heap. Sixteen holds a scout on a segment of a dozen nodes with room."
-
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico's list of Hellos is bounded by no count; its API test scouts the one router it runs against and asks for at least one Hello (`vendor/zenoh-pico/tests/z_api_alignment_test.c` @ `assert(hellos >= 1);`), and its open's lookup takes the first."
 
 [[limit]]
 id = "SCOUT_HELLO_LOCATORS"
@@ -3793,10 +3695,6 @@ what it held. At least 1.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh-pico copies each value into an allocation of its own length (`vendor/zenoh-pico/src/protocol/config.c` @ `res = _z_str_intmap_insert(ps, key, _z_str_clone(value));`). The default holds the five inline certificates and keys of zenoh-pico's TLS example, a trust bundle of 1,608 bytes and a certificate of 1,552 and a key of 2,052 for each of listen and connect, 8,816 bytes, with its other values and room to replace them."
 
-[limit.pico_preset]
-value = 256
-reason = "zenoh-pico's values are bounded by no constant; the preset holds what its examples without TLS set at the longest: the mode, a connect and a listen locator of MAX_LOCATOR_LEN (64) each, the session id of 36 characters and the four scouting keys, each with its terminator, about 210 bytes, and room to replace one."
-
 [[limit]]
 id = "MAX_PENDING_LIVELINESS_GETS"
 kconfig = "WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"
@@ -3821,10 +3719,6 @@ few are waiting together; one more is refused while the table is full.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness gets in a map that grows with each one."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_queries: HashMap<InterestId, LivelinessQueryState>,`"]
-
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its pending liveliness gets by no count; its example and its API tests wait for one at a time."
 
 [[limit]]
 id = "MAX_PENDING_DECLARES"
@@ -4014,10 +3908,6 @@ unconsolidated, and counted.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: wz holds the replies a dispatch under the session's lock makes in a table of its own until the lock is let go, and a queryable whose callback runs with no lock held sends each as it makes it. Upstream's Latest get holds one reply per key on the heap, of any count, and delivers each key's latest at the Final; wz holds them in rows of the session's memory, and a reply of a key past the rows is delivered at once instead of held, so such a get may deliver two replies of one key where upstream delivers one, and loses none."
 
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico sends a reply as it is made, with no stage (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`), so one query has as many replies as its queryable makes. wz sends them so wherever a queryable's callback runs with no lock held, and this count bounds none of those: a publisher's cache, ten records under this preset (`ADVANCED_CACHE_BYTES`), answers one history query with each of them. What it bounds are the replies a dispatch under the session's lock holds back, and zenoh-pico's examples and API tests reply once to each query, its queryable API test holding two queries it replies to. The same count of rows holds back what the session's consolidating gets keep of their replies (`reply_hold::HeldReplies`), each row the room of one reply's payload and key (`MAX_REPLY_PAYLOAD_BYTES` and `MAX_KEYEXPR_BYTES`, 1,024 and 256 bytes here): two rows are about 2.6 KB of the session's arena, where zenoh-pico holds each reply of a `Latest` get in an allocation of its own (`vendor/zenoh-pico/include/zenoh-pico/net/reply.h` @ `typedef struct _z_pending_reply_t {`)."
-
 [[limit]]
 id = "MAX_PENDING_FINALS"
 kconfig = "WZ_LIMIT_MAX_PENDING_FINALS"
@@ -4044,10 +3934,6 @@ waiting until its own timeout.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: wz holds the ends of answers it owes between two sends in a table of its own."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico counts no held query; its examples answer each query in or right after its callback, and its queryable API test holds two queries at once."
 
 [[limit]]
 id = "MAX_REPLY_PAYLOAD_BYTES"
@@ -4282,10 +4168,6 @@ whole ring is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY, nothing sent.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps the records in one ring of the session's memory, as long as they are, so a put allocates nothing, and lets the oldest records of any cache go when a new one finds no room, which upstream does only past a cache's max_samples. 1712 is ten records, the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), of the longest key they publish on (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `const char *expr = \"zenoh-pico/advanced-pubsub/test/retransmission_sample_miss\";`, 58 bytes) and the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes): 88 bytes of header and 73 of key and payload, 168 with the padding to 8, ten of them and the ring's 32 bytes."
 
-[limit.pico_preset]
-value = 1552
-reason = "Ten records of the samples zenoh-pico's tests put into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`): the longest key they publish on, 58 bytes, and a payload of one byte (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `put_str(z_loan(pub), \"1\");`), 88 bytes of header and 59 of key and payload, 152 with the padding to 8, ten of them and the ring's 32 bytes."
-
 [[limit]]
 id = "MAX_ADVANCED_PUBLISHERS"
 kconfig = "WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"
@@ -4310,10 +4192,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
-
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its advanced publishers by no count; its advanced publish and subscribe test holds one advanced publisher on a session at once, beside the other entities of the plane (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `ASSERT_OK(ze_declare_advanced_publisher(z_loan(s), &pub, z_loan(k), &pub_opts));`)."
 
 [[limit]]
 id = "MAX_ADVANCED_SUBSCRIBERS"
@@ -4340,10 +4218,6 @@ is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
 
-[limit.pico_preset]
-value = 1
-reason = "zenoh-pico bounds its advanced subscribers by no count; its advanced publish and subscribe test holds one advanced subscriber on a session at once, beside the other entities of the plane (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `ASSERT_OK(ze_declare_advanced_subscriber(z_loan(s), &sub, z_loan(k), z_move(closure), &sub_opts));`)."
-
 [[limit]]
 id = "MAX_SAMPLE_MISS_LISTENERS"
 kconfig = "WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS"
@@ -4367,10 +4241,6 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY while every room is taken.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sample-miss listeners an advanced subscriber declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds four, more than any of zenoh-pico's own tests or examples holds on one subscriber at once."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico bounds its sample-miss listeners by no count; its callback drop test holds an owned one and a background one on one advanced subscriber (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c` @ `ze_advanced_subscriber_declare_background_sample_miss_listener(`), and its advanced subscriber example holds one (`vendor/zenoh-pico/examples/unix/c11/z_advanced_sub.c` @ `ze_advanced_subscriber_declare_sample_miss_listener(z_loan(sub), &miss_listener, z_move(miss_callback));`)."
 
 [[limit]]
 id = "MAX_ADVANCED_SOURCES"
@@ -4422,10 +4292,6 @@ it.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of one ring of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when the ring is full. 1712 is the size of the publisher cache's ring of the same default, ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
-
-[limit.pico_preset]
-value = 1552
-reason = "Ten records of the samples zenoh-pico's tests put into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) and a subscriber recovers from it, as the publisher cache's preset counts them."
 
 [[limit]]
 id = "MAX_LOCATOR_LEN"
@@ -4777,12 +4643,15 @@ wire = "none"
 help = '''
 How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 share to rejoin fragmented messages in when its engine lends them from the
-session's memory at open. A chain holds one from its first fragment until it
-ends, and the message it rejoined keeps it until its records are handed out.
-A first fragment that finds none free is refused and counted, and its message
-is dropped, as zenoh-pico drops one whose buffer it cannot allocate. The
-default holds a chain of each reliability and the message the last of them
-rejoined; 0 rejoins no fragmented message.
+session's memory at open: one pool for the session, whatever its faces. A
+chain holds one from its first fragment until it ends, and the message it
+rejoined keeps it until its records are handed out. A reliable first
+fragment that finds none free is left unread on its link until a buffer is
+given back; a best-effort one is refused and counted, and its message is
+dropped. The link stays up either way, where zenoh-pico, which cannot
+allocate such a buffer, ends the link. The default holds a chain of each
+reliability and the message the last of them rejoined; 0 rejoins no
+fragmented message.
 '''
 
 [limit.upstream]
@@ -4821,10 +4690,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids each peer declared in a map of its face that grows with each declaration, and bounds the session by its heap."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
 
-[limit.pico_preset]
-value = 32
-reason = "zenoh-pico takes each key id a peer declares from its heap as it comes, in a list of that peer with no count (`vendor/zenoh-pico/src/session/resource.c` @ `*resources = _z_resource_slist_push_empty(*resources);`), so it bounds them by its heap alone. The preset keeps a peer's own bound, so a client of the preset, one face, is refused nothing it was, and lets the faces of a listener of the preset hold twice that together, against ten times it reserved before; the speed image states four for its one peer."
-
 [[limit]]
 id = "SESSION_MAX_REMOTE_DECLS"
 kconfig = "WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"
@@ -4854,10 +4719,6 @@ it refuses nothing a face's bound admits.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the declarations of its peers in maps that grow with each one, and bounds them by its heap."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`", "`zenoh/src/api/session.rs` @ `pub(crate) remote_queryables: HashMap<Id, (KeyExpr<'static>, bool)>,`"]
-
-[limit.pico_preset]
-value = 32
-reason = "zenoh-pico takes each subscriber, queryable and token its peers declare from its heap as it comes, in one list of the session with no count (`vendor/zenoh-pico/src/session/interest.c` @ `zn->_remote_declares = _z_declare_data_slist_push_empty(zn->_remote_declares);`), so it bounds them by its heap alone. The preset keeps a peer's own bound, so a client of the preset, one face, is refused nothing it was, and lets the faces of a listener of the preset hold twice that of each kind together, against ten times it reserved before; the speed image states four of each kind for its one peer."
 
 [[limit]]
 id = "SESSION_MAX_INBOUND_SUB_INTERESTS"
@@ -4889,10 +4750,6 @@ admits.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
-
-[limit.pico_preset]
-value = 16
-reason = "zenoh-pico remembers none of the interests a peer sends: it answers the current part and keeps no future one (`vendor/zenoh-pico/src/session/interest.c` @ `// TODO: Update future masks`). The preset keeps a peer's own bound, so a client of the preset, one face, is refused nothing it was, and the faces of a listener of the preset share one face's worth, more than zenoh-pico keeps; the speed image states two for its one peer."
 
 [[limit]]
 id = "QUERIER_MAX_PENDING_QUERIES"

@@ -206,7 +206,8 @@ const SERVER: SocketAddr = SocketAddr::new(
 
 fn received(link: &OpenedLink<OwnedHeapLink>) -> Option<Vec<u8>> {
     let mut got = None;
-    link.pump.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
+    link.pump()
+        .recv_with(&mut |bytes| got = Some(bytes.to_vec()));
     got
 }
 

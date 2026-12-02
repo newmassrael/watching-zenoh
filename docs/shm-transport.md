@@ -308,9 +308,9 @@ The order, each step landing whole with its tests:
    Landed: `shm_watchdog` is gone. A holder confirms through `zenoh-shm`'s confirmator and a
    provider's slots are validated by its validator, the sender's hold of a chunk until it is
    acknowledged included (`ShmBufHardRef`). What the transport runs beside them is one reactor
-   in `shm_buffer`, started by the first transmit handoff or kept provider, at the validator's
-   interval: the poll of the handoff counters and the release of a provider kept for a receiver
-   in another process. A provider kept for a receiver in this process goes the moment that
+   in `shm_buffer`, started by the first transmit handoff or kept provider and ended, its thread
+   joined, when the last of them goes, at the validator's interval: the poll of the handoff
+   counters and the release of a provider kept for a receiver in another process. A provider kept for a receiver in this process goes the moment that
    receiver lets go, without the reactor.
 5. The adapter of the top crate folds into the engine's implementation.
    Landed: the engine's `ShmBuffer` is the one `ShmSendBuffer` (and its reservation the one

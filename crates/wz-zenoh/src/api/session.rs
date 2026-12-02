@@ -753,6 +753,7 @@ impl Engine {
             // session, and its liveliness get finds them.
             liveliness_to_self: true,
             initial_interest: true,
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
             // Each face of the session has a thread of its own, so a callback that blocks
             // holds up its link and no other.
             face_drive: tokio_engine::FaceDrive::PerFace,

@@ -994,14 +994,17 @@ impl SampleKept {
 /// place's lender keeps ([`place_engine`]); on the tokio engine, whose places are its pools' and
 /// keep no engine, through a count kept here, written with the part and ended with the place
 /// ([`end_kept`]).
+// `repr(C)`, the core last: the core is the subscriber's part, which holds the room of its key,
+// so every field before it lies at the same offset whatever the build's capacities (R4800).
+#[repr(C)]
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
-    core: SubscriberCore<EngineHold>,
     /// The hold of the place the part made in `core` takes, written before the part is made and
     /// let go of as the part's place goes back ([`give_back_core`]).
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
+    core: SubscriberCore<EngineHold>,
 }
 
 impl AdvSubKept {
@@ -1873,10 +1876,12 @@ unsafe fn detect_publishers_on(
         if out.is_none() && state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
         }
-        let Some(key) = wz_ext_pubsub::advanced_ke::publisher_detection_key(state.keyexpr()) else {
+        let mut key = wz_ext_pubsub::advanced_ke::AdvKey::new();
+        let Some(ke) =
+            wz_ext_pubsub::advanced_ke::publisher_detection_key(state.keyexpr(), &mut key)
+        else {
             return Z_ERR_GENERIC;
         };
-        let ke = key.prefix();
         let history = !options.is_null() && (*options).history;
         let engine = state.subscriber().engine().clone();
         // SAFETY: the count kept in the state is its session's, read only for the background

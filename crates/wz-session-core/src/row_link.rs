@@ -391,7 +391,9 @@ impl<W: WordCell> RowGate<W> {
     /// The gate stays where it lies while any copy of the answer is held, and `link` is valid for
     /// shared reads until the gate is retired ([`Self::retire`], or the next placement). Its
     /// bytes are let go of only after that retire, by a holder that excludes every use of a borrow
-    /// a resolve handed out before it (the face's read slot and its send place).
+    /// a resolve handed out before it (the face's read slot and its send place). A value that
+    /// holds both the gate and a copy of the answer is `!Unpin` (`PhantomPinned`): a `&mut` of
+    /// it, its drop's among them, would otherwise take the gate's word from every copy.
     pub unsafe fn place<D: ?Sized>(&self, link: NonNull<D>) -> RowPlace<D, W> {
         let live = next_generation(self.word.load(Ordering::Acquire), LIVE);
         self.word.store(live, Ordering::Release);
@@ -414,6 +416,177 @@ impl<W: WordCell> RowGate<W> {
         true
     }
 }
+
+/// The gates of one session's links, in a table whose gates lie where they are for as long as the
+/// table does (the per-session gate table, ruling g2): a link takes a gate no link holds live when
+/// it is made, and the gate's generation moves when the link is retired, so a [`RowPlace`] kept
+/// past its link reads a word that is still the table's and answers that the link is gone.
+///
+/// This is the contract every place on a gate of the table keeps, and the reason the gates lie in a
+/// table of their own and not beside what the link's places live in: no gate is dropped, moved or
+/// written whole while the table lives, so no drop of a holder takes a gate by a unique borrow while
+/// a place on it is read, and a gate's word only moves forward, never written back to its first
+/// generation, so a gate taken again by the next link is placed at a generation no older place
+/// names. A gate in a record that is let go of and built again (a face's) would restart its
+/// generation at the rebuild, and an old place would then resolve the new link. The table is for
+/// gates whose holder can be rebuilt while places on them outlive it, and for no other: a gate in
+/// a row built once for the session that goes with it (the direct form's face row, `FaceGate`)
+/// has no place that outlives it, so a table's generation buys it nothing.
+pub struct GateTable<W: WordCell> {
+    /// Where the gates lie; `None` for a table of no gate, which is then all zero bytes and is
+    /// written with the zeroed words beside it in the state of a form that takes no gate of it.
+    gates: Option<NonNull<RowGate<W>>>,
+    len: usize,
+}
+
+impl<W: WordCell> GateTable<W> {
+    /// A table of no gate: one that gates no link, as a build none of whose links takes a gate of
+    /// it lays out.
+    pub const EMPTY: Self = Self {
+        gates: None,
+        len: 0,
+    };
+
+    /// The table of the `len` gates at `gates`.
+    ///
+    /// # Safety
+    ///
+    /// The `len` gates at `gates` are written whole, lie where they lie and are written by nothing
+    /// but the table and the places it hands out for as long as the table or any place it handed
+    /// out is held: they are never dropped, moved or written whole again in that time.
+    pub const unsafe fn over(gates: NonNull<RowGate<W>>, len: usize) -> Self {
+        Self {
+            gates: Some(gates),
+            len,
+        }
+    }
+
+    /// The table over `rows`, a table the session's arena lent, each of whose rows is made a gate
+    /// that holds no link. The arena keeps the rows where it lent them for as long as the session,
+    /// and owns them: the lent table's handle is let go of here and its rows are the table's.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::over`]'s, for the rows `rows` lends: the session that lent them keeps them, and
+    /// lets them go only with the table and every place it handed out.
+    pub unsafe fn of_lent<const N: usize>(
+        mut rows: crate::bounded::BoundedVec<RowGate<W>, N, crate::bounded::Lent>,
+    ) -> Self {
+        while rows.push(RowGate::empty()).is_ok() {}
+        let len = rows.len();
+        let gates = NonNull::new(rows.as_mut_ptr());
+        // The lent table's handle owns no memory and its rows owe no drop: letting it go without
+        // its drop leaves the gates where the arena lent them, the table's from here on.
+        core::mem::forget(rows);
+        Self { gates, len }
+    }
+
+    /// How many gates the table holds: as many links at once as it can gate.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether the table holds no gate at all.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The gates, where they lie.
+    fn gates(&self) -> &[RowGate<W>] {
+        let Some(gates) = self.gates else {
+            return &[];
+        };
+        // SAFETY: the table's contract (`Self::over`): `len` gates written whole lie at `gates`,
+        // reached through shared references alone.
+        unsafe { core::slice::from_raw_parts(gates.as_ptr().cast_const(), self.len) }
+    }
+
+    /// How many gates hold a live link now.
+    pub fn live(&self) -> usize {
+        self.gates().iter().filter(|gate| gate.is_live()).count()
+    }
+
+    /// Take a gate that holds no live link and place `link` on it at the gate's next generation:
+    /// the handle every holder of the link keeps. `None` when every gate holds a live link. The gate
+    /// is claimed by one exchange of its word, so two placers never take one gate.
+    ///
+    /// # Safety
+    ///
+    /// `link` is valid for shared reads until the gate is retired ([`RowPlace::retire`]). Its
+    /// bytes are let go of only after that retire, by a holder that excludes every use of a borrow
+    /// a resolve handed out before it.
+    pub unsafe fn place<D: ?Sized>(&self, link: NonNull<D>) -> Option<RowPlace<D, W>> {
+        self.gates().iter().find_map(|gate| {
+            let word = gate.word.load(Ordering::Acquire);
+            if word & STATE == LIVE || word & STATE == WRITING {
+                return None;
+            }
+            let live = next_generation(word, LIVE);
+            gate.word
+                .compare_exchange(word, live, Ordering::AcqRel, Ordering::Acquire)
+                .ok()
+                .map(|_| RowPlace {
+                    word: NonNull::from(&gate.word),
+                    at: live,
+                    link,
+                })
+        })
+    }
+}
+
+/// The gates of a [`GateTable`] in an allocation of the heap, for a session whose tables take their
+/// memory on use: allocated once at the session's open, never moved, and given back only when this
+/// owner goes, which its session keeps after every holder of a place on them.
+#[cfg(feature = "alloc")]
+pub struct HeapGates<W: WordCell> {
+    gates: NonNull<RowGate<W>>,
+    len: usize,
+}
+
+#[cfg(feature = "alloc")]
+impl<W: WordCell> HeapGates<W> {
+    /// `len` gates that hold no link, in an allocation of their own. `None`, nothing kept, when
+    /// the heap has no room for them.
+    pub fn try_new(len: usize) -> Option<Self> {
+        let mut gates: alloc::vec::Vec<RowGate<W>> = alloc::vec::Vec::new();
+        gates.try_reserve_exact(len).ok()?;
+        gates.extend((0..len).map(|_| RowGate::empty()));
+        let gates = alloc::boxed::Box::into_raw(gates.into_boxed_slice());
+        // SAFETY: `Box::into_raw` never answers null.
+        let at = unsafe { NonNull::new_unchecked(gates) };
+        Some(Self {
+            gates: at.cast::<RowGate<W>>(),
+            len,
+        })
+    }
+
+    /// The table of the gates.
+    ///
+    /// # Safety
+    ///
+    /// The table and every place it hands out are let go of before this owner is.
+    pub unsafe fn table(&self) -> GateTable<W> {
+        // SAFETY: the gates are written whole and lie in the allocation this owner keeps, reached
+        // through the table alone; the caller lets the table and its places go before it.
+        unsafe { GateTable::over(self.gates, self.len) }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<W: WordCell> Drop for HeapGates<W> {
+    fn drop(&mut self) {
+        let slice = core::ptr::slice_from_raw_parts_mut(self.gates.as_ptr(), self.len);
+        // SAFETY: the allocation was made by `Box::into_raw` of a boxed slice of `len` gates, and
+        // nothing reaches it once its owner goes (`Self::table`).
+        drop(unsafe { alloc::boxed::Box::from_raw(slice) });
+    }
+}
+
+// SAFETY: the table hands out places on its gates and reads their words, as a shared reference
+// to the gates would: it is `Send` and `Sync` where the gates are `Sync`.
+unsafe impl<W: WordCell + Sync> Send for GateTable<W> {}
+// SAFETY: as `Send`.
+unsafe impl<W: WordCell + Sync> Sync for GateTable<W> {}
 
 /// A holder's handle on the link a [`RowGate`] holds, read as `D`: the gate's word, the generation
 /// the link was placed at and where its bytes lie. It counts nothing and keeps nothing alive; it
@@ -837,6 +1010,101 @@ mod tests {
         );
         assert_eq!(third.resolve().map(|link| link.name), Some(1));
         assert_eq!(drops.get(), 0, "the gate drops no link");
+    }
+
+    /// A table's gate is taken by one link at a time: a full table refuses the next link, a place
+    /// resolved after its link went answers that it is gone, and a gate the next link takes again
+    /// does not resolve an old place, whose generation it left. Turned red by a table that takes a
+    /// live gate, a retire that leaves the generation where it was, or a placement that writes a
+    /// gate back to its first generation.
+    /// The table of no gate gates no link and is all zero bytes, so a form that takes no gate of
+    /// it writes it with the zeroed words beside it. Turned red by an empty table that names a
+    /// place, or by a placement on it that answers a gate.
+    #[test]
+    fn the_empty_gate_table_is_zero_bytes_and_gates_no_link() {
+        let table = GateTable::<Cell<u64>>::EMPTY;
+        // SAFETY: `GateTable` is plain data; its bytes are read, not its gates.
+        let bytes: [u8; core::mem::size_of::<GateTable<Cell<u64>>>()] =
+            unsafe { core::mem::transmute(GateTable::<Cell<u64>>::EMPTY) };
+        assert!(bytes.iter().all(|byte| *byte == 0), "all zero bytes");
+        assert_eq!((table.len(), table.live()), (0, 0));
+        let drops = Cell::new(0);
+        let link = counted(1, &drops);
+        // SAFETY: the link lies here for the whole test.
+        assert!(
+            unsafe { table.place(NonNull::from(&link)) }.is_none(),
+            "no gate to take"
+        );
+    }
+
+    #[test]
+    fn a_gate_table_takes_a_gate_once_and_answers_a_stale_place_gone() {
+        let drops = Cell::new(0);
+        let first_link = counted(1, &drops);
+        let next_link = counted(2, &drops);
+        let gates: [RowGate<Cell<u64>>; 2] = [RowGate::empty(), RowGate::empty()];
+        // SAFETY: the gates lie here, written by the table alone, for the whole test.
+        let table =
+            unsafe { GateTable::over(NonNull::from(&gates).cast::<RowGate<Cell<u64>>>(), 2) };
+        assert_eq!((table.len(), table.live()), (2, 0));
+        // SAFETY: the table and the links lie where they lie for the whole test.
+        let first = unsafe { table.place(NonNull::from(&first_link)) }.expect("a gate is free");
+        // SAFETY: as above.
+        let second = unsafe { table.place(NonNull::from(&next_link)) }.expect("a gate is free");
+        assert!(
+            !first.of(&gates[1]) || !second.of(&gates[1]),
+            "two gates, one each"
+        );
+        assert_eq!(table.live(), 2);
+        // SAFETY: as above.
+        assert!(
+            unsafe { table.place(NonNull::from(&first_link)) }.is_none(),
+            "every gate holds a live link"
+        );
+
+        assert!(first.retire());
+        assert!(
+            first.resolve().is_none(),
+            "the link went: its place answers gone"
+        );
+        // SAFETY: as above.
+        let again = unsafe { table.place(NonNull::from(&next_link)) }.expect("the retired gate");
+        assert!(
+            again.of(&gates[0]) == first.of(&gates[0]),
+            "the retired gate is taken again"
+        );
+        assert!(
+            first.resolve().is_none(),
+            "the gate taken again does not resolve the old place"
+        );
+        assert!(
+            !first.retire(),
+            "the old place retires nothing of the new link"
+        );
+        assert_eq!(again.resolve().map(|link| link.name), Some(2));
+        assert_eq!(second.resolve().map(|link| link.name), Some(2));
+        assert_eq!(drops.get(), 0, "the table drops no link");
+    }
+
+    /// The heap's gates make a table of as many gates, each holding no link, and are given back
+    /// with their owner. Turned red by an owner that makes fewer gates than asked, or gates that
+    /// hold a link at first.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_heaps_gates_make_a_table_of_gates_holding_no_link() {
+        let drops = Cell::new(0);
+        let link = counted(4, &drops);
+        let owner = HeapGates::<Cell<u64>>::try_new(3).expect("the heap has room");
+        // SAFETY: the table and its places are let go of before the owner, at the test's end.
+        let table = unsafe { owner.table() };
+        assert_eq!((table.len(), table.live()), (3, 0));
+        // SAFETY: the link lies here for the whole test.
+        let place = unsafe { table.place(NonNull::from(&link)) }.expect("a gate is free");
+        assert_eq!(place.resolve().map(|link| link.name), Some(4));
+        assert_eq!(table.live(), 1);
+        assert!(place.retire());
+        drop(owner);
+        assert_eq!(drops.get(), 0);
     }
 
     /// A handle retires the link it names and no other: after the gate placed the next link, the

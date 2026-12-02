@@ -94,9 +94,14 @@ pub(crate) trait LockForm: ThreadForm {
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
+    // Taken by a build of one thread's session lock and by the read slots of the read that steps
+    // each face itself (`engine::direct`); a build of threads that keeps the round takes the
+    // session's lock in its turns (`engine::InTurns`) and calls neither this nor the try.
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
 
     /// The value, held until the guard drops; `None`, without waiting, while it is held.
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
     /// The value, through the only reference there is.
@@ -127,11 +132,13 @@ impl LockForm for Threads {
         unsafe { wz_capi_port::os::mutex_place_in(place) }
     }
 
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
     }
 
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
         lock.try_lock()
@@ -155,11 +162,13 @@ impl LockForm for OneThread {
         unsafe { OneThreadLock::init_lock_at(place) }
     }
 
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> OneThreadGuard<'a, T> {
         lock.lock()
     }
 
+    #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> Option<OneThreadGuard<'a, T>> {
         lock.try_lock()

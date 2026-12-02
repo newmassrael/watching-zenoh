@@ -139,6 +139,35 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     );
 }
 
+/// A token the router answers a snapshot with on a key outside the asked one is handed on by a
+/// session that reads reply keys as zenoh does, which hands each token on unjudged, and dropped by
+/// one that reads them as zenoh-pico does, which judges each against the asked key; the token on
+/// the asked key comes back to both. Turned red by the snapshot's legs accepting every token in
+/// zenoh-pico's dialect, or judging them in zenoh's.
+#[test]
+fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
+    use wz_session_core::reply_acceptance::ReplyKeyDialect;
+    for (dialect, expected) in [
+        (ReplyKeyDialect::Zenoh, vec!["demo/snap/a", "other/stray"]),
+        (ReplyKeyDialect::Pico, vec!["demo/snap/a"]),
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = super::open_with(CoopConfig {
+            reply_keys: dialect,
+            ..super::config(&router)
+        });
+        router.send(Command::HoldToken(10, "demo/snap/a"));
+        router.send(Command::StrayToken(11, "other/stray"));
+        until(&engine, "the router to hold its token", || {
+            router.seen(|s| s.held == 1)
+        });
+        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        assert_eq!(keys(&leg), expected, "{dialect:?}");
+    }
+}
+
 /// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with
 /// no reply: it is not answered as one that reached nobody.
 #[test]

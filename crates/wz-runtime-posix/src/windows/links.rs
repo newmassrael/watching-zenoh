@@ -51,7 +51,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection")
-            .sink;
+            .into_sink();
         assert!(tcp.batch_length_prefixed());
         let ends = tcp.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), std::format!("tcp/127.0.0.1:{port}"));
@@ -59,7 +59,7 @@ mod tests {
         let udp = links
             .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
             .expect("a datagram socket")
-            .sink;
+            .into_sink();
         assert!(!udp.batch_length_prefixed());
     }
 
@@ -70,11 +70,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
         let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial).waited_by_owner();
+        // Each opened link is held whole: its sink owns the cell the pump reads through, so a
+        // pump kept without its sink reads a link that is gone.
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
-            .expect("a connection")
-            .pump;
-        let on = tcp.input_wait().expect("a stream gives its owner a wait");
+            .expect("a connection");
+        let on = tcp
+            .pump()
+            .input_wait()
+            .expect("a stream gives its owner a wait");
         assert!(
             matches!(on, wz_runtime_coop::session_drive::WaitOn::Event(_)),
             "the wait names the event its socket sets"
@@ -88,10 +92,9 @@ mod tests {
 
         let udp = links
             .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
-            .expect("a datagram socket")
-            .pump;
+            .expect("a datagram socket");
         assert!(
-            udp.input_wait().is_some(),
+            udp.pump().input_wait().is_some(),
             "a datagram socket gives one too"
         );
     }

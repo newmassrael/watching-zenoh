@@ -2325,6 +2325,14 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
     let header = *bytes.first().ok_or(InboundParseError::Empty)?;
     let mut cursor = SceCursor::new(bytes);
+    // The one hook the read of whichever message the header names shows its chain to.
+    #[cfg(any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    ))]
+    let mut hook = ChainAdmission::new(Transport(header & 0x1F));
     // Each arm names the message's facts, the chain the judgement reads beside them and the
     // admission of the chain the message carried: the message's one read shows each entry of that
     // chain to the crate's chain hook, which answers its refusals, its admission and what the
@@ -2334,7 +2342,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
         match header & 0x1F {
             #[cfg(feature = "codec-init-body")]
             wire_const::T_MID_INIT => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_INIT));
                 let mut view = TransportInitView::default();
                 TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 // The fixed profile refuses a body its storage cannot hold, the cookie past its
@@ -2370,7 +2377,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-open-body")]
             wire_const::T_MID_OPEN => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_OPEN));
                 let mut view = TransportOpenView::default();
                 TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 #[cfg(feature = "session-slot")]
@@ -2401,7 +2407,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             // reader.
             #[cfg(feature = "codec-close")]
             wire_const::T_MID_CLOSE => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_CLOSE));
                 let mut view = TransportCloseView::default();
                 TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 let (admission, _) = hook.finish()?;
@@ -2416,9 +2421,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-keep-alive")]
             wire_const::T_MID_KEEP_ALIVE => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_KEEP_ALIVE));
-                let mut view = TransportKeepAliveView::default();
-                TransportKeepAliveView::decode_with(&mut cursor, &mut view, &mut hook)?;
+                read_keep_alive(&mut cursor, &mut hook)?;
                 let (admission, _) = hook.finish()?;
                 (ControlFacts::KeepAlive, none, admission)
             }
@@ -2458,6 +2461,31 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     ))
 }
 
+/// Read the KeepAlive at `cursor` to its end where it lies, its chain shown to `hook`, the one
+/// [`read_control`] builds for the message, and nothing of it kept: the admission `hook` then
+/// answers of the chain is all [`read_control`] answers of it.
+///
+/// Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place: the
+/// message has no body, and inlined into `read_control` its read leaves no name that exists with
+/// the feature and not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
+/// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
+/// is the one such a build links (`drive::dispatch_control_in_place`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-keep-alive"
+))]
+#[inline(never)]
+fn read_keep_alive<'a>(
+    cursor: &mut SceCursor<'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+) -> Result<(), InboundParseError> {
+    let mut view = TransportKeepAliveView::default();
+    TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;
+    Ok(())
+}
+
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
 /// order (the message and its chain, then its zid), keeping nothing: a participant refuses a JOIN
 /// whatever it says, so the zid is judged where it lies. The chain's refusals are its read's: an
@@ -2465,7 +2493,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
-    let view = wz_codecs::transport_join::TransportJoinView::decode(cursor)?;
+    use wz_codecs::transport_join::TransportJoinView;
+    let mut view = TransportJoinView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_JOIN);
+    TransportJoinView::decode_with(cursor, &mut view, hook)?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
@@ -2478,7 +2509,9 @@ fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
 #[cfg(feature = "alloc")]
 fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
-    let view = TransportOamView::decode(cursor)?;
+    let mut view = TransportOamView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_OAM);
+    TransportOamView::decode_with(cursor, &mut view, hook)?;
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }
@@ -2603,20 +2636,15 @@ fn extent_of<'a>(
 ///
 /// # Why this one is a function, and `#[inline(never)]`
 ///
-/// R311y878 — TO GIVE `codec-keep-alive` A NAME THE ELISION GATE CAN SEE.
-/// `measure-codec-footprint.sh` judges a codec two ways: a byte delta between
-/// two 2.7MB binaries, and a by-name witness. This codec had neither that held
-/// — its byte lane has degraded every time `parse_inbound_consuming` grew
-/// (208 -> 128 -> 96 -> floor 64, each re-pin recorded there), because what it
-/// really measures at that magnitude is the CALLER's inline boundary; and a
-/// name-set diff of the two binaries returned ZERO symbols present in the
-/// baseline and absent without the feature, so there was nothing to pin as a
-/// witness either. A bodyless message that is entirely inlined is invisible to
-/// both halves of the gate.
-///
-/// Behind this boundary it is one symbol that exists in the baseline and does
-/// not exist without the feature, which is the claim the catalog actually
-/// makes. `CODEC_ELISION_WITNESS[codec-keep-alive]` names it.
+/// A bodyless message that is entirely inlined leaves no symbol of its own, so
+/// neither half of `measure-codec-footprint.sh` (a byte delta between two
+/// binaries, a by-name witness) can see the codec in a build that reads it
+/// only through `parse_unit_into`: one with no allocator, whose receive
+/// decodes each message into its slot, or the observer's read. Behind this
+/// boundary it is one symbol that exists with `codec-keep-alive` and not
+/// without it. A build whose receive is in place links `read_keep_alive`
+/// instead, which is the witness the footprint gate names, since its
+/// measurement binary (`wz-ap-demo`) is such a build.
 #[cfg(feature = "codec-keep-alive")]
 #[inline(never)]
 fn decode_keep_alive(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {

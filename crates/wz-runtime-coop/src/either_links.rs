@@ -71,9 +71,13 @@ pub enum EitherListener<A, B> {
 fn left_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
     opened: OpenedLink<P, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
-    OpenedLink {
-        sink: <P::Sink as DynSink>::owner_into_dyn_sink(opened.sink),
-        pump: EitherPump::Left(opened.pump),
+    // SAFETY: the two halves are put back together at once, the pump reading what the sink owns.
+    unsafe {
+        let (sink, pump) = opened.into_parts();
+        OpenedLink::new(
+            <P::Sink as DynSink>::owner_into_dyn_sink(sink),
+            EitherPump::Left(pump),
+        )
     }
 }
 
@@ -81,9 +85,13 @@ fn left_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
 fn right_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
     opened: OpenedLink<Q, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
-    OpenedLink {
-        sink: <Q::Sink as DynSink>::owner_into_dyn_sink(opened.sink),
-        pump: EitherPump::Right(opened.pump),
+    // SAFETY: the two halves are put back together at once, the pump reading what the sink owns.
+    unsafe {
+        let (sink, pump) = opened.into_parts();
+        OpenedLink::new(
+            <Q::Sink as DynSink>::owner_into_dyn_sink(sink),
+            EitherPump::Right(pump),
+        )
     }
 }
 
@@ -550,14 +558,10 @@ mod tests {
     /// instead of passing the question on.
     #[test]
     fn a_pump_answers_what_the_link_of_its_side_dropped() {
-        let OpenedLink {
-            sink: _left_owner,
-            pump: left_pump,
-        } = made(LEFT);
-        let OpenedLink {
-            sink: _right_owner,
-            pump: right_pump,
-        } = made(RIGHT);
+        // SAFETY: each pump is read while its owner, kept to the test's end, lives.
+        let (_left_owner, left_pump) = unsafe { made(LEFT).into_parts() };
+        // SAFETY: as above.
+        let (_right_owner, right_pump) = unsafe { made(RIGHT).into_parts() };
         let left: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Left(left_pump);
         let right: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Right(right_pump);
         assert_eq!(left.take_rx_dropped(), usize::from(LEFT));
@@ -578,7 +582,7 @@ mod tests {
         {
             links
                 .open_initiator(Locator::udp(AT))
-                .map(|opened| opened.sink)
+                .map(|opened| opened.into_sink())
         }
         assert!(sink_of(&left()).is_ok(), "the first stack dials udp/");
         assert_eq!(
@@ -593,8 +597,8 @@ mod tests {
         let made = left()
             .open_initiator(Locator::udp(AT))
             .expect("the first stack dials udp/");
-        assert!(matches!(made.pump, EitherPump::Left(_)));
-        assert!(made.pump.holds_input(), "the first stack's link answers");
+        assert!(matches!(made.pump(), EitherPump::Left(_)));
+        assert!(made.pump().holds_input(), "the first stack's link answers");
         // The first stack would have dialled it: the refusal is the second's, with no fallback.
         assert!(matches!(
             right().open_initiator(Locator::udp(AT)),
@@ -615,8 +619,8 @@ mod tests {
         let taken = right()
             .open_acceptor(7447)
             .expect("the second stack takes any port");
-        assert!(matches!(taken.pump, EitherPump::Right(_)));
-        assert!(!taken.pump.holds_input(), "the second stack's link");
+        assert!(matches!(taken.pump(), EitherPump::Right(_)));
+        assert!(!taken.pump().holds_input(), "the second stack's link");
     }
 
     #[test]
@@ -629,7 +633,7 @@ mod tests {
             .poll()
             .expect("a dial made at once answers")
             .expect("and answers its link");
-        assert!(matches!(made.pump, EitherPump::Left(_)));
+        assert!(matches!(made.pump(), EitherPump::Left(_)));
         assert!(dial.poll().is_none(), "a dial answers once");
         assert!(matches!(
             right().begin_initiator(Locator::udp(AT)),
@@ -642,18 +646,22 @@ mod tests {
     /// twice.
     #[test]
     fn a_link_made_at_once_is_a_dial_answered_already() {
-        let OpenedLink { sink, pump } = made(RIGHT);
-        let mut dial: <Both as SessionLinks>::Dial = EitherDial::from(OpenedLink {
-            sink,
-            pump: EitherPump::<OwnedHeapLink, OwnedHeapLink>::Right(pump),
-        });
+        // SAFETY: the two halves are put back together at once.
+        let opened = unsafe {
+            let (sink, pump) = made(RIGHT).into_parts();
+            OpenedLink::new(
+                sink,
+                EitherPump::<OwnedHeapLink, OwnedHeapLink>::Right(pump),
+            )
+        };
+        let mut dial: <Both as SessionLinks>::Dial = EitherDial::from(opened);
         assert!(matches!(dial, EitherDial::Made(_)));
         let made = dial
             .poll()
             .expect("the dial answers")
             .expect("with its link");
-        assert!(matches!(made.pump, EitherPump::Right(_)));
-        assert!(!made.pump.holds_input(), "the second stack's link");
+        assert!(matches!(made.pump(), EitherPump::Right(_)));
+        assert!(!made.pump().holds_input(), "the second stack's link");
         assert!(dial.poll().is_none(), "a dial answers once");
     }
 
@@ -664,22 +672,28 @@ mod tests {
         let made = left()
             .open_initiator(Locator::udp(AT))
             .expect("the first stack dials udp/");
-        let EitherPump::Left(inner) = &made.pump else {
+        // SAFETY: the pump is shared, and its reference read, while `sink` lives, to the test's end.
+        let (sink, pump) = unsafe { made.into_parts() };
+        let EitherPump::Left(inner) = &pump else {
             panic!("the first stack's link");
         };
-        let before = CellRef::as_ptr(&inner.reference());
-        let shared = crate::session_drive::SharedPump::share(made.pump);
+        // SAFETY: as above.
+        let before = CellRef::as_ptr(&unsafe { inner.reference() });
+        let shared = crate::session_drive::SharedPump::share(pump);
         // The first stack hands its reference on: the same link, behind no second pointer.
         assert!(core::ptr::addr_eq(CellRef::as_ptr(&shared), before));
         assert!(shared.holds_input());
         let taken = right()
             .open_acceptor(7447)
             .expect("the second stack takes any port");
-        let other = crate::session_drive::SharedPump::share(taken.pump);
+        // SAFETY: the pump is shared and read while `taken_sink` lives, to the test's end.
+        let (taken_sink, taken_pump) = unsafe { taken.into_parts() };
+        let other = crate::session_drive::SharedPump::share(taken_pump);
         assert!(
             !other.holds_input(),
             "the second stack's link, shared by its own form"
         );
+        drop((other, taken_sink, shared, sink));
     }
 
     #[test]
@@ -760,8 +774,8 @@ mod tests {
             .accept()
             .expect("the listener is whole")
             .expect("one connection waits");
-        assert!(matches!(taken.pump, EitherPump::Right(_)));
-        assert!(!taken.pump.holds_input(), "the second stack's link");
+        assert!(matches!(taken.pump(), EitherPump::Right(_)));
+        assert!(!taken.pump().holds_input(), "the second stack's link");
         assert!(matches!(listener.accept(), Ok(None)));
         assert!(matches!(
             left().open_listener(at),
@@ -794,11 +808,11 @@ mod tests {
             .expect("the second stack takes any port");
         for (opened, tag) in [(dialled, LEFT), (taken, RIGHT)] {
             assert!(matches!(
-                owner(&opened.sink).send_blocking(&[], Reliability::Reliable),
+                owner(opened.sink()).send_blocking(&[], Reliability::Reliable),
                 LinkSendOutcome::Sent
             ));
             assert_eq!(
-                opened.pump.holds_input(),
+                opened.pump().holds_input(),
                 tag == LEFT,
                 "the side that opened it"
             );

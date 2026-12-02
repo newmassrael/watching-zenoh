@@ -1114,6 +1114,8 @@ impl<P: Storage> FinalStage<P> {
     /// table taken out is a buffer of its own (`Storage::Scratch`), as a policy whose rows are
     /// only lent makes none for itself.
     pub fn take_owed(&mut self) -> FinalStage<P::Scratch> {
+        // (A caller that sends each `Final` as it is taken drains them in place instead,
+        // [`Self::hand_owed`]: no table of the build's length is made or moved for it.)
         let mut owed = FinalStage {
             rows: BoundedVec::default(),
             refused_requests: 0,
@@ -1125,6 +1127,19 @@ impl<P: Storage> FinalStage<P> {
         }
         self.rows.clear();
         owed
+    }
+}
+
+impl<P: Storage> FinalStage<P> {
+    /// Hand every owed `Final` to `each`, in the order they were owed, and leave the table empty,
+    /// with its count of refused requests, its quota and its rows, as [`Self::take_owed`] leaves
+    /// it. The `Final`s are read where they lie: no table of the build's length is made or moved
+    /// for them, so the code of a caller is one body for every `MAX_PENDING_FINALS` (R4800).
+    pub fn hand_owed(&mut self, mut each: impl FnMut(crate::wire_id::RequestId, QosLevel)) {
+        for &(rid, qos) in self.rows.iter() {
+            each(rid, qos);
+        }
+        self.rows.clear();
     }
 }
 

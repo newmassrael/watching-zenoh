@@ -1016,9 +1016,9 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
     });
 }
 
-/// A kind the build keeps no row of is refused as not built, its callback let go of with the
-/// refusal and nothing declared. Turned red by a declaration that takes the order of a kind the
-/// build does not keep into a row of another.
+/// A kind the build keeps no row of is refused with `Refusal::NotBuilt`, its callback let go of
+/// with the refusal and nothing declared. Turned red by a declaration that takes the order of a
+/// kind the build does not keep into a row of another.
 #[cfg(not(feature = "queryable"))]
 #[test]
 fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {

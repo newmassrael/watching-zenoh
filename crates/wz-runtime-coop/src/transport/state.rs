@@ -67,8 +67,7 @@ use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
-use wz_session_core::row_link::RowGate;
-use wz_session_core::runtime_cell::WordCell;
+use wz_session_core::row_link::{GateTable, RowGate};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -130,26 +129,16 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
     core: SessionCore<R, T>,
+    /// The actions reach `link` and `core`, fields of this same value, by references that count
+    /// nothing: the value is written in its place and never moved, and a borrow of it as a whole,
+    /// its drop's, must not take those fields from the references.
+    _pinned: core::marker::PhantomPinned,
 }
 
-/// What the cell of the actions of a link that runs as a task holds
-/// ([`TransportState::make_wire`]): the actions with their halves ([`ActionsCell`]), and the gate
-/// every send of them resolves the link through, which the task's hold retires before it lets the
-/// link go ([`GatedHold`]). The gate lies with the actions, so it lies as long as the last handle
-/// on them, and the hold keeps a handle on it. Dropped in the order declared, the actions first,
-/// then the gate, which nothing reads after.
-pub struct TaskActionsCell<R: SessionRuntime, T: TimeSource, W: WordCell> {
-    cell: ActionsCell<R, T>,
-    gate: RowGate<W>,
-}
-
-/// What the cell of the actions of a link over the transport of `T` that runs as a task holds.
-pub type TaskActionsCellOf<T> = TaskActionsCell<LinkRuntime<T>, LinkTime<T>, DueWordOf<T>>;
-
-/// The owner of the cell of the actions of a link over the transport of `T` that runs as a task,
-/// with their gate beside them: the one handle that drops them, which the link's hold keeps until
-/// its retire has found the gate. Every other handle on the actions counts nothing.
-type ActionsOwnerOf<T> = CellOwner<TaskActionsCellOf<T>, CountOf<T>>;
+/// The owner of the cell of the actions of a link over the transport of `T` that runs as a task:
+/// the one handle that drops them, which the link's hold keeps until its retire has found the gate
+/// in the session's gate table. Every other handle on the actions counts nothing.
+type ActionsOwnerOf<T> = CellOwner<ActionsCellOf<T>, CountOf<T>>;
 
 /// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
 type OwnerOf<T> = CellOwner<SinkOf<T>, CountOf<T>>;
@@ -334,6 +323,14 @@ pub struct TransportState<T: TransportFaces> {
     /// they hold beside them (its own state and the session's kernel, [`ActionsCell`]), as its
     /// gates are.
     pub actions_cells: <CountOf<T> as CountKind>::Cells,
+    /// The gates every send of each link that runs as a task resolves its link through, one taken
+    /// by each such link while it lives: the session's table, whose gates never move nor go back
+    /// to their first generation, so a place a send keeps past its link answers that it is gone
+    /// ([`GateTable`], the per-session gate table of ruling g2). Empty where no link runs as a
+    /// task. A gate is not kept beside the link's actions, whose cell's drop takes its value by a
+    /// unique borrow while the link's own drop still resolves through its place, nor in the face's
+    /// record, which is let go of and built again, its gate's generation with it.
+    pub row_gates: GateTable<DueWordOf<T>>,
     /// The key-wire form of each link the session opens: the session's, and the one stated for an
     /// endpoint apart from it (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -426,14 +423,15 @@ enum RowLend<'g, T: TransportFaces> {
         actions: NonNull<ActionsCellOf<T>>,
         gate: &'g RowGate<DueWordOf<T>>,
     },
-    /// A link that runs as a task ([`TransportState::make_wire`]): its due is its own, and its
-    /// actions lie with their gate in a cell of the session's table ([`TaskActionsCell`]).
+    /// A link that runs as a task ([`TransportState::make_wire`]): its due is its own, its actions
+    /// lie in a cell of the session's table ([`ActionsCell`]) and it sends through a gate of the
+    /// session's gate table ([`TransportState::row_gates`]).
     Task,
 }
 
 /// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them,
 /// the link's owner with the gate's place on it, and, for a link that runs as a task, the owner of
-/// the actions' cell, where the gate lies too (`None` where the owner's row holds both).
+/// the actions' cell (`None` where the owner's row holds them).
 struct PlacedActions<T: TransportFaces> {
     actions: LinkHandle<T>,
     held: HeldOf<T>,
@@ -460,8 +458,9 @@ unsafe fn write_actions<T: TransportFaces>(
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
     // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing (the
-    // caller's), so its three fields are places of their types, apart and holding nothing.
+    // caller's), so its fields are places of their types, apart and holding nothing.
     unsafe {
+        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         let link = core::ptr::addr_of_mut!((*at).link);
         let kernel = core::ptr::addr_of_mut!((*at).core);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(
@@ -667,10 +666,10 @@ impl<T: TransportFaces> TransportState<T> {
     ///
     /// A link its owner places in its row (`RowLend::Row`) has its actions written in the place the
     /// row lends and is sent through the row's gate, the handles on the actions references that
-    /// count nothing; a link that runs as a task (`RowLend::Task`) has them written with their gate
-    /// in one cell of the session's table ([`TaskActionsCell`]), which the last handle on the
-    /// actions gives back, a link past the cells refused as one past the stack's buffers is,
-    /// nothing of it made. Either way the actions reach the halves by references that count
+    /// count nothing; a link that runs as a task (`RowLend::Task`) has them written in one cell of
+    /// the session's table ([`ActionsCell`]), which the last handle on the actions gives back, and
+    /// is sent through a gate of the session's gate table ([`TransportState::row_gates`]), a link
+    /// past the cells or the gates refused as one past the stack's buffers is, nothing of it made. Either way the actions reach the halves by references that count
     /// nothing, neither half is a value of a frame on the way to its place, and nothing on the
     /// link is counted: its owner is the hold, whose drop retires the gate before the link goes.
     /// With `link-admission` the link has its place in the session's admission before its
@@ -714,30 +713,27 @@ impl<T: TransportFaces> TransportState<T> {
                 }
             }
             RowLend::Task => {
-                let claim =
-                    CellRc::<TaskActionsCellOf<T>, CountOf<T>>::claim_of(&self.actions_cells)
-                        .ok_or_else(|| self.cells_exhausted(endpoint))?;
-                // SAFETY: the maker writes the whole value and answers `Ok`: the gate first, where
-                // it stays, then the actions over a place on it, which the hold below retires
-                // before the link goes. The cell stays where it lies while a handle on it lives, and
-                // the hold keeps one.
+                // SAFETY: the table's gates lie where they lie for the session's life, longer than
+                // any link (`Self::row_gates`); the link lies in the cell the hold keeps, whose drop
+                // retires the gate before the bytes go.
+                let place = unsafe { self.row_gates.place(NonNull::from(&*sink)) }
+                    .ok_or_else(|| self.cells_exhausted(endpoint))?;
+                let claim = CellRc::<ActionsCellOf<T>, CountOf<T>>::claim_of(&self.actions_cells)
+                    .ok_or_else(|| {
+                    // The gate taken goes back: nothing was placed behind it.
+                    place.retire();
+                    self.cells_exhausted(endpoint)
+                })?;
+                // SAFETY: the maker writes the whole value and answers `Ok`: the actions over the
+                // gate's place, with their halves. The cell stays where it lies while a handle on
+                // it lives, and the hold keeps the link until the gate is retired.
                 let made = unsafe {
-                    claim.try_made(|cell: &mut MaybeUninit<TaskActionsCellOf<T>>| {
-                        let at = cell.as_mut_ptr();
-                        let gate = core::ptr::addr_of_mut!((*at).gate);
-                        gate.write(RowGate::empty());
-                        let place = (*gate).place(NonNull::from(&*sink));
-                        write_actions::<T>(
-                            core::ptr::addr_of_mut!((*at).cell),
-                            place,
-                            params,
-                            clock,
-                            None,
-                        );
-                        Ok::<_, core::convert::Infallible>(place)
+                    claim.try_made(|cell: &mut MaybeUninit<ActionsCellOf<T>>| {
+                        write_actions::<T>(cell.as_mut_ptr(), place, params, clock, None);
+                        Ok::<_, core::convert::Infallible>(())
                     })
                 };
-                let (whole, place) = match made {
+                let (whole, ()) = match made {
                     Ok(made) => made,
                     Err(never) => match never {},
                 };
@@ -750,7 +746,7 @@ impl<T: TransportFaces> TransportState<T> {
                 // whose keeper goes before the hold (`TaskOwnersOf`).
                 let actions = unsafe {
                     CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                        (*at).cell.actions
+                        (*at).actions
                     )))
                 };
                 PlacedActions {
@@ -1015,8 +1011,8 @@ impl<T: TransportFaces> TransportState<T> {
             RowLend::Task,
             &mut RowWritten(None),
         )?;
-        // SAFETY: `built.actions_owner` owns the cell the gate the place of `built.held` names
-        // lies in, beside the actions.
+        // SAFETY: the gate the place of `built.held` names lies in the session's gate table, which
+        // outlives the hold; `built.actions_owner` owns the cell of the actions beside it.
         let hold = unsafe { GatedHold::new(built.held, built.actions_owner) };
         // Refused, the task's parts go first (in `spawn_link`), then the session's half and the
         // gates, which hold handles on the actions, and the hold, which owns them, last.
@@ -1112,7 +1108,9 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         } = opened_as;
-        let OpenedLink { sink, pump } = opened;
+        // SAFETY: the pump goes to the link's task or its owner's row, and the sink to the hold
+        // beside it, which outlives every read of the pump (`PlacedWire::held`, `HeldTaskEnd`).
+        let (sink, pump) = unsafe { opened.into_parts() };
         let WireMaking {
             params,
             local: _,

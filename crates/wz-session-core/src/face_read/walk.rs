@@ -5,11 +5,12 @@
 //! through one hand ([`RecordHand`]), under the face's own read slot and with no session lock,
 //! each record handed before the next is read.
 //!
-//! The walk is the one body of a face's read step whatever drives the read: the session's
-//! bookkeeping where the face's time came, the run of units the link already took from its stack,
-//! and the bookkeeping again where the run took none, which tells the session of a link that is
-//! gone. The receive itself ([`FaceRx`]) is the face's: the walk names none of its types, so
-//! the hand is the only way the read reaches the session.
+//! The walk is the one body of a face's read step whatever drives the read: the run of units the
+//! link already took from its stack, with the session's bookkeeping after its first unit where the
+//! face's time came, so the lease is judged after what the peer sent last, and the bookkeeping
+//! where the run took none, which tells the session of a link that is gone. The receive itself
+//! ([`FaceRx`]) is the face's: the walk names none of its types, so the hand is the only way the
+//! read reaches the session.
 
 use crate::drive::LentDatagram;
 use crate::driver_loop::{EventSink, InPlaceFragment, InPlaceRecord, IterationEvent};
@@ -23,7 +24,9 @@ pub enum ReadInput<'b> {
     /// were made, then each unit the link already took from its stack behind it.
     Resume,
     /// The face's own time came (its lease, its keep-alive, what was asked of its session from
-    /// outside): the session's bookkeeping first, then what the link holds, as `Resume` reads it.
+    /// outside): the first unit of what the link holds, then the session's bookkeeping, then the
+    /// rest of what the link holds, as `Resume` reads it, so the lease is judged after what the
+    /// peer sent last.
     Due,
 }
 
@@ -96,11 +99,16 @@ pub trait FaceRx {
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
+    /// A reading of the session's clock now, in the milliseconds its timers count, and whether
+    /// the session's own time came by it (a timer of its due, or a request from outside its
+    /// loop): what a run of the link's input reads between two units ([`FaceRead::walk`]).
+    fn time_now(&mut self) -> (u64, bool);
+
     /// Whether the link holds input it already took from its stack.
     fn holds_input(&self) -> bool;
 
-    /// Whether the link's session is established: a unit of a link in its handshake is the last
-    /// of its walk, the face's life bringing the link up at its next look.
+    /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
+    /// its walk, the face's life bringing the link up at its next look.
     fn established(&self) -> bool;
 }
 
@@ -209,7 +217,7 @@ fn walk_rx<R: FaceRx, H: RecordHand>(
     // life, before which nothing behind its handshake is read.
     let settled = rx.established();
     let mut sink = HandSink::new(hand);
-    match input {
+    let due = match input {
         ReadInput::Batch(datagram) => {
             rx.walk_datagram(datagram, now_ms, &mut sink);
             *taken = taken.wrapping_add(1);
@@ -219,19 +227,48 @@ fn walk_rx<R: FaceRx, H: RecordHand>(
                 Walked::Done
             };
         }
-        ReadInput::Due => {
+        ReadInput::Due => true,
+        ReadInput::Resume => false,
+    };
+    // Where the face's time came, its bookkeeping is served after the first unit of what the
+    // link holds and before the rest, as a turn of the transport serves it
+    // (`UnicastTransport::begin_input`, `InputTurn::end`): the lease is judged after what the
+    // peer sent last. A read that comes after the lease's deadline, its thread held up behind
+    // the session's lock or on a busy host, then finds the peer's keep-alive in the link before
+    // the lease is judged, and does not take a peer heard within its lease for lost; a link that
+    // keeps sending holds the bookkeeping off for one unit at most. A walk that takes nothing
+    // serves it all the same, which tells the session of a link that is gone.
+    //
+    // A run that goes on past its first unit reads the session's clock between two units and
+    // serves the session when its time came (its lease, the keep-alive it owes, a request from
+    // outside its loop), at that reading, as a turn of the transport hands its timers the time
+    // after every datagram: a peer that keeps the link holding input for as long as it sends
+    // would otherwise hold off this end's keep-alive and its judge of the peer's lease for the
+    // whole run, and the run's units would be stamped at the clock it began at.
+    let mut now_ms = now_ms;
+    let mut took = false;
+    let mut served = false;
+    while rx.take_held(now_ms, &mut sink) {
+        took = true;
+        *taken = taken.wrapping_add(1);
+        // A record that owes calls is the last the walk hands: they are made before anything
+        // else, and bookkeeping still due is served by the face's next walk.
+        if sink.hand.owes() {
+            return Walked::Owed;
+        }
+        if due && !served {
+            served = true;
             if rx.serve(now_ms, &mut sink) {
                 return Walked::Ended;
             }
         }
-        ReadInput::Resume => {}
-    }
-    let mut took = false;
-    while rx.take_held(now_ms, &mut sink) {
-        took = true;
-        *taken = taken.wrapping_add(1);
         if sink.hand.owes() || !settled || !rx.holds_input() || !sink.hand.reads_on() {
             break;
+        }
+        let (at, due_now) = rx.time_now();
+        now_ms = at;
+        if due_now && rx.serve(now_ms, &mut sink) {
+            return Walked::Ended;
         }
     }
     if sink.hand.owes() {
@@ -261,6 +298,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         (**self).serve(now_ms, sink)
+    }
+
+    fn time_now(&mut self) -> (u64, bool) {
+        (**self).time_now()
     }
 
     fn holds_input(&self) -> bool {
@@ -360,6 +401,10 @@ mod tests {
             self.ends
         }
 
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
         fn holds_input(&self) -> bool {
             self.held > 0
         }
@@ -441,21 +486,205 @@ mod tests {
         );
     }
 
-    /// Turned red by a due walk that reads the link before the session's bookkeeping, or that
-    /// reads it after the bookkeeping ended the session.
+    /// Turned red by a due walk that serves the session's bookkeeping before the first unit the
+    /// link holds, that reads past it once the bookkeeping ended the session, or that serves the
+    /// bookkeeping again after its run.
     #[test]
-    fn a_due_walk_serves_first_and_ends_where_the_session_ended() {
-        let mut rx = Rx::holding(2, true);
+    fn a_due_walk_serves_after_its_first_unit_and_ends_where_the_session_ended() {
+        let mut rx = Rx::holding(3, true);
         rx.ends = true;
         let mut hand = Hand::default();
         let mut read = FaceRead::over(&mut rx);
         assert_eq!(read.walk(ReadInput::Due, 0, &mut hand), Walked::Ended);
-        assert_eq!(read.taken(), 0, "an ended session's link is not read");
+        assert_eq!(read.taken(), 1, "one unit, none after the session ended");
+        assert_eq!((rx.held, rx.served), (2, 1));
         rx.ends = false;
         let mut read = FaceRead::over(&mut rx);
         assert_eq!(read.walk(ReadInput::Due, 0, &mut hand), Walked::Done);
-        assert_eq!(read.taken(), 2);
+        assert_eq!(read.taken(), 2, "the rest of the run after the bookkeeping");
         assert_eq!(rx.served, 2, "one serve a due walk, none after its run");
+    }
+
+    /// A face's receive whose session holds its peer to a lease, as the session's timers judge it
+    /// (`TransportTimers::fire_due`): a serve ends the session unless a unit of the peer's was
+    /// taken since the last serve.
+    struct Leased {
+        held: usize,
+        heard: bool,
+        served: usize,
+    }
+
+    impl Leased {
+        fn holding(held: usize) -> Self {
+            Self {
+                held,
+                heard: false,
+                served: 0,
+            }
+        }
+    }
+
+    impl FaceRx for Leased {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            sink: &mut F,
+        ) {
+            self.heard = true;
+            sink.event(IterationEvent::AppWake);
+        }
+
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
+            if self.held == 0 {
+                return false;
+            }
+            self.held -= 1;
+            self.heard = true;
+            sink.event(IterationEvent::AppWake);
+            true
+        }
+
+        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            self.served += 1;
+            !core::mem::replace(&mut self.heard, false)
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
+        fn holds_input(&self) -> bool {
+            self.held > 0
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+    }
+
+    /// A read that comes after its face's lease deadline (its thread held up behind the
+    /// session's lock, or on a busy host) finds the peer's keep-alive in the link: the due walk
+    /// takes it before the lease is judged, and a peer heard within its lease is not taken for
+    /// lost. The CONTROL is the same walk over a link that holds nothing, whose peer is lost.
+    /// Turned red by a due walk that serves the session's bookkeeping before it takes what the
+    /// link holds: the session then ends with the keep-alive unread, the publisher's puts go
+    /// nowhere until its link is dialled again, and each is answered as sent.
+    #[test]
+    fn a_due_walk_judges_the_lease_after_the_unit_the_link_holds() {
+        let mut hand = Hand::default();
+        let mut silent = Leased::holding(0);
+        assert_eq!(
+            FaceRead::over(&mut silent).walk(ReadInput::Due, 0, &mut hand),
+            Walked::Ended,
+            "CONTROL: a peer not heard within its lease is lost"
+        );
+        let mut rx = Leased::holding(1);
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(
+            read.walk(ReadInput::Due, 0, &mut hand),
+            Walked::Done,
+            "the keep-alive the link holds is taken before the lease is judged"
+        );
+        assert_eq!(read.taken(), 1);
+        assert_eq!((rx.held, rx.served), (0, 1), "one serve, after the unit");
+    }
+
+    /// A face's receive whose peer keeps its link holding input: `held` units, its clock one
+    /// millisecond a unit taken, its session's time due once `due_at` milliseconds have passed;
+    /// each serve noted with the clock it was given, and the clock each unit was taken at.
+    struct Flooded {
+        held: usize,
+        clock: u64,
+        due_at: u64,
+        served_at: Option<u64>,
+        serves: usize,
+        last_taken_at: u64,
+    }
+
+    impl FaceRx for Flooded {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            _sink: &mut F,
+        ) {
+        }
+
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+            if self.held == 0 {
+                return false;
+            }
+            self.held -= 1;
+            self.clock += 1;
+            self.last_taken_at = now_ms;
+            sink.event(IterationEvent::AppWake);
+            true
+        }
+
+        fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
+            self.serves += 1;
+            self.served_at = Some(now_ms);
+            self.due_at = u64::MAX;
+            false
+        }
+
+        fn holds_input(&self) -> bool {
+            self.held > 0
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (self.clock, self.clock >= self.due_at)
+        }
+    }
+
+    /// A run over a link its peer keeps holding input serves the session when its time comes in
+    /// the run, at a fresh reading of its clock, and takes the units after it at that reading:
+    /// a peer that sends faster than this end reads cannot hold off this end's keep-alive or its
+    /// judge of the peer's lease. The CONTROL is a run whose session's time does not come, which
+    /// serves nothing. Turned red by a run that serves the session only at its start or where it
+    /// took nothing (a listener read by such a run sends no keep-alive while a client floods it,
+    /// and the client takes it for lost), or that takes every unit at the clock it began at.
+    #[test]
+    fn a_run_the_peer_keeps_going_serves_the_sessions_time_when_it_comes() {
+        let flooded = |due_at| Flooded {
+            held: 10,
+            clock: 0,
+            due_at,
+            served_at: None,
+            serves: 0,
+            last_taken_at: 0,
+        };
+        let mut hand = Hand::default();
+        let mut quiet = flooded(u64::MAX);
+        assert_eq!(
+            FaceRead::over(&mut quiet).walk(ReadInput::Resume, 0, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(
+            (quiet.held, quiet.serves),
+            (0, 0),
+            "CONTROL: a run whose time does not come serves nothing"
+        );
+        let mut rx = flooded(4);
+        assert_eq!(
+            FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(rx.held, 0, "the whole run taken");
+        assert_eq!(
+            (rx.serves, rx.served_at),
+            (1, Some(4)),
+            "served once, at the reading its time came by"
+        );
+        assert!(
+            rx.last_taken_at >= 4,
+            "the units after the serve are taken at a later reading"
+        );
     }
 
     /// A record that owes calls stops the walk after it, and the resume hands the rest. Turned

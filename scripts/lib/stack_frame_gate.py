@@ -146,7 +146,18 @@ IMAGES = (
         # branch and the held answer of that day's commits (`2c1b3d71e`, `bb3967754`,
         # `19e545cd3`), the only ones to touch it since the last reading, and it is no longer
         # inlined into `decide_unit_in`. `wz_task` is 5,376 (+8).
-        peak=7652,
+        #
+        # 2026-12-01 -- 6,956 bytes over 10 frames (-696), read by Layer Q on a build host at the
+        # integration tree int-1201c (main's e359527c85 with the batch of that day), 2 calls
+        # through a register on the path not followed (5 before). The same handshake chain under a
+        # changed receive: `wz_task` 4,488 (-888), then `UnicastRx::dispatch_datagram` 184,
+        # `drive::dispatch_copied` 128, `dispatch_control_in_place` 104 and
+        # `read_control_in_place` 392 in place of `dispatch_unit`, `read_unit_in` and
+        # `decide_unit_in`, then `admit_open_syn` 320, `decode_accept_cookie` 624,
+        # `hmac_key_block` 352 and SHA-256's two frames. The task's frame fell with the receive
+        # that lends each record where its datagram lies; the commits that moved it were not
+        # separated.
+        peak=6956,
     ),
     Image(
         key="frt2",
@@ -182,7 +193,20 @@ IMAGES = (
         # again until it named them (`681bf449a1`): at `4ef678910d` it stops at `MulticastParams`,
         # so the window has no reading of its own between the two figures, and the 152 bytes are
         # those three frames, which build and spawn the group session and send on it.
-        peak=2512,
+        #
+        # 2026-12-01 -- 6,860 bytes over 12 frames (+4,348), read by Layer Q on a build host at the
+        # integration tree int-1201c (main's e359527c85 with the batch of that day), 10 calls
+        # through a register on the path not followed. A new worst chain, not a grown one: the
+        # group session's receive under the executor's poll of its task, which the chain of direct
+        # calls now reaches from the entry: `wz_task` 1,856, the poll of
+        # `multicast_session_task_seeded` 3,504 (the image's largest frame), the group's record
+        # walk, `network_message::walk_records` 64, `lend_body::<PushBody>` 224, `read_push`
+        # 456, `MsgPutView::read_with` 232 and the walk of the Put's extension chain down to
+        # `read_vle_inner`. The image is the same code whatever its run reaches: this figure is
+        # the static chain, which the test's lent records (`29b0b0c5ad`) do not move. The commits
+        # that put the group task's poll on a path of direct calls (the group's driver held by one
+        # owner in its own row, the lent group records) were not separated.
+        peak=6860,
     ),
     # The Zephyr node on the fixed-memory profile: its main thread's stack is the overlay's
     # `CONFIG_MAIN_STACK_SIZE`, and the image is built by west into a directory Layer Qzb
@@ -231,6 +255,13 @@ IMAGES = (
     # host at the runtime-config 4b integration tree: `start` is 5,584, and the rest of the chain
     # is the frames above. The commits between `581714684` and `c72460b30` were not bisected (no
     # hosted run reached Qzb between them). The kit's reading was not taken again.
+    #
+    # 11,352 bytes over 9 frames on 2026-12-01 (a local kit-lane build): `start` 5,640, the
+    # connect manager's 360, 240 and 40, the dialer's `dial_expecting` 216, `spawn_session` 4,720
+    # and the copy under it (16 and 80). Its parent tree read 16,032 over 10 frames: `spawn_session`
+    # built the session's layer on its own frame and then again in `spawn_pump`'s, which moved it
+    # into the task's future (3960d12ae0). The layer is now made inside the future (`spawn_pump_with`,
+    # in wz-runtime-coop), so `spawn_pump` left the chain. The kit's reading was not taken again.
     Image(
         key="zephyr-fixed",
         elf=None,
@@ -238,7 +269,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12616,
+        peak=11352,
     ),
     # The same node over `tcp/` (`overlays/t2g_tcp.conf` after `overlays/t2g_fixed.conf`, the node of
     # `fixed_tcp.rs`): the stack is the fixed-memory overlay's, which the TCP overlay does not state
@@ -266,6 +297,13 @@ IMAGES = (
     # (6,416), the observer's install and the canonizer as before. The commits since `65ec9acd16`
     # were not bisected. The chain is under the kit's reading of 2026-11-05 (13,240) again, so the
     # resource budget's row carries `chain_misses` again.
+    #
+    # 12,520 bytes over 7 frames on 2026-12-01 (a local kit-lane build, at main f0c4f4d77f and with
+    # the layer made inside the pump's future): `wz_app_main` 3,632, `fixed_tcp::start` 5,160,
+    # `install_observer` 3,224 (1,896), the canonizer 368 (1,112) and its walk (112, 16 and 8). The
+    # observer's install grew with the observer's tables lent at open and kept as rows of one table
+    # (the commits since `c72460b30`, not bisected), and the canonizer fell with its walk in one
+    # pass. The chain is still under the kit's reading of 2026-11-05, so `chain_misses` stays.
     Image(
         key="zephyr-fixed-tcp",
         elf=None,
@@ -273,7 +311,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12032,
+        peak=12520,
     ),
     # The Zephyr CLIENT on the fixed-memory profile: the same rule, over the overlay of its own.
     # Its `run` is inlined into the board's `wz_app_main`, which is the thread's entry symbol.

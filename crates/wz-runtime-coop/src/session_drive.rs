@@ -1225,9 +1225,81 @@ pub struct OpenedLink<
     /// What the session's actions send through: the one owner of the cell the link's driver lives
     /// in (`crate::link_cells`), which lets the link go, of the type the pump names for it
     /// ([`SharedPump::Sink`]).
-    pub sink: crate::link_cells::CellOwner<P::Sink, N>,
+    sink: core::mem::ManuallyDrop<crate::link_cells::CellOwner<P::Sink, N>>,
+    /// What the drive loop services and takes datagrams from: a reference on the value `sink`
+    /// owns, dropped before it (`Drop`). Declared after it: a pump first lays a stack's pump out
+    /// across words of its own, which every move of an opened link then reassembles.
+    pump: core::mem::ManuallyDrop<P>,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> Drop for OpenedLink<P, N> {
+    fn drop(&mut self) {
+        // SAFETY: each half is dropped once, here, and neither is read after: the pump first, as
+        // it reads what the sink owns.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut self.pump);
+            core::mem::ManuallyDrop::drop(&mut self.sink);
+        }
+    }
+}
+
+/// The two halves are handed out apart only by an unsafe call: the pump reads the link the sink
+/// owns through a reference that counts nothing (`crate::link_cells::CellOwner::reference`), so a
+/// pump kept past its sink would read a value let go of. Borrowed, either may be read.
+#[cfg(not(feature = "session-slot"))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
+    /// The link of `pump` and `sink`.
+    ///
+    /// # Safety
+    ///
+    /// `pump` reads only what `sink` owns, and only while it lives: what a reference
+    /// `sink.reference()` made answers, kept by the pump alone.
+    pub unsafe fn new(sink: crate::link_cells::CellOwner<P::Sink, N>, pump: P) -> Self {
+        Self {
+            sink: core::mem::ManuallyDrop::new(sink),
+            pump: core::mem::ManuallyDrop::new(pump),
+        }
+    }
+
+    /// What the session's actions send through.
+    pub fn sink(&self) -> &crate::link_cells::CellOwner<P::Sink, N> {
+        &self.sink
+    }
+
     /// What the drive loop services and takes datagrams from.
-    pub pump: P,
+    pub fn pump(&self) -> &P {
+        &self.pump
+    }
+
+    /// The sink alone, the pump let go of first: what a holder that sends through the link and
+    /// never pumps it keeps.
+    pub fn into_sink(self) -> crate::link_cells::CellOwner<P::Sink, N> {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so each half is taken or dropped once, the pump first.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut this.pump);
+            core::mem::ManuallyDrop::take(&mut this.sink)
+        }
+    }
+
+    /// The two halves, apart: the sink and the pump.
+    ///
+    /// # Safety
+    ///
+    /// The pump is read only while the sink lives: its holder drops it, or never reads it again,
+    /// before the sink is dropped.
+    pub unsafe fn into_parts(self) -> (crate::link_cells::CellOwner<P::Sink, N>, P) {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so each half is taken once; the caller's contract keeps
+        // the pump's reads within the sink's life.
+        unsafe {
+            (
+                core::mem::ManuallyDrop::take(&mut this.sink),
+                core::mem::ManuallyDrop::take(&mut this.pump),
+            )
+        }
+    }
 }
 
 /// A link as a reference on its cell can be read behind the table of [`SessionDatagramLink`]: what
@@ -1325,7 +1397,12 @@ pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
     /// through, of this type, and a reference on the link as its own type, read while the owner
     /// lives. `None`, with `link` let go of, when the heap refuses the cell.
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>>;
+    ///
+    /// # Safety
+    ///
+    /// The reference, and every copy of it, is read only while the owner lives
+    /// (`crate::link_cells::CellOwner::reference`'s contract, which the caller takes on).
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>>;
 }
 
 /// A link a sink type holds beside the stack's links ([`HoldsLink::hold`]): the cell's owner, of
@@ -1341,11 +1418,12 @@ pub type HeldLink<S, X, N> = (
 impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X, N>
     for dyn BoxedLinkDriver
 {
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
         // SAFETY: the cell was made just now, and `whole` is its one handle.
         let owner = unsafe { crate::link_cells::CellOwner::of_only_unchecked(whole) };
-        let typed = owner.reference();
+        // SAFETY: the caller's contract is the reference's.
+        let typed = unsafe { owner.reference() };
         Some((X::owner_into_dyn_sink(owner), typed))
     }
 }
@@ -2201,6 +2279,13 @@ impl<
         self.transport.rx().path_counts()
     }
 
+    /// Whether the last datagram's dispatch stopped at a reliable fragment that waits for a chain
+    /// buffer (`UnicastRx::waits_for_chain_buffer`): the link keeps it, to be read again once
+    /// the session's pool gives a buffer back.
+    pub fn waits_for_chain_buffer(&self) -> bool {
+        self.transport.rx().waits_for_chain_buffer()
+    }
+
     /// Advance the session by one iteration ([`LinkSession::step`] with the pump's own
     /// transport). `Some(outcome)` means the session is finished (terminal FSM state, or the
     /// test iteration cap); `None` means call again.
@@ -2245,6 +2330,11 @@ impl<
         self.session.due_ms(&mut self.transport, now_ms)
     }
 
+    /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
+    pub fn now_ms(&self) -> u64 {
+        self.session.now_ms()
+    }
+
     /// Whether something was asked of the session from outside its loop
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
@@ -2254,6 +2344,11 @@ impl<
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.session.is_established()
+    }
+
+    /// Whether the session's handshake completed ([`LinkSession::handshake_completed`]).
+    pub fn handshake_completed(&self) -> bool {
+        self.session.handshake_completed()
     }
 }
 
@@ -2485,6 +2580,12 @@ impl<
         }
     }
 
+    /// The session's clock now, in the milliseconds its timers count: the reading a step of the
+    /// session takes ([`Self::step`]).
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_monotonic_ms()
+    }
+
     /// Whether something was asked of the session from outside its loop (a close, an exhausted
     /// congestion wait, the transport deleted on another link) that [`Self::service_due`]
     /// raises. Read only: the request stays for the service to take.
@@ -2496,6 +2597,12 @@ impl<
     /// actions, the one record of it.
     pub fn is_established(&self) -> bool {
         self.actions.is_established()
+    }
+
+    /// Whether the session's handshake completed, the session ended since or not: read off its
+    /// actions, as [`Self::is_established`] is.
+    pub fn handshake_completed(&self) -> bool {
+        self.actions.handshake_completed()
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
@@ -3464,10 +3571,27 @@ where
     D: BoxedLinkDriver + ?Sized + 'static,
     F: EventSink + 'static,
 {
-    // Made in the cell: the task holds the observer, whose registries are kilobytes, and a
-    // future passed by value through the spawn is that size on the stack several times over.
+    spawn_pump_with(local, pump, move || on_event)
+}
+
+/// [`spawn_pump`] for an observer `make` builds once a task cell is taken, as the task's
+/// future is built: an observer made by the caller is a value in the caller's frame and
+/// again in the task's future, two copies of its registries (kilobytes) on one path, and a
+/// task table that refuses has made one for nothing. A refusal drops `make` unrun.
+#[cfg(feature = "session-slot")]
+pub fn spawn_pump_with<C, L, D, F>(
+    local: &CoopLocalSet<C>,
+    pump: PumpRef<C, L, D>,
+    make: impl FnOnce() -> F,
+) -> Result<CoopLocalJoinHandle<DriverOutcome>, SessionSpawnRefused>
+where
+    C: ClockSource + 'static,
+    L: SessionDatagramLink + 'static,
+    D: BoxedLinkDriver + ?Sized + 'static,
+    F: EventSink + 'static,
+{
     local
-        .spawn_local_with(move || pump_task(pump, on_event))
+        .spawn_local_with(move || pump_task(pump, make()))
         .map_err(SessionSpawnRefused::Task)
 }
 
@@ -4516,7 +4640,7 @@ mod wake_budget_tests {
         };
         use wz_session_core::session_timeouts::SessionTimeouts;
 
-        use super::{params, Counting};
+        use super::Counting;
         use crate::session_drive::{
             SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
         };

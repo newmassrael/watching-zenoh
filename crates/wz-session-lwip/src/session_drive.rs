@@ -318,7 +318,9 @@ mod tests {
         let Ok(owner) = CellOwner::of_only(whole) else {
             panic!("a cell made just now has one handle");
         };
-        let driver = owner.reference();
+        // SAFETY: the reference is read while the hold, which takes the owner below, lives: the
+        // test's `HeldDriver` keeps both.
+        let driver = unsafe { owner.reference() };
         let (actions, hold, _key) = wz_runtime_coop::owned_session::held_actions::<
             FrozenClock,
             dyn BoxedLinkDriver,
@@ -431,8 +433,8 @@ mod tests {
         let Ok(owner) = CellOwner::of_only(whole) else {
             panic!("a cell made just now has one handle");
         };
-        // Read by the session's link while the owner, kept to the end of the test, holds it.
-        let driver = owner.reference();
+        // SAFETY: read by the session's link while the owner, kept to the end of the test, holds it.
+        let driver = unsafe { owner.reference() };
         let session_link = LwipSessionLink::new(&link, driver);
         std::assert_eq!(driver.peer(), None);
 
@@ -850,8 +852,11 @@ mod tests {
                 .send_blocking(syn, Reliability::Reliable),
             LinkSendOutcome::Sent
         );
-        peer.pump.service();
-        std::assert!(peer.pump.try_recv().is_some(), "the InitSyn bound the peer");
+        peer.pump().service();
+        std::assert!(
+            peer.pump().try_recv().is_some(),
+            "the InitSyn bound the peer"
+        );
 
         let payload: &[u8] = b"lent over an owned link";
         let before = actions.frame_lend_counts();
@@ -867,8 +872,8 @@ mod tests {
             (1, 0),
             "the push left as the slot the driver lent, none of it on the heap"
         );
-        peer.pump.service();
-        let frame = peer.pump.try_recv().expect("the peer reads the push");
+        peer.pump().service();
+        let frame = peer.pump().try_recv().expect("the peer reads the push");
         std::assert!(
             frame.bytes.windows(payload.len()).any(|w| w == payload),
             "CONTROL: the datagram carries the payload"

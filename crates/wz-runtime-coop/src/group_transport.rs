@@ -306,6 +306,13 @@ pub trait GroupReceive {
         false
     }
 
+    /// Name the half's input to a wait over several links again ([`Self::input_wait`]) after a
+    /// read waited in the receive itself ([`Self::await_input`]): a stack whose receive that waits
+    /// takes the socket out of what such a wait names it by (Winsock's event association, which a
+    /// blocking receive cannot keep) puts it back, so a wait made over that name after it is woken
+    /// by the input again. The provided form has nothing to put back.
+    fn rest_input_wait(&mut self) {}
+
     /// As [`GroupTransport::carrier_up`]: whether the interface the group is joined on has a
     /// carrier, read off the half its reader holds, apart from the half the group's senders share.
     /// The provided answer is up while no receive failed ([`Self::failed`]).
@@ -380,6 +387,10 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         now_us: &mut dyn FnMut() -> u64,
     ) -> bool {
         (**self).await_input(timeout_us, since_us, now_us)
+    }
+
+    fn rest_input_wait(&mut self) {
+        (**self).rest_input_wait();
     }
 
     fn close(&mut self) {
@@ -887,6 +898,10 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
         on_group!(self, half => half.await_input(timeout_us, since_us, now_us))
     }
 
+    fn rest_input_wait(&mut self) {
+        on_group!(self, half => half.rest_input_wait())
+    }
+
     fn close(&mut self) {
         on_group!(self, half => half.close())
     }
@@ -1127,8 +1142,8 @@ mod tests {
 
     /// A receive half handed out boxed answers every read as the half it boxes, those the trait
     /// provides among them: a holder generic over its half holds the box as the half. Turned red by
-    /// a read the box leaves to the provided answer (`Box`'s `GroupReceive`), `holds_input` among
-    /// them.
+    /// a read the box leaves to the provided answer (`Box`'s `GroupReceive`), `holds_input` and the
+    /// naming of its input to a wait again (`rest_input_wait`) among them.
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
@@ -1140,6 +1155,7 @@ mod tests {
         struct Half {
             kept: bool,
             closed: bool,
+            rested: usize,
         }
 
         impl GroupReceive for Half {
@@ -1185,10 +1201,22 @@ mod tests {
                 self.kept
             }
 
+            fn rest_input_wait(&mut self) {
+                self.rested += 1;
+            }
+
             fn close(&mut self) {
                 self.closed = true;
             }
         }
+
+        // What the box answers through the half is read off the half it boxed.
+        let mut rested: alloc::boxed::Box<Half> = alloc::boxed::Box::default();
+        GroupReceive::rest_input_wait(&mut rested);
+        assert_eq!(
+            rested.rested, 1,
+            "the input named again by the half it boxes"
+        );
 
         let mut boxed: alloc::boxed::Box<dyn GroupReceive> =
             alloc::boxed::Box::new(Half::default());
