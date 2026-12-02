@@ -4204,6 +4204,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
     /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
     /// kind, and a table that holds no entity (the key expressions, the write filters).
+    // Out of line: each reader of an entity by its row inlined the kind check and the lookup.
+    #[inline(never)]
     fn entity_row(&self, row: DeclaredRow) -> Option<&Subscriber<F, P>> {
         let kind = row.table.listener()?;
         // A kind the tables keep no row of names none, read before the table is.
