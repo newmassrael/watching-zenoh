@@ -145,8 +145,15 @@ cooperative engines. The dispatcher's SN gate already tells a forward jump from 
   engine owes the group the asks a join of the group makes, its members' keyexprs and the tokens
   of the session's liveliness subscribers, once that member arrives again: the join's cells keep
   the zids of the members let go for a gap (as many as the group's member table holds), and the
-  arrival of one of them owes the asks the read's turn makes through the row's send place
-  (`CoopEngine::ask_group`).
+  arrival of one of them owes the asks again (`GroupFace::renew_asks`). The read's turn makes
+  them through the row's send place (`CoopEngine::ask_group`); in the round's form
+  (`wz_round`), where each group's session is a task, the join's event closure notes the members
+  and the round's bookkeeping asks (`Core::ask_group_for_keyexprs`).
+- **The filters again.** The same return asks again what each write filter asked the group at
+  its declaration: its members' subscribers or queryables on the filter's key, by the id the
+  filter spent (`WriteFilterRow::group_ask_id`), its key named as the tables name it
+  (`SessionTables::filter_wire_of`). A matching listener's own filter asks no group; under
+  `write-filter-scope = off` nothing is asked, as at the declaration.
 
 ## 5. A gap on a unicast link
 
@@ -159,10 +166,9 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 - A retry on the arms that keep one send place (`wz_one_send_place`), keep the round
   (`wz_round`), dial alone, or take groups and no ports: refused by name
   (`wz_capi_coop::CARRIES_ADMISSION_RETRY` is false there).
-- The round's form (`wz_round`) asks a group nothing again after a gap: the asks are the read's
-  turn's (`GroupNotes`), which that form has not.
-- The tokio engine's group asks nothing again after a gap; a write filter's own Interest is not
-  asked again either, as on a join again.
+- The tokio engine's group asks nothing again after a gap; it is not the C library's engine.
+- A join again (the group's link lost and joined) asks a write filter's Interest nothing again:
+  each member sees a new JOIN and declares to it as to every new peer.
 - The policy's text in `deploy/wz-config.toml` still says only the tokio engine reconnects; it is
   generated (`policy_generated.rs`, `Kconfig.policies`), and moves with its generator.
 - The measurement of `docs/link-policy-effects.md` is rerun by the integration.
@@ -179,7 +185,13 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
   policy is off refuses it; a chain the lane holds is taken and one longer than it is refused
   by name with nothing sent; a retried delete on a full link spends its passes (run with and
   without `transport-stats`, the owned offer and the lent one); the refusal rule; the asks owed
-  when a member let go for a gap arrives again, and not for one that left another way.
+  when a member let go for a gap arrives again, and not for one that left another way; on a
+  group of the test's hand, a reliable jump lets a member go and its JOIN again re-sends the
+  write filter's Interest once, seen on what the stack wrote, while a member that closed and
+  filters under `write-filter-scope = off` are asked nothing (both forms, the round's by
+  `WZ_COOP_VALUE_LOCKS=off`).
+- `wz-session-core`: the id a filter asks the groups by (none for a filter that asks nothing or a
+  matching listener's own) and its key on the wire by the declaration its row holds.
 - `wz-capi-pico`: each door's refusals in their order (the size rule over the struct, a zero
   and an out-of-range member, a NULL session or publisher, the policy off), a NULL `retry` as
   the upstream twin, a publisher's retried put heard by a peer, and the publisher's policy bit
