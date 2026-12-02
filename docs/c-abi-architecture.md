@@ -94,8 +94,9 @@ generation-checked slot index whose index part is `NonZero`, so `Option<Handle>`
 and no value of the handle type means "refused". `Refusal` names the cause the caller can act on
 (`TableFull`, `KeyTooLong`, `NoEntityId`, `Closed`, `NotBuilt`); each preset ABI maps it to its
 own codes in ONE table owned by its façade (zenoh-pico: `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for the
-first three, `_Z_ERR_SESSION_CLOSED` for `Closed`). `Refusal` is one byte (`#[repr(u8)]`) with no
-payload, so a refusal crosses a boundary in a register and leaves no drop behind it. Measured why: a matching listener the
+first three, `_Z_ERR_SESSION_CLOSED` for `Closed`). `Refusal` is one byte (the statement a
+refusal names packed into the byte of its cause) and runs no drop, so a refusal crosses a boundary in
+a register; `wz-capi-port` asserts both when it is compiled. Measured why: a matching listener the
 cooperative engine refused came back as id 0, which the AP engine hands out as a live id, so the
 door could not tell a refusal from a listener and answered `Z_OK` for one that would never be
 called.

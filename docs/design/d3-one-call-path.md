@@ -412,8 +412,7 @@ is the ABI's own and which zenoh-pico has too (3.6).
 What D3 removes rather than keeps (the port's second holders and second steps, section 2's tables) is no
 generality any preset uses, so it has no switch: each name goes into the gate's `REMOVED` table in the
 commit that takes it out of the source, with the source definition that may not return (`removed_defined`),
-forbidden for good in every case that builds the cooperative engine. The names, by step: D3-1 the drop glue
-of each value it makes `Copy` (`drop_in_place<` of `Refusal`, `Declared`, `EntityRow`, `KeyView`); D3-2
+forbidden for good in every case that builds the cooperative engine. The names, by step: D3-1 none (its values were plain data already); D3-2
 `wz_capi_port::declare_request::OwnDeclaration` and `wz_capi_port::KeyHold`; D3-4 `QueryHolder`,
 `reply_held` and `wz_capi_pico::query::Deferred`; D3-5 `wz_capi_pico::get::GetPlace` and
 `keep_reply_copy`; D3-6 `wz_capi_port::held_key::HeldKey`, `HeldSlab`, `HeldTick` and the port's stores by
@@ -472,7 +471,7 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 | step | change | depends on | prediction (api / client, estimate) |
 |---|---|---|---|
 | **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment; the doors' cells of criterion 5 (`scripts/pico-compare.sh opprofile put declare-sub`, already in the tree); stack bound; MCU footprint; static RAM; the coordinator takes every reading (section 11); the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), with its selftest; the amendments of section 8 that do not wait on 11.2 | the ruler's reference build (owner's step 7 of 12-02) | 0 |
-| **D3-1** | Plain data at the seam: `Refusal` `#[repr(u8)]` and payload-free; `Declared`, `EntityRow`, `KeyView` `Copy`; no value crossing the seam implements `Drop` in the pico build (the sinks' drops move to the row's end) | none | -3 to -8 KB / -1 to -2 KB (drop glue and `Option` inlined into door bodies) |
+| **D3-1** | Plain data at the seam, held when the port is compiled: what a declaration answers (`Declared<EntityRow>`, `Refusal`) needs no drop, and `Refusal` is one byte. Read at D3-1 against the tree: all of it holds already (`Declared`, `EntityRow`, `KeyView` and `Refusal` are `Copy`; `Refusal`'s statement packs into its byte), and the api image's one drop glue of a port value is `EntityOrder`'s (284 B, `nm-api-w2`), the request carrying the sinks, whose drop is K3's refusal path; it moves with the sinks in D3-3. So D3-1 adds the assertions alone | none | 0 / 0 (the design's -3 to -8 / -1 to -2 rested on drop glue the image does not have) |
 | **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration` | D3-1; U1 K1 (one entity row table) | -2 to -4 KB / -1 to -2 KB |
 | **D3-3** | Callbacks typed by the ABI (F7a, F7b of `arch-l4-facade.md` 4.7): `AbiCallbacks` in L3, `PicoCallbacks` in L4, the port's sinks only in the shared set | D3-1 | -1 to -3 KB / -0.3 to -0.8 KB; receive Ir -2 to -8 a subscriber |
 | **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
@@ -542,7 +541,8 @@ unreached bytes in the zenoh-pico preset image (4.3), at D3-0 and at D3-8.
 
 ### 7.4 Prediction (tests the model; accepts nothing)
 
-Section 6's sum: api -19 to -41 KB, client -4 to -11 KB, against the report's -25 to -45 / -8 to -15 (which
+Section 6's sum as designed: api -19 to -41 KB, client -4 to -11 KB (less D3-1's -3 to -8 / -1 to -2, read
+at D3-1 as 0), against the report's -25 to -45 / -8 to -15 (which
 includes U1's face ledgers). On the current reference the api doors area would fall from 122,675 to about
 88,000 to 100,000 (1.44x to 1.63x of 61,195); the rest of the doors' excess is U4 (advanced, +14.7 KB),
 the payload and serde families, and the language row's share that is Rust's own (`?` and `Option` that

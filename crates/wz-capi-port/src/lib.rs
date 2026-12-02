@@ -1616,6 +1616,15 @@ pub struct Declared<Id> {
     pub key: KeyView,
 }
 
+// What a declaration answers crosses the port as plain data: reading it runs no drop at the door, and
+// a refusal is one byte (`docs/c-abi-architecture.md`, P10), its statement packed into the same
+// byte as the other causes.
+const _: () = {
+    assert!(!core::mem::needs_drop::<Declared<EntityRow>>());
+    assert!(!core::mem::needs_drop::<Refusal>());
+    assert!(core::mem::size_of::<Refusal>() == 1);
+};
+
 impl Declared<wz_session_core::wire_id::EntityId> {
     /// The declaration of an engine that names its entities by their ids, as the port answers it:
     /// its row is its id ([`EntityRow::by_id`]).
