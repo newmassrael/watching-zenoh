@@ -852,6 +852,8 @@ impl<'a> RecordRing<'a> {
 
     /// Let the record at `at` go, and take back the bytes of the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
+    // Out of line: each record a recovery is done with inlined the kill and the take back.
+    #[inline(never)]
     pub(crate) fn let_go(&mut self, at: usize) {
         self.kill(at);
         self.take_back();
