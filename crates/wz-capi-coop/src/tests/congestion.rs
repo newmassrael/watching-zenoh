@@ -943,11 +943,15 @@ mod stalled_link {
             FanoutError, SessionDrive, SessionEngine, StatementNotHonoured, WireKey,
         };
         use wz_session_core::admission_retry::AdmissionRetry;
+        use wz_session_core::locality::Locality;
         use wz_session_core::policy::PublisherAdmissionRetry;
         use wz_session_core::publish_options::PublishOptions;
-        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::qos::{CongestionControl, Priority};
+        use wz_session_core::session_init_params::TxQueueConf;
 
-        use super::super::super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+        use super::super::super::sim::{
+            each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
+        };
         use super::super::super::{config_zid, CatchAll, ROUTER_ZID};
         use super::{publish, stalling, zenohs, FILL_AT_MOST};
         use crate::{CoopConfig, EngineHold, OpenKeyIds};
@@ -967,9 +971,18 @@ mod stalled_link {
         /// `publisher-admission-retry` is `retry` and whose blocking publish that finds no room
         /// closes the session (`stalling`).
         fn publisher(sim: &Sim, retry: PublisherAdmissionRetry) -> EngineHold<IpEngine> {
+            publisher_queued(sim, retry, zenohs())
+        }
+
+        /// [`publisher`] whose links' queues are shaped as `tx_queue` says.
+        fn publisher_queued(
+            sim: &Sim,
+            retry: PublisherAdmissionRetry,
+            tx_queue: TxQueueConf,
+        ) -> EngineHold<IpEngine> {
             let config = CoopConfig {
                 zid: config_zid(0xb8),
-                tx_queue: stalling(zenohs()),
+                tx_queue: stalling(tx_queue),
                 endpoints: vec![format!("tcp/{STAND_IN_AT}")],
                 ..sim.config()
             };
@@ -994,15 +1007,41 @@ mod stalled_link {
             publisher: &EngineHold<IpEngine>,
             payload: &'static [u8],
         ) -> (Result<usize, FanoutError>, usize) {
+            publish_retried(publisher, &retried(), payload)
+        }
+
+        /// `payload` published on `publisher` with `options`, which state a retry: its answer,
+        /// and the pauses it made.
+        fn publish_retried(
+            publisher: &EngineHold<IpEngine>,
+            options: &PublishOptions<'_>,
+            payload: &[u8],
+        ) -> (Result<usize, FanoutError>, usize) {
             let before = pauses(publisher);
-            let answer = publisher.publish_on_wire_all(
-                "demo/retry",
-                &WireKey::literal(),
-                payload,
-                &retried(),
-            );
+            let answer =
+                publisher.publish_on_wire_all("demo/retry", &WireKey::literal(), payload, options);
             (answer, pauses(publisher) - before)
         }
+
+        /// The pushes the stand-in `peer` was sent so far.
+        fn pushes(peer: &StandIn) -> usize {
+            peer.seen(|seen| seen.pushes)
+        }
+
+        /// Each priority's lane two batches long, so a chain of fragments of two frames fits it
+        /// whole and one of more does not (`TransportTx::admit_chain`).
+        fn two_batch_lanes() -> TxQueueConf {
+            TxQueueConf {
+                sizes: [2; Priority::NUM],
+                ..zenohs()
+            }
+        }
+
+        /// A payload a little longer than a batch, which leaves in a chain of two fragments.
+        static SHORT_CHAIN: [u8; 1_500] = [b's'; 1_500];
+
+        /// A payload of some batches, which leaves in a chain longer than [`two_batch_lanes`].
+        static LONG_CHAIN: [u8; 6_000] = [b'l'; 6_000];
 
         /// A retried publish on a link with room is taken on its first pass: it pauses for
         /// nothing, succeeds and reaches the peer once. Turned red by a pass counted as no room
@@ -1070,6 +1109,97 @@ mod stalled_link {
                 assert!(
                     !SessionDrive::is_closed(&*publisher),
                     "a retried publish closed the session"
+                );
+            });
+        }
+
+        /// A retried chain of fragments its link's lane holds whole is offered as a frame is: taken
+        /// on its first pass, with no pause, and heard once (CONTROL for the refusal below).
+        /// Turned red by a retry that refuses every chain, not only one longer than the lane
+        /// (`TransportTx::admit_chain`, `LinkLeg::offer_to`).
+        #[test]
+        fn a_retried_chain_the_lane_holds_is_taken_on_its_first_pass() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher =
+                    publisher_queued(&sim, PublisherAdmissionRetry::On, two_batch_lanes());
+                let (answer, paused) = put(&publisher, &SHORT_CHAIN);
+                assert!(answer.is_ok(), "a retried short chain failed: {answer:?}");
+                assert_eq!(paused, 0, "a chain the link took paused");
+                sim.turn();
+                let heard = peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, payload)| payload.as_slice() == SHORT_CHAIN.as_slice())
+                        .count()
+                });
+                assert_eq!(heard, 1, "the peer rejoined the retried chain once");
+            });
+        }
+
+        /// A retried chain of fragments longer than its link's lane, which only a send that waits
+        /// for room begins, is refused on that link by name: nothing reaches the peer, nothing is
+        /// paused for, and the session stays open. Turned red by such a chain sent as the put's own
+        /// send, which waits for room (`LinkLeg::offer_to`'s `Probed::Chain` arm).
+        #[test]
+        fn a_retried_chain_longer_than_the_lane_is_refused_by_name() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher =
+                    publisher_queued(&sim, PublisherAdmissionRetry::On, two_batch_lanes());
+                let before = pushes(&peer);
+                assert_eq!(
+                    put(&publisher, &LONG_CHAIN),
+                    (Err(FanoutError::RetriedChain), 0)
+                );
+                sim.turn();
+                assert_eq!(pushes(&peer), before, "a refused chain reached the peer");
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a refused chain closed the session"
+                );
+            });
+        }
+
+        /// A retried delete on a link that takes nothing more pauses for each further pass and
+        /// ends with success and the session open, as a retried put does. A build that counts its
+        /// publications (`transport-stats`) writes a delete only as the owned message, which is
+        /// offered without waiting as the lent one is. Turned red by an owned message sent as the
+        /// put's own send, which waits for room and closes the session
+        /// (`LinkLeg::offer_owned`), or a delete offered with no retry.
+        #[test]
+        fn a_retried_delete_on_a_full_link_spends_its_passes_and_keeps_the_session() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::On);
+                let delete = PublishOptions::del()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block)
+                    .with_admission_retry(RETRY);
+                sim.withhold_room(STAND_IN_AT);
+                let mut found_full = None;
+                for _ in 0..FILL_AT_MOST {
+                    let (answer, paused) = publish_retried(&publisher, &delete, b"");
+                    if paused > 0 {
+                        found_full = Some((answer, paused));
+                        break;
+                    }
+                    assert!(answer.is_ok(), "a retried delete the stream took failed");
+                }
+                let (answer, paused) =
+                    found_full.expect("CONTROL: a retried delete found the link full");
+                assert_eq!(answer, Ok(0), "a retry that found no room succeeds");
+                assert_eq!(
+                    paused,
+                    usize::from(RETRY.attempts),
+                    "a pause for each further pass"
+                );
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a retried delete closed the session"
                 );
             });
         }

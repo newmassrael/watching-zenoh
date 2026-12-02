@@ -1000,6 +1000,13 @@ pub enum FanoutError {
     /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
     /// drop is the publish's success, and this is never answered.
     HeldConduit,
+    /// The publish stated an admission retry, and on a link it is a chain of fragments longer
+    /// than that link's queue holds. A send that may not wait never begins such a chain, so the
+    /// retry could only reach that link by waiting for room, which is the wait the retry was
+    /// stated to replace: the link is refused the publish by this name. Nothing was sent on that
+    /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
+    /// have taken it.
+    RetriedChain,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

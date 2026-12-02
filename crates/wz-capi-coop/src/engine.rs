@@ -3989,10 +3989,11 @@ impl LinkLeg<'_> {
     /// Offer the put to the link of `actions` without waiting for room of any kind
     /// (`SessionLinkActions::offer_push_qos`), a pass of a put that states an admission retry
     /// (`CoopEngine::retry_on_faces`): what the send means for the publish ([`leg_outcome`]) and
-    /// what the link made of the offer, `None` for a link that failed. A chain of fragments, which
-    /// an offer does not begin, and a put the link does not take in the lent form are sent as the
-    /// put's own send, which waits for room as the queue profile says, and the link is then noted
-    /// as having taken it: such a put is not offered again.
+    /// what the link made of the offer, `None` for a link that failed or refused it. A put the
+    /// link does not take from its parts is offered as the owned message the put's own send would
+    /// send ([`Self::offer_owned`]). A chain of fragments longer than the link's queue, which no
+    /// send that may not wait begins, is refused on the link ([`FanoutError::RetriedChain`]):
+    /// sending it as the put's own send would wait for room, the wait the retry replaces.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn offer_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -4002,13 +4003,69 @@ impl LinkLeg<'_> {
         match actions.offer_push_qos(key, parts, self.send) {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
+            Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
             Some(Err(error)) => (leg_outcome(Err(error)), None),
-            Some(Ok(Probed::Chain)) | None => {
-                let sent = self.send_to(actions, FaceSend::Send).outcome;
-                let took = sent.is_ok().then_some(Offered::Took);
-                (sent, took)
-            }
+            None => self.offer_owned(actions, key),
         }
+    }
+
+    /// [`Self::offer_to`] for a put its link does not take from its parts (a kind or metadata a
+    /// build without the lent publication writes only as the owned message, a session that
+    /// rewrites the keys it originates): the owned message offered without waiting
+    /// (`SessionLinkActions::try_send_network_message_qos`), each pass building it again, since an
+    /// offer the link had no room for drops what it was handed.
+    #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    fn offer_owned<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        key: NamedKey<'_>,
+    ) -> (Result<usize, FanoutError>, Option<Offered>) {
+        use wz_session_core::session_actions::Unsent;
+        let msg = match self.owned_push(key) {
+            Ok(msg) => msg,
+            Err(refused) => return (Err(refused), None),
+        };
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.send;
+        match actions.try_send_network_message_qos(msg, reliable, express, priority) {
+            Ok(()) => (Ok(0), Some(Offered::Took)),
+            Err(Unsent::NoRoom(_)) => (Ok(0), Some(Offered::NoRoom)),
+            Err(Unsent::Chain(_)) => (Err(FanoutError::RetriedChain), None),
+            Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
+        }
+    }
+
+    /// The owned Push of the put on `key`, the message a link that does not take the put from
+    /// its parts is sent. A build none of whose sends declines the parts links no owned builder,
+    /// and answers the refusal of a put no face could carry.
+    fn owned_push(&self, key: NamedKey<'_>) -> Result<NetworkMessage, FanoutError> {
+        if !lent_push::LENT_PUBLICATION_MAY_DECLINE {
+            return Err(FanoutError::ExceedsCapacity);
+        }
+        let LinkLeg {
+            payload,
+            kind,
+            meta,
+            ..
+        } = *self;
+        let suffix = key.wire().suffix();
+        let push = match (kind, key.wire().id()) {
+            (SampleKind::Put, 0) => {
+                push_build::build_push_literal_with_meta(key.text(), payload, meta)
+            }
+            (SampleKind::Del, 0) => push_build::build_push_del_literal_with_meta(key.text(), meta),
+            (SampleKind::Put, mapping_id) => {
+                push_build::build_push_aliased_with_meta(mapping_id, suffix, payload, meta)
+            }
+            (SampleKind::Del, mapping_id) => {
+                push_build::build_push_del_aliased_with_meta(mapping_id, suffix, meta)
+            }
+        };
+        push.map(|push| NetworkMessage::Push(Box::new(push)))
+            .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
     /// Send the put over the link of `actions`, as `how` says it is sent
@@ -4021,9 +4078,9 @@ impl LinkLeg<'_> {
     ) -> LegSent {
         let LinkLeg {
             named: _,
-            payload,
-            kind,
-            meta,
+            payload: _,
+            kind: _,
+            meta: _,
             send,
             head: _,
             planned: _,
@@ -4059,39 +4116,15 @@ impl LinkLeg<'_> {
         }
         let sent = if let Some(lent) = actions.send_push_qos(key, parts, send) {
             leg_outcome(lent)
-        } else if !lent_push::LENT_PUBLICATION_MAY_DECLINE {
-            // No send of this build declines one, so the owned builders are not linked.
-            Err(FanoutError::ExceedsCapacity)
         } else {
             let wz_session_core::session_actions::SendAs {
                 reliable,
                 express,
                 priority,
             } = send;
-            let suffix = key.wire().suffix();
-            let push = match (kind, key.wire().id()) {
-                (SampleKind::Put, 0) => {
-                    push_build::build_push_literal_with_meta(key.text(), payload, meta)
-                }
-                (SampleKind::Del, 0) => {
-                    push_build::build_push_del_literal_with_meta(key.text(), meta)
-                }
-                (SampleKind::Put, mapping_id) => {
-                    push_build::build_push_aliased_with_meta(mapping_id, suffix, payload, meta)
-                }
-                (SampleKind::Del, mapping_id) => {
-                    push_build::build_push_del_aliased_with_meta(mapping_id, suffix, meta)
-                }
-            };
-            match push {
-                Ok(push) => leg_outcome(actions.send_network_message_qos(
-                    NetworkMessage::Push(Box::new(push)),
-                    reliable,
-                    express,
-                    priority,
-                )),
-                Err(_) => Err(FanoutError::ExceedsCapacity),
-            }
+            self.owned_push(key).and_then(|push| {
+                leg_outcome(actions.send_network_message_qos(push, reliable, express, priority))
+            })
         };
         if sent.is_err() {
             outcome = sent;

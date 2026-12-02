@@ -67,13 +67,16 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, SubscriberSink};
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
 /// (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put answers when its held transmit lock dropped the
 /// message), a statement the engine does not carry out (a set of links) wz's
-/// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and any other
-/// refusal the generic error.
+/// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
+/// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
+/// than the link's queue), and any other refusal the generic error.
 fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
         Err(FanoutError::HeldConduit) => Z_ERR_TRANSPORT_TX_FAILED,
-        Err(FanoutError::NotHonoured(_)) => crate::result::ZEXT_ERR_UNSUPPORTED,
+        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        }
         Err(_) => Z_ERR_GENERIC,
     }
 }
@@ -104,6 +107,11 @@ mod publish_code_tests {
             ))),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "a statement the engine does not carry out is wz's own code"
+        );
+        assert_eq!(
+            publish_code(Err(FanoutError::RetriedChain)),
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "a retry refused on a link is the code of a statement not carried out"
         );
     }
 }

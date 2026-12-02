@@ -25,11 +25,12 @@ pub type ZResult = i8;
 /// code of its own, so a caller can tell a person "larger than this session
 /// sends". A statement the engine does not honour (a set of links, a retry, the
 /// all-or-none form) is `Z_EUNAVAILABLE`, the code a node answers for a
-/// statement it does not carry.
+/// statement it does not carry, and so is a retry refused on a link.
 pub fn publish_refusal(why: wz_capi_core::faces::FanoutError) -> ZResult {
     match why {
         wz_capi_core::faces::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
-        wz_capi_core::faces::FanoutError::NotHonoured(_) => Z_EUNAVAILABLE,
+        wz_capi_core::faces::FanoutError::NotHonoured(_)
+        | wz_capi_core::faces::FanoutError::RetriedChain => Z_EUNAVAILABLE,
         // A congestion drop, which zenoh-c answers with success: its sessions run zenoh's queue
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
@@ -173,6 +174,11 @@ mod tests {
             publish_refusal(FanoutError::HeldConduit),
             Z_OK,
             "a congestion drop is a success to zenoh-c's caller"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::RetriedChain),
+            Z_EUNAVAILABLE,
+            "a retry refused on a link is a statement not carried there"
         );
     }
 
