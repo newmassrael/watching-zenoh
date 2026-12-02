@@ -121,6 +121,8 @@ mod under_way {
     enum Join {
         /// Under way, as a join it is told nothing of.
         UnderWay,
+        /// Joined at once.
+        Up,
         /// Refused at once.
         Refused,
         /// Under way, the join of the group asked before it for `.1` reported failed first, from
@@ -163,6 +165,19 @@ mod under_way {
             self.joins.lock().unwrap().extend(joins);
         }
 
+        /// The handle of each link the program was asked to open for `locator`, in the order
+        /// it was asked.
+        #[cfg(feature = "group")]
+        fn handles(&self, locator: &str) -> Vec<LinkHandle> {
+            self.opens
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, asked)| asked == locator)
+                .map(|(handle, _)| *handle)
+                .collect()
+        }
+
         /// How the program answers the join of a group it is asked now.
         #[cfg(feature = "group")]
         fn join(&self) -> ProgramOpen {
@@ -172,6 +187,7 @@ mod under_way {
             };
             match next {
                 Some(Join::Refused) => ProgramOpen::Refused,
+                Some(Join::Up) => ProgramOpen::Up,
                 Some(Join::ClosesFrom(transport, locator)) => {
                     let transport = transport.upgrade().expect("the transport asks");
                     let first = self.port(locator);
@@ -693,6 +709,78 @@ mod under_way {
             Err(StepRefused::Closed),
             "the retry is over and the group was required"
         );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group the stack joins whose link goes before the session's first step on it, none of its
+    /// joins joined yet, is judged as a join the stack refused, the open's join and each join of
+    /// it again alike: joined again at the pace of the open's persistence, counted from its first
+    /// refusal, until the bound passes, which ends the session that required it; never read as a
+    /// group lost once joined, which waits for the redial. Nothing is a transport meanwhile. The
+    /// link goes at the seam where the session read the stack's answer that it joined
+    /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
+    /// join whose link stays, which the session holds as a transport from the open. Turned red by
+    /// a join again whose link did not open read as a lost group (`CoopEngine::group_turn` not
+    /// asking `Core::group_link_judged`, or `GroupFace::take_seat` ending the group's open at
+    /// the seat), whose next join waits a second, and by a join counted as a transport before its
+    /// first step (`GroupFace::joined`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_whose_link_goes_before_its_first_step_is_joined_again_at_the_opens_pace() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 150 },
+            ..OpenPersistence::default()
+        };
+        let sim = Sim::new(SEED);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert!(engine.has_transport(), "CONTROL: the join's link stays");
+        drop(engine);
+        transport.release_drive(word);
+
+        // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up, Join::Up, Join::Up]);
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let _unhook = crate::engine::seams::on_group_join_answered({
+            let (asked, closed) = (Arc::clone(&asked), Rc::clone(&closed));
+            let transport = Arc::downgrade(&transport);
+            move |row| {
+                assert_eq!(row, 0, "the config's one group");
+                let link = asked.port(group_at);
+                let transport = transport.upgrade().expect("the transport asks");
+                transport.event(link, ProgramEvent::Closed).unwrap();
+                closed.borrow_mut().push(link);
+            }
+        });
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert!(!engine.has_transport(), "a join whose link did not open");
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "joined again after the first wait"
+        );
+        sim.advance_ms(50);
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "joined again after the 50 ms left; the bound passed and the group was required"
+        );
+        assert_eq!(
+            *closed.borrow(),
+            asked.handles(group_at),
+            "the seam ran once for each join, and its link went there"
+        );
+        assert_eq!(closed.borrow().len(), 3);
         drop(engine);
         transport.release_drive(word);
     }

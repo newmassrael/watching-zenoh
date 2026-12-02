@@ -2219,6 +2219,51 @@ enum Stepped {
     Moved(u64),
 }
 
+/// Named points of the engine's work a test runs its own code at, on the thread doing that work:
+/// what no program the session talks to can reach at that point. None is built outside the
+/// crate's own tests.
+#[cfg(all(test, feature = "std", feature = "group"))]
+pub(crate) mod seams {
+    use core::cell::RefCell;
+    use std::boxed::Box;
+
+    /// A hook run with the config's row of a group.
+    type GroupHook = Box<dyn FnMut(usize)>;
+
+    std::thread_local! {
+        static GROUP_JOIN_ANSWERED: RefCell<Option<GroupHook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` on this thread at [`group_join_answered`] until the returned guard drops.
+    #[cfg(all(feature = "app-transport", feature = "listen", not(wz_round)))]
+    pub(crate) fn on_group_join_answered(hook: impl FnMut(usize) + 'static) -> Unhook {
+        GROUP_JOIN_ANSWERED.with(|held| *held.borrow_mut() = Some(Box::new(hook)));
+        Unhook
+    }
+
+    /// The session read the stack's answer that it joined the group in config row `row`, and
+    /// has built nothing on the join yet (`Core::group_joining`).
+    pub(crate) fn group_join_answered(row: usize) {
+        GROUP_JOIN_ANSWERED.with(|held| {
+            if let Some(hook) = held.borrow_mut().as_mut() {
+                hook(row);
+            }
+        });
+    }
+
+    /// Takes the hook of `on_group_join_answered` off this thread as it drops, the test's end by
+    /// a panic included.
+    #[cfg(all(feature = "app-transport", feature = "listen", not(wz_round)))]
+    pub(crate) struct Unhook;
+
+    #[cfg(all(feature = "app-transport", feature = "listen", not(wz_round)))]
+    impl Drop for Unhook {
+        fn drop(&mut self) {
+            GROUP_JOIN_ANSWERED.with(|held| *held.borrow_mut() = None);
+        }
+    }
+}
+
 /// How often the session's lock ([`CoopEngine::live`], and a droppable publish's try of it) and its
 /// queue of handed legs were taken: what a test of the cost of one message counts.
 #[cfg(test)]
@@ -9805,6 +9850,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .open_group(&join.endpoint)
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why)))?;
+        #[cfg(all(test, feature = "std"))]
+        seams::group_join_answered(row);
         let params = join.profile.params(
             self.config.whatami,
             self.transport.wire_zid,
@@ -10591,6 +10638,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .group_at(at)
             .is_some_and(|group| group.first_join_refused())
+        {
+            return true;
+        }
+        self.group_refused(at, now_us)
+    }
+
+    /// Judge, at `now_us` on the session's clock, the group at place `at` if its session ended at
+    /// its first step before any of its joins was joined (`GroupFace::link_did_not_open`), at the
+    /// open or after it: as a join the stack refused (`Self::group_refused`), not as a group
+    /// lost once joined, which is joined again at the redial. `false` when that ends the session;
+    /// any other group at `at` is let be.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn group_link_judged(&mut self, at: usize, now_us: u64) -> bool {
+        if !self
+            .transport
+            .group_at(at)
+            .is_some_and(|group| group.link_did_not_open())
         {
             return true;
         }
