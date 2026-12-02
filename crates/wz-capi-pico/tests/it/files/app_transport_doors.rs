@@ -101,6 +101,10 @@ struct Pipe {
     drops: AtomicUsize,
     /// A send that found its pair gone.
     orphan_sends: AtomicUsize,
+    /// Set while a test cuts a pair and then tells each end how it went: a send that finds its
+    /// pair gone would block meanwhile, as a stack's does that has not heard its peer went, so no
+    /// send's answer ends a link before the test has said how it ended.
+    holding: AtomicBool,
     /// Set while the pipe refuses new dials.
     refusing: AtomicBool,
     /// Whether the dialling side's stream sends are answered partly and with would-blocks.
@@ -276,6 +280,9 @@ unsafe extern "C" fn on_send(
     }
     let Some(peer) = pipe.peer_of(ctx.side, link) else {
         pipe.orphan_sends.fetch_add(1, Ordering::SeqCst);
+        if pipe.holding.load(Ordering::SeqCst) {
+            return ZEXT_LINK_WOULD_BLOCK;
+        }
         return ZEXT_LINK_CLOSED;
     };
     // A datagram is handed over whole, with the address the other side knows this one by.
@@ -1568,6 +1575,7 @@ mod link_cause {
             wait_for_peer(&dialler);
             let (dialler_told, mut dialler_links) = listen_links(&dialler);
             let (listener_told, mut listener_links) = listen_links(&listener);
+            pipe.holding.store(true, Ordering::SeqCst);
             let (link, peer) = {
                 let mut peers = pipe.peers.lock().unwrap();
                 let (&(_, link), &peer) = peers
@@ -1592,6 +1600,7 @@ mod link_cause {
                 zext_transport_event(pipe.loan(Side::Listening), peer, ZEXT_LINK_EVENT_CLOSED),
                 Z_OK
             );
+            pipe.holding.store(false, Ordering::SeqCst);
             wait_until_told(
                 "both ends to be told their link went",
                 Duration::from_secs(10),

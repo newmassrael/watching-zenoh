@@ -183,6 +183,45 @@
           "promise": "broken"
         }
       ]
+    },
+    {
+      "module": "AppTransportEndCause",
+      "decision": "why a link ended: the table decides it once, in the step that ends the link, and every reach of the session tells it, crates/wz-session-core/src/app_link_table.rs (end_cause), 2026-12-02",
+      "parts": {
+        "EndByEvent": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "AppTransportService",
+      "runs": [
+        {
+          "config": "AppTransportEndCause.cfg",
+          "expect": "holds",
+          "states": 602841
+        },
+        {
+          "config": "AppTransportEndCause_datagram.cfg",
+          "expect": "holds",
+          "states": 581625
+        },
+        {
+          "config": "AppTransportEndCause_coop.cfg",
+          "expect": "holds",
+          "states": 116548
+        },
+        {
+          "config": "AppTransportEndCause_accept.cfg",
+          "expect": "holds",
+          "states": 319848
+        },
+        {
+          "config": "AppTransportEndCause_without_end_by_event.cfg",
+          "expect": "violates",
+          "invariant": "EndToldAsDecided",
+          "without": "EndByEvent",
+          "promise": "kept",
+          "why": "the service promise states no cause; the cause is the clause of zext.h's link event (zext_link_event_cause, the cause the session was told), which EndToldAsDecided states"
+        }
+      ]
     }
   ]
 }
