@@ -1468,7 +1468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for TransmitKept<L, 
             return;
         }
         let kept = self.send.get_mut().take();
-        if by == wz_capi_port::os::current_word() {
+        if by == wz_platform::os::current_word() {
             drop(kept);
         } else {
             // The place's lock is the keeping thread's: let go of here it would be let go of by a
@@ -6727,7 +6727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.closed.load(Ordering::Acquire) {
             return Err(TransmitHoldRefused::Closed);
         }
-        let me = wz_capi_port::os::current_word();
+        let me = wz_platform::os::current_word();
         if self
             .transmit_holder
             .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
@@ -6745,7 +6745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Lend::Lent(()) | Lend::Empty => break,
                     Lend::Held if sleeps > 0 => {
                         sleeps = sleeps.saturating_sub(1);
-                        wz_capi_port::os::sleep_ms(1);
+                        wz_platform::os::sleep_ms(1);
                     }
                     Lend::Held => {
                         self.let_go_transmit_of(me);
@@ -6760,7 +6760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Let go of the hold [`Self::keep_transmit`] kept, from the thread that took it.
     #[cfg(wz_transmit_hold)]
     pub(super) fn let_go_transmit(&self) -> Result<(), TransmitHoldRefused> {
-        let me = wz_capi_port::os::current_word();
+        let me = wz_platform::os::current_word();
         match self.transmit_holder.load(Ordering::Acquire) {
             0 if self.closed.load(Ordering::Acquire) => Err(TransmitHoldRefused::Closed),
             0 => Err(TransmitHoldRefused::NoneHeld),
