@@ -188,7 +188,7 @@ mod host_std {
     }
 
     /// A hold of one value's lock as a value of its own ([`HostMutex::hold`]): the value is
-    /// reached through it until it drops, and the lock is let go by its [`Held`] then.
+    /// reached through it until it drops, and the lock is let go by its `Held` then.
     pub struct HostHold<'a, T> {
         value: &'a UnsafeCell<T>,
         _held: Held<'a>,
