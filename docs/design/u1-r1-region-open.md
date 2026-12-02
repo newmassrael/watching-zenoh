@@ -281,6 +281,16 @@ the lent form of the application's half and of the legs (`PartsAt::init`'s other
 (`lend_session`, 4,547 whole), `lay_direct_faces` and the lent policy's own bodies. The estimate
 moves from -10,000 to -14,000 to -3,000 to -6,000 on the twin, to be read at R1b's SHA.
 
+**R1b, read at its SHAs** (`65ac5d1322`, `3108c67864`). The first deletes every item of the
+form that lent every table at the open (`wz_lent`): its open's branches, `PartsAt`, the
+registry's lent lines and parts, the plan's lent row groups, and the lent-only tests. The second
+drops the arena parts no form lays out any more. No build had emitted `wz_lent` since the region
+took `listen`, `group` and `runtime-plan`, so none of that code was compiled: the twin's `.text`
+is 605,324 at `25810a5b77`, at `65ac5d1322` and at `3108c67864` (symbols 0 B), and the probe's
+readings at the preset pin are the same at all three (10 places: 98,304 / 118,784 / 204,800;
+1000 places: 114,688 / 131,072 / 212,992). The estimate of -3,000 to -6,000 B was the lent twin's;
+the flip already took it.
+
 ## 6. What this note does not claim
 
 - No figure here was built or measured; the estimate is the design's.
