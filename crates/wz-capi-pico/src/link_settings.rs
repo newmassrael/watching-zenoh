@@ -26,9 +26,11 @@ use wz_session_core::policy::{SessionPolicy, SnResolution};
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
+#[cfg(any(feature = "engine-tokio", not(feature = "app-transport")))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID,
-    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::OpenConfig;
 
@@ -224,16 +226,33 @@ pub(crate) fn on_program<'c>(cfg: &ConfigState, locator: Option<&'c str>) -> Opt
     locator.filter(|locator| rides_program(cfg, locator))
 }
 
-/// Whether a session opened from `cfg` opens over the program's transport: its links ride it,
-/// which they do all or none of on an engine that opens a session over one stack
-/// (`engine_refusal`), or it names no link and the config is handed a transport.
+/// The stacks a session opens its links over (`session_stacks`).
 #[cfg(feature = "app-transport")]
-pub(crate) fn session_rides_program(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
-    session_links(open)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionStacks {
+    /// The system's sockets alone: the transport the config is handed, if any, is left unused.
+    System,
+    /// The program's transport alone.
+    Program,
+    /// Both, side by side: each link opens over the one its endpoint states
+    /// (`wz_capi_coop::either_links::EitherLinks::Both`).
+    Both,
+}
+
+/// The stacks a session opened from `cfg` opens over: those its links ride, or, when it names
+/// no link, the program's transport if the config is handed one.
+#[cfg(feature = "app-transport")]
+pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> SessionStacks {
+    let mut rides = session_links(open)
         .into_iter()
         .flatten()
-        .next()
-        .map_or(cfg.transport.is_some(), |link| rides_program(cfg, link))
+        .map(|link| rides_program(cfg, link));
+    let program = rides.next().unwrap_or(cfg.transport.is_some());
+    match (program, rides.any(|other| other != program)) {
+        (_, true) => SessionStacks::Both,
+        (true, false) => SessionStacks::Program,
+        (false, false) => SessionStacks::System,
+    }
 }
 
 /// The links of `open` the session reads its links of: the group alone when one of the two
@@ -246,43 +265,13 @@ fn session_links<'c>(open: &OpenConfig<'c>) -> [Option<&'c str>; 2] {
     }
 }
 
-/// What the cooperative engine refuses of statements the config admits: a session whose links
-/// ride the two stacks, the program's transport and the system's sockets, since it opens a session
-/// over one stack.
-#[cfg(not(feature = "engine-tokio"))]
-fn engine_refusal(cfg: &ConfigState, open: &OpenConfig<'_>) -> Option<ZResult> {
-    #[cfg(feature = "app-transport")]
-    {
-        let links = session_links(open);
-        let mut rides = links.iter().flatten().map(|link| rides_program(cfg, link));
-        let first = rides.next()?;
-        rides
-            .any(|other| other != first)
-            .then_some(ZEXT_ERR_UNSUPPORTED)
-    }
-    #[cfg(not(feature = "app-transport"))]
-    {
-        let _ = (cfg, open);
-        None
-    }
-}
-
-/// What the tokio engine refuses of statements the config admits: every one, since it opens each
-/// link with the session's width, origin and carrier, and a statement it read and did not honour
-/// would open a link otherwise than the program stated.
-#[cfg(feature = "engine-tokio")]
-fn engine_refusal(cfg: &ConfigState, open: &OpenConfig<'_>) -> Option<ZResult> {
-    let _ = (cfg, open);
-    Some(ZEXT_ERR_UNSUPPORTED)
-}
-
 /// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged before
 /// anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement whose endpoint the
 /// config neither dials nor listens on, for an origin past the ring of the session's width
 /// (`policy`'s) when its statement leaves the width to the session, and for the program's
-/// transport stated for a link of a config handed none; `ZEXT_ERR_UNSUPPORTED` for what the
-/// build's engine does not open (`engine_refusal`); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap
-/// has no room for the session's copy. A config that states nothing opens as it always has.
+/// transport stated for a link of a config handed none; `ZEXT_ERR_UNSUPPORTED` for any statement
+/// on the tokio engine; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's
+/// copy. A config that states nothing opens as it always has.
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     open: &OpenConfig<'_>,
@@ -307,9 +296,13 @@ pub(crate) fn admit_at_open(
     {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
-    if let Some(code) = engine_refusal(cfg, open) {
-        return Err(code);
-    }
+    // The tokio engine opens every link with the session's width, origin and carrier, and a
+    // statement it read and did not honour would open a link otherwise than the program stated.
+    // The cooperative engine opens what each states, over both stacks when the session's links
+    // ride both (`SessionStacks::Both`).
+    #[cfg(feature = "engine-tokio")]
+    return Err(ZEXT_ERR_UNSUPPORTED);
+    #[cfg(not(feature = "engine-tokio"))]
     statements
         .try_clone()
         .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -688,9 +681,9 @@ mod tests {
     /// The stack a link rides: the program's transport stated for a config handed none is refused
     /// at the open; a link stated onto the system's sockets is not one the transport must carry,
     /// so the transport's refusal of a locator it does not carry does not reach it; and a session
-    /// whose links would ride both stacks is refused by the cooperative engine, which opens a
-    /// session over one. Turned red by a refusal of a locator the transport never carries, or an
-    /// open that rides one stack for a link stated onto the other.
+    /// whose links ride both stacks opens over both on the cooperative engine. Turned red by a
+    /// refusal of a locator the transport never carries, an open that rides one stack for a link
+    /// stated onto the other, or one refused for links on both.
     #[cfg(feature = "app-transport")]
     #[test]
     fn each_link_rides_the_stack_stated_for_it() {
@@ -771,18 +764,30 @@ mod tests {
         assert!(!rides_program(&cfg, unknown));
         assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
         let open = open_config(&cfg).unwrap();
-        assert!(!session_rides_program(&cfg, &open));
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
 
-        // One link on the sockets and the other on the transport.
+        // A config handed a transport that states nothing rides the transport alone.
         let mut cfg = config(true);
         handed(&mut cfg);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Program);
+
+        // One link on the sockets and the other on the transport: both stacks, each link on its
+        // own, the dial's whichever of the two names it.
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         #[cfg(not(feature = "engine-tokio"))]
-        assert_eq!(admitted(&cfg).err(), Some(ZEXT_ERR_UNSUPPORTED));
+        assert!(admitted(&cfg).is_ok(), "the links ride both stacks");
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        let mut cfg = config(true);
+        handed(&mut cfg);
         assert_eq!(state(&mut cfg, LISTEN, &system), Z_OK);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         #[cfg(not(feature = "engine-tokio"))]
         assert!(admitted(&cfg).is_ok(), "both links on the sockets");
         let open = open_config(&cfg).unwrap();
-        assert!(!session_rides_program(&cfg, &open));
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
     }
 }

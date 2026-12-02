@@ -637,4 +637,327 @@ mod cooperative {
             "the program's open reads the group's binding by the session's reader"
         );
     }
+
+    /// One session over both stacks: it dials its peer over the program's transport, a bridge of
+    /// the test's that carries each stream over a TCP connection of its own, and listens on the
+    /// system's sockets as its endpoint states, where a third session dials it.
+    #[cfg(feature = "app-transport")]
+    mod both_stacks {
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wz_capi_pico::app_transport::{
+            zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_loaned_transport_t, zext_owned_transport_t, zext_transport_drop,
+            zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
+            zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
+            ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+        };
+        use wz_capi_pico::link_settings::{zext_link_carrier_t, ZEXT_LINK_CARRIER_SYSTEM};
+        use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
+        use wz_capi_pico::{z_bytes_copy_from_str, z_bytes_move, z_put, Z_CONFIG_MODE_KEY};
+
+        use super::*;
+
+        /// The program's transport of the test: each stream it is asked to dial is a TCP
+        /// connection, read by a thread of its own that hands what arrives to the transport.
+        #[derive(Default)]
+        struct Bridge {
+            /// The loan of the transport, at the owned transport's stable address.
+            loan: AtomicUsize,
+            /// Each link's connection.
+            streams: Mutex<HashMap<zext_link_t, TcpStream>>,
+            /// What the session asked the program to open: the kind and the locator.
+            asked: Mutex<Vec<(zext_link_kind_t, String)>>,
+            /// The threads that read the connections.
+            readers: Mutex<Vec<JoinHandle<()>>>,
+        }
+
+        impl Bridge {
+            fn loan(&self) -> *const zext_loaned_transport_t {
+                self.loan.load(Ordering::SeqCst) as *const zext_loaned_transport_t
+            }
+        }
+
+        /// Hand what `stream`, the connection of `link`, reads to the transport until it ends,
+        /// then tell the transport the link closed. A hand-over the link has no room for is made
+        /// again once the session has read some of what it holds.
+        fn read_into(bridge: Arc<Bridge>, link: zext_link_t, mut stream: TcpStream) {
+            let mut buffer = [0u8; 512];
+            loop {
+                let n = match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                loop {
+                    // SAFETY: the transport outlives its readers: the test joins them first.
+                    let code = unsafe {
+                        zext_transport_received(
+                            bridge.loan(),
+                            link,
+                            buffer.as_ptr(),
+                            n,
+                            std::ptr::null(),
+                        )
+                    };
+                    if code != ZEXT_ERR_LINK_FULL {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            // SAFETY: as above.
+            let _ = unsafe { zext_transport_event(bridge.loan(), link, ZEXT_LINK_EVENT_CLOSED) };
+        }
+
+        unsafe extern "C" fn open(
+            context: *mut std::ffi::c_void,
+            link: zext_link_t,
+            kind: zext_link_kind_t,
+            locator: *const std::ffi::c_char,
+        ) -> zext_link_result_t {
+            let bridge = &*(context as *const Bridge);
+            let locator = CStr::from_ptr(locator).to_string_lossy().into_owned();
+            bridge.asked.lock().unwrap().push((kind, locator.clone()));
+            let Some(address) = locator.strip_prefix("tcp/") else {
+                return ZEXT_LINK_CLOSED;
+            };
+            if kind != ZEXT_LINK_STREAM_DIAL {
+                return ZEXT_LINK_CLOSED;
+            }
+            let Ok(stream) = TcpStream::connect(address) else {
+                return ZEXT_LINK_CLOSED;
+            };
+            let reading = stream.try_clone().unwrap();
+            bridge.streams.lock().unwrap().insert(link, stream);
+            Arc::increment_strong_count(context as *const Bridge);
+            let shared = Arc::from_raw(context as *const Bridge);
+            let reader = std::thread::spawn(move || read_into(shared, link, reading));
+            bridge.readers.lock().unwrap().push(reader);
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn send(
+            context: *mut std::ffi::c_void,
+            link: zext_link_t,
+            data: *const u8,
+            len: usize,
+            written: *mut usize,
+        ) -> zext_link_result_t {
+            let bridge = &*(context as *const Bridge);
+            let mut streams = bridge.streams.lock().unwrap();
+            let Some(stream) = streams.get_mut(&link) else {
+                return ZEXT_LINK_CLOSED;
+            };
+            if stream
+                .write_all(std::slice::from_raw_parts(data, len))
+                .is_err()
+            {
+                return ZEXT_LINK_CLOSED;
+            }
+            *written = len;
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn close(context: *mut std::ffi::c_void, link: zext_link_t) {
+            let bridge = &*(context as *const Bridge);
+            if let Some(stream) = bridge.streams.lock().unwrap().remove(&link) {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+
+        unsafe extern "C" fn dropped(context: *mut std::ffi::c_void) {
+            drop(Arc::from_raw(context as *const Bridge));
+        }
+
+        unsafe extern "C" fn count_sample(
+            _sample: *const z_loaned_sample_t,
+            context: *mut std::ffi::c_void,
+        ) {
+            (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn drop_count(context: *mut std::ffi::c_void) {
+            drop(Arc::from_raw(context as *const AtomicUsize));
+        }
+
+        /// A subscriber of `session` on `key` that counts what it is handed.
+        unsafe fn count_on(
+            session: &z_owned_session_t,
+            key: &CStr,
+        ) -> (Arc<AtomicUsize>, z_owned_subscriber_t) {
+            let heard = Arc::new(AtomicUsize::new(0));
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(count_sample),
+                    Some(drop_count),
+                    Arc::into_raw(Arc::clone(&heard)) as *mut std::ffi::c_void,
+                ),
+                Z_OK
+            );
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&view),
+                    z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            (heard, subscriber)
+        }
+
+        /// Put on `key` of `session` until every one of `heard` has been handed a sample, as a
+        /// subscriber's declaration takes a moment to reach the putting session.
+        unsafe fn put_until_heard(session: &z_owned_session_t, key: &CStr, heard: &[&AtomicUsize]) {
+            let deadline = Instant::now() + WAIT_BOUND;
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            while heard.iter().any(|heard| heard.load(Ordering::SeqCst) == 0) {
+                let mut bytes = std::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut bytes, c"both".as_ptr()), Z_OK);
+                let _ = z_put(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&view),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null(),
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "{key:?} not heard within {WAIT_BOUND:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// A peer's config of `entries`, handed `transport` when there is one.
+        unsafe fn peer_config(
+            entries: &[(u8, &CStr)],
+            transport: Option<*const zext_owned_transport_t>,
+        ) -> z_owned_config_t {
+            let mut with_mode = vec![(Z_CONFIG_MODE_KEY, c"peer")];
+            with_mode.extend_from_slice(entries);
+            let mut cfg = config_of(&with_mode);
+            if let Some(transport) = transport {
+                assert_eq!(
+                    zext_config_transport(
+                        z_config_loan_mut(&mut cfg),
+                        zext_transport_loan(transport)
+                    ),
+                    Z_OK
+                );
+            }
+            cfg
+        }
+
+        /// State `carrier` for the link to `locator` of `cfg`, every other member the session's.
+        unsafe fn state_carrier(
+            cfg: &mut z_owned_config_t,
+            locator: &CStr,
+            carrier: zext_link_carrier_t,
+        ) -> i8 {
+            let mut settings: zext_link_settings_t = std::mem::zeroed();
+            settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+            zext_link_settings_default(&mut settings);
+            settings.carrier = carrier;
+            zext_config_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
+        }
+
+        /// The session `cfg` opens.
+        unsafe fn opened(mut cfg: z_owned_config_t, what: &str) -> z_owned_session_t {
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+                Z_OK,
+                "{what} opens"
+            );
+            session
+        }
+
+        /// One session dials its peer over the program's transport and listens on the system's
+        /// sockets, as its listening endpoint states, where a third session dials it: samples
+        /// pass both ways over each of its two links, and the program was asked to dial the one
+        /// link and to listen on nothing. Turned red by an open refused for links on both stacks,
+        /// a listener opened over the program's transport (which the bridge refuses, failing the
+        /// open), or a wait over both stacks that misses the program's input.
+        #[test]
+        fn one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sockets() {
+            let _program = crate::programs::admit();
+            let (peer_at, own_at) = (loopback(free_port()), loopback(free_port()));
+            let bridge = Arc::new(Bridge::default());
+            unsafe {
+                let calls = zext_transport_t {
+                    struct_size: std::mem::size_of::<zext_transport_t>(),
+                    context: Arc::into_raw(Arc::clone(&bridge)) as *mut std::ffi::c_void,
+                    open: Some(open),
+                    send: Some(send),
+                    close: Some(close),
+                    drained: None,
+                    drop: Some(dropped),
+                };
+                let transport: *mut zext_owned_transport_t =
+                    Box::into_raw(Box::new(std::mem::zeroed()));
+                assert_eq!(zext_transport_new(transport, &calls), Z_OK);
+                bridge
+                    .loan
+                    .store(zext_transport_loan(transport) as usize, Ordering::SeqCst);
+
+                let far = opened(
+                    peer_config(&[(Z_CONFIG_LISTEN_KEY, &peer_at)], None),
+                    "the peer on the system's sockets",
+                );
+                let mut cfg = peer_config(
+                    &[
+                        (Z_CONFIG_CONNECT_KEY, &peer_at),
+                        (Z_CONFIG_LISTEN_KEY, &own_at),
+                    ],
+                    Some(transport.cast_const()),
+                );
+                assert_eq!(
+                    state_carrier(&mut cfg, &own_at, ZEXT_LINK_CARRIER_SYSTEM),
+                    Z_OK
+                );
+                let both = opened(cfg, "the session over both stacks");
+                let near = opened(
+                    peer_config(&[(Z_CONFIG_CONNECT_KEY, &own_at)], None),
+                    "the session that dials its listener",
+                );
+
+                let (far_heard, far_sub) = count_on(&far, c"two-stacks/from-both");
+                let (near_heard, near_sub) = count_on(&near, c"two-stacks/from-both");
+                let (heard_far, from_far) = count_on(&both, c"two-stacks/from-far");
+                let (heard_near, mut from_near) = count_on(&both, c"two-stacks/from-near");
+                put_until_heard(&both, c"two-stacks/from-both", &[&*far_heard, &*near_heard]);
+                put_until_heard(&far, c"two-stacks/from-far", &[&*heard_far]);
+                put_until_heard(&near, c"two-stacks/from-near", &[&*heard_near]);
+
+                let asked = bridge.asked.lock().unwrap().clone();
+                let dialled = peer_at.to_str().unwrap();
+                assert!(
+                    !asked.is_empty()
+                        && asked
+                            .iter()
+                            .all(|(kind, at)| *kind == ZEXT_LINK_STREAM_DIAL && at == dialled),
+                    "the program was asked to dial its peer and nothing else: {asked:?}"
+                );
+
+                super::close(near, near_sub);
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut from_near));
+                super::close(both, from_far);
+                let readers: Vec<_> = bridge.readers.lock().unwrap().drain(..).collect();
+                for reader in readers {
+                    reader.join().expect("a reader of the bridge");
+                }
+                zext_transport_drop(zext_transport_move(transport));
+                drop(Box::from_raw(transport));
+                super::close(far, far_sub);
+            }
+        }
+    }
 }

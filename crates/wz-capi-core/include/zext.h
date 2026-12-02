@@ -1846,9 +1846,9 @@ void zext_link_settings_default(zext_link_settings_t *settings);
  * the statement leaves the width to the session, and the program's transport
  * stated for a link of a config handed none; a link a statement moves to the
  * system's sockets or to the program's transport is judged as the same
- * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open: on the
- * cooperative engine for a session whose links ride both stacks, and on the
- * tokio engine for any statement. */
+ * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
+ * engine for any statement. The cooperative engine opens a session whose
+ * links ride both stacks over both, each link on the stack it states. */
 z_result_t zext_config_link_settings(z_loaned_config_t *config,
                                        const char *locator,
                                        const zext_link_settings_t *settings);

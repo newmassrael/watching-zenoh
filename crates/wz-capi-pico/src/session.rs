@@ -1518,10 +1518,13 @@ unsafe fn open_request(
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
     // A session whose statements move its links to the system's sockets opens over those, the
-    // transport it is handed left unused (`crate::link_settings`).
+    // transport it is handed left unused; one whose links ride both opens over both, each link on
+    // the one its endpoint states (`crate::link_settings::SessionStacks`).
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    let stacks = crate::link_settings::session_stacks(cfg, &open);
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     let app_transport =
-        app_transport.filter(|_| crate::link_settings::session_rides_program(cfg, &open));
+        app_transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
     #[cfg(wz_process_pools)]
@@ -1609,6 +1612,12 @@ unsafe fn open_request(
         snapshots: OpenSnapshots::resolved(policy, stated.limits),
         #[cfg(feature = "app-transport")]
         app_transport,
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "link-settings",
+            not(feature = "engine-tokio")
+        ))]
+        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         #[cfg(any(not(feature = "engine-tokio"), feature = "shared-key-ids"))]
         key_ids,
         #[cfg(feature = "time-base")]
@@ -2172,9 +2181,19 @@ struct OpenRequest {
     /// the engine and kept with the session's handle: the engine's tables are held to the limits,
     /// whichever engine the session opens on.
     snapshots: OpenSnapshots,
-    /// The transport the program supplies, when the config carries one: every link goes over it.
+    /// The transport the program supplies, when the config carries one: every link its
+    /// statements do not move to the system's sockets goes over it.
     #[cfg(feature = "app-transport")]
     app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    /// Whether the session's links ride both stacks, the system's sockets beside the program's
+    /// transport (`crate::link_settings::SessionStacks::Both`): it opens over both, each link on
+    /// the one its endpoint states.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-settings",
+        not(feature = "engine-tokio")
+    ))]
+    both_stacks: bool,
     /// The key ids every node of the deployment shares that the config states, and the endpoints
     /// whose key-wire form it states apart, as the engine the session opens on takes them.
     #[cfg(not(feature = "engine-tokio"))]
@@ -2838,6 +2857,15 @@ const PRESET: PresetRegions = preset_over::<HostLinks>();
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
 
+/// The build's regions over both stacks at once, the host's links beside the program's
+/// transport (`link-settings`): a region of their own, whose cells hold a link of either.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "link-settings"
+))]
+const PRESET_BOTH: PresetRegions = preset_over::<PicoLinks>();
+
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
 // when it is compiled, not at every open of that shape.
 #[cfg(all(
@@ -2857,6 +2885,16 @@ const _: () = assert!(
     PRESET_APP.refused().is_none(),
     "the pico preset lays out no arena for a shape of this build over the program's transport"
 );
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "link-settings",
+    not(any(feature = "config-policy", feature = "config-limits"))
+))]
+const _: () = assert!(
+    PRESET_BOTH.refused().is_none(),
+    "the pico preset lays out no arena for a shape of this build over both stacks"
+);
 
 /// The build's regions where an open refers to them.
 #[cfg(not(feature = "engine-tokio"))]
@@ -2865,6 +2903,14 @@ static PRESET_REGIONS: PresetRegions = PRESET;
 /// The build's regions over the program's transport where an open refers to them.
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
+
+/// The build's regions over both stacks where an open refers to them.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "link-settings"
+))]
+static PRESET_BOTH_REGIONS: PresetRegions = PRESET_BOTH;
 
 /// Where every session of the build is opened from, which is the build's and no config's: the
 /// memory its arena is reserved of, and where its rows come from over each stack of links the
@@ -2877,6 +2923,9 @@ struct PresetOpen {
     /// Over the program's transport, whose links' cells are its own.
     #[cfg(feature = "app-transport")]
     app: wz_capi_coop::arena::PlanFrom<PresetRegions>,
+    /// Over both stacks, whose cells hold a link of either.
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    both: wz_capi_coop::arena::PlanFrom<PresetRegions>,
 }
 
 #[cfg(not(feature = "engine-tokio"))]
@@ -2897,6 +2946,15 @@ impl PresetOpen {
             plan: self.app,
         }
     }
+
+    /// The storage of an open over both stacks.
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    fn over_both(&self) -> wz_capi_coop::arena::OpenStorage<PresetRegions> {
+        wz_capi_coop::arena::OpenStorage {
+            memory: self.memory,
+            plan: self.both,
+        }
+    }
 }
 
 /// The build's open, read by every session's (`open_on_coop`).
@@ -2906,6 +2964,8 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
     host: preset_plan(&PRESET_REGIONS),
     #[cfg(feature = "app-transport")]
     app: preset_plan(&PRESET_APP_REGIONS),
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    both: preset_plan(&PRESET_BOTH_REGIONS),
 };
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
@@ -2985,6 +3045,45 @@ mod preset_open_tests {
         );
         assert!(opens_by(storage.plan, &super::PRESET_APP_REGIONS));
         assert!(!opens_by(storage.plan, &PRESET_REGIONS));
+    }
+
+    /// An open over both stacks, the host's links beside the program's transport, reads a region
+    /// of its own, in the same memory, which reserves for every shape no less than an open over
+    /// either stack alone: its cells hold a link of either. Turned red by `PRESET_OPEN` naming
+    /// one stack's regions for both, or by regions over both laid out for one stack's cells.
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    #[test]
+    fn an_open_over_both_stacks_reads_a_region_of_its_own() {
+        use super::{PRESET_APP_REGIONS, PRESET_BOTH_REGIONS};
+        let storage = PRESET_OPEN.over_both();
+        assert_eq!(
+            storage.memory.reserves_zeroed(),
+            PRESET_OPEN.over_host().memory.reserves_zeroed()
+        );
+        assert!(opens_by(storage.plan, &PRESET_BOTH_REGIONS));
+        assert!(!opens_by(storage.plan, &PRESET_REGIONS));
+        assert!(!opens_by(storage.plan, &PRESET_APP_REGIONS));
+        let [both, host, app]: [&wz_capi_coop::arena::OpenRegions; 3] =
+            [&PRESET_BOTH_REGIONS, &PRESET_REGIONS, &PRESET_APP_REGIONS];
+        let mut laid = 0;
+        for ((both, host), app) in both.regions().iter().zip(host.regions()).zip(app.regions()) {
+            let (Ok(both), Ok(host), Ok(app)) = (both, host, app) else {
+                assert!(
+                    both.is_err(),
+                    "a shape laid out over each stack alone is over both"
+                );
+                continue;
+            };
+            assert_eq!(both.shape(), host.shape());
+            let alone = host.reserved_bytes().max(app.reserved_bytes());
+            assert!(
+                both.reserved_bytes() >= alone,
+                "{:?} over both, {alone:?} over the larger stack alone",
+                both.reserved_bytes()
+            );
+            laid += 1;
+        }
+        assert!(laid > 0, "CONTROL: the build lays out a shape over both");
     }
 }
 
@@ -3396,17 +3495,25 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
             .waited_by_owner(),
             &clock,
         ) {
+            // A session whose links ride both stacks holds the host's beside the program's
+            // transport, each link opened over the one its endpoint states.
+            #[cfg(feature = "link-settings")]
+            Ok(app_links) if request.both_stacks => {
+                PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links)
+            }
             Ok(app_links) => PicoLinks::Right(app_links),
             Err(refused) => return refused,
         },
         None => PicoLinks::Left(links),
     };
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
-    // links the config chose.
+    // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
     let storage = match &links {
         PicoLinks::Left(_) => PRESET_OPEN.over_host(),
         PicoLinks::Right(_) => PRESET_OPEN.over_app(),
+        #[cfg(feature = "link-settings")]
+        PicoLinks::Both(_) => PRESET_OPEN.over_both(),
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
