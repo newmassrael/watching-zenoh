@@ -13,6 +13,7 @@
 //! takes is the engine's; what an ABI needs of it is [`QueryHolder`] and [`HeldQueryId`].
 
 use alloc::sync::Arc;
+use core::mem::ManuallyDrop;
 
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
@@ -71,9 +72,9 @@ pub enum QueryableSink {
     Raw(RawQueryCallback),
     /// A C program's closure as its ABI holds it, with the word of the session its queries are
     /// kept on, handed to the ABI's marshal with each query ([`Self::c`]).
-    C(CQueryCallback),
+    C(ManuallyDrop<CQueryCallback>),
     /// A Rust program's closure, shared ([`Self::shared`]).
-    Shared(Arc<SharedQueryFn>),
+    Shared(ManuallyDrop<Arc<SharedQueryFn>>),
 }
 
 /// A Rust program's queryable callback, as [`QueryableSink::Shared`] shares it.
@@ -197,17 +198,17 @@ impl QueryableSink {
         drop: Option<crate::CDrop>,
         then: Option<crate::LetGo>,
     ) -> Self {
-        Self::C(CQueryCallback {
+        Self::C(ManuallyDrop::new(CQueryCallback {
             plain: crate::PlainCallback::new(marshal, no_query_call, call, context, drop, then),
             session,
-        })
+        }))
     }
 
     /// A Rust program's closure, shared.
     pub fn shared(
         call: impl Fn(&dyn QueryView, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync + 'static,
     ) -> Self {
-        Self::Shared(Arc::new(call))
+        Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
     /// Hand `query` to the callback, its replies written into `out` and its holds taken through
@@ -233,16 +234,26 @@ impl QueryableSink {
 }
 
 impl Drop for QueryableSink {
+    // Out of line, every form's parts let go of here and nowhere else: the sink is held in the
+    // rows of several tables, and the drop of each wrote the forms' drops out in line.
+    #[inline(never)]
     fn drop(&mut self) {
-        if let Self::Raw(RawQueryCallback {
-            context,
-            drop: Some(drop),
-            ..
-        }) = *self
-        {
-            // SAFETY: `Self::raw`'s contract: this is its one drop, after its last call, since a
-            // call borrows the sink and the sink is dropped only once no borrow is left.
-            unsafe { drop(context) };
+        match self {
+            Self::Raw(RawQueryCallback {
+                context,
+                drop: Some(drop),
+                ..
+            }) => {
+                // SAFETY: `Self::raw`'s contract: this is its one drop, after its last call,
+                // since a call borrows the sink and the sink is dropped only once no borrow is left.
+                unsafe { drop(*context) };
+            }
+            Self::Raw(_) => {}
+            // SAFETY: the parts are held in no other place and dropped here alone, once, as the
+            // sink is; nothing reads them after.
+            Self::C(c) => unsafe { ManuallyDrop::drop(c) },
+            // SAFETY: as the C form's.
+            Self::Shared(call) => unsafe { ManuallyDrop::drop(call) },
         }
     }
 }
