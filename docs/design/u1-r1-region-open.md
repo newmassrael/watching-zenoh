@@ -247,6 +247,32 @@ commits taken onto each arm. Bytes the process wrote:
 - The merged lanes after the flip (the gets on rows and plans, the session's waits) add seven
   pages more at ten faces, about 4 KB a face, while the open writes no row but the dial role's.
 
+**A face's place beside its set's span** (`50051f0f0e`). The region's head keeps no place of a
+face. Each place lies in the arena right after the span its set is lent its rows from, all of them
+in one run lent at the open and written by nothing until a face first takes the place
+(`Sets::face_table`). The dial role's span is the run's first, so a session that dials nothing
+leaves it out. The face table's own word for each place (its kind) is the head's index. Measured
+at the preset pin, the bytes the process wrote, the lent arm at `1f8b29c56f`:
+
+| arm | places | reserved | open | one face | ten faces |
+|---|---:|---:|---:|---:|---:|
+| lent (`1f8b29c56f`) | 10 | 389,120 | 106,496 | 122,880 | 167,936 |
+| region, places in the head (`80a8ca3ed9`) | 10 | 479,232 | 102,400 | 114,688 | 204,800 |
+| region, places beside their spans (`50051f0f0e`) | 10 | 466,944 | 98,304 | 118,784 | 204,800 |
+| lent (`1f8b29c56f`, opens at the preset's open values) | 1000 | 397,312 | 122,880 | 135,168 | 176,128 |
+| region, places in the head (`a72a793457`) | 1000 | 26,996,736 | 110,592 | 131,072 | 212,992 |
+| region, places beside their spans (`50051f0f0e`) | 1000 | 26,992,640 | 114,688 | 131,072 | 212,992 |
+
+- Against its parent the change is neutral in pages: one page more or fewer at the open and at one
+  face, none at ten faces, at both bounds. The head's run of places (pages 334-337 at 1000) is
+  gone; a face's place and its span now lie in the arena's run (pages 3921-3937 at 1000).
+- The ten-faces point stays past the gate against `1f8b29c56f` (204,800 against 172,032 at 10
+  places). Against the lent arm with the same merged lanes in (`4d4870a210`, 200,704 at ten
+  faces, the same pin) the region is one page over, inside the gate. The rest is what the merged
+  lanes write as faces come (`58ae722d86`'s tables at the build's bounds among them), which the
+  lent form wrote at the open.
+- Twin `.text` on pc2: 605,324 at `80a8ca3ed9` and at `50051f0f0e` (symbols -2 B).
+
 **R1b, recomputed.** What stays for the faces' rows: the lent set source (`SetSource::reserved`,
 `build`, 719 B on the twin at `3c97f5f212`), the pools' lend and the table lender's walk of a set
 (`TableLender` 481, `lend_seqs` 119, the pools' part of `PartsAt::init`). What R1b still deletes:
