@@ -1901,7 +1901,9 @@ impl PlainPublisher {
     /// judges the filter in the step that sends
     /// ([`crate::write_filter::WriteFilter::publish`]). `None` is a put that brings nothing of
     /// its own, which goes the plain way the filter's row keeps. `engine` is the session's the
-    /// publisher was declared on, as its owner reaches it.
+    /// publisher was declared on, as its owner reaches it. The advanced publisher's block is its
+    /// one caller; a write through the doors states what it brings (`Self::publish_stated`).
+    #[cfg(feature = "advanced")]
     pub(crate) fn publish<'a>(
         &'a self,
         engine: &crate::session::EngineHold,
@@ -3726,7 +3728,12 @@ unsafe fn session_write(
         };
         // What the write states beside its options (`crate::publication`), admitted by the
         // session it is made on and laid over what the options folded.
-        if let Err(code) = stated.admitted(Some(&opts), Some(&state.ext.policy)) {
+        // The session's policy is read only where a write can state a destination.
+        #[cfg(feature = "publication-options")]
+        let policy = Some(&state.ext.policy);
+        #[cfg(not(feature = "publication-options"))]
+        let policy = None;
+        if let Err(code) = stated.admitted(Some(&opts), policy) {
             return code;
         }
         stated.apply(&mut opts);
