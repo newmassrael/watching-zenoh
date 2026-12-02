@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Let the zenoh-pico preset package of the pico ABI build on Windows again: the check every shipped file is held to refused it three ways, each a false finding. It found internal names as substrings, so a name inside a longer word counted; it listed ring as internal because third-party/ carries a copy of the published crate for QNX, and a patched copy of a published crate keeps the crate's public name (THIRD_PARTY.md, the WZ-PATCH.md beside each); and it read the crates directory inside the toolchain's own library sources (core's stdarch, in a debug DLL) as a directory of the repository, though that path is exempt as a source file name already. Names are now found standing as names (no letter or digit on either side), a path package with a WZ-PATCH.md beside its manifest is public, and a toolchain library path is exempt from the repository rule too.
+'''
+changes = '''
+scripts/lib/shipped_names.py: internal names matched with letter-and-digit boundaries; patched_copy exempts a path package with a WZ-PATCH.md beside its manifest from internal_names; a run under the toolchain's library root is exempt from the repository-directory rule; three selftest arms.
+'''
+verification = '''
+python3 scripts/lib/shipped_names.py --selftest: 23 arms pass; pico_windows_package.py --selftest OK.
+Windows x64 host: pico_windows_package.py --build OUT --preset zenoh-pico --arch x64 --form single was refused at main 54737847c1 (every header: an internal name ring; then the debug DLL: stdarch crates path) and builds with these changes (wz_capi_pico.dll text 563,065).
+'''
+carry = '''
+None.
+'''
