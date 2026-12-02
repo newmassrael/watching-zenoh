@@ -2326,7 +2326,8 @@ only to a pico build on the cooperative engine (`wz_config.py` `axis_option_feat
 as before. And `on-use` states no `requires`: a profile on the tokio engine over the zenoh-pico
 defconfig (`host-peer-raweth.conf`) would otherwise assign a symbol whose dependency fails. The
 resolver's selftest holds the zenoh-pico preset at `tables-on-use` and both release profiles
-without it; C1nh's refusal of a release form resolved to on-use (9.2, 2) is not written yet.
+without it, and C1nh refuses a release profile resolved to on-use before it builds (9.2, 2;
+`no_heap_ratchet_gate.py --release-form`).
 
 ### 9.2 What keeps the release at D12
 
