@@ -586,19 +586,20 @@ mod labels {
             // SAFETY: the helper reads the four words pushed; the stack pointer is put back
             // whatever it popped, so a helper that pops otherwise fails the test, not the program.
             unsafe {
+                // `edi`, which the helper keeps, holds the stack pointer across the call and then the
+                // bytes the helper left on the stack, which put back the stack pointer: a register
+                // the asm names itself, since `clobber_abi` admits no output of a register class.
                 core::arch::asm!(
-                    "mov {base}, esp",
+                    "mov edi, esp",
                     "push dword ptr [{args} + 12]",
                     "push dword ptr [{args} + 8]",
                     "push dword ptr [{args} + 4]",
                     "push dword ptr [{args}]",
                     concat!("call ", $label),
-                    "mov {left}, {base}",
-                    "sub {left}, esp",
-                    "mov esp, {base}",
+                    "sub edi, esp",
+                    "add esp, edi",
                     args = in(reg) args.as_ptr(),
-                    base = out(reg) _,
-                    left = out(reg) left,
+                    out("edi") left,
                     lateout("eax") lo,
                     lateout("edx") hi,
                     clobber_abi("C"),
