@@ -10774,11 +10774,13 @@ impl Dissection {
         // established as QUIC by its first datagram, so a declaration arriving
         // afterwards would have let that datagram through the zenoh decoder.
         out.declared_quic_ports = quic_udp_ports.to_vec();
+        // Each packet under its own section's header: files joined end to end
+        // may each declare another link type and timestamp unit.
         for packet in &file.packets {
             out.push_packet_at_nanos(
-                file.link_type,
+                file.link_type_of(packet),
                 packet.index,
-                Some(packet.ts_nanos(file.timestamp_unit)),
+                Some(packet.ts_nanos(file.timestamp_unit_of(packet))),
                 &packet.data,
             );
         }
@@ -11288,6 +11290,7 @@ impl Dissection {
                     CaptureEvent::Frame(f) => {
                         let f = CapturedFrame {
                             index: first_packet + f.index,
+                            section: first_section + f.section,
                             ..f
                         };
                         // R311y720 — the INTERFACE travels with the packet. A
@@ -11468,9 +11471,8 @@ impl CaptureCursor {
     pub fn next_container(&self, first_packet: usize) -> Self {
         let (sections, secrets_spent) = match &self.inner {
             CaptureCursorInner::Ng(c) => (c.sections(), c.secrets_spent()),
-            CaptureCursorInner::Undecided | CaptureCursorInner::Classic(_) => {
-                (0, self.carried.secrets_spent)
-            }
+            CaptureCursorInner::Classic(c) => (c.sections(), self.carried.secrets_spent),
+            CaptureCursorInner::Undecided => (0, self.carried.secrets_spent),
         };
         Self {
             inner: CaptureCursorInner::Undecided,
@@ -11561,6 +11563,7 @@ impl CaptureCursor {
                         pcapng::PcapngYieldRef::Packet(p) => {
                             on(CaptureEvent::Frame(CapturedFrame {
                                 index: p.index,
+                                section: p.section,
                                 interface_id: p.interface_id,
                                 link_type: p.link_type,
                                 ts_millis: p.ts_millis,
@@ -11589,14 +11592,16 @@ impl CaptureCursor {
                 })
             }
             Some(Container::Pcap) => {
-                // A classic pcap declares ONE link type for the whole file and
-                // carries no interface, no statistics and no secrets, so its
-                // events are frames and only frames, on interface 0.
+                // A classic pcap declares ONE link type for each section (one
+                // file, or each of files joined end to end) and carries no
+                // interface, no statistics and no secrets, so its events are
+                // frames and only frames, on interface 0 of their section.
                 let walk = self
                     .pcap_mut()
                     .advance_with(bytes, |link_type, unit, p| {
                         on(CaptureEvent::Frame(CapturedFrame {
                             index: p.index,
+                            section: p.section,
                             interface_id: 0,
                             link_type,
                             ts_millis: Some(p.ts_millis(unit)),
@@ -11631,8 +11636,13 @@ pub struct CapturedFrame<'a> {
     /// The packet's number in the container: the coordinate a dissection
     /// anchors its messages to, and the `first_byte.packet` a field row names.
     pub index: usize,
-    /// The interface the packet arrived on. Always `0` for a classic pcap,
-    /// which has one.
+    /// The section the packet is in, counted from 0: a pcapng opens one with
+    /// each Section Header Block, and classic pcap files joined end to end
+    /// with each file header ([`pcap`]). The interface is named by this and
+    /// [`Self::interface_id`] together.
+    pub section: usize,
+    /// The interface the packet arrived on, numbered within its section.
+    /// Always `0` for a classic pcap, whose section has one.
     pub interface_id: u32,
     /// The `LINKTYPE_*` of the interface, which says what the first bytes of
     /// `data` are.
@@ -12086,6 +12096,55 @@ mod captured_frame_tests {
             "the layout matches the writer"
         );
         every_prefix_resolves_as_the_whole_does(&file, &boundaries, &ends);
+    }
+
+    /// Classic pcap files joined end to end: a packet resolves from every prefix
+    /// that holds it as from the whole, a prefix that ends inside the second
+    /// file's header is a cut record and not an error, and each frame carries
+    /// its own file's section, link type and clock, its bytes found where the
+    /// joined buffer holds them.
+    #[test]
+    fn joined_classic_pcaps_resolve_the_same_from_every_prefix_that_holds_a_packet() {
+        let first: [ClassicPacket<'_>; 2] = [(1, 500_000, &[1, 2, 3]), (2, 250_000, &[4, 5])];
+        let second: [ClassicPacket<'_>; 2] = [(3, 7, &[6]), (4, 8, &[7, 8, 9])];
+        let a = pcap::write(1, &first);
+        let b = pcap::write_as(true, pcap::TimestampUnit::Nanoseconds, 101, &second);
+        let file = [&a[..], &b[..]].concat();
+        let (mut boundaries, mut ends) = classic_layout(&first);
+        let (second_boundaries, second_ends) = classic_layout(&second);
+        boundaries.extend(second_boundaries.iter().map(|at| a.len() + at));
+        ends.extend(second_ends.iter().map(|at| a.len() + at));
+        assert_eq!(
+            *ends.last().unwrap(),
+            file.len(),
+            "the layout matches the writer"
+        );
+        every_prefix_resolves_as_the_whole_does(&file, &boundaries, &ends);
+
+        let frames: Vec<CapturedFrame<'_>> = (0..4)
+            .map(|i| captured_frame(&file, i).expect("the joined files hold every packet"))
+            .collect();
+        let facts: Vec<(usize, usize, u32, Option<u64>)> = frames
+            .iter()
+            .map(|f| (f.index, f.section, f.link_type, f.ts_nanos))
+            .collect();
+        assert_eq!(
+            facts,
+            alloc::vec![
+                (0, 0, 1, Some(1_500_000_000)),
+                (1, 0, 1, Some(2_250_000_000)),
+                (2, 1, 101, Some(3_000_000_007)),
+                (3, 1, 101, Some(4_000_000_008)),
+            ]
+        );
+        assert_eq!(frames[2].offset_in(&file), Some(a.len() + 24 + 16));
+        for (link_type, numbers) in [(1, [0, 1]), (101, [2, 3])] {
+            let (of_type, partial) =
+                captured_frames_of_link_type(&file, link_type).expect("the joined files read");
+            assert!(!partial);
+            let got: Vec<usize> = of_type.iter().map(|f| f.index).collect();
+            assert_eq!(got, numbers, "link type {link_type}");
+        }
     }
 
     #[test]
@@ -19544,6 +19603,7 @@ mod datagram_tests {
     fn the_subsecond_field_is_scaled_by_the_files_declared_unit() {
         let p = crate::pcap::Packet {
             index: 0,
+            section: 0,
             ts_secs: 7,
             ts_frac: 1_500_000,
             data: Vec::new(),
@@ -19572,6 +19632,46 @@ mod datagram_tests {
             latest.ts_nanos(crate::pcap::TimestampUnit::Microseconds),
             4_294_971_589_967_295_000
         );
+    }
+
+    /// Classic pcap files joined end to end, each of its own link type, are
+    /// read each under its own, by the whole-file reader and by a follower
+    /// alike, with packet numbers running on across the join. The second
+    /// file's datagram is bare IP: read under the first file's link type it
+    /// would not decode.
+    #[test]
+    fn joined_classic_files_are_read_each_under_its_own_link_type() {
+        const LINKTYPE_RAW: u32 = 101;
+        let keepalive = [wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+        let ethernet = udp_packet([10, 0, 0, 1], 7447, [10, 0, 0, 2], 7447, &keepalive);
+        let raw = ethernet[14..].to_vec();
+        let file = [
+            pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &ethernet[..])]),
+            pcap::write_as(
+                true,
+                pcap::TimestampUnit::Nanoseconds,
+                LINKTYPE_RAW,
+                &[(2, 5, &raw[..])],
+            ),
+        ]
+        .concat();
+        let whole = Dissection::from_capture(&file).expect("the joined files read");
+        let mut followed = Dissection::new();
+        let read = followed
+            .follow_container(&mut CaptureCursor::new(), &file)
+            .expect("the joined files follow");
+        assert_eq!(read, 2);
+        for (how, d) in [("read whole", &whole), ("followed", &followed)] {
+            assert!(d.skipped().is_empty(), "{how}: {:?}", d.skipped());
+            assert_eq!(d.datagram_flows().len(), 1, "{how}");
+            let flow = &d.datagram_flows()[0];
+            assert_eq!(flow.frames.len(), 2, "{how}");
+            for at in 0..2 {
+                let message = flow.frames().get(at).expect("a message the list holds");
+                assert_eq!(message.stream_offset, at, "{how}: the packet number");
+                assert!(message.frame.is_ok(), "{how}: {:?}", message.frame);
+            }
+        }
     }
 
     /// A UDP datagram reaches a datagram flow and is decoded there, and it
