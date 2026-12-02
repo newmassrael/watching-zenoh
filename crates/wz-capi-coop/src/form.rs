@@ -104,7 +104,9 @@ pub(crate) trait LockForm: ThreadForm {
     #[cfg(any(not(feature = "threads"), not(wz_round), all(test, feature = "std")))]
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
-    /// The value, through the only reference there is.
+    /// The value, through the only reference there is. A form that keeps the round reaches no
+    /// value of a lock this way: the session's state lies beside its lock (`CoreLock`).
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn get_mut<T>(lock: &mut Self::Lock<T>) -> &mut T;
 
     /// How the session's runtime holds what it lends each link's session ([`SessionLock`]).
@@ -144,6 +146,7 @@ impl LockForm for Threads {
         lock.try_lock()
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn get_mut<T>(lock: &mut Mutex<T>) -> &mut T {
         lock.get_mut()
@@ -174,6 +177,7 @@ impl LockForm for OneThread {
         lock.try_lock()
     }
 
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn get_mut<T>(lock: &mut OneThreadLock<T>) -> &mut T {
         lock.get_mut()

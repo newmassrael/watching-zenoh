@@ -4860,7 +4860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // before any wait; a cell word, the confined form's, is read under the lock alone, after it
         // (`Self::quiet_dues`).
         if <LinkWord as RowWordRead>::UNLOCKED {
-            match self.core.1.due_us(self.epoch_us) {
+            match self.core.due.due_us(self.epoch_us) {
                 Some(due_us) if due_us > kept.now_us => until_us = until_us.min(due_us),
                 _ => return KeptPass::Owed,
             }
@@ -4929,7 +4929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     fn quiet_now_us(&self) -> Option<u64> {
-        let due = &self.core.1;
+        let due = &self.core.due;
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
@@ -4949,7 +4949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads"
     ))]
     pub(crate) fn quiet_due_word(&self) -> u64 {
-        self.core.1.due_ms()
+        self.core.due.due_ms()
     }
 
     /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test
@@ -5437,7 +5437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return self.closed.load(Ordering::Acquire)
                 || self
                     .core
-                    .1
+                    .due
                     .due_us(self.epoch_us)
                     .is_none_or(|due_us| now_us >= due_us);
         }

@@ -86,6 +86,7 @@ impl<T> OneThreadLock<T> {
     }
 
     /// The value, owned whole.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     pub(super) fn get_mut(&mut self) -> &mut T {
         self.value.get_mut()
     }

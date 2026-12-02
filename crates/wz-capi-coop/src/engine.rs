@@ -2864,27 +2864,55 @@ impl<T> InTurns<Mutex<T>> {
 /// the counts of the session's keys are touched only under this lock, so a key let go of after the
 /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
 /// racing a reader that holds the lock.
+/// The state lies beside the lock and not in its cell, at a place its type alone fixes
+/// ([`Self::state_at`]): the open writes it there, part by part, before the lock is made, and an
+/// open refused meanwhile lets go of the parts it wrote with no lock to end.
 /// Beside the lock, where a read task reads the faces on the kept set of its waits, the session's
 /// own due (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it
 /// lets go and the read task reads with nothing of the session held.
-struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(
-    InTurns<StateLock<Confined<Core<L, C>>>>,
+struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    /// Reached through a hold of `lock` ([`CoreGuard`]), or through the only reference there is
+    /// ([`Self::dropping`]).
+    state: StateCell<Confined<Core<L, C>>>,
+    lock: InTurns<StateLock<()>>,
     #[cfg(all(
         not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ))]
-    direct::SessionDue<L, C>,
-);
+    due: direct::SessionDue<L, C>,
+}
+
+/// A value reached through a hold of the lock beside it ([`CoreLock`]).
+struct StateCell<T>(core::cell::UnsafeCell<T>);
+
+// SAFETY: the value is reached only by the one thread that holds the lock beside it, or through the
+// only reference to its owner; so sharing the cell between threads hands the value from one to the
+// next, as a lock around the value does (`Mutex<T>: Sync` where `T: Send`).
+unsafe impl<T: Send> Sync for StateCell<T> {}
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
-    /// The lock made in `at`, nobody holding it, and the place of the state it guards handed back,
-    /// for the open to write a whole `Core` in where it stays, part by part
-    /// ([`LockForm::init_lock_at`]); its key arena is then guarded by the lock
-    /// ([`Self::guard_keys`]).
+    /// The place of the state of the lock at `at`, where the open writes a whole `Core` part by
+    /// part before the lock is made ([`Self::init_lock_at`]). Nothing is read or written here.
     ///
     /// # Safety
-    /// As for [`LockForm::init_lock_at`], of a `Self`.
+    /// `at` is the place of a `Self`, aligned for it; none of it need be written.
+    unsafe fn state_at(at: NonNull<Self>) -> NonNull<Core<L, C>> {
+        // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
+        // reference to the unwritten state is made.
+        unsafe {
+            let cell = core::cell::UnsafeCell::raw_get(core::ptr::addr_of!((*at.as_ptr()).state.0));
+            NonNull::new_unchecked(addr_of_mut!((*cell).0))
+        }
+    }
+
+    /// The lock made in `at` beside the state the open wrote there ([`Self::state_at`]), nobody
+    /// holding it; the state's key arena is then guarded by the lock ([`Self::guard_keys`]).
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, a whole `Core` is written at
+    /// [`Self::state_at`] and nothing else of `at` is; the lock is not moved from `at` until it is
+    /// dropped there.
     unsafe fn init_lock_at(
         at: NonNull<Self>,
         #[cfg(all(
@@ -2893,24 +2921,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             any(feature = "listen", feature = "group")
         ))]
         due: direct::SessionDue<L, C>,
-    ) -> NonNull<Core<L, C>> {
-        // SAFETY: the caller's contract, for each field; the state lies inside the lock's cell,
-        // so its place is not null.
+    ) {
+        // SAFETY: the caller's contract, for each field but the state, each written once; the lock
+        // holds no value (`()`), so the place it hands back needs no write.
         unsafe {
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
                 any(feature = "listen", feature = "group")
             ))]
-            core::ptr::addr_of_mut!((*at.as_ptr()).1).write(due);
+            addr_of_mut!((*at.as_ptr()).due).write(due);
             #[cfg(feature = "threads")]
-            SessionTurns::init_at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at.as_ptr()).0.turns
+            SessionTurns::init_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at.as_ptr()).lock.turns
             )));
-            let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at.as_ptr()).0.lock),
-            ));
-            NonNull::new_unchecked(core::ptr::addr_of_mut!((*cell.as_ptr()).0))
+            <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at.as_ptr()).lock.lock
+            )));
         }
     }
 
@@ -2961,41 +2988,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     #[inline(always)]
     fn hold<'a>(
         &'a self,
-        take: impl FnOnce(
-            &'a InTurns<StateLock<Confined<Core<L, C>>>>,
-        ) -> StateGuard<'a, Confined<Core<L, C>>>,
+        take: impl FnOnce(&'a InTurns<StateLock<()>>) -> StateGuard<'a, ()>,
     ) -> CoreGuard<'a, L, C> {
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session);
-        CoreGuard::taken(
-            take(&self.0),
-            held,
-            rank,
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            &self.1,
-        )
+        CoreGuard::taken(take(&self.lock), self, held, rank)
     }
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
         #[cfg(feature = "threads")]
-        let guard = self.0.try_take()?;
+        let guard = self.lock.try_take()?;
         #[cfg(not(feature = "threads"))]
-        let guard = <CoopForm as LockForm>::try_lock(&self.0.lock)?;
+        let guard = <CoopForm as LockForm>::try_lock(&self.lock.lock)?;
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
+            self,
             held,
             crate::form::rank_tried(HoldRank::Session),
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            &self.1,
         ))
     }
 
@@ -3003,7 +3013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// the rest of the engine's drop, which drops every row that keeps a key on whichever thread
     /// let go of the engine last.
     fn dropping(&mut self) -> &mut Core<L, C> {
-        let core = &mut <CoopForm as LockForm>::get_mut(&mut self.0.lock).0;
+        let core = &mut self.state.0.get_mut().0;
         core.session.keys.owner_alone();
         core
     }
@@ -3019,7 +3029,10 @@ fn session_held_here(lock: *const ()) -> bool {
 
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    guard: StateGuard<'a, Confined<Core<L, C>>>,
+    // The hold of the lock, let go of after this guard's own drop has run.
+    _guard: StateGuard<'a, ()>,
+    /// The lock held: the state the hold reaches, and the session's due it writes as it lets go.
+    lock: &'a CoreLock<L, C>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_capi_port::sync::SessionHeld,
@@ -3027,13 +3040,6 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // slot and its lend of the face's place, so under it a face's slot and place are only tried,
     // never waited on, and the mark fails a debug build on such a wait.
     _rank: RankHeld,
-    /// The session's due the hold writes as it lets go.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
-    due: &'a direct::SessionDue<L, C>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
@@ -3044,32 +3050,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     fn keys_locked(&self) -> KeysLocked<'_> {
         // SAFETY: this guard holds the session's lock from its taking to its drop, the lock that
         // guards the arena (`CoreLock::guard_keys`), and the proof borrows the guard.
-        unsafe { KeysLocked::vouched(&self.guard.0.session.keys) }
+        unsafe { KeysLocked::vouched(&self.0.session.keys) }
     }
 
     fn taken(
-        guard: StateGuard<'a, Confined<Core<L, C>>>,
+        guard: StateGuard<'a, ()>,
+        lock: &'a CoreLock<L, C>,
         held: wz_capi_port::sync::SessionHeld,
         rank: RankHeld,
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
-        due: &'a direct::SessionDue<L, C>,
     ) -> Self {
-        guard.0.session.keys.owner_lock_taken();
-        Self {
-            guard,
+        let this = Self {
+            _guard: guard,
+            lock,
             _held: held,
             _rank: rank,
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            due,
-        }
+        };
+        this.0.session.keys.owner_lock_taken();
+        this
     }
 }
 
@@ -3077,13 +3074,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Deref for CoreGuard<'_, L
     type Target = Confined<Core<L, C>>;
 
     fn deref(&self) -> &Confined<Core<L, C>> {
-        &self.guard
+        // SAFETY: this guard holds the lock beside the state from its taking to its drop, so no
+        // other thread reaches the state meanwhile, and the state was written whole before the lock
+        // was made (`CoreLock::init_lock_at`).
+        unsafe { &*self.lock.state.0.get() }
     }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_, L, C> {
     fn deref_mut(&mut self) -> &mut Confined<Core<L, C>> {
-        &mut self.guard
+        // SAFETY: as `Deref`'s; and the lock is held by this guard alone, borrowed mutably here,
+        // so no other reference to the state is live.
+        unsafe { &mut *self.lock.state.0.get() }
     }
 }
 
@@ -3111,9 +3113,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L,
             feature = "threads",
             any(feature = "listen", feature = "group")
         ))]
-        self.due.leave(&self.guard.0);
+        self.lock.due.leave(&self.0);
         // Before the lock is let go of, which the guard's own drop does after this body.
-        self.guard.0.session.keys.owner_lock_released();
+        self.0.session.keys.owner_lock_released();
     }
 }
 
@@ -10839,19 +10841,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             unsafe { SharedClaim::<Self>::placed(lent.engine.at, lent.engine.memory) }
         };
         // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
-        // of its lock is too; nothing takes the lock before the engine is handed out.
-        let core_at = unsafe {
-            CoreLock::init_lock_at(
-                NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)),
-                #[cfg(all(
-                    not(wz_round),
-                    feature = "threads",
-                    any(feature = "listen", feature = "group")
-                ))]
-                direct::SessionDue::new(clock.clone(), Core::<L, C>::left_due_ms),
-            )
-        };
+        // of its lock lies inside it and is not null.
+        let lock_at =
+            unsafe { NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)) };
+        // The state is written at its place below, part by part, and the lock is made beside it
+        // once it is whole: nothing takes the lock before the engine is handed out.
+        // SAFETY: `lock_at` is the place of the engine's lock, aligned for it.
+        let core_at = unsafe { CoreLock::state_at(lock_at) };
         let at = core_at.as_ptr();
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let due = direct::SessionDue::new(clock.clone(), Core::<L, C>::left_due_ms);
         // The one pace every join of a group waits with: made once for the session, each join
         // holding a handle on it, so no join makes one of its own (`Core::group_joining`).
         #[cfg(all(feature = "group", wz_round))]
@@ -11043,6 +11046,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena).write(core::ptr::read(&lent.arena));
         }
+        // SAFETY: the state is written whole at its place above and nothing else of the lock's place
+        // is; the lock is made where it stays, in the engine's place.
+        unsafe {
+            CoreLock::init_lock_at(
+                lock_at,
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group")
+                ))]
+                due,
+            )
+        };
         // Each field of the state, of its transport and of its session is written above, one
         // statement each: a field added to any of them and not there fails this pattern.
         let _every_field_is_written = |core: &Core<L, C>| {
