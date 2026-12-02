@@ -8043,6 +8043,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     fn hand(&mut self) -> Dispatch<'_, FaceRec<C, L>> {
         Dispatch::over(&mut self.session)
     }
+
+    /// Whether an operation passes over a face whose link ended under it, which no read has let
+    /// go of yet, as over a face that is not up, rather than answer the link's refusal: a peer's
+    /// does, as it sends to each of its peers and fails for none, as zenoh-pico's peer writes each
+    /// peer's socket and reads no answer (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A client's one link is
+    /// its session's, whose failed send is the call's, as zenoh-pico's client answers it.
+    fn passes_ended_links(&self) -> bool {
+        self.config.whatami != WhatAmI::Client
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
@@ -15553,8 +15563,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // names the key alone.
                 let abi = abi_names(wire, keyexpr);
                 let refused = core::cell::Cell::new(None);
+                let passes_ended = core.passes_ended_links();
+                let ended = core::cell::Cell::new(false);
                 let sent = core.up_wire(face).and_then(|link| {
                     send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                        if passes_ended && !actions.sends_open() {
+                            ended.set(true);
+                            return false;
+                        }
                         get_key_on_link(actions, keyexpr, abi, |mapping_id, suffix| match request {
                             Some(query) => {
                                 wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
@@ -15588,7 +15604,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // delivery after the issue hands out.
                     forget_unsent_leg(core.hand(), ask.kind, face, get);
                     self.note_ended_gets(core);
-                    unsent = Some(unsent_refusal(refused.get()));
+                    // A face whose link ended under it is not asked where the session passes over
+                    // such a face, as one whose link went before the walk is not: no refusal.
+                    if !ended.get() {
+                        unsent = Some(unsent_refusal(refused.get()));
+                    }
                     return LegTurn::Skipped;
                 }
                 LegTurn::Issued

@@ -22,6 +22,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sink::SampleView;
+use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
@@ -1256,6 +1257,52 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
         );
         assert!(!ended(&first), "the first get is still open");
     });
+}
+
+/// A session that sends to each of its peers passes over a face whose link ended under it, which
+/// no read has let go of yet, as over a face that is not up: a key declared then is declared, held
+/// for the face's next link, and a get whose one face it is asks nobody and ends before it returns.
+/// A client's one link is its session's, and the same calls are refused on it: the get as
+/// `Unavailable`, the key as a declaration no link carried. The link's writer is lost
+/// (`Sim::lose_writes_to`): the first get's write is dropped, which closes the face's gate. The
+/// CONTROL is that first get, issued. Turned red by the declaration or the get's leg answering an
+/// ended link's refusal in a peer's session, and by either passing over it in a client's.
+#[test]
+fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = opened(
+                &sim,
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                },
+                Command::Silence,
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let (issued, _first) = ask(&engine, "demo/p/a", &remote_get(), None, None);
+            assert_eq!(
+                issued,
+                Ok(1),
+                "CONTROL: {whatami:?}: the first get's leg is held and written"
+            );
+            let (second, leg) = ask(&engine, "demo/p/b", &remote_get(), None, None);
+            let key = engine.acquire_keyexpr("demo/p/key");
+            if whatami == WhatAmI::Client {
+                assert_eq!(second, Err(Refusal::Unavailable), "the client's get");
+                assert_eq!(
+                    key.err(),
+                    Some(Refusal::ExceedsCapacity),
+                    "the client's key"
+                );
+            } else {
+                assert_eq!(second, Ok(0), "the peer's get asks nobody");
+                assert!(ended(&leg), "and ends before it returns");
+                assert!(key.is_ok(), "the peer's key is declared: {key:?}");
+            }
+        });
+    }
 }
 
 /// A get of either kind enters by the session's one get, its kind read as data: a build with no
