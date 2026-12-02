@@ -2685,6 +2685,52 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
+    /// A batch window around a put on a session whose one transport is a group, as a pico program
+    /// opens and closes one around each put: the doors' ask of a transport and the window's start
+    /// and stop take the session's lock not once, and the put takes it once, its datagram written
+    /// at the stop. CONTROL: the datagram. Turned red by an ask that takes the session for a
+    /// transport its groups hold for its life (`CoopEngine::has_transport` through `live`), or a
+    /// step that takes it to read faces none of which is up (`CoopEngine::batch_all`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let base = stack.sent.lock().unwrap().len();
+        let takes = member.takes.core.load(SeqCst);
+        assert!(
+            SessionEngine::has_transport(&*member),
+            "its group is its transport"
+        );
+        assert_eq!(
+            member.batch_all(BatchStep::Start),
+            1,
+            "the group opens a window"
+        );
+        put(&member, "demo/group/window", b"one");
+        assert_eq!(stack.sent.lock().unwrap().len(), base, "held in the window");
+        assert_eq!(member.batch_all(BatchStep::Stop), 1);
+        assert!(
+            stack
+                .sent
+                .lock()
+                .unwrap()
+                .get(base)
+                .is_some_and(|datagram| datagram.ends_with(b"one")),
+            "CONTROL: written at the stop"
+        );
+        assert_eq!(
+            member.takes.core.load(SeqCst) - takes,
+            1,
+            "the put's one take, none for the doors"
+        );
+        SessionDrive::close(&*member);
+        assert!(
+            !SessionEngine::has_transport(&*member),
+            "a closed session holds none"
+        );
+    }
+
     /// Puts of one size inside a batch window leave as full frames, as zenoh-pico's overflow sends
     /// its batch: each frame is written by the putting thread in the put it has no room for, before
     /// that put returns, with one take of the session a put and no read; a put that finds room
