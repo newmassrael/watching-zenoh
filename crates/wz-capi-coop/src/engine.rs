@@ -9342,7 +9342,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 let names = undeclared
                     .retraction
                     .as_ref()
-                    .map(|retraction| retraction.names());
+                    .and_then(|retraction| retraction.names());
                 retraction_of(row.table, id, names)
             })
             .flatten();

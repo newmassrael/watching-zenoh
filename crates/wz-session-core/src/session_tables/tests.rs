@@ -761,9 +761,10 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
 
 /// A row's retraction names its key as the row says, read off the row by the one undeclaration:
 /// a liveliness subscriber's names none, its retraction being its Interest's Final, whatever form
-/// its key was declared in. The CONTROL is the subscriber of the same form, whose retraction names
-/// its key. Turned red by `RetractedEntity::retracted_by_key` reading the row as of another kind,
-/// or by `read_row` naming a key it says is not retracted by one.
+/// its key was declared in, and its facts are handed all the same: its kind and its key. The
+/// CONTROL is the subscriber of the same form, whose retraction names its key. Turned red by
+/// `RetractedEntity::entity_kind` reading another kind, by `read_row` naming a key it says is
+/// not retracted by one, or by a retraction handed only where it names a key.
 #[test]
 fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
     let mut tables = Tables::new();
@@ -780,7 +781,10 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         .unwrap();
     let sub = tables.undeclare_row(DeclaredRow::of(sub.handle)).unwrap();
     assert!(
-        sub.retraction.is_some(),
+        sub.retraction
+            .as_ref()
+            .and_then(Retracting::names)
+            .is_some(),
         "CONTROL: a subscriber's retraction names its key"
     );
     let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
@@ -788,10 +792,13 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         live.taken,
         Some(TakenRow::LivelinessSubscriber(2))
     ));
-    assert!(
-        live.retraction.is_none(),
-        "a liveliness subscriber's retraction names no key"
-    );
+    let live = live
+        .retraction
+        .expect("a liveliness subscriber's facts are handed");
+    assert_eq!(live.names(), None, "its retraction names no key");
+    assert!(live.retraction_key().is_none());
+    assert_eq!(live.kind(), ListenerKind::Tokens);
+    assert_eq!(live.key(), "r/l");
 }
 
 #[test]
@@ -3697,7 +3704,7 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
     assert_eq!(undeclared.named, Some(own.id), "it went with the row");
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().map(Retracting::names),
+        undeclared.retraction.as_ref().and_then(Retracting::names),
         Some((own.id, "/**")),
         "the retraction names it as the row did"
     );
@@ -3706,7 +3713,11 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_subscriber(key, Locality::Any, KeyForm::default(), 2)
         .unwrap();
     let undeclared = tables.undeclare_subscriber(quiet.handle).unwrap();
-    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
+    let facts = undeclared
+        .retraction
+        .expect("its facts, retracted by its id alone");
+    assert_eq!(facts.names(), None, "retracted by its id alone");
+    assert_eq!(facts.key(), key, "its key all the same");
     assert_eq!(undeclared.taken, Some(2));
 }
 
@@ -3739,7 +3750,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
     assert!(tables.release_subscriber(sub.handle).is_some());
     assert!(!tables.subscribers().holds_slot(sub.handle));
     assert_eq!(
-        undeclared.retraction.as_ref().map(Retracting::names),
+        undeclared.retraction.as_ref().and_then(Retracting::names),
         Some((own.id, "/x")),
         "the retraction's own hold reads the key past the row"
     );
@@ -3777,7 +3788,7 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
     assert_eq!(undeclared.named, Some(own.id), "it went with the row");
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().map(Retracting::names),
+        undeclared.retraction.as_ref().and_then(Retracting::names),
         Some((own.id, "/**")),
         "the retraction names it as the row did"
     );
@@ -3786,7 +3797,11 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_queryable(key, Locality::Any, false, KeyForm::default(), 2)
         .unwrap();
     let undeclared = tables.undeclare_queryable(quiet.handle).unwrap();
-    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
+    let facts = undeclared
+        .retraction
+        .expect("its facts, retracted by its id alone");
+    assert_eq!(facts.names(), None, "retracted by its id alone");
+    assert_eq!(facts.key(), key, "its key all the same");
     assert_eq!(undeclared.taken, Some(2));
 }
 
@@ -3819,7 +3834,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
     assert!(tables.release_queryable(qbl.handle).is_some());
     assert!(!tables.queryables().holds_slot(qbl.handle));
     assert_eq!(
-        undeclared.retraction.as_ref().map(Retracting::names),
+        undeclared.retraction.as_ref().and_then(Retracting::names),
         Some((own.id, "/x")),
         "the retraction's own hold reads the key past the row"
     );
@@ -3858,7 +3873,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().map(Retracting::names),
+        undeclared.retraction.as_ref().and_then(Retracting::names),
         Some((declared.id, "/a")),
         "the retraction names it as the row's announcement did"
     );
@@ -3867,7 +3882,93 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_token("demo/tk/a", KeyForm::default())
         .unwrap();
     let undeclared = tables.undeclare_token(quiet.handle).unwrap();
-    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
+    let facts = undeclared
+        .retraction
+        .expect("its facts, retracted by its id alone");
+    assert_eq!(facts.names(), None, "retracted by its id alone");
+    assert_eq!(facts.kind(), ListenerKind::Token);
+    assert_eq!(facts.key(), "demo/tk/a");
+}
+
+/// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
+/// the origin it was declared with, its key whole, and the declaration its key was named by while
+/// the row stood, though that declaration went with the row. Turned red by `read_row` reading
+/// the alias after the row's holds were let go (`0`), by a retraction handed only where it names
+/// a key, or by `Retracting` reading the origin or kind of another row.
+#[test]
+fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/f").unwrap();
+    let form = KeyForm {
+        prefix: Some(declared.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/f/x", Locality::Remote, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(declared.handle),
+        None,
+        "the subscriber holds it"
+    );
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(
+        undeclared.keyexpr,
+        Some(declared.id),
+        "it went with the row"
+    );
+    let facts = undeclared.retraction.expect("its facts");
+    assert_eq!(facts.kind(), ListenerKind::Samples);
+    assert_eq!(facts.origin(), Locality::Remote);
+    assert_eq!(facts.key(), "demo/f/x");
+    assert_eq!(
+        facts.alias(),
+        declared.id,
+        "the declaration it was named by"
+    );
+    assert!(
+        facts.retraction_key().is_none(),
+        "retracted by its id alone"
+    );
+    assert_eq!(facts.names(), None);
+    let whole = tables
+        .declare_subscriber("demo/w", Locality::SessionLocal, KeyForm::default(), 2)
+        .unwrap();
+    let facts = tables
+        .undeclare_subscriber(whole.handle)
+        .unwrap()
+        .retraction
+        .expect("its facts");
+    assert_eq!(facts.alias(), 0, "a key sent whole is named by none");
+    assert_eq!(facts.origin(), Locality::SessionLocal);
+}
+
+/// A queryable retracted by its id alone, undeclared while a call of its callback runs, hands its
+/// facts with its key held once more: the row stays in its slot until the call ends, and the key
+/// reads after the row went. Turned red by `read_row` keeping the key of a row a call keeps only
+/// where its retraction names it.
+#[test]
+fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_the_row() {
+    let mut tables = latched_tables();
+    let qbl = tables
+        .declare_queryable(
+            "demo/qi",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(3),
+        )
+        .unwrap();
+    let call = tables.begin_queryable(qbl.handle).unwrap();
+    let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
+    assert!(undeclared.taken.is_none(), "a call of it runs");
+    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(tables.release_queryable(qbl.handle).is_some());
+    let facts = undeclared.retraction.expect("its facts");
+    assert_eq!(facts.kind(), ListenerKind::Queries);
+    assert_eq!(facts.key(), "demo/qi", "the key read past the row");
+    assert_eq!(facts.names(), None);
 }
 
 /// A declaration an entity's key is named by and its retraction names alike is held once, and
@@ -7390,7 +7491,7 @@ fn facts_of(
 
 /// A walk of the subscribers' one table by its slots, as a session's close walks it, names each row
 /// as a subscriber's, and each is undeclared as the kind its callback is: the liveliness
-/// subscriber's callback is handed back as its own, with no retraction. The CONTROL is the
+/// subscriber's callback is handed back as its own, its retraction naming no key. The CONTROL is the
 /// subscriber's row, the first slot. Turned red by `undeclare_row` refusing a liveliness
 /// subscriber's row named by the subscribers' table, which leaves a close walking it for good, or
 /// by its callback wrapped as a subscriber's.
@@ -7410,7 +7511,11 @@ fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
             })
             .expect("each row of the table is undeclared");
         assert!(
-            undeclared.retraction.is_none(),
+            undeclared
+                .retraction
+                .as_ref()
+                .and_then(Retracting::names)
+                .is_none(),
             "each is retracted by its id"
         );
         taken.push(match undeclared.taken.unwrap() {
