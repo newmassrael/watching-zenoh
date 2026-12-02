@@ -4282,6 +4282,7 @@ mod placed_tests {
     use super::*;
     use crate::bounded::Region;
     use crate::key_arena::{KeyArena, KeySpace};
+    use crate::limit_binding::LimitSpec;
     use crate::limits::SessionLimits;
     use crate::locality::Locality;
     use crate::registry_error::RegisterError;
@@ -4367,15 +4368,6 @@ mod placed_tests {
         observer_in(&rows, PLACED_KEY_BYTES).0
     }
 
-    /// The session's limits with one of them lowered by `lower`, or none where the build's domain
-    /// of that limit holds no such value.
-    fn lowered(
-        lower: impl FnOnce(&mut SessionLimits) -> Result<(), crate::limit_binding::OutsideLimitDomain>,
-    ) -> Option<SessionLimits> {
-        let mut limits = SessionLimits::defaults();
-        lower(&mut limits).ok().map(|()| limits)
-    }
-
     /// A table set holding the observer's subscriptions holds the rows its `TableRows` state:
     /// held to one row, the second subscription is refused as a full table, and a set held to none
     /// refuses the first.
@@ -4433,10 +4425,16 @@ mod placed_tests {
     /// read their bound from the build rather than from the limits they are held to.
     #[test]
     fn an_observer_refuses_past_the_subscriptions_its_limits_admit() {
-        let Some(limits) = lowered(|limits| limits.select_max_subscriptions(Quota::at_most(2)))
-        else {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_subscriptions(Quota::at_most(2)) {
+            // Only a build that keeps another value alone refuses two, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxSubscriptions::DOMAIN.is_singleton(),
+                "two refused where the build allows a choice: {refused}"
+            );
             return;
-        };
+        }
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         let first = observer
             .tables
@@ -4481,9 +4479,16 @@ mod placed_tests {
     fn an_observers_registries_are_each_held_to_their_own_limit() {
         use crate::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
         let answer = || BoxedQuerySink::new(|_q: &dyn QueryView, _r: &mut dyn ReplyOut| {});
-        let Some(limits) = lowered(|limits| limits.select_max_queryables(Quota::at_most(1))) else {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_queryables(Quota::at_most(1)) {
+            // Only a build that keeps another value alone refuses one, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxQueryables::DOMAIN.is_singleton(),
+                "one refused where the build allows a choice: {refused}"
+            );
             return;
-        };
+        }
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         observer
             .tables
@@ -4511,10 +4516,16 @@ mod placed_tests {
     #[cfg(feature = "liveliness-token")]
     #[test]
     fn an_observers_tokens_are_a_registry_of_its_tables_held_to_their_own_limit() {
-        let Some(limits) = lowered(|limits| limits.select_max_local_tokens(Quota::at_most(1)))
-        else {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_local_tokens(Quota::at_most(1)) {
+            // Only a build that keeps another value alone refuses one, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxLocalTokens::DOMAIN.is_singleton(),
+                "one refused where the build allows a choice: {refused}"
+            );
             return;
-        };
+        }
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         assert_eq!(observer.tables.local_tokens.register(7, "live/a"), Ok(true));
         assert_eq!(
@@ -4590,10 +4601,16 @@ mod placed_tests {
     /// and the room its end gives back holds the next.
     #[test]
     fn placed_requesters_refuse_a_get_past_their_limit() {
-        let Some(limits) = lowered(|limits| limits.select_max_pending_queries(Quota::at_most(2)))
-        else {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_pending_queries(Quota::at_most(2)) {
+            // Only a build that keeps another value alone refuses two, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxPendingQueries::DOMAIN.is_singleton(),
+                "two refused where the build allows a choice: {refused}"
+            );
             return;
-        };
+        }
         let (mut requesters, _) = requesters_in(&limits, PLACED_KEY_BYTES);
         assert!(requesters.replies.has_room());
         hold(&mut requesters, 1).expect("a row is free");
