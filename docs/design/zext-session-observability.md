@@ -1,0 +1,374 @@
+# zext: what a session's links, declarations and gets tell the program
+
+The C ABI is frozen at revision 7 and grows by additions (`docs/design/capi-abi-baseline.md`). This
+note fixes the doors that pay `debt-capi-ext-session-observability` before they are written: what a
+program reads of each link of its session (which side opened it, whether the two ends have told each
+other what they hold, what it lost after the session took it), batching that a link made later
+takes, one entity's declaration told again, a declaration watch narrowed to a key with the phase of
+each event, how a get ended, a get addressed to one node on every engine with the group the node is
+a member of as its way when no link reaches it, the node at the far end of the link each sample,
+query and reply came in over, a hold of the links' transmit admission for a test, and a session
+opened with its declarations as one step that is undone whole when a step of it fails.
+
+Every door follows the sized-struct rule of `docs/design/zext-abi-extensibility.md` section 1
+(`struct_size` first, a `size_t`; `crates/wz-capi-pico/src/sized.rs` and `sized_in.rs`), and a
+struct the library hands a callback grows only at its end, which the baseline gate reads as an
+addition (`scripts/lib/capi_abi_baseline_gate.py`, `grown`).
+
+The items of the debt and the section that pays each:
+
+| Item | Section | Capability |
+|---|---|---|
+| batching as a mode that later and reconnected links take | 1 | none (pico's own contract) |
+| the role (dialled or accepted) of each link | 2 | `link-facts` |
+| a current per-link declarations-synced state | 2 | `link-facts` |
+| a count of data lost after acceptance per link | 2 | `link-facts` |
+| redeclaring one subscriber | 3 | `redeclare` |
+| declaration watches filtered by key, with an initial/live phase and the peer's zid | 4 | `decl-watch-options` |
+| a terminal status for each liveliness get | 5 | `get-options` |
+| a targeted get on the cooperative engine with a multicast fallback and a send report | 6 | `get-options` |
+| the link peer's zid for each sample and query | 7 | `link-peer` |
+| a test hold on transmit admission | 8 | `transmit-hold` |
+| an all-or-nothing open-and-declare with unwind and a retryable close | 9 | `open-declared` |
+
+Each capability is wz's own and off by default (`default = "off"` in `deploy/wz-config.toml`): a
+build that names nothing, the zenoh-pico preset among them, has none of these doors and links none
+of their code. Each implies `unstable-api`, as the other zext doors do; `zext.h` declares each door
+under its `WZ_FEATURE_*` macro. Section 3 adds to the existing `redeclare` capability, whose door
+tells a session's whole set again: one entity's is the same act narrowed to one row.
+
+## 1. Batching that a later link takes
+
+**Upstream.** zenoh-pico keeps the batching state in its transport's common part
+(`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `uint8_t _batch_state;`), one for
+the whole unicast transport, whose peers are a list under it
+(`_z_transport_peer_unicast_slist_t *_peers;`). `zp_batch_start` sets it
+(`vendor/zenoh-pico/src/transport/transport.c` @ `ztc->_batch_state = _Z_BATCHING_ACTIVE;`), so a peer
+the transport accepts or dials while the window is open sends batched from its first message, and
+`zp_batch_stop` ends it for every peer at once.
+
+**wz before this change.** Each engine kept the window in each link
+(`SessionLinkActions::batch_start`, the link's conduits) and `batch_all` stepped the links that were
+up when it was called (`crates/wz-capi-coop/src/engine.rs`, `fn batch_all`;
+`crates/wz-capi-core/src/faces.rs`, `fn batch_start_all`). A link that came up later, a peer that
+dialled in or a link redialled after a loss, sent unbatched while the program held the window open:
+the window was a property of the links of a moment, where zenoh-pico's is the session's. That is the
+root cause of the gap, and it is a departure from the preset's own contract, so it is paid in
+`zp_batch_start` itself and needs no door.
+
+**The change.** The window is the session's: `zp_batch_start` records it and opens the window of
+every link that is up, `zp_batch_stop` withdraws it and closes and drains every link's, and a link
+that comes up while it is recorded (a dial, an accept, a redial) opens its window as it is
+established, before the first message the session sends over it. Groups are joined at the open
+only, before a program can start a window, and `batch_all` already steps every group. `zp_batch_flush` is
+unchanged. The answers of the three doors are unchanged.
+
+**Engines.** The cooperative engine records the window before `batch_all` reads which faces are up
+under the session's lock, which the bringing up of a face also holds, so a face is either up before
+the window is recorded, and stepped by `batch_all`, or brought up after it, and opens its own. Where
+the read steps each face itself the record is an atomic of the engine, so a step on a session none
+of whose faces is up still takes the session's lock not once, and the face's window is opened through
+the read's own handle on the link's actions; where the round holds every link the record is the
+core's, written under that lock. The tokio engine
+records it in its shared session beside the list of face sessions, and a face session that joins
+the list while it is recorded opens its window before it is published to the senders.
+
+**Tests.** On each engine: with the window open, a peer that dials in afterwards receives nothing of
+a put until `zp_batch_flush` (turned red by a link that opens unbatched), and a window stopped before
+the peer comes leaves its link unbatched (turned red by a recorded window that is never withdrawn).
+
+## 2. What a program reads of each link
+
+**Upstream.** zenoh-pico's `z_info_transports` and `z_info_links` hand a transport's peer zid and
+role and a link's locators, MTU and flags (`vendor/zenoh-pico/include/zenoh-pico/api/types.h`); they
+say neither which end opened the link, nor whether the two ends have told each other what they hold,
+nor what the link failed to write. zenoh 1.10.2 is the same.
+
+**The doors.**
+
+```c
+#define ZEXT_LINK_ROLE_UNSTATED 0 /* the engine cannot say */
+#define ZEXT_LINK_ROLE_DIALLED 1  /* this session opened it */
+#define ZEXT_LINK_ROLE_ACCEPTED 2 /* the peer opened it, on a port the session listens on */
+#define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session joined */
+
+typedef struct zext_link_facts_t {
+  size_t struct_size;
+  uint8_t role;                /* ZEXT_LINK_ROLE_* */
+  uint8_t declarations_synced; /* 1 once both ends told each other what they held */
+  uint8_t reserved[2];         /* zero */
+  uint64_t lost_frames;        /* frames handed to the link that it did not write */
+} zext_link_facts_t;
+
+z_result_t zext_link_facts(const z_loaned_link_t *link, zext_link_facts_t *out);
+
+typedef struct zext_session_links_t {
+  size_t struct_size;
+  size_t dialled;          /* unicast links up that the session dialled */
+  size_t accepted;         /* unicast links up that it accepted */
+  size_t dialled_synced;   /* of those, the ones whose declarations are synced */
+  size_t accepted_synced;
+  uint64_t lost_frames;    /* summed over the links up, saturating */
+} zext_session_links_t;
+
+z_result_t zext_session_links(const z_loaned_session_t *session, zext_session_links_t *out);
+```
+
+`zext_link_facts` reads the link a `z_info_links` callback or a link event is handed, as the row was
+read (the facts of a link that stands change after it). `zext_session_links` walks the session's
+links once, as `z_info_links` does, and counts them; nothing is sent and nothing waits. Both answer
+`Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under the base, nothing
+written; `Z_ERR_SESSION_CLOSED` for a closed session.
+
+- **Role.** Read off the establishment the link ran: the session that sent the InitSyn dialled it,
+  the one that answered accepted it (`SessionLinkActions::link_accepted`). A member of a group is
+  `ZEXT_LINK_ROLE_GROUP` and is counted in neither of the session's two counts. A link whose
+  handshake has not completed is not listed, as `z_info_links` lists none.
+- **Declarations synced.** Both ends have told each other what they held when the link came up: the
+  session's replay of its declarations over the link has sent its last turn (with the
+  `DeclareFinal` of the initial interest where it owes one), and the peer's own initial declarations
+  are settled (`SessionLinkActions::peer_declarations_settled`: their Final arrived, or a quiet
+  window settled an accepted link's as empty) where the two meet as peers that end them with a
+  Final; where they do not, the session's side alone. A declaration made after does not withdraw it.
+  It is read when it is asked; a link can change after.
+- **Lost frames.** The frames the session handed the link that the link did not write: the driver
+  refused the write (its writer gone, a frame past what one write holds), or the build that lends
+  each frame's memory found no slot for a frame it had built. Each such frame carried messages the
+  session had already answered as sent, so a program that reads a growing count knows its puts were
+  taken and did not leave. The count is the link's, from its establishment, and starts again with
+  the next establishment of the same endpoint. A message refused before the session answered it (a
+  congestion drop the put reports) is not counted: the program was told.
+
+**Engines.** The three facts are read where each engine reads a link's row for `z_info_links`
+(`SessionEngine::face_link_at`), so both engines answer them alike: the row
+(`wz_session_core::face::FaceLinkRow`) carries them, filled from the link's session as the row is
+read. The lost-frame count is a word of the link's transmit half (`TransportTx::emit_on_link`, the one
+seam every frame of a session leaves by), present only in a build with the session core's
+`link-loss-count`, which this capability selects. A group's rows carry its role and no count.
+
+**Why this shape.** zenoh-pico's link is a struct of upstream's layout, which cannot grow, so wz's facts
+of it ride beside it in a sized struct read through the link, and a fact added later is a member past
+the base. The two session counts are the ones a program polls before it writes (are the peers it waits
+for there and synced), so one door answers them without a callback.
+
+## 3. One entity's declarations told again
+
+**Upstream.** Neither zenoh-pico nor zenoh 1.10.2 has a door that declares an entity again; a
+receiver takes a declaration of an id it holds as the same entity
+(`zenoh/src/net/routing/hat/peer/queries.rs` @ `.and_modify(|(_, old_info)| *old_info = *info)`).
+
+**The doors.**
+
+```c
+z_result_t zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
+z_result_t zext_queryable_redeclare(const z_loaned_queryable_t *queryable);
+z_result_t zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
+```
+
+Each tells the peer of every link that is up and that the entity's links admit (its link set, when it
+was declared on one) the entity's declaration again, under its id, as `zext_redeclare` tells every
+entity. Nothing the session holds changes. The answer is `zext_redeclare`'s: the number of links told
+(0 when none is up), `Z_ERR_SESSION_CLOSED`, `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no record
+of its declarations, `Z_ERR_NULL`; and `Z_ERR_INVALID` for an entity that was undeclared.
+
+**Engines.** The cooperative engine sends the row's declaration through each face's link as its replay
+does (`Core::emit`, which judges the row's links); a face whose replay has not yet passed the row is
+not told twice, since its replay tells it. The tokio engine re-announces the row on each face the
+registry holds (`SharedSession::redeclare`'s walk, narrowed to the row).
+
+## 4. A declaration watch narrowed to a key, with the phase of each event
+
+**Upstream.** Neither upstream has a declaration watch; wz's (`zext_decl_watch_declare`) watches one
+kind of entity on every key, and names the peer only in a build with `remote-declaration-watch`.
+
+**The doors.**
+
+```c
+typedef struct zext_decl_watch_options_t {
+  size_t struct_size;
+  const z_loaned_keyexpr_t *keyexpr; /* NULL: every key */
+} zext_decl_watch_options_t;
+
+void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
+z_result_t zext_decl_watch_declare_with_options(const z_loaned_session_t *session,
+                                                zext_owned_decl_watch_t *watch, uint8_t entity,
+                                                const zext_decl_watch_options_t *options,
+                                                zext_decl_watch_fn *call,
+                                                zext_decl_watch_drop_fn *drop, void *context);
+
+#define ZEXT_DECL_PHASE_UNSTATED 0 /* a library before the phase, or a _LOST */
+#define ZEXT_DECL_PHASE_INITIAL 1  /* held by the peer when the watch was declared */
+#define ZEXT_DECL_PHASE_LIVE 2     /* declared or retracted after */
+/* appended to zext_decl_event_t: */
+  uint8_t phase;
+  uint8_t reserved_tail[7];       /* zero */
+```
+
+`zext_decl_watch_declare` is `zext_decl_watch_declare_with_options` with NULL options. A watch with a
+key is told a declaration whose key intersects it, an undeclaration of an id it was told the
+declaration of, and every `_SYNCED` and `_LOST`; the key is copied into the watch's row, so the
+program's key may be dropped once the door returns. Every event of the door names the peer: the
+capability implies `remote-declaration-watch`, so a build with this door has no event without its
+peer. Every event carries its phase, the catch-up a watch is told as it is declared `_INITIAL` and
+everything after `_LIVE`; the event grows at its end, so a program built against revision 7 reads
+the event it always read.
+
+**Engines.** Both engines judge the key where they judge the plane (`reaches`, and the tokio engine's
+observer), from the key the declaration resolves to; an undeclaration is judged by the id, which the
+watch row remembers for the declarations it was told, bounded by the session's peer declaration
+tables, so no heap grows with it.
+
+## 5. How a get ended
+
+**Upstream.** zenoh-pico's get ends with the drop of its reply closure and says no more
+(`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);  // Current interest in pico don't support timeout`);
+zenoh 1.10.2 likewise ends a get's callback with its drop.
+
+**The doors.**
+
+```c
+#define ZEXT_GET_ANSWERED 0  /* every asked peer's Final came, or no peer was asked */
+#define ZEXT_GET_TIMED_OUT 1 /* its deadline passed first */
+#define ZEXT_GET_CANCELLED 2 /* its cancellation token, or its querier's undeclaration */
+#define ZEXT_GET_CLOSED 3    /* its session closed under it */
+#define ZEXT_GET_REFUSED 4   /* the call refused it: nothing was asked */
+
+typedef void zext_get_end_fn(void *context, uint8_t end);
+
+typedef struct zext_get_options_t {
+  size_t struct_size;
+  zext_get_end_fn *ended;      /* called once, with the reply closure's context, before its drop */
+  const z_id_t *destination;   /* section 6; NULL: every node, as the upstream twin */
+  uint8_t fallback;            /* section 6 */
+  uint8_t reserved[7];         /* zero */
+  zext_send_report_t *report;  /* section 6 */
+} zext_get_options_t;
+
+void zext_get_options_default(zext_get_options_t *options);
+z_result_t zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+                    const char *parameters, z_moved_closure_reply_t *callback,
+                    z_get_options_t *options, const zext_get_options_t *ext);
+z_result_t zext_liveliness_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+                               z_moved_closure_reply_t *callback,
+                               z_liveliness_get_options_t *options, const zext_get_options_t *ext);
+```
+
+Each is its upstream twin when `ext` is NULL. `ended` is told once on every path the closure is
+consumed on, a refusal included (`ZEXT_GET_REFUSED`, before the call returns), and the closure's drop
+runs after it. The end is the get's, whatever the replies were: a liveliness get that some peers
+answered and whose deadline passed is `_TIMED_OUT`.
+
+**Engines.** Both engines hold how a pending get stands (`wz_session_core::session_tables::GetEnd`) and
+how a cancellation or a close retired it; the end travels with the reply callback's release
+(`wz_capi_port::ReplyCallback`), which the ABI hands to `ended` before the closure's drop.
+
+## 6. A get to one node, on every engine, by its group when no link reaches it, with a report
+
+**Upstream.** Neither upstream addresses a get to one node. wz's `zext_get_to_peer` does on the tokio
+engine and refuses on the cooperative one.
+
+**The members of `zext_get_options_t`.**
+
+- `destination`: the get is asked of the node it names and of no other: on the link that reaches it,
+  not of the session's own queryables, never widened. A node no link reaches is asked nothing, unless
+  `fallback` says otherwise.
+- `fallback`: `ZEXT_GET_FALLBACK_NONE` (0) or `ZEXT_GET_FALLBACK_GROUP` (1): a node no link reaches
+  that is a member of a group the session joined is asked through that group, a multicast datagram
+  every member reads and the others' queryables do not answer (the request names the node). A
+  member's answer comes back over the group.
+- `report`: written before the door returns, the outcome of the ask as `zext_send_report_t` states it
+  (`docs/design/zext-publication-options.md` section 1), with the way it went: on a link, through a
+  group, or not at all.
+
+The destination is admitted by the session's `targeted-query` policy, as `zext_get_to_peer`'s is.
+
+**Engines.** The cooperative engine honours the get's target (`QueryOptionsOf::target_peer`) in the
+fan of its legs: one leg, on the face whose peer is the node, or on the group whose member table
+holds it under the fallback; its link-set refusal of a target (`StatementNotHonoured::TargetPeer`)
+is lifted where `publish-target`'s face test is built. The tokio engine adds the group fallback to
+its existing target.
+
+## 7. The node at the far end of each message's link
+
+**Upstream.** zenoh-pico's sample carries the source's zid only where the publisher stated it
+(`z_sample_source_info`); which link a sample, a query or a reply came in over is not said. A routed
+message's source is not the node the link reaches.
+
+**The doors.**
+
+```c
+z_result_t zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
+z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
+z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+```
+
+`Z_OK` with the zid the link's handshake gave; `Z_ERR_INVALID` for a message that came from the
+session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A clone keeps it.
+
+**Engines.** The dispatch of a message knows its face; the face's zid travels with the sample, the
+query and the reply views (`wz_session_core::sink::SampleRef`, the query and reply views) as a
+`SessionZid` by value, in a build with the session core's `link-peer`, which this capability
+selects.
+
+## 8. A hold of the links' transmit admission, for a test
+
+**The door.**
+
+```c
+z_result_t zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,
+                                      uint32_t timeout_ms);
+```
+
+`hold` true takes the transmit admission of every link up when it is called (the place each send on
+the link holds), on the calling thread, waiting at most `timeout_ms` in all (0: one try each); a put
+from another thread then finds every link held, as one behind a slow writer does, and answers as its
+congestion control says. `hold` false lets them go, from the thread that took them. `Z_OK`;
+`Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_ERR_INVALID` for a hold
+already held, a release with none, or a release from another thread; `Z_ERR_SESSION_CLOSED`. A link
+that comes up after is not held. A capability of its own, `transmit-hold`, which no release profile
+names.
+
+## 9. A session opened with its declarations, as one step
+
+**The doors.**
+
+```c
+#define ZEXT_DECLARE_SUBSCRIBER 0
+#define ZEXT_DECLARE_QUERYABLE 1
+#define ZEXT_DECLARE_PUBLISHER 2
+#define ZEXT_DECLARE_TOKEN 3
+
+typedef struct zext_declaration_t {
+  size_t struct_size;
+  uint8_t kind;                        /* ZEXT_DECLARE_* */
+  const z_loaned_keyexpr_t *keyexpr;
+  void *callback;                      /* the kind's moved closure; NULL for a publisher, a token */
+  void *options;                       /* the kind's upstream options; NULL for the defaults */
+  void *entity;                        /* the kind's owned handle, written when the open succeeds */
+} zext_declaration_t;
+
+z_result_t zext_open_declared(z_owned_session_t *session, z_moved_config_t *config,
+                              const z_open_options_t *options, zext_declaration_t *declarations,
+                              size_t count);
+z_result_t zext_close_declared(z_loaned_session_t *session, zext_declaration_t *declarations,
+                               size_t count);
+```
+
+`zext_open_declared` makes the session and declares every entity before the session's first link is
+up, so every peer is told the whole set in its first replay; a step that fails undoes every step
+before it, in reverse, and the session is not opened: every handle is left null and every closure is
+dropped. `zext_close_declared` undeclares the entities and closes the session; a step that cannot be
+finished now (a callback of the session still running on another thread) leaves the entities and the
+session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
+
+## 10. Order and what needs a ruling
+
+- Sections 1, 2, 3 and 5 rest on facts each engine holds already; they land first, each in its own
+  commit with its tests.
+- Section 6's report is `zext_send_report_t` of the publication options' lane; it lands after that
+  lane, and the member is appended to `zext_get_options_t` past the others if the struct lands first.
+- Sections 4, 7, 8 and 9 change what an engine carries (a key in a watch row, a zid in a message view,
+  a hold kept across calls, an open that holds its links until its declarations are in); each is its
+  own commit, and what is not landed with this lane is carried by the debt under its section.
+- The generated configuration (the Kconfig, the `WZ_FEATURE_*` defines) and the ABI baselines are
+  written by the integration.
