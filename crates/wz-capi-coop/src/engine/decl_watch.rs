@@ -1423,8 +1423,8 @@ mod tests {
     use crate::arena::{AllocatorMemory, SessionArena};
 
     /// A store of keys for the watches' keys, of the form the build's tables take: a key arena of
-    /// its own where they take their memory at the open, and a budget's handle that keeps no key
-    /// where they take it on use.
+    /// its own where they take their memory at the open, and a budget's handle with room for a
+    /// watch's key where they take it on use.
     #[cfg(not(wz_on_use))]
     fn keys() -> KeyStore {
         let bytes = wz_session_core::key_arena::KeySpace::span_bytes(256).expect("a small arena");
@@ -1436,7 +1436,14 @@ mod tests {
     /// See the form whose tables take their memory at the open.
     #[cfg(wz_on_use)]
     fn keys() -> KeyStore {
-        KeyStore::default()
+        let budget = alloc::boxed::Box::leak(alloc::boxed::Box::new(
+            wz_session_core::on_use::KeyBudget::new(
+                256,
+                SessionLimits::defaults().max_keyexpr_bytes_held(),
+            ),
+        ));
+        // SAFETY: the budget is leaked: it neither moves nor is let go of while any key lives.
+        unsafe { budget.keys() }
     }
     #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     use wz_session_core::decl_sink::BorrowedDecl;
