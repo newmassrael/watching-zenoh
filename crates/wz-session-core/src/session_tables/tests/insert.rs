@@ -85,7 +85,10 @@ fn an_undo_takes_back_the_row_and_the_declaration_it_made() {
     let undone = tables
         .undeclare_row(inserted.entity.row)
         .expect("the row stands");
-    assert!(matches!(undone.taken, Some(TakenRow::Subscriber(1))));
+    assert!(matches!(
+        undone.taken,
+        Some(TakenRow::Listener(Listener::Samples(1)))
+    ));
     assert_eq!(
         (undone.keyexpr, undone.named),
         (Some(made.id), None),
@@ -163,7 +166,10 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         .unwrap_err();
     assert_eq!(refused.at, InsertStep::Entity);
     assert_eq!(refused.refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.refused.callback, TakenRow::Subscriber(2)));
+    assert!(matches!(
+        refused.refused.callback,
+        TakenRow::Listener(Listener::Samples(2))
+    ));
     assert_eq!(refused.refused.kept, (None, None));
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
 
@@ -224,7 +230,10 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
         .unwrap_err();
     assert_eq!(refused.at, InsertStep::Key, "at the key");
     assert_eq!(refused.refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.refused.callback, TakenRow::Token));
+    assert!(matches!(
+        refused.refused.callback,
+        TakenRow::Listener(Listener::Token(_))
+    ));
 
     tables.limit_to(&rows());
     let refused = tables
@@ -238,7 +247,10 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
         (refused.at, refused.refused.why),
         (InsertStep::Key, RegisterError::IdsExhausted)
     );
-    assert!(matches!(refused.refused.callback, TakenRow::Subscriber(1)));
+    assert!(matches!(
+        refused.refused.callback,
+        TakenRow::Listener(Listener::Samples(1))
+    ));
     assert_eq!(tables.keyexprs().len(), 0);
     assert_eq!(tables.subscribers().len(), 0);
 

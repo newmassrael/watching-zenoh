@@ -2793,14 +2793,10 @@ pub(super) fn next_history_token<'a>(
     };
     let mut after = cursor.after;
     // A subscriber limited to a set is handed the tokens of the faces its links admit alone.
-    let links = app
-        .tables
-        .liveliness_subscribers()
-        .iter()
-        .find(|(_, row)| u64::from(row.id()) == id)
-        .map_or(
-            wz_session_core::link_restriction::RowLinks::ANY,
-            |(_, row)| row.links(),
+    let links =
+        wz_session_core::declare::liveliness_subscriber::LocalLivelinessSubscribers::links_of(
+            app.tables.liveliness_subscribers(),
+            id,
         );
     loop {
         let admitted = faces

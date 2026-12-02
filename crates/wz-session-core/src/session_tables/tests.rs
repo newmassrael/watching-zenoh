@@ -457,9 +457,8 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
 /// One walk over a table named as data takes out each drained row once, as its kind's variant.
 /// Every kind of entity with a callback is a row of one table, so any of their names walks every
 /// kind. The CONTROL is the walk while the calls still run, which takes nothing. Turned red by an
-/// arm of `release_drained_row` that walks a table of its own for a kind or wraps another kind's
-/// variant (`TakenRow::of_listener`), and by one that answers a table whose rows hold no callback
-/// with a row.
+/// arm of `release_drained_row` that walks a table of its own for a kind or hands a row under
+/// another kind's variant, and by one that answers a table whose rows hold no callback with a row.
 #[test]
 fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
     let mut tables = latched_tables();
@@ -520,19 +519,19 @@ fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
     assert!(
         matches!(
             tables.release_drained_row(DeclaredTable::Queryables, &mut cursor),
-            Some(TakenRow::Subscriber(_))
+            Some(TakenRow::Listener(Listener::Samples(_)))
         ),
         "the queryables' name walks the one table, its first drained row a subscriber's"
     );
     assert!(tables.queryables().holds_slot(qbl.handle));
     assert!(matches!(
         tables.release_drained_row(DeclaredTable::Subscribers, &mut cursor),
-        Some(TakenRow::Queryable(_))
+        Some(TakenRow::Listener(Listener::Queries(_)))
     ));
     assert!(
         matches!(
             tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut cursor),
-            Some(TakenRow::LivelinessSubscriber(_))
+            Some(TakenRow::Listener(Listener::Tokens(_)))
         ),
         "the same table's next drained row, as its kind's variant"
     );
@@ -778,7 +777,7 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
     let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
     assert!(matches!(
         live.taken,
-        Some(TakenRow::LivelinessSubscriber(2))
+        Some(TakenRow::Listener(Listener::Tokens(2)))
     ));
     assert!(
         live.retraction.is_none(),
@@ -2716,7 +2715,10 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let undeclared = tables
         .undeclare_row(word)
         .expect("a walk of the table's slots undeclares a token");
-    assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
+    assert!(matches!(
+        undeclared.taken,
+        Some(TakenRow::Listener(Listener::Token(_)))
+    ));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
 }
@@ -2916,7 +2918,10 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     let undeclared = tables
         .undeclare_row(word)
         .expect("a walk of the table's slots undeclares a queryable");
-    assert!(matches!(undeclared.taken, Some(TakenRow::Queryable(2))));
+    assert!(matches!(
+        undeclared.taken,
+        Some(TakenRow::Listener(Listener::Queries(2)))
+    ));
     assert_eq!(undeclared.id, qbl.id);
     assert!(!tables.queryables().holds_slot(qbl.handle));
 }
@@ -7377,8 +7382,8 @@ fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
             "each is retracted by its id"
         );
         taken.push(match undeclared.taken.unwrap() {
-            TakenRow::Subscriber(n) => (0, n),
-            TakenRow::LivelinessSubscriber(n) => (3, n),
+            TakenRow::Listener(Listener::Samples(n)) => (0, n),
+            TakenRow::Listener(Listener::Tokens(n)) => (3, n),
             _ => (9, 0),
         });
     }
@@ -7442,11 +7447,11 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
         .map(|row| {
             let undeclared = tables.undeclare_row(*row).unwrap();
             let (kind, callback) = match undeclared.taken.unwrap() {
-                TakenRow::Subscriber(n) => (0, n),
-                TakenRow::Queryable(n) => (1, n),
-                TakenRow::Token => (2, 0),
-                TakenRow::LivelinessSubscriber(n) => (3, n),
-                TakenRow::WriteFilter => (4, 0),
+                TakenRow::Listener(Listener::Samples(n)) => (0, n),
+                TakenRow::Listener(Listener::Queries(n)) => (1, n),
+                TakenRow::Listener(Listener::Token(_)) => (2, 0),
+                TakenRow::Listener(Listener::Tokens(n)) => (3, n),
+                TakenRow::Uncalled => (4, 0),
             };
             (undeclared.id, kind, callback)
         })
@@ -7543,12 +7548,18 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
-    assert!(matches!(refused.callback, TakenRow::Queryable(5)));
+    assert!(matches!(
+        refused.callback,
+        TakenRow::Listener(Listener::Queries(5))
+    ));
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
-    assert!(matches!(refused.callback, TakenRow::Token));
+    assert!(matches!(
+        refused.callback,
+        TakenRow::Listener(Listener::Token(_))
+    ));
 }
 
 /// A write filter is declared by the one declaration of every kind: its row is in the Interests'
@@ -7609,7 +7620,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), filter(None))
         .unwrap_err();
-    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    assert!(matches!(refused.callback, TakenRow::Uncalled));
     let token = fixed
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
         .unwrap();
@@ -7708,7 +7719,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::IdsExhausted, "an entity's");
-    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    assert!(matches!(refused.callback, TakenRow::Uncalled));
 }
 
 /// A write filter is admitted as every entity is: it holds the declaration its key is named by only
@@ -7762,7 +7773,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
-    assert!(matches!(refused.callback, TakenRow::WriteFilter));
+    assert!(matches!(refused.callback, TakenRow::Uncalled));
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
@@ -7993,7 +8004,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(
-        matches!(refused.callback, TakenRow::Subscriber(2)),
+        matches!(refused.callback, TakenRow::Listener(Listener::Samples(2))),
         "handed back"
     );
     let qbl = tables
@@ -8074,7 +8085,10 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity("t", KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.callback, TakenRow::Token));
+    assert!(matches!(
+        refused.callback,
+        TakenRow::Listener(Listener::Token(_))
+    ));
     let subscriber = tables
         .declare_entity(
             "s",
@@ -8442,6 +8456,42 @@ fn keeps_each_kind_at_its_own_size<F: RowCallbacks, P: Storage>() {
         size_of::<TokenRow<F, P>>() < any,
         "a token's row holds no callback"
     );
+}
+
+/// A declaration takes its place in the column of its callback's kind, the callback with it; a
+/// column with no place left hands the callback back under its own kind and takes nothing. The
+/// CONTROL is tables whose columns grow on use, where a subscriber's callback finds the first place
+/// of the subscribers' column and is handed back as it went in. Turned red by an arm of
+/// `Entities::vacant_for` or `PlacedRow::into_callback` that reaches another kind's column or
+/// hands the callback back under another kind's variant.
+#[test]
+fn a_place_is_taken_in_the_column_of_the_callbacks_kind() {
+    let mut tables = Tables::new();
+    match tables.entities.vacant_for(Listener::Samples(4)) {
+        Ok((_, place, placed)) => {
+            assert_eq!(place, 0);
+            assert!(matches!(placed.into_callback(), Listener::Samples(4)));
+        }
+        Err(_) => panic!("a column that grows on use has a place"),
+    }
+    // Lent no places, every column refuses its row.
+    let mut lent = Entities::<Calls, Lent>::new();
+    assert!(matches!(
+        lent.vacant_for(Listener::Samples(1)),
+        Err(Listener::Samples(1))
+    ));
+    assert!(matches!(
+        lent.vacant_for(Listener::Tokens(2)),
+        Err(Listener::Tokens(2))
+    ));
+    assert!(matches!(
+        lent.vacant_for(Listener::Token(())),
+        Err(Listener::Token(()))
+    ));
+    assert!(matches!(
+        lent.vacant_for(Listener::Queries(3)),
+        Err(Listener::Queries(3))
+    ));
 }
 
 /// Each kind's column of the relation of entities keeps its rows at their own kind's size, in

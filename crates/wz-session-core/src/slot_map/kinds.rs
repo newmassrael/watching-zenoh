@@ -466,6 +466,16 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         Some((handle, kind))
     }
 
+    /// [`Self::next_live`] with the row's place in its kind's column: a walk of no row type, which
+    /// reads each row through the column its kind names.
+    pub fn next_live_at(
+        &self,
+        cursor: &mut usize,
+        kinds: KindMask,
+    ) -> Option<(Handle<K>, u8, u16)> {
+        self.next_at(cursor, State::Live, kinds)
+    }
+
     /// The next retired row at or after `cursor` of a kind in `kinds`, the cursor moved past it:
     /// one removed while pinned, which keeps its slot until its last pin is given back. Its handle,
     /// its kind and its place in its kind's column.
