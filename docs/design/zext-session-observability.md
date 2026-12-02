@@ -384,11 +384,25 @@ session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
 ## 10. Order and what needs a ruling
 
 - Sections 1, 2, 3 and 5 rest on facts each engine holds already; they land first, each in its own
-  commit with its tests.
+  commit with its tests. Section 2 lands without the lost-frame count, which needs a word the
+  session core's transmit half does not keep yet; section 5 lands without the report and with
+  `fallback` taking 0 alone, as section 6 says.
 - Section 6's report is `zext_send_report_t` of the publication options' lane; it lands after that
   lane, and the member is appended to `zext_get_options_t` past the others if the struct lands first.
-- Sections 4, 7, 8 and 9 change what an engine carries (a key in a watch row, a zid in a message view,
-  a hold kept across calls, an open that holds its links until its declarations are in); each is its
-  own commit, and what is not landed with this lane is carried by the debt under its section.
+  Its destination on the cooperative engine and its group fallback need the engine's fan of legs to
+  honour a target, which it refuses today (`StatementNotHonoured::TargetPeer`); until then the door
+  answers `ZEXT_ERR_UNSUPPORTED` there for a destination, as `zext_get_to_peer` does.
+- Sections 4, 7, 8 and 9 change what an engine carries; each is its own commit, and what is not
+  landed with this lane is carried by the debt under its section. What each needs:
+  - 4: the key of a watch held in its row on both engines and judged where the plane is
+    (`reaches`), the phase carried by the event from the catch-up and the live paths, and an
+    undeclaration judged by the key its id was declared on, which the peer tables drop as the id
+    is unbound (`RemoteDeclPeer`'s undeclare), so the table hands it to its observers first.
+  - 7: the link's peer carried by the sample, query and reply views of the session core and kept by
+    the pico objects that hold them, whose sizes are pico's and need a ruling to grow.
+  - 8: a hold of each face's send place kept across calls on the cooperative engine's every form of
+    send places (each face's own, or the session's one), and the tokio engine's answer.
+  - 9: an open that holds its links until its declarations are in, so the first replay of every
+    link carries the whole set, on both engines.
 - The generated configuration (the Kconfig, the `WZ_FEATURE_*` defines) and the ABI baselines are
   written by the integration.
