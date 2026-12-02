@@ -45,8 +45,8 @@ pub enum ConfigSpaceRefusal {
 
 /// Write a node's config-write subscription pattern,
 /// `@/<zid>/<whatami>/config/**`, into `out`.
-pub fn write_config_space_pattern(
-    out: &mut dyn core::fmt::Write,
+pub fn write_config_space_pattern<W: core::fmt::Write + ?Sized>(
+    out: &mut W,
     zid_hex: &str,
     whatami: &str,
 ) -> core::fmt::Result {
