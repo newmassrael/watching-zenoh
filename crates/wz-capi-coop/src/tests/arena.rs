@@ -1013,27 +1013,6 @@ fn the_plan_lays_out_no_delivery_lane() {
     assert!(parts.iter().all(|part| !part.starts_with("delivery")));
 }
 
-/// The plan lays out one place for each step lend the open places in the arena
-/// (`crate::engine::StepPlaces`): the registry's and the reassembly Router's, a cell each, and no
-/// registry's where the read steps its one link itself and dispatches under the session's lock;
-/// none where the build fixes the session's shape and the places lie in its region
-/// (`StatePlaces::steps`). Turned red by a plan that leaves a lend out, whose open would place it
-/// past what the arena has, or that reserves one the open never places, which lending every row
-/// would leave empty.
-#[test]
-fn the_plan_lays_out_the_places_the_session_lends_in_for_a_step() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    assert!(
-        built.rows().all(|row| row.part() != "registry lend"),
-        "a read that steps its one link, or a region, lends no registry from the arena"
-    );
-    assert!(
-        built.rows().all(|row| row.part() != "router lend"),
-        "the region holds the Router's place"
-    );
-}
-
 /// The faces' rooms lie in the arena: their places, a place for each set of face tables, are rows
 /// of the plan the limits lay out, and the rooms themselves, whose size is the stack's waits', a
 /// row the open lays out over the links (`lay_out_open`). Turned red by a plan that leaves either

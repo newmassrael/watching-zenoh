@@ -262,25 +262,16 @@ pub enum ArenaPart {
     LinkPortDatagramSlots,
     UdpPortPeers,
     UdpPortQueue,
-    DeliveryRecords,
-    DeliveryCallbacks,
-    DeliveryKeys,
-    DeliveryRound,
-    RegistryLend,
-    RouterLend,
     DirectFaces,
     GroupRows,
     GroupReplyHeads,
     GroupReplyBodies,
     LinkRooms,
-    RoomPlaces,
     ReassemblyFlags,
     ReassemblyBuffers,
     HandedLegFlags,
     HandedLegPlaces,
     HandedLegs,
-    DeclarationWatchers,
-    PendingGets,
     PeerTables,
     FaceRows,
     PeerAliasPool,
@@ -288,12 +279,8 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     OwedTokens,
-    HeldFinals,
-    RefusedFinals,
     CacheRingFlag,
     CacheRing,
-    SessionTables,
-    KeyArena,
     LinkCellFlags,
     LinkCells,
     LinkGateFlags,
@@ -323,8 +310,6 @@ pub enum ArenaPart {
     ArenaKeep,
     RuntimeState,
     EngineState,
-    QueryPlaneState,
-    FacePlaneState,
     LinkAdmissionState,
 }
 
@@ -341,7 +326,6 @@ impl ArenaPart {
 
     /// Each part's name and the limit whose number sizes it, a row each.
     const fn names(self) -> (&'static str, &'static str) {
-        const GETS: &str = "MAX_PENDING_QUERIES + MAX_PENDING_LIVELINESS_GETS";
         match self {
             Self::EndpointTexts => ("endpoint texts", "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS"),
             Self::LinkReceiveFlags => ("link receive flags", RX_BASIS),
@@ -360,25 +344,16 @@ impl ArenaPart {
             Self::LinkPortDatagramSlots => ("link port datagram slots", "UDP_PORT_SLOTS"),
             Self::UdpPortPeers => ("udp port peers", LINK_BASIS),
             Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
-            Self::DeliveryRecords => ("delivery records", "DELIVERY_LANE_EVENTS"),
-            Self::DeliveryCallbacks => ("delivery callbacks", "DELIVERY_LANE_CALLBACKS"),
-            Self::DeliveryKeys => ("delivery keys", "MAX_KEYEXPR_BYTES"),
-            Self::DeliveryRound => ("delivery round", ""),
-            Self::RegistryLend => ("registry lend", ""),
-            Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
             Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
             Self::LinkRooms => ("link rooms", ""),
-            Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
             Self::HandedLegFlags => ("handed leg flags", "HANDED_LEG_BYTES"),
             Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
             Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
-            Self::DeclarationWatchers => ("declaration watchers", "MAX_DECL_OBSERVERS"),
-            Self::PendingGets => ("pending gets", GETS),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
             Self::FaceRows => ("face rows", "MAX_FACES + 1"),
             Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
@@ -386,12 +361,8 @@ impl ArenaPart {
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
             Self::OwedTokens => ("owed tokens", "SESSION_MAX_REMOTE_DECLS"),
-            Self::HeldFinals => ("held finals", "MAX_PENDING_FINALS"),
-            Self::RefusedFinals => ("refused finals", "MAX_PENDING_FINALS"),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
-            Self::SessionTables => ("session tables", "MAX_DECLARED_KEYEXPRS"),
-            Self::KeyArena => ("key arena", "KEY_ARENA_BYTES"),
             Self::LinkCellFlags => ("link cell flags", LINK_BASIS),
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::LinkGateFlags => ("link gate flags", LINK_BASIS),
@@ -447,8 +418,6 @@ impl ArenaPart {
             Self::ArenaKeep => ("arena keep", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
             Self::EngineState => ("engine state", ""),
-            Self::QueryPlaneState => ("query plane", ""),
-            Self::FacePlaneState => ("face plane", ""),
             Self::LinkAdmissionState => ("link admission", ""),
         }
     }
@@ -4739,7 +4708,7 @@ mod tests {
             plan.put(ArenaPart::EndpointTexts, 1, 8);
         }
         assert_eq!(plan.refused, None);
-        plan.put(ArenaPart::KeyArena, 1, 8);
+        plan.put(ArenaPart::CacheRing, 1, 8);
         assert_eq!(plan.rows().count(), ARENA_ROWS);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
     }
@@ -4757,7 +4726,7 @@ mod tests {
         let mut plan = empty_plan();
         assert_eq!(plan.reserved_bytes(), Some(0));
         plan.put(ArenaPart::EndpointTexts, 3, 8);
-        plan.put(ArenaPart::KeyArena, 1, 1);
+        plan.put(ArenaPart::CacheRing, 1, 1);
         assert_eq!(plan.reserved_bytes(), summed(&plan));
         assert!(plan.reserved_bytes() > Some(24), "both rows are counted");
         for _ in 2..ARENA_ROWS {
@@ -4765,10 +4734,10 @@ mod tests {
         }
         let full = plan.reserved_bytes();
         assert_eq!(full, summed(&plan));
-        plan.put(ArenaPart::KeyArena, 1, 4096);
+        plan.put(ArenaPart::CacheRing, 1, 4096);
         assert_eq!(plan.reserved_bytes(), full, "a refused row adds nothing");
         let mut past = empty_plan();
-        past.put(ArenaPart::KeyArena, 2, usize::MAX);
+        past.put(ArenaPart::CacheRing, 2, usize::MAX);
         assert_eq!(past.reserved_bytes(), None);
         past.put(ArenaPart::EndpointTexts, 1, 8);
         assert_eq!(
@@ -5084,9 +5053,9 @@ mod tests {
         let mut plan = empty_plan();
         assert_eq!(plan.rows().count(), 0);
         plan.put(ArenaPart::EndpointTexts, 1, 8);
-        plan.put(ArenaPart::DeliveryRecords, 2, 16);
+        plan.put(ArenaPart::LinkReceiveBuffers, 2, 16);
         let parts: alloc::vec::Vec<_> = plan.rows().map(|row| (row.part(), row.count)).collect();
-        assert_eq!(parts, [("endpoint texts", 1), ("delivery records", 2)]);
+        assert_eq!(parts, [("endpoint texts", 1), ("link receive buffers", 2)]);
         assert_eq!(
             plan.reserved_bytes(),
             plan.rows()
@@ -5094,9 +5063,9 @@ mod tests {
         );
         let mut same = empty_plan();
         same.put(ArenaPart::EndpointTexts, 1, 8);
-        same.put(ArenaPart::DeliveryRecords, 2, 16);
+        same.put(ArenaPart::LinkReceiveBuffers, 2, 16);
         assert_eq!(plan, same);
-        same.put(ArenaPart::DeliveryKeys, 1, 8);
+        same.put(ArenaPart::LinkTransmitSlots, 1, 8);
         assert_ne!(plan, same);
     }
 
