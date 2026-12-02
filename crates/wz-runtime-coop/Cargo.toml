@@ -384,7 +384,8 @@ app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
 # The transport of a session as an engine over the faces holds it (`transport::TransportState`),
 # beside its links: the ports it listens on (`listen`), its say on a second link to a node it
 # holds (`link-admission`), the groups it joined (`group`), the key-wire form of each link
-# (`shared-key-ids`), where an answer to a query goes (`queryable`), the faces a get asks
+# (`shared-key-ids`), what a link states apart from the session (`link-settings`), where an
+# answer to a query goes (`queryable`), the faces a get asks
 # (`query`) and the rows of its links it reports (`connectivity`). Each is the engine's feature
 # of the same name, which the engine forwards here; a build without one holds none of it. Without
 # `link-admission` a link is given no place in an admission before its handshake, so every link
@@ -395,6 +396,7 @@ listen = ["session-unicast-accept"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
 group = []
 shared-key-ids = ["dep:wz-session-core", "wz-session-core/shared-key-ids"]
+link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 queryable = []
 query = []
 connectivity = ["wz-session-core?/face-departures"]
