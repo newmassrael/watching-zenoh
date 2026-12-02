@@ -474,7 +474,7 @@ mod tests {
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("the same Request pins again");
         let mut unwritten = crate::bounded::PinnedCalls::<u32, 2>::new();

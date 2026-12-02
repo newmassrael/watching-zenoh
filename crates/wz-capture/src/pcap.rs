@@ -26,6 +26,71 @@
 //! explicitly here and the failure stays legible rather than "bad magic".
 //! [`crate::Dissection::from_capture`] is the entry point that dispatches
 //! between the two on the magic.
+//!
+//! # Several files joined end to end
+//!
+//! `tcpdump -C` and `-G` write one capture as a sequence of files, each a
+//! whole classic pcap with its own file header, and joining them with `cat`
+//! gives one byte stream. The walk reads that stream as one capture: a FILE
+//! HEADER where a record header would begin opens the next SECTION, as a
+//! Section Header Block opens the next section of a pcapng, and every reader
+//! of this format gets it from the one walk ([`PcapCursor`]). A section has
+//! its own byte order, timestamp unit, link type and snaplen (which this
+//! reader does not use), and a packet is read under its own section's
+//! header; [`Packet::section`] says which. Packet numbers run on across
+//! sections.
+//!
+//! ## What tells a file header from a record header
+//!
+//! The sixteen bytes at a record boundary open a file header when all three
+//! hold:
+//!
+//! 1. the first four are one of the four magics above, as stored;
+//! 2. the next four are version 2.4, in the byte order that magic declares;
+//! 3. the next eight, `thiszone` and `sigfigs`, are zero.
+//!
+//! Read as a record header in the current section's byte order, the same
+//! sixteen bytes would be a record of `incl_len` = `thiszone` = 0 bytes
+//! captured that had `orig_len` = `sigfigs` = 0 bytes on the wire, stamped
+//! with the magic as `ts_sec` and the version as `ts_frac`. The walk would
+//! then read the snaplen and the link type as the next record's `ts_sec` and
+//! `ts_frac`, and the first real record's `ts_sec` (some 1.7e9) as its
+//! `incl_len`, a length no file holds: that is where it used to stop.
+//!
+//! So a record is taken for a file header only when it is a record of a
+//! packet that had no bytes on the wire, which no capture tool writes, AND
+//! its time is one of eight. In a little-endian section `ts_sec` is
+//! `0xa1b2c3d4` (2055-12-19T16:41:56Z) or `0xa1b23c4d` (2055-12-19T07:03:41Z)
+//! with `ts_frac` 262 146, or `0xd4c3b2a1` (2083-02-11T18:10:41Z) or
+//! `0x4d3cb2a1` (2011-01-23T22:58:41Z) with `ts_frac` 67 109 376; in a
+//! big-endian one the same four seconds pair with 131 076 and 33 555 456. The
+//! one instant in the past has a fraction only a nanosecond section can hold.
+//!
+//! What the third condition costs: the format asks writers for zero in
+//! `thiszone` and `sigfigs` and readers to ignore them, and an old writer
+//! that put something else there is not recognised when its file follows
+//! another. Its header is then read as a record, as it was before this rule
+//! existed. The FIRST header of the bytes is read on its magic alone, as
+//! always.
+//!
+//! ## A pcapng after a classic pcap is refused
+//!
+//! `0A 0D 0D 0A` at a record boundary with a pcapng byte-order magic eight
+//! bytes on is [`PcapError::PcapngAfterPcap`]. As a record header that is a
+//! `ts_sec` of 1975-05-06 with an `incl_len` of `0x1A2B3C4D` or `0x4D3C2B1A`
+//! (439 041 101 or 1 295 788 826 bytes), far past the 262 144 bytes libpcap's
+//! largest snaplen allows, so no record a capture tool wrote is refused by it.
+//! [`crate::pcapng`] refuses the mirror case, a classic file header after a
+//! pcapng section, as [`crate::pcapng::PcapngError::PcapAfterPcapng`].
+//!
+//! Refused rather than read on, because no tool writes such bytes: tcpdump's
+//! rotation writes classic pcap throughout and dumpcap's ring buffer writes
+//! pcapng throughout, so a stream that changes format is two captures joined
+//! by hand. Reading it would have each whole-buffer reader of one format
+//! ([`parse`], [`crate::pcapng::parse`]) hand the rest of the buffer to the
+//! other. A capture that really is several containers, of either format, is
+//! read one container at a time through
+//! [`crate::CaptureCursor::next_container`].
 
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
@@ -53,6 +118,13 @@ pub enum PcapError {
         /// Index of the record that could not be read.
         index: usize,
     },
+    /// A pcapng Section Header Block where a record header would begin: a
+    /// pcapng joined after a classic pcap, which this reader refuses (see the
+    /// module documentation for why, and for what tells the two apart).
+    PcapngAfterPcap {
+        /// Where the Section Header Block begins.
+        offset: usize,
+    },
     /// A record's captured length ran past the end of the file.
     TruncatedRecord {
         /// Index of the record that could not be read.
@@ -79,6 +151,11 @@ pub struct Packet {
     /// Zero-based index in the file — the anchor a decoded message is
     /// ultimately reported against.
     pub index: usize,
+    /// The section the packet is in, counted from 0: `0` for every packet of
+    /// one file, and one more for each file header the walk met before it in
+    /// files joined end to end. Its header is [`PcapFile::sections`] at this
+    /// index, and says the packet's link type and timestamp unit.
+    pub section: usize,
     /// Seconds since the Unix epoch.
     pub ts_secs: u32,
     /// Sub-second part, in the unit the file header declared. Kept RAW
@@ -170,6 +247,8 @@ fn nanos_of(ts_secs: u32, ts_frac: u32, unit: TimestampUnit) -> u64 {
 pub struct PacketRef<'a> {
     /// Zero-based index in the file — the number a dissection anchors to.
     pub index: usize,
+    /// The section the packet is in, as [`Packet::section`].
+    pub section: usize,
     /// Seconds since the Unix epoch.
     pub ts_secs: u32,
     /// Sub-second part, raw, in the unit the file header declared.
@@ -198,6 +277,7 @@ impl PacketRef<'_> {
     pub fn into_packet(self) -> Packet {
         Packet {
             index: self.index,
+            section: self.section,
             ts_secs: self.ts_secs,
             ts_frac: self.ts_frac,
             data: self.data.to_vec(),
@@ -209,13 +289,55 @@ impl PacketRef<'_> {
 /// A parsed classic pcap file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcapFile {
-    /// The `LINKTYPE_*` value from the file header — what the first bytes of
-    /// each packet are ([`crate::link`]).
+    /// The `LINKTYPE_*` value from the FIRST file header — what the first
+    /// bytes of each packet of its section are ([`crate::link`]). For files
+    /// joined end to end a packet's own is [`Self::link_type_of`].
     pub link_type: u32,
-    /// Timestamp resolution.
+    /// The first file header's timestamp resolution; a packet's own is
+    /// [`Self::timestamp_unit_of`].
     pub timestamp_unit: TimestampUnit,
+    /// Every file header read, in order: one for a single file, and one per
+    /// file for files joined end to end. A packet's [`Packet::section`]
+    /// indexes it.
+    pub sections: Vec<SectionHeader>,
     /// The packets, in file order.
     pub packets: Vec<Packet>,
+}
+
+impl PcapFile {
+    /// The link type of the section `packet` is in. A packet that is not this
+    /// file's (its section is past [`Self::sections`]) gets the first one's.
+    pub fn link_type_of(&self, packet: &Packet) -> u32 {
+        self.sections
+            .get(packet.section)
+            .map_or(self.link_type, |s| s.link_type)
+    }
+
+    /// The timestamp unit of the section `packet` is in, as
+    /// [`Self::link_type_of`] reads it.
+    pub fn timestamp_unit_of(&self, packet: &Packet) -> TimestampUnit {
+        self.sections
+            .get(packet.section)
+            .map_or(self.timestamp_unit, |s| s.timestamp_unit)
+    }
+}
+
+/// One classic pcap file header a walk read: the one at the start of the
+/// bytes, and in files joined end to end each one after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionHeader {
+    /// The section the header opens, counted from 0, as [`Packet::section`]
+    /// counts it.
+    pub section: usize,
+    /// Where the header begins in the bytes walked.
+    pub offset: usize,
+    /// The `LINKTYPE_*` value the header declares for the section's packets.
+    pub link_type: u32,
+    /// The timestamp resolution its magic declares.
+    pub timestamp_unit: TimestampUnit,
+    /// The number the section's first packet takes: how many packets the
+    /// sections before it hold.
+    pub first_packet: usize,
 }
 
 /// R2373 (open-debt item 661) — why a walk over a classic pcap stopped.
@@ -258,14 +380,19 @@ pub enum Walk {
 ///
 /// See [`crate::pcapng::PcapngCursor`] for why this shape exists at all. This
 /// one is the simpler half: a classic pcap declares its link type and
-/// timestamp unit ONCE, in a 24-byte header, and then repeats a fixed record
-/// header. So the only state a resumption needs is that header's three facts,
-/// the byte offset, and the packet index — but it needs them for the same
-/// reason, and [`parse`] runs this same walk so the two cannot part.
+/// timestamp unit in a 24-byte header, and then repeats a fixed record header.
+/// So the only state a resumption needs is the current section's header
+/// facts, how many sections have begun, the byte offset, and the packet index
+/// — but it needs them for the same reason, and [`parse`] runs this same walk
+/// so the two cannot part. Files joined end to end are sections of one walk
+/// (see the module documentation).
 #[derive(Debug, Clone)]
 pub struct PcapCursor {
-    /// The file header's three facts, once it has arrived.
+    /// The header of the section being read, once the first has arrived.
     header: Option<FileHeader>,
+    /// How many file headers have been read; the section being read is one
+    /// less.
+    sections: usize,
     /// How far into the container complete records have been consumed.
     consumed: usize,
     /// The index the next packet will carry.
@@ -280,6 +407,89 @@ struct FileHeader {
     link_type: u32,
 }
 
+/// The byte order and timestamp unit a magic declares, from its four bytes as
+/// stored; `None` for four bytes that are no classic magic. `true` is a file
+/// written big-endian, which this reader calls swapped.
+fn magic_of(stored: [u8; 4]) -> Option<(bool, TimestampUnit)> {
+    match u32::from_le_bytes(stored) {
+        0xa1b2_c3d4 => Some((false, TimestampUnit::Microseconds)),
+        0xd4c3_b2a1 => Some((true, TimestampUnit::Microseconds)),
+        0xa1b2_3c4d => Some((false, TimestampUnit::Nanoseconds)),
+        0x4d3c_b2a1 => Some((true, TimestampUnit::Nanoseconds)),
+        _ => None,
+    }
+}
+
+/// The byte order and timestamp unit of the classic pcap file header `head`
+/// begins with: a magic and, in that magic's byte order, version 2.4, which
+/// are its first eight bytes. `None` for anything else, fewer than eight
+/// bytes included.
+///
+/// The pcapng walk asks this at a block boundary to name a classic pcap joined
+/// after a pcapng (`PcapngError::PcapAfterPcapng`); this walk asks it, and
+/// more, at a record boundary (`opens_a_section`).
+pub(crate) fn opens_a_file_header(head: &[u8]) -> Option<(bool, TimestampUnit)> {
+    let head: &[u8; 8] = head.get(..8)?.try_into().ok()?;
+    let (swapped, unit) = magic_of([head[0], head[1], head[2], head[3]])?;
+    let u16_at = |at: usize| {
+        let raw = [head[at], head[at + 1]];
+        if swapped {
+            u16::from_be_bytes(raw)
+        } else {
+            u16::from_le_bytes(raw)
+        }
+    };
+    (u16_at(4) == 2 && u16_at(6) == 4).then_some((swapped, unit))
+}
+
+/// What the sixteen bytes at a record boundary begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtBoundary {
+    /// A record header.
+    Record,
+    /// The next file header of files joined end to end, in this byte order
+    /// and unit.
+    FileHeader(bool, TimestampUnit),
+    /// A pcapng Section Header Block.
+    PcapngSection,
+}
+
+/// The rule the module documentation states, over the `RECORD_HEADER_LEN`
+/// bytes at a record boundary.
+fn opens_a_section(at: &[u8; RECORD_HEADER_LEN]) -> AtBoundary {
+    // The pcapng byte-order magic, stored in either order.
+    const PCAPNG_BOM: u32 = 0x1A2B_3C4D;
+    let be = |off: usize| u32::from_be_bytes([at[off], at[off + 1], at[off + 2], at[off + 3]]);
+    if be(0) == PCAPNG_SHB && (be(8) == PCAPNG_BOM || be(8) == PCAPNG_BOM.swap_bytes()) {
+        return AtBoundary::PcapngSection;
+    }
+    match opens_a_file_header(at) {
+        // `thiszone` and `sigfigs`: zero in either byte order.
+        Some((swapped, unit)) if at[8..].iter().all(|&b| b == 0) => {
+            AtBoundary::FileHeader(swapped, unit)
+        }
+        _ => AtBoundary::Record,
+    }
+}
+
+/// The link type a 24-byte file header declares, in its own byte order.
+fn link_type_of(header: &[u8], swapped: bool) -> u32 {
+    let raw = [header[20], header[21], header[22], header[23]];
+    if swapped {
+        u32::from_be_bytes(raw)
+    } else {
+        u32::from_le_bytes(raw)
+    }
+}
+
+/// What the one walk (`PcapCursor::walk`) hands its sink: each file header
+/// as it opens a section, and each packet with its section's link type and
+/// unit.
+enum Yield<'b> {
+    Section(SectionHeader),
+    Packet(u32, TimestampUnit, PacketRef<'b>),
+}
+
 impl Default for PcapCursor {
     fn default() -> Self {
         Self::new()
@@ -291,12 +501,14 @@ impl PcapCursor {
     pub fn new() -> Self {
         Self {
             header: None,
+            sections: 0,
             consumed: 0,
             index: 0,
         }
     }
 
-    /// How many bytes of the container have been consumed as COMPLETE records.
+    /// How many bytes of the container have been consumed as COMPLETE records
+    /// and file headers.
     pub fn consumed(&self) -> usize {
         self.consumed
     }
@@ -306,12 +518,20 @@ impl PcapCursor {
         self.index
     }
 
-    /// The link type the file header declared, or `None` before it arrived.
+    /// How many sections have begun: how many file headers have been read,
+    /// `0` before the first has arrived.
+    pub fn sections(&self) -> usize {
+        self.sections
+    }
+
+    /// The link type of the section being read, or `None` before the first
+    /// file header arrived.
     pub fn link_type(&self) -> Option<u32> {
         self.header.map(|h| h.link_type)
     }
 
-    /// The timestamp unit the magic declared, or `None` before it arrived.
+    /// The timestamp unit of the section being read, or `None` before the
+    /// first file header arrived.
     pub fn timestamp_unit(&self) -> Option<TimestampUnit> {
         self.header.map(|h| h.timestamp_unit)
     }
@@ -321,19 +541,20 @@ impl PcapCursor {
     ///
     /// `bytes` is the container from offset zero. A malformed magic is an
     /// error; a header or record that is merely not all there yet is
-    /// [`Halt::Partial`].
+    /// [`Halt::Partial`], and so is a NEXT file header of files joined end to
+    /// end that has not all arrived.
     ///
-    /// The sink is handed the file header's LINK TYPE and TIMESTAMP UNIT with
-    /// every packet, rather than being told to read them off the cursor
-    /// afterwards. A streaming consumer has no afterwards, and the two facts
-    /// are per-FILE in this format and per-packet in the other one — so the
-    /// sink that serves both takes them the same way.
+    /// The sink is handed the LINK TYPE and TIMESTAMP UNIT of the packet's
+    /// section with every packet, rather than being told to read them off the
+    /// cursor afterwards. A streaming consumer has no afterwards, and the two
+    /// facts are per-section in this format and per-packet in the other one —
+    /// so the sink that serves both takes them the same way.
     ///
     /// A thin owner of [`Self::advance_with`]: each packet's bytes
-    /// are copied out of the container before the sink sees them, which is what
-    /// [`parse`] wants (it keeps every packet) and what a sink that only reads
-    /// and drops does not. There is ONE walk; this and `advance_with` differ in
-    /// who owns the bytes.
+    /// are copied out of the container before the sink sees them, which is
+    /// what a sink that keeps every packet wants and what a sink that only
+    /// reads and drops does not. There is ONE walk; this and `advance_with`
+    /// differ in who owns the bytes.
     pub fn advance<F>(&mut self, bytes: &[u8], mut on: F) -> Result<Halt, PcapError>
     where
         F: FnMut(u32, TimestampUnit, Packet),
@@ -358,83 +579,105 @@ impl PcapCursor {
     /// never asks to keep costs nothing but reading its 16-byte header.
     ///
     /// Everything else — what a partial tail is, what a bad magic is, where the
-    /// cursor stands after either — is [`Self::advance`]'s, because this is the
-    /// function that body lives in.
+    /// cursor stands after either — is the one walk's, which this and
+    /// [`section_headers`] read.
     pub fn advance_with<'b, F>(&mut self, bytes: &'b [u8], mut on: F) -> Result<Walk, PcapError>
     where
         F: FnMut(u32, TimestampUnit, PacketRef<'b>) -> ControlFlow<()>,
     {
-        let header = match self.header {
-            Some(h) => h,
-            None => {
-                // A pcapng SHB is not a bad classic pcap, it is the OTHER
-                // format, and four bytes settle it. Below four, a container
-                // still being written has said nothing yet.
-                if bytes.len() < 4 {
-                    return Ok(Walk::Halted(Halt::Partial(PcapError::TruncatedFileHeader)));
-                }
-                let be_magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                if be_magic == PCAPNG_SHB {
-                    return Err(PcapError::LooksLikePcapNg);
-                }
-                // The whole header before the magic is JUDGED, which is the
-                // order `parse` has always answered in: a short file reports
-                // truncation rather than a verdict on bytes it does not have
-                // all of. A follower loses nothing by it — the same bad magic
-                // is refused as soon as the twenty-fourth byte lands.
-                if bytes.len() < FILE_HEADER_LEN {
-                    return Ok(Walk::Halted(Halt::Partial(PcapError::TruncatedFileHeader)));
-                }
-                let le_magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                let (swapped, timestamp_unit) = match le_magic {
-                    0xa1b2_c3d4 => (false, TimestampUnit::Microseconds),
-                    0xd4c3_b2a1 => (true, TimestampUnit::Microseconds),
-                    0xa1b2_3c4d => (false, TimestampUnit::Nanoseconds),
-                    0x4d3c_b2a1 => (true, TimestampUnit::Nanoseconds),
-                    other => return Err(PcapError::BadMagic(other)),
-                };
-                let raw = [bytes[20], bytes[21], bytes[22], bytes[23]];
-                let link_type = if swapped {
-                    u32::from_be_bytes(raw)
-                } else {
-                    u32::from_le_bytes(raw)
-                };
-                let h = FileHeader {
-                    swapped,
-                    timestamp_unit,
-                    link_type,
-                };
-                self.header = Some(h);
-                self.consumed = FILE_HEADER_LEN;
-                h
+        self.walk(bytes, |y| match y {
+            Yield::Section(_) => ControlFlow::Continue(()),
+            Yield::Packet(link_type, unit, p) => on(link_type, unit, p),
+        })
+    }
+
+    /// THE walk: every file header and every record COMPLETE in `bytes` beyond
+    /// [`Self::consumed`], in order.
+    fn walk<'b, F>(&mut self, bytes: &'b [u8], mut on: F) -> Result<Walk, PcapError>
+    where
+        F: FnMut(Yield<'b>) -> ControlFlow<()>,
+    {
+        if self.header.is_none() {
+            // A pcapng SHB is not a bad classic pcap, it is the OTHER
+            // format, and four bytes settle it. Below four, a container
+            // still being written has said nothing yet.
+            if bytes.len() < 4 {
+                return Ok(Walk::Halted(Halt::Partial(PcapError::TruncatedFileHeader)));
             }
-        };
+            let be_magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if be_magic == PCAPNG_SHB {
+                return Err(PcapError::LooksLikePcapNg);
+            }
+            // The whole header before the magic is JUDGED, which is the
+            // order `parse` has always answered in: a short file reports
+            // truncation rather than a verdict on bytes it does not have
+            // all of. A follower loses nothing by it — the same bad magic
+            // is refused as soon as the twenty-fourth byte lands.
+            if bytes.len() < FILE_HEADER_LEN {
+                return Ok(Walk::Halted(Halt::Partial(PcapError::TruncatedFileHeader)));
+            }
+            let stored = [bytes[0], bytes[1], bytes[2], bytes[3]];
+            let Some((swapped, timestamp_unit)) = magic_of(stored) else {
+                return Err(PcapError::BadMagic(u32::from_le_bytes(stored)));
+            };
+            if self.open_section(bytes, 0, swapped, timestamp_unit, &mut on) {
+                return Ok(Walk::Stopped);
+            }
+        }
         if bytes.len() < self.consumed {
             return Ok(Walk::Halted(Halt::Partial(
                 PcapError::TruncatedRecordHeader { index: self.index },
             )));
         }
-        let u32_at = |b: &[u8], off: usize| -> u32 {
-            let raw = [b[off], b[off + 1], b[off + 2], b[off + 3]];
-            if header.swapped {
-                u32::from_be_bytes(raw)
-            } else {
-                u32::from_le_bytes(raw)
-            }
-        };
 
         let mut off = self.consumed;
         while off < bytes.len() {
-            if off + RECORD_HEADER_LEN > bytes.len() {
+            let Some(at) = bytes
+                .get(off..off + RECORD_HEADER_LEN)
+                .and_then(|b| <&[u8; RECORD_HEADER_LEN]>::try_from(b).ok())
+            else {
                 self.consumed = off;
                 return Ok(Walk::Halted(Halt::Partial(
                     PcapError::TruncatedRecordHeader { index: self.index },
                 )));
+            };
+            match opens_a_section(at) {
+                AtBoundary::PcapngSection => {
+                    self.consumed = off;
+                    return Err(PcapError::PcapngAfterPcap { offset: off });
+                }
+                AtBoundary::FileHeader(swapped, timestamp_unit) => {
+                    // Its first sixteen bytes said what it is; the link type is
+                    // in the last four, and until they land the section has
+                    // not begun.
+                    if bytes.len() - off < FILE_HEADER_LEN {
+                        self.consumed = off;
+                        return Ok(Walk::Halted(Halt::Partial(PcapError::TruncatedFileHeader)));
+                    }
+                    let stop = self.open_section(bytes, off, swapped, timestamp_unit, &mut on);
+                    off = self.consumed;
+                    if stop {
+                        return Ok(Walk::Stopped);
+                    }
+                    continue;
+                }
+                AtBoundary::Record => {}
             }
-            let ts_secs = u32_at(bytes, off);
-            let ts_frac = u32_at(bytes, off + 4);
-            let incl_len = u32_at(bytes, off + 8) as usize;
-            let orig_len = u32_at(bytes, off + 12);
+            let Some(header) = self.header else {
+                unreachable!("the first file header was read before any record")
+            };
+            let u32_at = |off: usize| -> u32 {
+                let raw = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+                if header.swapped {
+                    u32::from_be_bytes(raw)
+                } else {
+                    u32::from_le_bytes(raw)
+                }
+            };
+            let ts_secs = u32_at(off);
+            let ts_frac = u32_at(off + 4);
+            let incl_len = u32_at(off + 8) as usize;
+            let orig_len = u32_at(off + 12);
             let body = off + RECORD_HEADER_LEN;
             let available = bytes.len() - body;
             if incl_len > available {
@@ -449,17 +692,18 @@ impl PcapCursor {
                     available,
                 })));
             }
-            let flow = on(
+            let flow = on(Yield::Packet(
                 header.link_type,
                 header.timestamp_unit,
                 PacketRef {
                     index: self.index,
+                    section: self.sections - 1,
                     ts_secs,
                     ts_frac,
                     data: &bytes[body..body + incl_len],
                     orig_len,
                 },
-            );
+            ));
             // The cursor moves past the record BEFORE the sink's answer is
             // acted on, so a walk that stops here and one that ran on leave the
             // cursor in the same place after this record.
@@ -472,6 +716,56 @@ impl PcapCursor {
         }
         Ok(Walk::Halted(Halt::Complete))
     }
+
+    /// Begin the section whose whole file header is at `bytes[at..]`, move the
+    /// cursor past it and hand it to `on`; whether `on` asked to stop.
+    fn open_section<'b, F>(
+        &mut self,
+        bytes: &[u8],
+        at: usize,
+        swapped: bool,
+        timestamp_unit: TimestampUnit,
+        on: &mut F,
+    ) -> bool
+    where
+        F: FnMut(Yield<'b>) -> ControlFlow<()>,
+    {
+        let link_type = link_type_of(&bytes[at..at + FILE_HEADER_LEN], swapped);
+        self.header = Some(FileHeader {
+            swapped,
+            timestamp_unit,
+            link_type,
+        });
+        self.sections += 1;
+        self.consumed = at + FILE_HEADER_LEN;
+        on(Yield::Section(SectionHeader {
+            section: self.sections - 1,
+            offset: at,
+            link_type,
+            timestamp_unit,
+            first_packet: self.index,
+        }))
+        .is_break()
+    }
+}
+
+/// Every file header in `bytes`, in order: one for a single classic pcap, and
+/// one per file for files joined end to end. Read by [`PcapCursor`]'s walk, so
+/// a header it does not reach is not here: the walk ends at a record or
+/// header that has not all arrived and at one that breaks the format, and the
+/// headers before it are returned. Empty for bytes that are not a classic
+/// pcap.
+pub fn section_headers(bytes: &[u8]) -> Vec<SectionHeader> {
+    let mut out = Vec::new();
+    // Where the walk stopped and why is not this answer: the headers before
+    // the stop are.
+    let _ = PcapCursor::new().walk(bytes, |y| {
+        if let Yield::Section(s) = y {
+            out.push(s);
+        }
+        ControlFlow::Continue(())
+    });
+    out
 }
 
 /// Parse a whole classic pcap file from memory.
@@ -486,23 +780,29 @@ impl PcapCursor {
 /// this is one of its two callers, so the reader of a GROWING container is the
 /// same reader rather than a second one.
 pub fn parse(bytes: &[u8]) -> Result<PcapFile, PcapError> {
-    let mut cursor = PcapCursor::new();
+    let mut sections = Vec::new();
     let mut packets = Vec::new();
-    let halt = cursor.advance(bytes, |_, _, p| packets.push(p))?;
-    // A FILE does not grow, so the tail a follower would wait for is this
-    // reader's truncation.
-    if let Halt::Partial(e) = halt {
-        return Err(e);
+    let walk = PcapCursor::new().walk(bytes, |y| {
+        match y {
+            Yield::Section(s) => sections.push(s),
+            Yield::Packet(_, _, p) => packets.push(p.into_packet()),
+        }
+        ControlFlow::Continue(())
+    })?;
+    match walk {
+        Walk::Halted(Halt::Complete) => {}
+        // A FILE does not grow, so the tail a follower would wait for is this
+        // reader's truncation.
+        Walk::Halted(Halt::Partial(e)) => return Err(e),
+        Walk::Stopped => unreachable!("the sink above never asks the walk to stop"),
     }
-    let (link_type, timestamp_unit) = (
-        cursor.link_type().expect("a complete walk read the header"),
-        cursor
-            .timestamp_unit()
-            .expect("a complete walk read the header"),
-    );
+    let Some(first) = sections.first().copied() else {
+        unreachable!("a complete walk read the first file header")
+    };
     Ok(PcapFile {
-        link_type,
-        timestamp_unit,
+        link_type: first.link_type,
+        timestamp_unit: first.timestamp_unit,
+        sections,
         packets,
     })
 }
@@ -516,19 +816,49 @@ pub fn parse(bytes: &[u8]) -> Result<PcapFile, PcapError> {
 /// [`parse`] is a round trip over ONE author's belief, so the tests pair it
 /// with byte-level assertions on the header the writer emits.
 pub fn write(link_type: u32, packets: &[(u32, u32, &[u8])]) -> Vec<u8> {
+    write_as(false, TimestampUnit::Microseconds, link_type, packets)
+}
+
+/// [`write()`] in either byte order (`big_endian`) and either timestamp unit,
+/// `ts_frac` being in that unit: the four magics a joined capture's files may
+/// each carry.
+pub fn write_as(
+    big_endian: bool,
+    unit: TimestampUnit,
+    link_type: u32,
+    packets: &[(u32, u32, &[u8])],
+) -> Vec<u8> {
+    let u32_bytes = |v: u32| {
+        if big_endian {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let u16_bytes = |v: u16| {
+        if big_endian {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let magic = match unit {
+        TimestampUnit::Microseconds => 0xa1b2_c3d4u32,
+        TimestampUnit::Nanoseconds => 0xa1b2_3c4d,
+    };
     let mut out = Vec::new();
-    out.extend_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes()); // version major
-    out.extend_from_slice(&4u16.to_le_bytes()); // version minor
-    out.extend_from_slice(&0i32.to_le_bytes()); // thiszone
-    out.extend_from_slice(&0u32.to_le_bytes()); // sigfigs
-    out.extend_from_slice(&262_144u32.to_le_bytes()); // snaplen
-    out.extend_from_slice(&link_type.to_le_bytes());
+    out.extend_from_slice(&u32_bytes(magic));
+    out.extend_from_slice(&u16_bytes(2)); // version major
+    out.extend_from_slice(&u16_bytes(4)); // version minor
+    out.extend_from_slice(&u32_bytes(0)); // thiszone
+    out.extend_from_slice(&u32_bytes(0)); // sigfigs
+    out.extend_from_slice(&u32_bytes(262_144)); // snaplen
+    out.extend_from_slice(&u32_bytes(link_type));
     for (secs, frac, data) in packets {
-        out.extend_from_slice(&secs.to_le_bytes());
-        out.extend_from_slice(&frac.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&u32_bytes(*secs));
+        out.extend_from_slice(&u32_bytes(*frac));
+        out.extend_from_slice(&u32_bytes(data.len() as u32));
+        out.extend_from_slice(&u32_bytes(data.len() as u32));
         out.extend_from_slice(data);
     }
     out
@@ -830,5 +1160,297 @@ mod tests {
                 "resuming after a stop at packet {stop_at} repeated or lost a packet"
             );
         }
+    }
+
+    // ── files joined end to end ──
+
+    /// The four magics, as `write_as` takes them.
+    const EVERY_MAGIC: [(bool, TimestampUnit); 4] = [
+        (false, TimestampUnit::Microseconds),
+        (true, TimestampUnit::Microseconds),
+        (false, TimestampUnit::Nanoseconds),
+        (true, TimestampUnit::Nanoseconds),
+    ];
+
+    fn joined(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    /// Two files of every pair of magics, the second with another link type,
+    /// joined: one capture of two sections whose packets are each file's own,
+    /// read under each file's own header and numbered on across the join.
+    #[test]
+    fn two_joined_files_of_every_pair_of_magics_read_as_one_capture() {
+        let mut pairs = 0usize;
+        for (first_be, first_unit) in EVERY_MAGIC {
+            for (second_be, second_unit) in EVERY_MAGIC {
+                let a = write_as(
+                    first_be,
+                    first_unit,
+                    1,
+                    &[(7, 500, &[1, 2, 3][..]), (8, 600, &[4][..])],
+                );
+                let b = write_as(
+                    second_be,
+                    second_unit,
+                    101,
+                    &[
+                        (9, 123_456, &[5, 6][..]),
+                        (10, 0, &[][..]),
+                        (11, 1, &[7][..]),
+                    ],
+                );
+                let one = parse(&a).expect("the first file reads alone");
+                let two = parse(&b).expect("the second file reads alone");
+                let both = parse(&joined(&[&a, &b])).unwrap_or_else(|e| {
+                    panic!("{first_be}/{first_unit:?} then {second_be}/{second_unit:?}: {e:?}")
+                });
+                assert_eq!(both.packets.len(), 5);
+                assert_eq!(
+                    both.sections,
+                    alloc::vec![
+                        SectionHeader {
+                            section: 0,
+                            offset: 0,
+                            link_type: 1,
+                            timestamp_unit: first_unit,
+                            first_packet: 0,
+                        },
+                        SectionHeader {
+                            section: 1,
+                            offset: a.len(),
+                            link_type: 101,
+                            timestamp_unit: second_unit,
+                            first_packet: 2,
+                        },
+                    ]
+                );
+                // The first file's header stays the file's.
+                assert_eq!((both.link_type, both.timestamp_unit), (1, first_unit));
+                for (i, p) in both.packets.iter().enumerate() {
+                    let (alone, section, base) = if i < 2 {
+                        (&one.packets[i], 0, 0)
+                    } else {
+                        (&two.packets[i - 2], 1, 2)
+                    };
+                    assert_eq!(p.index, i, "numbers run on across the join");
+                    assert_eq!(p.section, section);
+                    assert_eq!(
+                        Packet {
+                            index: alone.index + base,
+                            section,
+                            ..alone.clone()
+                        },
+                        *p,
+                        "packet {i} read differently joined than alone"
+                    );
+                    let (link, unit) = if section == 0 {
+                        (1, first_unit)
+                    } else {
+                        (101, second_unit)
+                    };
+                    assert_eq!(both.link_type_of(p), link);
+                    assert_eq!(both.timestamp_unit_of(p), unit);
+                }
+                pairs += 1;
+            }
+        }
+        assert_eq!(pairs, 16, "every pair of magics was joined");
+    }
+
+    /// A file that holds no packet (a rotation interval nothing crossed) still
+    /// opens its section, and the section after it numbers on from the same
+    /// packet.
+    #[test]
+    fn a_joined_file_without_packets_opens_an_empty_section() {
+        let a = write(1, &[(1, 1, &[1][..])]);
+        let empty = write_as(true, TimestampUnit::Nanoseconds, 113, &[]);
+        let b = write(1, &[(2, 2, &[2][..])]);
+        let file = parse(&joined(&[&a, &empty, &b])).expect("three joined files read");
+        let firsts: Vec<(usize, u32, usize)> = file
+            .sections
+            .iter()
+            .map(|s| (s.offset, s.link_type, s.first_packet))
+            .collect();
+        assert_eq!(
+            firsts,
+            alloc::vec![(0, 1, 0), (a.len(), 113, 1), (a.len() + empty.len(), 1, 1)]
+        );
+        let sections: Vec<usize> = file.packets.iter().map(|p| p.section).collect();
+        assert_eq!(sections, alloc::vec![0, 2]);
+        assert_eq!(section_headers(&joined(&[&a, &empty, &b])), file.sections);
+    }
+
+    /// A cursor fed joined files in two pieces reads what `parse` reads whole,
+    /// at every cut. A cut inside the second file's header is a wait and not
+    /// an error: `TruncatedRecordHeader` before its sixteenth byte, which is
+    /// all a record header would need, and `TruncatedFileHeader` from there
+    /// until its link type lands.
+    #[test]
+    fn joined_files_fed_in_two_pieces_read_what_parse_reads_whole() {
+        let a = write(1, &[(1, 500_000, &[1, 2, 3][..]), (2, 0, &[4][..])]);
+        let b = write_as(
+            true,
+            TimestampUnit::Nanoseconds,
+            101,
+            &[(3, 7, &[5, 6][..]), (4, 8, &[7][..])],
+        );
+        let file = joined(&[&a, &b]);
+        let whole = parse(&file).expect("the joined files read");
+        assert_eq!(whole.packets.len(), 4);
+        let mut in_second_header = 0usize;
+        for cut in 0..=file.len() {
+            let mut cursor = PcapCursor::new();
+            let mut packets: Vec<Packet> = Vec::new();
+            let halt = cursor
+                .advance(&file[..cut], |_, _, p| packets.push(p))
+                .expect("a prefix of joined files is never malformed");
+            if (a.len()..a.len() + FILE_HEADER_LEN).contains(&cut) {
+                in_second_header += 1;
+                let expected = if cut - a.len() < RECORD_HEADER_LEN {
+                    PcapError::TruncatedRecordHeader { index: 2 }
+                } else {
+                    PcapError::TruncatedFileHeader
+                };
+                if cut > a.len() {
+                    assert_eq!(halt, Halt::Partial(expected), "cut at {cut}");
+                }
+                assert_eq!(cursor.consumed(), a.len(), "cut at {cut}");
+                assert_eq!(cursor.sections(), 1, "cut at {cut}");
+            }
+            let rest = cursor
+                .advance(&file, |_, _, p| packets.push(p))
+                .expect("the whole reads");
+            assert_eq!(rest, Halt::Complete);
+            assert_eq!(cursor.sections(), 2);
+            assert_eq!(cursor.link_type(), Some(101));
+            assert_eq!(cursor.timestamp_unit(), Some(TimestampUnit::Nanoseconds));
+            assert_eq!(
+                packets, whole.packets,
+                "the joined files split at byte {cut} read differently from whole"
+            );
+        }
+        assert_eq!(in_second_header, FILE_HEADER_LEN);
+    }
+
+    /// The sink hands each packet its own section's link type and unit.
+    #[test]
+    fn the_sink_is_handed_each_sections_link_type_and_unit() {
+        let a = write(1, &[(1, 1, &[1][..])]);
+        let b = write_as(false, TimestampUnit::Nanoseconds, 147, &[(2, 2, &[2][..])]);
+        let mut seen: Vec<(u32, TimestampUnit, usize)> = Vec::new();
+        PcapCursor::new()
+            .advance(&joined(&[&a, &b]), |l, u, p| seen.push((l, u, p.section)))
+            .expect("the joined files read");
+        assert_eq!(
+            seen,
+            alloc::vec![
+                (1, TimestampUnit::Microseconds, 0),
+                (147, TimestampUnit::Nanoseconds, 1)
+            ]
+        );
+    }
+
+    /// A walk its sink stops resumes where it stopped across the join, as
+    /// within one file.
+    #[test]
+    fn a_walk_stopped_by_its_sink_resumes_across_the_join() {
+        let a = write(1, &[(1, 1, &[1][..]), (2, 2, &[2][..])]);
+        let b = write_as(true, TimestampUnit::Microseconds, 101, &[(3, 3, &[3][..])]);
+        let file = joined(&[&a, &b]);
+        let whole = parse(&file).expect("the joined files read");
+        for stop_at in 0..whole.packets.len() {
+            let mut cursor = PcapCursor::new();
+            let walk = cursor
+                .advance_with(&file, |_, _, p| {
+                    if p.index == stop_at {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .expect("the joined files read");
+            assert_eq!(walk, Walk::Stopped);
+            let mut rest: Vec<Packet> = Vec::new();
+            cursor
+                .advance(&file, |_, _, p| rest.push(p))
+                .expect("the joined files read on");
+            assert_eq!(
+                rest,
+                whole.packets[stop_at + 1..].to_vec(),
+                "stop at {stop_at}"
+            );
+        }
+    }
+
+    /// What the rule does not take for a file header: a header whose
+    /// `thiszone` or `sigfigs` is not zero, and one of another version. Each
+    /// is read as a record, so no second section opens.
+    #[test]
+    fn a_next_header_outside_the_rule_opens_no_section() {
+        let a = write(1, &[(1, 1, &[1][..])]);
+        let b = write(1, &[(2, 2, &[2, 2, 2, 2][..])]);
+        for (what, at, value) in [
+            ("thiszone", 8, 60u8),
+            ("sigfigs", 12, 1),
+            ("minor version", 6, 3),
+        ] {
+            let mut odd = b.clone();
+            odd[at] = value;
+            let file = joined(&[&a, &odd]);
+            assert_eq!(section_headers(&file).len(), 1, "{what}");
+            if let Ok(parsed) = parse(&file) {
+                assert!(parsed.packets.iter().all(|p| p.section == 0), "{what}");
+            }
+        }
+    }
+
+    /// The overlap the module documentation counts is real, and exactly that
+    /// wide: in a little-endian nanosecond file, a record of nothing captured
+    /// and nothing on the wire at 2011-01-23T22:58:41.067109376Z is read as a
+    /// file header, and the same record that says one byte was on the wire is
+    /// a record.
+    #[test]
+    fn the_documented_overlap_is_an_empty_record_at_one_of_eight_instants() {
+        let record = |orig_len: u32| {
+            let mut file = write_as(false, TimestampUnit::Nanoseconds, 1, &[]);
+            file.extend_from_slice(&0x4d3c_b2a1u32.to_le_bytes());
+            file.extend_from_slice(&67_109_376u32.to_le_bytes());
+            file.extend_from_slice(&0u32.to_le_bytes());
+            file.extend_from_slice(&orig_len.to_le_bytes());
+            // What follows: as a header, its snaplen and link type.
+            file.extend_from_slice(&[0u8; 8]);
+            file
+        };
+        assert_eq!(section_headers(&record(0)).len(), 2);
+        let one_byte_on_the_wire = record(1);
+        assert_eq!(section_headers(&one_byte_on_the_wire).len(), 1);
+    }
+
+    /// A pcapng joined after a classic pcap is refused by name at the offset
+    /// it begins, once its byte-order magic has arrived; before that the
+    /// bytes are a record header not yet whole.
+    #[test]
+    fn a_pcapng_after_a_classic_pcap_is_refused_by_name() {
+        let a = write(1, &[(1, 1, &[1][..])]);
+        let ng = crate::pcapng::write(&[(1, 6)], &[(0, 5, &[9][..])]);
+        let file = joined(&[&a, &ng]);
+        assert_eq!(
+            parse(&file),
+            Err(PcapError::PcapngAfterPcap { offset: a.len() })
+        );
+        let mut cursor = PcapCursor::new();
+        let halt = cursor
+            .advance(&file[..a.len() + RECORD_HEADER_LEN - 1], |_, _, _| {})
+            .expect("not yet a whole record header");
+        assert_eq!(
+            halt,
+            Halt::Partial(PcapError::TruncatedRecordHeader { index: 1 })
+        );
+        assert_eq!(
+            cursor.advance(&file, |_, _, _| {}),
+            Err(PcapError::PcapngAfterPcap { offset: a.len() })
+        );
+        assert_eq!(cursor.consumed(), a.len());
     }
 }

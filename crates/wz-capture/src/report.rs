@@ -2055,6 +2055,14 @@ impl<'a> CaptureReport<'a> {
                 f.sn_without_resolution
             ));
         }
+        // What became of the SNs the gaps skipped, whenever there were any.
+        if f.sn_missing > 0 {
+            s.push_str(&format!(
+                "  sequence holes: {} frame(s) arrived late into a gap, \
+                 {} never filled, {} still open, {} untracked\n",
+                f.sn_reordered, f.sn_unfilled, f.sn_pending, f.sn_untracked
+            ));
+        }
         let scouting: usize = d.datagram_flows().iter().map(|fl| fl.scouting.len()).sum();
         if scouting > 0 {
             s.push_str(&format!("  scouting: {scouting} message(s)\n"));
@@ -3063,7 +3071,8 @@ fn framing_json(fr: &crate::FramingHealth, s: &mut String) {
 fn sequence_json(sn: &wz_session_core::passive::SnAccounting, s: &mut String) {
     s.push_str(&format!(
         "{{\"frames\":{},\"missing\":{},\"gaps\":{},\
-         \"duplicates\":{},\"out_of_window\":{},\"without_resolution\":{}}}",
+         \"duplicates\":{},\"out_of_window\":{},\"without_resolution\":{},\
+         \"reordered\":{},\"unfilled\":{},\"pending\":{},\"untracked\":{}}}",
         sn.frames,
         // The sum of the gaps the sequence numbers showed. A gap is read off the
         // wire as a distance in the session's SN window, which is as wide as
@@ -3072,11 +3081,17 @@ fn sequence_json(sn: &wz_session_core::passive::SnAccounting, s: &mut String) {
         sn.gaps,
         sn.duplicates,
         sn.out_of_window,
-        sn.without_resolution
+        sn.without_resolution,
+        // Frames, which the host held.
+        sn.reordered,
+        // Three parts of `missing`, each a sum of SNs as wide as it.
+        u64_json(sn.unfilled),
+        u64_json(sn.pending),
+        u64_json(sn.untracked)
     ));
 }
 
-/// The six counters of a [`crate::FramingHealth`]'s sequence group, in the type
+/// The ten counters of a [`crate::FramingHealth`]'s sequence group, in the type
 /// the group is written from.
 ///
 /// The group is written from the session's own accounting type so that the
@@ -3090,6 +3105,10 @@ fn sequence_of(fr: &crate::FramingHealth) -> wz_session_core::passive::SnAccount
         duplicates: fr.sn_duplicates,
         out_of_window: fr.sn_out_of_window,
         without_resolution: fr.sn_without_resolution,
+        reordered: fr.sn_reordered,
+        unfilled: fr.sn_unfilled,
+        pending: fr.sn_pending,
+        untracked: fr.sn_untracked,
     }
 }
 
@@ -4029,13 +4048,18 @@ pub fn health_text(d: &crate::Dissection) -> String {
     ));
     s.push_str(&format!(
         "  sequence: {} frame(s), {} missing, {} gap(s), {} duplicate(s), \
-         {} out of window, {} without resolution\n",
+         {} out of window, {} without resolution, {} reordered, \
+         {} unfilled, {} pending, {} untracked\n",
         fr.sn_frames,
         fr.sn_missing,
         fr.sn_gaps,
         fr.sn_duplicates,
         fr.sn_out_of_window,
-        fr.sn_without_resolution
+        fr.sn_without_resolution,
+        fr.sn_reordered,
+        fr.sn_unfilled,
+        fr.sn_pending,
+        fr.sn_untracked
     ));
     skips_text(d.skip_census(), &mut s);
     s
@@ -4075,7 +4099,7 @@ mod tests {
     /// EACH COUNTER OF THE SEQUENCE GROUP IS WRITTEN UNDER ITS OWN NAME.
     ///
     /// The group is written from the session's accounting type, and the all-links
-    /// figure reaches it through a conversion from [`crate::FramingHealth`]. Six
+    /// figure reaches it through a conversion from [`crate::FramingHealth`]. Ten
     /// different values, so a conversion that crossed two fields, or a writer
     /// that did, cannot pass on a capture whose counters happened to match.
     #[test]
@@ -4087,6 +4111,10 @@ mod tests {
             sn_duplicates: 11,
             sn_out_of_window: 13,
             sn_without_resolution: 17,
+            sn_reordered: 19,
+            sn_unfilled: 23,
+            sn_pending: 29,
+            sn_untracked: 31,
             ..crate::FramingHealth::default()
         };
         let mut json = String::new();
@@ -4094,7 +4122,8 @@ mod tests {
         assert_eq!(
             json,
             "{\"frames\":7,\"missing\":5,\"gaps\":3,\
-             \"duplicates\":11,\"out_of_window\":13,\"without_resolution\":17}"
+             \"duplicates\":11,\"out_of_window\":13,\"without_resolution\":17,\
+             \"reordered\":19,\"unfilled\":23,\"pending\":29,\"untracked\":31}"
         );
     }
 

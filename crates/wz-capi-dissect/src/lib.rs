@@ -6855,7 +6855,8 @@ pub unsafe extern "C" fn wz_dissect_live_memory(
 /// `{"document":{"name":"health","revision":R},"health":{...},
 ///   "flows_seen":{"stream":S,"datagram":D},
 ///   "datagram_sequence":{"frames":F,"missing":M,"gaps":G,"duplicates":U,
-///   "out_of_window":W,"without_resolution":N}}`
+///   "out_of_window":W,"without_resolution":N,"reordered":O,"unfilled":L,
+///   "pending":P,"untracked":T}}`
 ///
 /// `health` is the summary's `health` object byte for byte. `flows_seen` is how
 /// many flows each flow table has held, evicted ones included: the denominator
@@ -6874,6 +6875,11 @@ pub unsafe extern "C" fn wz_dissect_live_memory(
 /// interface sees them in nearly every segment it sends. The rule, and the rule
 /// for `uncorroborated_layers`, are the summary's: see
 /// `wz_dissect_pcap_summary` in `wz_dissect.h` (summary revision 6).
+///
+/// Both sequence groups carry `reordered`, `unfilled`, `pending` and
+/// `untracked` (revision 8): what became of the SNs the gaps skipped, which sum
+/// to `missing`. A flow the flow cap retires moves its `pending` into
+/// `unfilled`.
 ///
 /// # A READ, and the handle is `const` to say so
 ///
@@ -7267,6 +7273,10 @@ mod tests {
     // `wz_dissect_live_follow_next`: one capture written as two containers,
     // read by one handle, against the same capture read as one.
     mod next_container;
+
+    // Classic pcap files joined end to end, through every door that takes a
+    // container, against the same packets merged into one file.
+    mod joined_pcap;
 
     /// R311y873 — THE HEADER NAMES EVERY `payload_decode` STATE THE LIBRARY
     /// CAN EMIT.
@@ -18601,14 +18611,16 @@ mod tests {
         assert!(
             doc.contains(
                 "\"datagram_sequence\":{\"frames\":3,\"missing\":0,\"gaps\":0,\
-                 \"duplicates\":0,\"out_of_window\":0,\"without_resolution\":3}"
+                 \"duplicates\":0,\"out_of_window\":0,\"without_resolution\":3,\
+                 \"reordered\":0,\"unfilled\":0,\"pending\":0,\"untracked\":0}"
             ),
             "the datagram share is the three datagram frames alone: {doc}"
         );
         assert!(
             doc.contains(
                 "\"sequence\":{\"frames\":5,\"missing\":0,\"gaps\":0,\
-                 \"duplicates\":0,\"out_of_window\":0,\"without_resolution\":5}"
+                 \"duplicates\":0,\"out_of_window\":0,\"without_resolution\":5,\
+                 \"reordered\":0,\"unfilled\":0,\"pending\":0,\"untracked\":0}"
             ),
             "and health.sequence still holds both links: {doc}"
         );
