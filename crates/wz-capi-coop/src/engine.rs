@@ -3771,7 +3771,7 @@ struct PutOn<'a> {
     by: PutBy<'a>,
 }
 
-impl PutOn<'_> {
+impl<'a> PutOn<'a> {
     /// The write filter of the publisher whose put this is; `None` for a publish no publisher
     /// made, which no filter holds back.
     fn filter(&self) -> Option<FilterId> {
@@ -3787,6 +3787,19 @@ impl PutOn<'_> {
         match self.by {
             PutBy::Options(opts) => link_sets::of_set(link_sets::of_publish(opts)),
             PutBy::Plain(_) => RowLinks::ANY,
+        }
+    }
+
+    /// The faces and groups the put goes to, `links` and `matching` as its caller read them: of a
+    /// put addressed to one node, that node's face alone.
+    fn reach<'k>(&self, links: RowLinks, matching: Option<FilterMatch<'k>>) -> Reach<'k>
+    where
+        'a: 'k,
+    {
+        let reach = Reach::new(links, matching);
+        match self.by {
+            PutBy::Options(opts) => reach.of_publish(opts),
+            PutBy::Plain(_) => reach,
         }
     }
 }
@@ -9188,7 +9201,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// [`Self::up_wires_at`] of the faces `reach` takes a put to (`filter_scope`): those its set
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
-    /// filter counts.
+    /// filter counts; of a put addressed to one node, that node's face alone, read off what the
+    /// face's link said of its peer as it came up.
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
@@ -9196,7 +9210,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session
             .faces
             .placed()
-            .filter(move |(_, place)| reach.face(place.row))
+            .filter(move |(_, place)| {
+                reach.face(place.row)
+                    && reach.reaches_peer(|| {
+                        place
+                            .face
+                            .facts(place.row)
+                            .and_then(|facts| facts.peer.as_ref())
+                    })
+            })
             .filter_map(|(at, place)| Some((at, place.face.up(place.row)?)))
     }
 
@@ -13103,14 +13125,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
         // The session's own subscribers after the link, and nothing local when the link refused
-        // it; a plain put one of them wants was answered `NotPlain` for the general publish.
+        // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
+        // addressed to one node is that node's alone, and no subscriber of the session's.
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
-            PutBy::Options(opts) => match self.publish_to_subscribers(keyexpr, put.payload, opts) {
-                Ok(more) => sent.saturating_add(more),
-                Err(error) => return FilteredPut::Sent(Err(error)),
-            },
-            PutBy::Plain(_) => sent,
+            PutBy::Options(opts) if opts.target_peer().is_none() => {
+                match self.publish_to_subscribers(keyexpr, put.payload, opts) {
+                    Ok(more) => sent.saturating_add(more),
+                    Err(error) => return FilteredPut::Sent(Err(error)),
+                }
+            }
+            PutBy::Options(_) | PutBy::Plain(_) => sent,
         };
         FilteredPut::Sent(Ok(sent))
     }
@@ -13530,7 +13555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             send,
             head,
-            reach: Reach::new(link_sets::of_put(put.links(), key.links), key.matching),
+            reach: put.reach(link_sets::of_put(put.links(), key.links), key.matching),
         };
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
@@ -13768,7 +13793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's.
         // The faces and groups the put reaches: those of its set, and under
         // `write-filter-scope = link` those its filter sends it to, read under this take.
-        let reach = Reach::new(
+        let reach = put.reach(
             link_sets::of_put(links, key.as_ref().map_or(RowLinks::ANY, |key| key.links)),
             key.as_ref().and_then(|key| key.matching),
         );
@@ -14508,7 +14533,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 named.links,
                             ),
                             named.matching,
-                        ),
+                        )
+                        .of_publish(&opts),
                     },
                     Some(leg.dropped_on()),
                 );

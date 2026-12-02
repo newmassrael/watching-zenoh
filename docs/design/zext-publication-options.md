@@ -60,16 +60,17 @@ typedef uint8_t zext_send_outcome_t;
 typedef struct zext_send_report_t {
   size_t struct_size;          /* set by the program; written as the SIZED STRUCTS rule says */
   zext_send_outcome_t outcome;
+  uint8_t reserved[7];         /* written zero */
 } zext_send_report_t;
 
 typedef struct zext_publication_options_t {
   size_t struct_size;                        /* set by the program */
   uint32_t qos_stated;                       /* ZEXT_QOS_* of the members below the call states */
-  z_congestion_control_t congestion_control;
-  z_priority_t priority;
+  uint8_t congestion_control;                /* a z_congestion_control_t value */
+  uint8_t priority;                          /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;                       /* a z_reliability_t value */
   bool is_express;
-  z_reliability_t reliability;
-  z_moved_bytes_t *attachment;               /* consumed on every path */
+  z_moved_bytes_t *attachment;               /* spent whenever the struct is read */
   const z_id_t *destination;                 /* the one node it is sent to; NULL every node */
   zext_send_report_t *report;                /* written before the door returns; NULL none */
 } zext_publication_options_t;
@@ -94,7 +95,8 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
 - **QoS.** The members `qos_stated` names are laid over what the write is sent with: over the
   options' own on a session's write, over the publisher's declared ones on a publisher's, for this
   write only; the publisher keeps its own. A bit of `qos_stated` this library does not name is a
-  member it does not have: `ZEXT_ERR_UNSUPPORTED`, nothing sent.
+  member it does not have: `ZEXT_ERR_UNSUPPORTED`, nothing sent. A stated value the member's
+  zenoh-pico enum does not name is `Z_EINVAL`, nothing sent; a member not stated is not read.
 - **Attachment.** A delete's attachment, on either kind of delete; on a put, the put's when its
   options carry none, and `Z_EINVAL` when both carry one (two attachments for one write), both spent,
   nothing sent.
@@ -104,16 +106,24 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
   `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
   `zext_get_to_peer` never widens a get. An all-zero id is `Z_ERR_INVALID`. The session's
   `targeted-query` policy admits it, the policy that admits a call addressed to one node
-  (`ZEXT_ERR_POLICY_OFF` while it is off); see the ruling asked in section 6.
+  (`ZEXT_ERR_POLICY_OFF` while it is off); see the ruling asked in section 6. A publisher's write
+  is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is what its write
+  filter counts and its matching listeners report, fixed when it is declared (section 2 refuses
+  changing it for the same reason), and its write reaches no policy of its session; a program that
+  addresses one write to one node makes it through `zext_put`.
 - **Report.** Written last, before the door returns, on every path that reads the options: the code
   says whether the call succeeded, the outcome what became of the write. A `struct_size` of the
   report under its base refuses the call with `Z_EINVAL` before anything is sent.
-- **Order of the answers.** What the call moves in (the payload, the options' moved encoding and
-  attachment, `publication->attachment`) is spent on every path, as the upstream twin spends it;
-  then `publication` is read under the sized-struct rule (`Z_EINVAL` short of its base,
-  `ZEXT_ERR_UNSUPPORTED` for a longer struct that sets a byte past this library's), then the report's
-  size, the QoS bits, the attachments and the destination, then the write. Each refusal sends nothing
-  and writes `ZEXT_SEND_REFUSED` where the report could be read.
+- **Order of the answers.** `publication` is read first under the sized-struct rule (`Z_EINVAL`
+  short of its base, `ZEXT_ERR_UNSUPPORTED` for a longer struct that sets a byte past this
+  library's), and its attachment is spent whenever it is read, a refused struct included; a struct
+  short of its base is not read, and its attachment stays the program's. What the upstream twin
+  moves in (the payload, the options' moved encoding and attachment) is spent on every path, as the
+  twin spends it. The call is then answered in the twin's order up to the session (a null session is
+  `Z_ERR_NULL`), then by what `publication` states (its reading, the report's size, the QoS bits
+  and values, the destination's id), the two attachments, the destination's policy, then by the
+  twin's own checks of the key and the session, then the route and the write. Each refusal sends
+  nothing and writes `ZEXT_SEND_REFUSED` where the report could be read.
 
 `zext_publication_options_default` writes zero to every member past `struct_size` up to this
 library's struct (nothing stated, no attachment, no destination, no report), keeping `struct_size`,
@@ -125,21 +135,29 @@ statement of the publish (`PublishOptions::target_peer`, beside its set of links
 honours or refuses by name (`StatementNotHonoured::TargetPeer`, `ZEXT_ERR_UNSUPPORTED`, nothing
 sent): the tokio engine leaves out of its fan-out every face whose peer is another node, every group
 and its local leg; the cooperative engine does the same in the one test of a face every send makes
-(`Reach`, `crates/wz-capi-coop/src/engine/filter_scope.rs`). The zid is lent from the program's
-`z_id_t` for the call, so the statement holds no heap. The router node refuses it by name, as it
-refuses every statement of a publish.
+(`Reach`, `crates/wz-capi-coop/src/engine/filter_scope.rs`) behind its `publish-target` feature,
+which the capability selects, and refuses it by name without it. The node's identity is held by
+value in the options (`SessionZid`, at most sixteen bytes), so the statement holds no heap, and a
+face is judged by the identity its link's handshake gave it, both padded to sixteen bytes
+(`wz_session_core::peer_target::names_node`). The router node refuses it by name, as it refuses
+every statement of a publish. Whether an established link reaches the node is read at the door
+(`each_peer` of the session's engine) as the write is made: a node none reaches is reported
+`ZEXT_SEND_NO_ROUTE` and the engine is not asked.
 
 **No heap.** Nothing in this section allocates: the options are read in place, the report written
-in place, the zid lent.
+in place, the zid held by value.
 
 **Why this shape.** zenoh-pico's options structs are upstream's layout, which cannot grow; what wz
 adds to a write rides beside them in one sized struct, so a statement added later (a set of links, a
 deadline) is a member past the base and the four doors keep their signatures. `qos_stated` is a
 mask because zenoh-pico's enums give meaning to their zeros (`Z_CONGESTION_CONTROL_DROP`,
 `Z_RELIABILITY_RELIABLE`), so a zeroed member cannot mean "unstated", while a zeroed mask can. The
-report is a struct the program sizes, so the counts a later engine can state (the links written,
-the session's subscribers handed it) are members a later library fills; an outcome is the one fact
-every engine states today.
+QoS members are one byte each, not zenoh-pico's enum types, whose width is the target's C ABI's
+(an `int` on a host, one byte on a bare Arm core, `crate::c_enum`), so the struct is one layout on
+every target; neither struct has padding, so a member a later library adds lies past the bytes of
+this one on every target. The report is a struct the program sizes, so the counts a later engine
+can state (the links written, the session's subscribers handed it) are members a later library
+fills; an outcome is the one fact every engine states today.
 
 ## 2. A live publisher's settings, read and changed
 

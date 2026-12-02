@@ -982,6 +982,17 @@ locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
 # `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
 # they lie, with no heap. It reads no session, so it selects no engine.
 encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
+# `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
+# a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
+# became of it. The node is a statement of the publish (`wz-session-core`'s `publish-statements`),
+# which the cooperative engine sends only with its `publish-target`, selected here where that engine
+# is the build's; the tokio engine sends one in every build.
+publication-options = [
+    "unstable-api",
+    "wz-session-core/publish-statements",
+    "wz-capi-core?/publication-options",
+    "wz-capi-coop?/publish-target",
+]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).

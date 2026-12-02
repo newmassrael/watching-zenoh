@@ -1488,6 +1488,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_parts, wz-own door)."
 
+# What one write states beside upstream's options: a QoS of its own for this write, an attachment
+# on a delete, the one node it goes to (admitted by the session's targeted-query policy) and a report
+# of what became of it (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete). Off by
+# default (docs/design/zext-publication-options.md, section 1).
+[[capability]]
+id = "publication-options"
+kconfig = "WZ_CAP_PUBLICATION_OPTIONS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A write's own QoS, an attachment on a delete, one destination node and a send report (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, wz-own doors)."
+
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
 # is; the pico ABI forwards its links under names of its own and has none of these. The switches

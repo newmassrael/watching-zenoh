@@ -631,6 +631,7 @@ callbacks-refused = []
 # (`docs/design/zext-publication-options.md`).
 locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
+publication-options = ["unstable-api"]
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form
