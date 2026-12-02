@@ -219,13 +219,6 @@ pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
         .rides_program(cfg.transport.is_some())
 }
 
-/// `locator` when the link to it rides the program's transport (`rides_program`), `None`
-/// otherwise: the links of a config the program's transport must carry.
-#[cfg(feature = "app-transport")]
-pub(crate) fn on_program<'c>(cfg: &ConfigState, locator: Option<&'c str>) -> Option<&'c str> {
-    locator.filter(|locator| rides_program(cfg, locator))
-}
-
 /// The stacks a session opens its links over (`session_stacks`).
 #[cfg(feature = "app-transport")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
