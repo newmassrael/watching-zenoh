@@ -57,8 +57,8 @@
 //! The flag also carries the SPURIOUS-wakeup protection the generation counter
 //! it replaced was providing: `wait_while` re-parks whenever the flag is clear.
 //! `z_ping.c` needs that, because it calls `z_condvar_wait` with no predicate
-//! loop of its own (`examples/z_ping.c:87,99`), so a spurious return there
-//! records a bogus round-trip time.
+//! loop of its own (zenoh-c's `examples/z_ping.c`, at both of its waits), so a
+//! spurious return there records a bogus round-trip time.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};

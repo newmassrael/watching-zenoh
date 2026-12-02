@@ -1509,11 +1509,11 @@ pub(crate) type QueryFinals =
     std::sync::Mutex<wz_session_core::query_plane::FinalHolds<wz_session_core::bounded::OnUse>>;
 
 /// The rows of a session's queries, held to `most`, the session's `MAX_PENDING_FINALS` its
-/// observer was stated, under the build's bound; taken at the first query.
+/// observer was stated; taken at the first query. The table's storage holds a count past the
+/// build's bound, or none stated, to that bound (`BoundedVec::counted`).
 #[cfg(feature = "query-queryable")]
 pub(crate) fn query_finals(most: wz_session_core::limit_binding::Quota) -> Arc<QueryFinals> {
-    let bound = wz_session_core::caps::MAX_PENDING_FINALS;
-    let rows = most.most().map_or(bound, |most| most.min(bound));
+    let rows = most.most().unwrap_or(usize::MAX);
     Arc::new(std::sync::Mutex::new(
         wz_session_core::query_plane::FinalHolds::over(
             wz_session_core::bounded::BoundedVec::counted(rows),
