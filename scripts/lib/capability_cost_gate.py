@@ -465,9 +465,14 @@ ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
 class Removed:
     """A body a structural step took out of the source: the case whose reading of the body the step
     counted, and the definition of it that no crate's source holds again (`removed_defined`), so a
-    commit that writes the body back fails before any case is built."""
+    commit that writes the body back fails before any case is built. `within`, where given, is the
+    one source the definition is read in, a file or a directory relative to the checkout: a name
+    another crate defines too (a namesake the removal leaves standing) would be found in every
+    crate, so its row reads the removed body's own crate alone and its symbol pattern is the one
+    qualified by that crate's path."""
     case: str
     definition: str
+    within: str | None = None
 
 
 # Names removed from the source, each forbidden for good in every case that builds the cooperative
@@ -483,11 +488,26 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
 COOP_REMOVED = tuple(REMOVED)
 
 
-def removed_defined(definition: str) -> list[str]:
-    """The source files of the crates (`crates/*/src`) that hold `definition`, a removed body's
-    (`Removed.definition`): none while the body stays out of the source."""
+def removed_sources(within: str | None, root: pathlib.Path = ROOT) -> list[pathlib.Path]:
+    """The Rust sources a removed body is looked for in: every crate's (`crates/*/src`), or the one
+    file or directory `within` names. A scope the checkout does not hold is refused, since reading
+    nothing would pass whatever the source holds."""
+    if within is None:
+        return sorted((root / "crates").glob("*/src/**/*.rs"))
+    scope = root / within
+    if scope.is_file():
+        return [scope]
+    if scope.is_dir():
+        return sorted(scope.glob("**/*.rs"))
+    raise FileNotFoundError(f"a removed body's scope is not in the checkout: {within}")
+
+
+def removed_defined(definition: str, within: str | None = None,
+                    root: pathlib.Path = ROOT) -> list[str]:
+    """The source files that hold `definition`, a removed body's (`Removed.definition`), read in
+    `within` (`removed_sources`): none while the body stays out of the source."""
     held = re.compile(definition)
-    return sorted(str(path.relative_to(ROOT)) for path in CRATES.glob("*/src/**/*.rs")
+    return sorted(str(path.relative_to(root)) for path in removed_sources(within, root)
                   if held.search(path.read_text(encoding="utf-8", errors="replace")))
 
 
@@ -3796,9 +3816,41 @@ def cmd_selftest() -> int:
            all(set(REMOVED) <= set(c.forbid) for c in CASES if COOP_ENGINE in c.require))
     expect("a removed name is required of no case and waits for no control",
            not (set(REMOVED) & (required | set(CONTROL_PENDING))))
+    expect("every removed name's scope is a source the checkout holds",
+           all((ROOT / removal.within).exists()
+               for removal in REMOVED.values() if removal.within is not None))
     for pattern, removal in REMOVED.items():
+        if removal.within is not None and not (ROOT / removal.within).exists():
+            continue
         expect(f"no crate defines the removed body {pattern!r} again ({removal.case})",
-               removed_defined(removal.definition) == [])
+               removed_defined(removal.definition, removal.within) == [])
+    # A removed name with a namesake in another crate: read in every crate, the namesake is found
+    # and the row could never pass; read in its scope, only the removed body's own crate counts.
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        for crate in ("gone", "kept"):
+            (tree / "crates" / crate / "src").mkdir(parents=True)
+        (tree / "crates" / "gone" / "src" / "lib.rs").write_text("pub struct Twin;\n")
+        (tree / "crates" / "kept" / "src" / "twin.rs").write_text("pub enum Twin { A }\n")
+        twin = r"\b(?:struct|enum)\s+Twin\b"
+        expect("an unscoped read finds a removed name's namesake in another crate",
+               removed_defined(twin, root=tree)
+               == ["crates/gone/src/lib.rs", "crates/kept/src/twin.rs"])
+        expect("a removed name scoped to its crate reads that crate alone",
+               removed_defined(twin, "crates/gone/src", tree) == ["crates/gone/src/lib.rs"])
+        expect("a removed name scoped to a file reads that file alone",
+               removed_defined(twin, "crates/kept/src/twin.rs", tree)
+               == ["crates/kept/src/twin.rs"])
+        (tree / "crates" / "gone" / "src" / "lib.rs").write_text("pub struct Other;\n")
+        expect("a scoped removed name passes once its own crate no longer defines it, whatever "
+               "the namesake",
+               removed_defined(twin, "crates/gone/src", tree) == [])
+        try:
+            removed_defined(twin, "crates/missing/src", tree)
+            refused = False
+        except FileNotFoundError:
+            refused = True
+        expect("a removed name's scope that the checkout does not hold is refused", refused)
     expect("case ids are unique", len({c.id for c in CASES}) == len(CASES))
     expect("a patterned plane's own symbol matches its pattern",
            all(re.search(p, s) for p, s in (
