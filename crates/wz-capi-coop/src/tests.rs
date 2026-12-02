@@ -270,12 +270,17 @@ enum Command {
     /// crate's `interest-answer`, which a build that listens or whose session core answers has.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     AskSubscribers(u64, &'static str),
-    /// Ask the session, as Interest `.0`, for its subscribers on the key the stand-in declared as
-    /// id `.1` of its own space, those it holds now and those it declares later, aggregated, with
-    /// the key expressions: the Interest zenoh-pico's client asks the node it dials for a
-    /// publisher's write filter, which names its key by the sender's mapping with no suffix.
+    /// Ask the session, as Interest `.0`, for its declarations of the kinds `.2` on the key the
+    /// stand-in declared as id `.1` of its own space, those it holds now and those it makes later,
+    /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
+    /// dials for the write filter of a publisher (the subscribers) or of a querier (the
+    /// queryables), which names its key by the sender's mapping with no suffix.
     #[cfg(feature = "listen")]
-    AskSubscribersAggregated(u64, wz_session_core::wire_id::ExprId),
+    AskAggregated(
+        u64,
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::interest_build::InterestKinds,
+    ),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
@@ -303,6 +308,10 @@ struct Seen {
     /// The Interest each declaration Final names, in the order they arrived.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     interest_finals: Vec<u64>,
+    /// The Interest each queryable declaration that answers one names, with whether it says the
+    /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
     /// What the router's catch-all subscriber received, when it holds one.
     samples: Vec<(String, Vec<u8>)>,
@@ -787,6 +796,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) => {
                                     seen.interest_finals.push(interest);
                                 }
+                                #[cfg(all(
+                                    feature = "listen",
+                                    feature = "interest-answer",
+                                    feature = "queryable"
+                                ))]
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                    queryable,
+                                ) => {
+                                    let info = wz_session_core::queryable_info::read_queryable_info_of(
+                                        wz_session_core::ext_view::walked(
+                                            queryable.extensions.as_ref(),
+                                        ),
+                                    );
+                                    seen.queryable_answers.push((interest, info.complete));
+                                }
                                 _ => {}
                             }
                         }
@@ -928,12 +952,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_interest_subscribers(id, true, true, 0, Some(key));
             }
             #[cfg(feature = "listen")]
-            Command::AskSubscribersAggregated(id, key) => {
+            Command::AskAggregated(id, key, kinds) => {
                 use wz_session_core::interest_build::InterestKinds;
                 let _ = self.actions.send_interest_kinds(
                     id,
                     wz_session_core::session_actions::InterestAsk {
-                        kinds: InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                        kinds: InterestKinds::KEYEXPRS | kinds,
                         current: true,
                         future: true,
                         aggregate: true,

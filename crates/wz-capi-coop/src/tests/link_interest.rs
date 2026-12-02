@@ -2,20 +2,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A peer's Interest on a face the session took off its port, asked as zenoh-pico's client asks
-//! the node it dials for the write filter of a publisher (`vendor/zenoh-pico/src/net/filtering.c`
-//! @ `z_result_t _z_write_filter_create(`): the key declared in a batch of its own, then, in the
-//! next, Interest 2 for the subscribers on that key's id, current and future, restricted, aggregated
-//! and with the key expressions, the key named by the sender's mapping with no suffix. The client
-//! sends its puts only once the answer has opened its filter, so a listener that leaves the Interest
-//! unanswered never hears them. The client is a stand-in that dials the listener over a stream of
-//! the simulated world (`Sim::tcp_stand_in_dialling`), and the listener is handed to the world, so
-//! every step is a turn of it, under each seed of its list.
+//! the node it dials for the write filter of a publisher or a querier
+//! (`vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_create(`): the key
+//! declared in a batch of its own, then, in the next, an Interest for the subscribers or the
+//! queryables on that key's id, current and future, restricted, aggregated and with the key
+//! expressions, the key named by the sender's mapping with no suffix. The client sends its puts
+//! and its queries only once the answer has opened its filter, so a listener that leaves the
+//! Interest unanswered never hears them. The client is a stand-in that dials the listener over a
+//! stream of the simulated world (`Sim::tcp_stand_in_dialling`), and the listener is handed to the
+//! world, so every step is a turn of it, under each seed of its list.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
@@ -42,10 +44,12 @@ const FILTER_KEY: &str = "demo/foreign/pub";
 const FILTER_INTEREST: u64 = 2;
 
 /// A listener of the world handed to it, holding a subscriber on `demo/**` that counts what it
-/// hears, and a client stand-in that dialled it, once the listener holds the client's face and
-/// the world rests; then the client declares its key and asks its write filter's Interest, each
-/// in a batch of its own.
-fn a_client_asks_its_filters_interest(sim: &Sim) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
+/// hears on [`FILTER_KEY`], and a client stand-in that dialled it, once the listener holds the
+/// client's face and the world rests. `declare` declares what else the listener holds first.
+fn a_client_dials_the_listener(
+    sim: &Sim,
+    declare: impl FnOnce(&HandedSession),
+) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
     let listener = sim.open_handed(
         SESSION_HOST,
         CoopConfig {
@@ -73,22 +77,32 @@ fn a_client_asks_its_filters_interest(sim: &Sim) -> (HandedSession, StandIn, Arc
             },
         )
         .expect("the listener declares its subscriber");
+    declare(&listener);
     let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
     sim.turns_until("the listener to hold the client's face", || {
         listener.faces_up() == 1
     });
     sim.turns_to_rest();
+    (listener, client, heard)
+}
+
+/// The client declares `key` as [`FILTER_KEY_ID`] and then asks Interest `interest` for the
+/// declarations of `kinds` on it, each in a batch of its own, as zenoh-pico's client does. The
+/// CONTROL is the client before it asks: nothing has answered the Interest.
+fn the_client_asks(
+    sim: &Sim,
+    client: &StandIn,
+    key: &'static str,
+    interest: u64,
+    kinds: InterestKinds,
+) {
     assert!(
-        !client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST)),
+        !client.seen(|s| s.interest_finals.contains(&interest)),
         "CONTROL: nothing answers an Interest the client has not asked"
     );
-    client.send(Command::DeclareKeyexpr(FILTER_KEY_ID, FILTER_KEY));
+    client.send(Command::DeclareKeyexpr(FILTER_KEY_ID, key));
     sim.turns_to_rest();
-    client.send(Command::AskSubscribersAggregated(
-        FILTER_INTEREST,
-        FILTER_KEY_ID,
-    ));
-    (listener, client, heard)
+    client.send(Command::AskAggregated(interest, FILTER_KEY_ID, kinds));
 }
 
 /// A listener built with `interest-answer` answers the client's write filter: the subscriber on
@@ -102,7 +116,14 @@ fn a_client_asks_its_filters_interest(sim: &Sim) -> (HandedSession, StandIn, Arc
 fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, heard) = a_client_asks_its_filters_interest(&sim);
+        let (_listener, client, heard) = a_client_dials_the_listener(&sim, |_| {});
+        the_client_asks(
+            &sim,
+            &client,
+            FILTER_KEY,
+            FILTER_INTEREST,
+            InterestKinds::SUBSCRIBERS,
+        );
         sim.turns_until("the DeclareFinal of the filter's Interest", || {
             client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
         });
@@ -112,6 +133,64 @@ fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
         );
         client.push(FILTER_KEY, b"from-pico");
         sim.turns_until("the client's put", || heard.load(Ordering::SeqCst) == 1);
+    });
+}
+
+/// A listener built with `interest-answer` answers the Interest of a querier's write filter on
+/// `demo/listener/a` with one declaration under the Interest's key, stamped with its id and not
+/// complete, as the one queryable it holds there (`demo/listener/**`) is not, then its
+/// `DeclareFinal`: a BEST_MATCHING querier matches the listener, an ALL_COMPLETE one does not.
+/// Turned red by an answer to the subscribers' Interest alone (a queryables Interest answered
+/// with nothing, not even its `DeclareFinal`), an answer that loses its completeness, or one
+/// that declares each matching queryable under its own key for an aggregated Interest.
+#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+#[test]
+fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
+    use wz_capi_port::{QueryHolder, QueryableSink};
+    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    const QUERIER_INTEREST: u64 = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, client, _heard) = a_client_dials_the_listener(&sim, |listener| {
+            listener
+                .declare_entity_on_wire(
+                    "demo/listener/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        allowed_origin: Locality::Any,
+                        sink: QueryableSink::shared(
+                            |_query: &dyn QueryView,
+                             _out: &mut dyn ReplyOut,
+                             _holder: &dyn QueryHolder| {},
+                        ),
+                    },
+                )
+                .expect("the listener declares its queryable");
+        });
+        the_client_asks(
+            &sim,
+            &client,
+            "demo/listener/a",
+            QUERIER_INTEREST,
+            InterestKinds::QUERYABLES,
+        );
+        sim.turns_until("the DeclareFinal of the querier's Interest", || {
+            client.seen(|s| s.interest_finals.contains(&QUERIER_INTEREST))
+        });
+        let answers: Vec<bool> = client.seen(|s| {
+            s.queryable_answers
+                .iter()
+                .filter(|(interest, _)| *interest == QUERIER_INTEREST)
+                .map(|(_, complete)| *complete)
+                .collect()
+        });
+        assert_eq!(
+            answers,
+            [false],
+            "one declaration answers the aggregated Interest, and it is not complete"
+        );
     });
 }
 
@@ -125,7 +204,14 @@ fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
 fn a_listener_without_the_answer_leaves_a_pico_clients_filter_unanswered() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, heard) = a_client_asks_its_filters_interest(&sim);
+        let (_listener, client, heard) = a_client_dials_the_listener(&sim, |_| {});
+        the_client_asks(
+            &sim,
+            &client,
+            FILTER_KEY,
+            FILTER_INTEREST,
+            InterestKinds::SUBSCRIBERS,
+        );
         client.push(FILTER_KEY, b"from-pico");
         sim.turns_until("CONTROL: the client's put", || {
             heard.load(Ordering::SeqCst) == 1
