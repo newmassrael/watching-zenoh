@@ -630,16 +630,13 @@ object-pool|files::ext_handles_across_threads::"
     # where a build that cannot scout answers at once. The C1co lane runs the same file with `scout`.
     "wz-capi-pico|hook|-default,os-host,link-udp,scout-mcu,object-pool|--test=open_scouts_for_a_locator"
     # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
-    # the entry points of that arm answer a closed and an open session (the two tests of
-    # `files::session_check::` behind `not(multi-thread)`, with `peer` and `query`) and its FIFO
-    # drops the newest and never blocks (`handlers::tests::`). Without `single-thread` the host's
-    # locks are the threaded ones, so the harness's threads may share the build. The file's other
-    # tests open a dialler against a listener no read task accepts for, and fail in this form with
-    # the open's -102 (2026-12-03), so the first filter names the two by their shared stem. One
-    # build for the two rows, the lane's: 2 and 9 passed in 3 s and 1 s through bx on a 32-core
-    # host (2026-12-03).
-    "wz-capi-pico|lane|-default,os-host,link-udp,peer,query,object-pool|\
-files::session_check::the_single_threaded_entry_points_answer_"
+    # the entry points of that arm answer a closed and an open session, a closed session refuses
+    # its entities with a listener the program steps on its own thread (`files::session_check::`,
+    # with `peer` and `query`), and its FIFO drops the newest and never blocks
+    # (`handlers::tests::`). Without `single-thread` the host's locks are the threaded ones, so the
+    # harness's threads may share the build. One build for the two rows, the lane's: 5 and 9
+    # passed in 3 s and 1 s through bx on a 32-core host (2026-12-03).
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,query,object-pool|files::session_check::"
     "wz-capi-pico|lane|-default,os-host,link-udp,peer,query,object-pool|handlers::tests::"
     # A session's batch size stated by its config's document (`zext/limits`) through the document door:
     # three pairs of sessions open at once in one process, each held on the wire to its own size, and a
