@@ -424,6 +424,8 @@ impl<E> ReachEngine<E> {
 
     /// A holder of the engine, with a count of it taken for as long as the answer is held; `None`
     /// once its session closed, or its last holder let go.
+    // Out of line: each upgrade of a handle inlined the row's lock and the count's take.
+    #[inline(never)]
     pub(crate) fn reach(&self) -> Option<Shared<E>> {
         let row = self.row()?;
         ROWS_LOCK.with(|locked| {
