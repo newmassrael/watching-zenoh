@@ -153,7 +153,7 @@ impl<Rec> RegistryRegion<Rec> {
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
     /// handle: the application's tables are held to `tables` and every table to `limits`. The set
-    /// written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`).
+    /// written by [`Self::write_parts`] is the dial role's face's, the first place's.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` that [`Self::write_parts`] wrote and the region's walk
@@ -216,21 +216,6 @@ impl<Rec: 'static> RegistryRegion<Rec> {
             )
         }
     }
-
-    /// The row of the first place of the registry region at `at`: the dial role's face's.
-    ///
-    /// # Safety
-    /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
-    /// then placed.
-    #[cfg(test)]
-    pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
-        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
-        // null either, and the row is a column of the first of the places.
-        unsafe {
-            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace<Rec>>();
-            NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
-        }
-    }
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -246,6 +231,20 @@ mod tests {
 
     /// A zeroed `Region`, given back when dropped.
     struct Block(NonNull<Region>);
+
+    /// The row of the first place of the registry region at `at`: the dial role's face's.
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion`, which [`RegistryRegion::write_parts`] wrote and the
+    /// region's walk then placed.
+    unsafe fn dial_set<Rec: 'static>(at: NonNull<RegistryRegion<Rec>>) -> NonNull<FaceRow> {
+        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
+        // null either, and the row is a column of the first of the places.
+        unsafe {
+            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace<Rec>>();
+            NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
+        }
+    }
 
     impl Block {
         fn zeroed() -> Self {
@@ -361,9 +360,7 @@ mod tests {
         assert!(tables.subscribers().is_empty());
         // SAFETY: the row's set columns, written by `write_parts` and placed, read through the
         // row's place and not written; no record wrote its face, so nothing else of it is read.
-        let peer = unsafe {
-            FaceRow::peer_at(RegistryRegion::dial_set(Region::registry_at(block.0)).as_ptr())
-        };
+        let peer = unsafe { FaceRow::peer_at(dial_set(Region::registry_at(block.0)).as_ptr()) };
         assert_eq!(peer.finals.len(), 0);
         assert!(
             !peer.finals.has_room(),
