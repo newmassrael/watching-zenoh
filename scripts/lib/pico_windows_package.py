@@ -758,15 +758,18 @@ def parse_tree(text: str) -> set[tuple[str, str]]:
     return out
 
 
-def source_of(pkg: dict, root: pathlib.Path) -> str:
-    """Where a package came from, in words that name no machine's path."""
+def source_of(pkg: dict, roots: tuple[pathlib.Path, ...]) -> str:
+    """Where a package came from, in words that name no machine's path. A path package is named by
+    its path in the tree it is part of: the deepest of `roots` that holds it (this checkout, and the
+    pinning repository's workspace when that lies outside it, as a checkout taken in as a submodule
+    beside the workspace does). A path package under none of them is refused."""
     source = pkg.get("source")
     if source is None:
-        here = pathlib.Path(pkg["manifest_path"]).parent
-        try:
-            return "path " + here.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError as err:
-            raise Refusal(f"{pkg['name']} {pkg['version']} is a path package outside the checkout") from err
+        here = pathlib.Path(pkg["manifest_path"]).parent.resolve()
+        holding = [root.resolve() for root in roots if here.is_relative_to(root.resolve())]
+        if not holding:
+            raise Refusal(f"{pkg['name']} {pkg['version']} is a path package outside the checkout")
+        return "path " + here.relative_to(max(holding, key=lambda root: len(root.parts))).as_posix()
     if source.startswith(CRATES_IO_SOURCES):
         return "crates.io"
     return source
@@ -788,7 +791,8 @@ def license_texts(pkg_dir: pathlib.Path, license_file: str | None) -> list[pathl
     return sorted(found, key=lambda p: p.as_posix())
 
 
-def notice_rows(ids: set[tuple[str, str]], metadata: dict, root: pathlib.Path) -> tuple[list[dict], list[str]]:
+def notice_rows(ids: set[tuple[str, str]], metadata: dict,
+                roots: tuple[pathlib.Path, ...]) -> tuple[list[dict], list[str]]:
     """One row per third-party package of `ids` (packages of the workspace are the library itself
     and are left out), and the problems: a package the manifest list does not have or has twice,
     and one that names no licence."""
@@ -817,7 +821,7 @@ def notice_rows(ids: set[tuple[str, str]], metadata: dict, root: pathlib.Path) -
             "name": pkg["name"],
             "version": pkg["version"],
             "license": expression or f"see {license_file}",
-            "source": source_of(pkg, root),
+            "source": source_of(pkg, roots),
             "dir": pkg_dir,
             "texts": license_texts(pkg_dir, license_file),
         })
@@ -1764,10 +1768,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         linked_ids |= parse_tree(run(tree_args + ["-e", "normal,no-proc-macro"], workspace, env))
         all_ids |= parse_tree(run(tree_args + ["-e", "normal"], workspace, env))
     # A path package is named by its path in the tree it is part of: this checkout, or the pinning
-    # repository's workspace.
-    notice_root = ROOT if workspace.is_relative_to(ROOT) else workspace
-    linked, problems = notice_rows(linked_ids, metadata, notice_root)
-    compile_time, more = notice_rows(all_ids - linked_ids, metadata, notice_root)
+    # repository's workspace when that lies outside it (`source_of`).
+    notice_roots = (ROOT,) if workspace.is_relative_to(ROOT) else (ROOT, workspace)
+    linked, problems = notice_rows(linked_ids, metadata, notice_roots)
+    compile_time, more = notice_rows(all_ids - linked_ids, metadata, notice_roots)
     problems += more
     if problems:
         raise Refusal("the notices cannot be made: " + "; ".join(problems))
@@ -2453,7 +2457,7 @@ def selftest() -> int:
         metadata = {"workspace_members": ["ours@0.1.0"], "packages": packages}
         good = {("ours", "0.1.0"), ("dual", "1.2.3"), ("patched", "4.5.6"), ("reuse", "0.0.1"),
                 ("filed", "2.0.0"), ("bare", "3.0.0")}
-        rows, problems = notice_rows(good, metadata, root)
+        rows, problems = notice_rows(good, metadata, (root,))
         by = {row["name"]: row for row in rows}
         expect("a workspace package is the library itself and has no row", "ours" not in by)
         expect("the rows are every other package, in name order", [r["name"] for r in rows]
@@ -2472,17 +2476,33 @@ def selftest() -> int:
                [t.as_posix() for t in by["filed"]["texts"]] == ["docs/TERMS.txt"]
                and by["filed"]["license"] == "see docs/TERMS.txt")
         expect("a package that ships no text has an empty list, not a refusal", by["bare"]["texts"] == [])
-        _, problems = notice_rows({("nameless", "1.0.0")}, metadata, root)
+        _, problems = notice_rows({("nameless", "1.0.0")}, metadata, (root,))
         expect("a package that names no licence is refused by name",
                len(problems) == 1 and problems[0].startswith("nameless 1.0.0: names no licence"))
-        _, problems = notice_rows({("twice", "1.0.0")}, metadata, root)
+        _, problems = notice_rows({("twice", "1.0.0")}, metadata, (root,))
         expect("a name and version the manifest list has twice is refused", len(problems) == 1 and "2 package(s)" in problems[0])
-        _, problems = notice_rows({("ghost", "9.9.9")}, metadata, root)
+        _, problems = notice_rows({("ghost", "9.9.9")}, metadata, (root,))
         expect("a package the graph names and the list lacks is refused", len(problems) == 1 and "0 package(s)" in problems[0])
         outside = pkg("outside", "1.0.0", pathlib.Path(tmp) / "elsewhere", {"LICENSE": "x"}, license="MIT")
         try:
-            source_of(outside, root)
+            source_of(outside, (root,))
             expect("a path package outside the checkout is refused", False)
+        except Refusal:
+            pass
+        # A pinning repository: its workspace beside the checkout it takes in as a submodule.
+        pinning = pathlib.Path(tmp) / "pinning"
+        core = pkg("core-part", "1.0.0", pinning / "external" / "core" / "crates" / "part", {}, license="MIT")
+        own = pkg("own-part", "1.0.0", pinning / "dll" / "part", {}, license="MIT")
+        roots = (pinning / "external" / "core", pinning / "dll")
+        expect("a checkout's package beside a pinning workspace is named in the checkout",
+               source_of(core, roots) == "path crates/part")
+        expect("the pinning workspace's own package is named in the workspace",
+               source_of(own, roots) == "path part")
+        expect("the deepest tree that holds a package names it",
+               source_of(core, (pinning, pinning / "external" / "core")) == "path crates/part")
+        try:
+            source_of(outside, roots)
+            expect("a path package under neither tree is refused", False)
         except Refusal:
             pass
 
