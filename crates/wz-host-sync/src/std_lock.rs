@@ -98,6 +98,18 @@ impl<T> Mutex<T> {
         }
     }
 
+    /// The lock as `take` takes it, as the in-place lock's [`crate::in_place::Mutex::lock_by`]
+    /// answers it: here the guard `take` hands back, which is `std`'s and is made only by `std`.
+    ///
+    /// # Safety
+    /// `take` hands back a guard of this lock.
+    pub unsafe fn lock_by<'a>(
+        &'a self,
+        take: impl FnOnce() -> MutexGuard<'a, T>,
+    ) -> MutexGuard<'a, T> {
+        take()
+    }
+
     /// Whether a holder panicked while it held the lock.
     pub fn is_poisoned(&self) -> bool {
         self.0.is_poisoned()
