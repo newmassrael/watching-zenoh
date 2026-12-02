@@ -1952,6 +1952,17 @@ pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenEr
 /// dialled.
 pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenError>, DialEndpoint);
 
+/// The links to a node [`LinkSupervisor`]'s scan of the faces answers, as bits of the way each
+/// went against the link being judged: the one that went the same way, and the one that went the
+/// other way.
+#[cfg(feature = "listen")]
+const SAME_WAY: u8 = 1 << 0;
+#[cfg(feature = "listen")]
+const OTHER_WAY: u8 = 1 << 1;
+/// Every link to the node, whichever way it went.
+#[cfg(feature = "listen")]
+const ANY_WAY: u8 = SAME_WAY | OTHER_WAY;
+
 /// What a session reads of a face at a step ([`LinkSupervisor::read_face`]): its role, where its
 /// link stands, and what it did since. The answer of its dial, kept for the link it made, is
 /// written where the reader asked for it, so a step that reads an established face moves no
@@ -2997,7 +3008,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // Where the session takes faces off a port, the scan the judging of two links asks too.
         #[cfg(feature = "listen")]
         {
-            self.link_to_node(faces, zid, id, None).is_some()
+            self.link_to_node(faces, zid, id, false, ANY_WAY).is_some()
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -3166,7 +3177,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let (Some(own), Some(node)) = (own, node) {
                 let own_dialled = own.dialled();
                 if let Some((rival_at, dialled)) =
-                    self.link_to_node(faces, node.as_slice(), id, Some(own_dialled))
+                    self.link_to_node(faces, node.as_slice(), id, own_dialled, OTHER_WAY)
                 {
                     let tie = self.tie;
                     let (local, order) = match &tie {
@@ -3212,12 +3223,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// The place of a face other than `id` whose link reaches the node `zid`, up or in its
-    /// handshake, and whether this node dialled that link: the first such face, or, given
-    /// `against` (whether this node dialled the link being judged), the first whose link the rule
+    /// handshake, and whether this node dialled that link: the first such link of the `ways`
+    /// asked, a way read against `own_dialled` (whether this node dialled the link being judged).
+    /// [`ANY_WAY`] asks whether the node is held at all; [`OTHER_WAY`] asks for the link the rule
     /// judges that one against (`Self::read_node`): one that went the other way, which every build
-    /// resolves, or, with the link admission, one that went the same way and is up; a build without
-    /// the admission keeps that one as a face of its own. Out of line: one scan of the faces for
-    /// every question about a node, each node read once per face.
+    /// resolves, or, with the link admission, one that went the same way and is up; a build
+    /// without the admission keeps that one as a face of its own. Out of line: one scan of the
+    /// faces for every question about a node. The ways are read as bits, so the scan is one loop
+    /// whatever is asked.
     #[cfg(feature = "listen")]
     #[inline(never)]
     fn link_to_node<P: FacePlaces<F, N>>(
@@ -3225,7 +3238,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         faces: &P,
         zid: &[u8],
         id: FaceId,
-        against: Option<bool>,
+        own_dialled: bool,
+        ways: u8,
     ) -> Option<(usize, bool)> {
         faces.placed().find_map(|(place_at, place)| {
             if place.face.id(place.row) == Some(id) {
@@ -3239,10 +3253,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 return None;
             }
             let dialled = wire.dialled();
-            let judged = against.is_none_or(|own| {
-                dialled != own || (cfg!(feature = "link-admission") && wire.established())
-            });
-            judged.then_some((place_at, dialled))
+            let way = u8::from(dialled != own_dialled);
+            let asked = (ways >> way) & 1 == 1;
+            let up = cfg!(feature = "link-admission") && way == 0 && wire.established();
+            (asked || up).then_some((place_at, dialled))
         })
     }
 
