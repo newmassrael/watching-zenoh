@@ -4,8 +4,8 @@
 //! The state of a session whose shape the build fixes, as one struct: the session's registry (the
 //! application's tables and its one face's), the rows each lays out beside it and the key arena
 //! their keys lie in. Its
-//! size is its `size_of` and its layout its fields' offsets; the open reserves it zeroed, the head
-//! of the session's one block (`SessionArena::reserve_after`), every table of it empty
+//! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
+//! the session's image (`crate::image::take_with_arena`), every table of it empty
 //! (`ZeroEmpty`), and `StateRegion::place` joins each table to its rows and its keys by one walk
 //! of the description the type states, so nothing is planned or lent for the state at the open.
 //!
@@ -27,46 +27,6 @@ use wz_session_core::limits::SessionLimits;
 
 use crate::engine::StatePlaces;
 use crate::engine::{RegistryRegion, REGISTRY_REGION_LINES};
-
-/// The zeroed `T` at the head of the one block an open reserves for its arena as well
-/// (`SessionArena::reserve_after`), every field of it empty (`ZeroEmpty`) until its owner binds
-/// it, and dropped in place when the block is let go; the arena gives the memory back. The block
-/// holds the pointer and never a reference to the whole `T`: what lies in it is reached by fields
-/// projected from [`Self::as_ptr`].
-pub struct RegionBlock<T: ZeroEmpty> {
-    at: NonNull<T>,
-}
-
-impl<T: ZeroEmpty> RegionBlock<T> {
-    /// The zeroed `T` at `at`, the head of a block another owner reserved and gives back.
-    ///
-    /// # Safety
-    /// `at` is an aligned `T` of all zero bytes that nothing else reaches, and its memory stays,
-    /// unmoved, until after the block is dropped.
-    pub(crate) unsafe fn within(at: NonNull<T>) -> Self {
-        Self { at }
-    }
-
-    /// Where the `T` lies, aligned and of all zero bytes until its owner writes it.
-    pub fn as_ptr(&self) -> NonNull<T> {
-        self.at
-    }
-}
-
-// SAFETY: the block owns the `T` at its pointer, which nothing else reaches, as a `Box` owns its
-// value.
-unsafe impl<T: ZeroEmpty + Send> Send for RegionBlock<T> {}
-// SAFETY: a shared block hands out nothing but its pointer, as above.
-unsafe impl<T: ZeroEmpty + Sync> Sync for RegionBlock<T> {}
-
-impl<T: ZeroEmpty> Drop for RegionBlock<T> {
-    fn drop(&mut self) {
-        // SAFETY: the block holds a `T` (zero bytes are one, and every write since kept one),
-        // dropped once, here, in place; the memory is the arena's, which outlives the block
-        // (`Self::within`).
-        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) }
-    }
-}
 
 /// A value that lies in a field of a region and that this handle owns: reached through the
 /// pointer to the field, never through a reference to the whole region, and dropped in place by

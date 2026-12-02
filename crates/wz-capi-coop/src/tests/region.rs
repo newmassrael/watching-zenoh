@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The state of a session whose shape the build fixes, opened as the head of the one block its
-//! open reserves: a config the region admits takes one reservation, the region zeroed at its start
-//! and the arena after it, given back once when both are let go, and a config it refuses, or a
+//! The state of a session whose shape the build fixes, opened in the session's image, the one block
+//! its open takes: a config the region admits takes one reservation, the region zeroed in the image
+//! and the arena after it, given back once when every holder is let go, and a config it refuses, or a
 //! memory with none to give, takes nothing.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +16,8 @@ use crate::arena::{
     AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, PlanShape,
     SessionArena,
 };
-use crate::region::{RegionBlock, StateRegion};
+use crate::image::{ImageHead, Taken};
+use crate::region::StateRegion;
 use crate::CoopConfig;
 
 /// A region of an engine that keeps no record of a face beside the face's row: what a test of the
@@ -89,33 +90,34 @@ fn plan_of(region: &ArenaRegion, config: &CoopConfig) -> Result<ArenaPlan, Arena
     Ok(plan)
 }
 
-/// The state of a config its region admits lies at the head of one reservation, placed over its
-/// rows there, and is given back once, with the arena after it, when both are let go: the region
-/// first, dropped in place, then the arena. Turned red by an open that reserves the state apart
-/// from its arena, or by a region's drop that gives the block back too.
+/// The state of a config its region admits lies in the session's image, placed over its rows
+/// there, and is given back once, with the arena after it, when the state, the engine's place and
+/// the arena are all let go: the region dropped in place first. Turned red by an open that reserves
+/// the state apart from its arena, or by a region's drop that gives the block back while the arena
+/// holds it.
 #[test]
-fn a_state_opens_at_the_head_of_one_reservation_given_back_once() {
+fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     static OPENED: Counted = Counted::new();
     let config = client_config();
     let region = region_of(&config);
     let plan = plan_of(&region, &config).expect("the region admits its own");
-    let (arena, at) =
-        SessionArena::reserve_after::<Region, _>(&plan, &OPENED).expect("the host has it");
-    // SAFETY: the head is a zeroed `StateRegion` this test alone reaches, held before the arena
-    // and dropped first.
-    let state = unsafe { RegionBlock::within(at) };
-    // SAFETY: as above; no key or table of the region outlives the block.
+    let bytes = plan.reserved_bytes().expect("within the address space");
+    let (Taken { state, engine }, tail) =
+        crate::image::take_with_arena::<Region, ()>(bytes, &OPENED).expect("the host has it");
+    let arena = SessionArena::over(tail);
+    // SAFETY: the state is a zeroed `StateRegion` this test alone reaches; no key or table of the
+    // region outlives the block.
     let _keys = unsafe { Region::place(state.as_ptr(), region.limits()) };
     assert_eq!(
         OPENED.counts(),
         (1, 0),
-        "one block, the region's and the arena's"
+        "one block, the image's and the arena's"
     );
-    drop(state);
+    drop((state, engine));
     assert_eq!(
         OPENED.counts(),
         (1, 0),
-        "the region gives nothing back itself"
+        "the region gives nothing back while the arena holds the block"
     );
     drop(arena);
     assert_eq!(
@@ -174,19 +176,21 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     assert_eq!(REFUSED.counts(), (0, 0));
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let bytes = plan.reserved_bytes().expect("within the address space");
-    let head = Arena::span(core::mem::size_of::<Region>()).expect("a region in the space");
+    let head =
+        Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
     assert_eq!(
-        SessionArena::reserve_after::<Region, _>(&plan, &NoMemory).err(),
+        crate::image::take_with_arena::<Region, ()>(bytes, &NoMemory).err(),
         Some(ArenaRefused::NoMemory {
             bytes: head + bytes,
         })
     );
 }
 
-/// An open of a session whose shape the build fixes reserves one block, and its size is the
-/// region's span at its head and the arena the open's plan lays out after it: the region asks
-/// nothing apart, and the arena holds nothing the region does. Turned red by an open that reserves
-/// the region or a table apart from the block, or a block sized by anything but the two.
+/// An open of a session whose shape the build fixes reserves one block, and its size is the span of
+/// its image (the region and the engine's place) and the arena the open's plan lays out after it:
+/// neither asks anything apart, and the arena holds nothing the image does. Turned red by an open
+/// that reserves the region, the engine or a table apart from the block, or a block sized by
+/// anything but the two.
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
@@ -218,13 +222,13 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     assert_eq!(
         BLOCK.counts(),
         (1, 0),
-        "one block for the region and its arena"
+        "one block for the image and its arena"
     );
-    let head = Arena::span(Engine::STATE_BYTES).expect("a region in the space");
+    let head = Arena::span(Engine::IMAGE_BYTES).expect("an image in the space");
     assert_eq!(
         BLOCK.last.load(Ordering::SeqCst),
         head + engine.arena_bytes().max(ARENA_ALIGN),
-        "the block is the region's span and the plan's arena"
+        "the block is the image's span and the plan's arena"
     );
 }
 

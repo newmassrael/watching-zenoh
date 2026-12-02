@@ -52,8 +52,8 @@ use crate::arena::HandedTable;
 use crate::arena::OpenPlan;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
-    OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
+    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenRegion, OpenRegions, OpenStorage,
+    PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
@@ -68,12 +68,12 @@ use crate::form::{CoopForm, Latch};
 use crate::form::{
     LinkCount, LockForm, SessionLock, SharedCount, StateGuard, StateLock, UnderCoreLock,
 };
+use crate::image::{ImageState, Taken};
 #[cfg(wz_round)]
 use crate::round::RoundGate;
 #[cfg(wz_round)]
 use crate::round::{Round, RoundCounts};
 use crate::RowPolicy;
-use wz_runtime_coop::kept::Shared;
 use wz_runtime_coop::kept::SharedClaim;
 #[cfg(all(
     not(wz_round),
@@ -348,7 +348,7 @@ mod filter_scope;
 #[cfg(not(wz_on_use))]
 use crate::region::RegionField;
 #[cfg(not(wz_on_use))]
-use crate::region::{RegionBlock, StateRegion};
+use crate::region::StateRegion;
 use filter_scope::{FilterMatch, Reach};
 #[cfg(not(wz_on_use))]
 pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
@@ -369,11 +369,11 @@ use registry::LOCAL_FACE;
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
+#[cfg(wz_on_use)]
+use state_places::OwnPlaced;
 #[cfg(feature = "queryable")]
 use state_places::PlacedTables;
 pub(crate) use state_places::StatePlaces;
-#[cfg(wz_on_use)]
-use state_places::{OwnBlock, OwnPlaced};
 // The one block an on-use open asks its memory for, whose size a refused open names.
 #[cfg(wz_on_use)]
 pub(crate) use state_places::OwnState;
@@ -387,13 +387,9 @@ type StateLayout<Rec> = StateRegion<Rec>;
 /// See the form of a build without `tables-on-use`.
 #[cfg(wz_on_use)]
 type StateLayout<Rec> = OwnState<Rec>;
-/// What holds that state and drops it in place after every owner written in it: the region's
-/// block, whose memory its arena gives back, or the state's own allocation, which it gives back.
-#[cfg(not(wz_on_use))]
-type StateHold<Rec> = RegionBlock<StateRegion<Rec>>;
-/// See the form of a build without `tables-on-use`.
-#[cfg(wz_on_use)]
-type StateHold<Rec> = OwnBlock<OwnState<Rec>>;
+/// What holds that state in the session's image and drops it in place after every owner written in
+/// it, then gives back its count of the image's block (`crate::image`).
+type StateHold<Rec> = ImageState<StateLayout<Rec>>;
 
 /// How the session's state holds its application's half: by value where the open lent its tables
 /// from the arena or where they take their memory at their first row, or by the handle of the field
@@ -1323,14 +1319,13 @@ impl SessionRows {
 /// tables after a refusal no rows and is asked once, after them all. The round's tables and the application's, which their makers lend, ask their own. What
 /// was lent before a refusal goes back with the arena. Out of line, one body for every source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
-/// What was lent is written where the engine keeps it, at the engine's place (`claim`, or the place
-/// the arena lends it), field by field from the local each part was made in, and the parts the arena
+/// What was lent is written where the engine keeps it, at the engine's place in the session's image,
+/// field by field from the local each part was made in, and the parts the arena
 /// lends their rows by their maker there (`PartsAt::init`), after the lend's last refusal: a refusal
 /// leaves nothing written there. What the engine does not keep as it was lent is handed back beside
 /// it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
 #[inline(never)]
 fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    #[cfg(wz_on_use)] claim: SharedClaim<CoopEngine<L, C>>,
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
@@ -1355,32 +1350,30 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             &laid_out
         }
     };
-    let OpenPlaces {
-        #[cfg(not(wz_on_use))]
-            runtime: runtime_bytes,
-        #[cfg(not(wz_on_use))]
-            engine: engine_bytes,
-        // The engine lies in an allocation of its own the open claimed (`SharedClaim`).
-        #[cfg(wz_on_use)]
-            engine: _,
-    } = from.places();
-    // The registry and the key arena lie in the region the build lays out, the head of the one
-    // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
-    // session's tables are the region's fields, placed over their rows by one walk.
+    // The session's image, the one block the open takes, zeroed: its state (the region the build
+    // lays out, which holds the registry and the key arena, or on use the state of the session's
+    // own values and its key budget) and the place its engine is written in, the arena of what the
+    // open sizes at run time after it where the build fixes the session's shape. The state's
+    // owner, the engine's claim and the arena each hold a count of the block, so a refusal below
+    // gives it back once its last holder of them lets go, whichever order they go in.
     #[cfg(not(wz_on_use))]
-    let (mut arena, state) =
-        SessionArena::reserve_after::<StateRegion<FaceRec<C, L>>, _>(plan, memory)?;
-    // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
-    // block back only after its last holder, and the region's block is dropped before the arena
-    // wherever both are held (here, being made after it, then `Core`, whose arena is its last
-    // field).
+    let (
+        Taken {
+            state,
+            engine: claim,
+        },
+        tail,
+    ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L>>, CoopEngine<L, C>>(
+        plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?,
+        memory,
+    )?;
     #[cfg(not(wz_on_use))]
-    let state = unsafe { RegionBlock::<StateRegion<FaceRec<C, L>>>::within(state) };
-    // Where the tables take their memory on use, the places of the state's own values and the key
-    // budget lie in a state of the session's own, a zeroed block of the open's memory, the one
-    // block it reserves.
+    let mut arena = SessionArena::over(tail);
     #[cfg(wz_on_use)]
-    let state = OwnBlock::<OwnState<FaceRec<C, L>>>::take(memory)?;
+    let Taken {
+        state,
+        engine: claim,
+    } = crate::image::take::<StateLayout<FaceRec<C, L>>, CoopEngine<L, C>>(memory)?;
     #[cfg(not(wz_on_use))]
     let mut lend = arena.lender();
     // Held whole to the end, as the value handed back holds it; the state's tables, which the
@@ -1555,34 +1548,14 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
-    // The runtime's place and the engine's, lent before the state's parts: from them on nothing of
-    // the lend refuses, so the parts, written where the lend keeps them, are let go of there by
-    // their maker alone (`PartsAt::init`). Every span an arena lends starts on one alignment, so
-    // the order they are lent in moves none of the bytes the plan counts.
+    // The runtime's place, lent before the state's parts: from it on nothing of the lend refuses,
+    // so the parts, written where the lend keeps them, are let go of there by their maker alone
+    // (`PartsAt::init`). Every span an arena lends starts on one alignment, so the order they are
+    // lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
-        .runtime_place(runtime_bytes)
+        .runtime_place(from.runtime_bytes())
         .map_err(ArenaRefused::Lend)?;
-    #[cfg(not(wz_on_use))]
-    let engine = arena
-        .engine_place(engine_bytes)
-        .map_err(ArenaRefused::Lend)?;
-    // The engine's place, claimed: a refusal below gives it back unwritten, and the arena's count
-    // with it.
-    #[cfg(not(wz_on_use))]
-    let claim = {
-        // The place is a span of the arena, aligned as a span starts.
-        const {
-            assert!(
-                wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().align()
-                    <= wz_session_core::bounded::ARENA_ALIGN
-            )
-        };
-        // SAFETY: the place was lent to the engine alone, aligned as asserted above and as large
-        // as `Shared::layout`, in the arena its memory keeps; the engine is read through it only
-        // once it is written whole (`CoopEngine::engine_of`).
-        unsafe { SharedClaim::<CoopEngine<L, C>>::placed(engine.at, engine.memory) }
-    };
     // The session's table of its faces, with what makes each face's row: where the open lends the
     // tables, the parts' maker lends it below; an allocation of each place's own made at its first
     // face where the tables take their memory on use; or the region's places.
@@ -7141,8 +7114,6 @@ pub(crate) struct OpenHolds<'h> {
     /// tables take their memory on use makes its runtime of the allocator.
     #[cfg(not(wz_on_use))]
     pub(crate) runtime: usize,
-    /// The place the session's engine lies in.
-    pub(crate) engine: usize,
     /// The place of the admission the links of a session that listens ask ([`Admission`]),
     /// where the arena holds it: a session whose tables take their memory on use holds it in an
     /// allocation of its own.
@@ -7182,16 +7153,13 @@ enum OpenFrom<'h> {
 }
 
 impl OpenFrom<'_> {
-    /// The bytes of the runtime's span and of the engine's place the plan lays out.
-    fn places(&self) -> OpenPlaces {
+    /// The bytes of the runtime's span the plan lays out.
+    #[cfg(not(wz_on_use))]
+    fn runtime_bytes(&self) -> usize {
         match self {
-            Self::Region(region) => region.places(),
+            Self::Region(region) => region.runtime_bytes(),
             #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(holds) => OpenPlaces {
-                #[cfg(not(wz_on_use))]
-                runtime: holds.runtime,
-                engine: holds.engine,
-            },
+            Self::Config(holds) => holds.runtime,
         }
     }
 }
@@ -7214,7 +7182,7 @@ fn as_link_admission<C: ClockSource + 'static>(
 
 /// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
 /// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
-/// session's runtime is placed in, the place its engine lies in and the places of its planes,
+/// session's runtime is placed in and the places of its planes,
 /// after every other row: the one plan an open reserves by. Laid
 /// out where the plan lies, which `lend_session` reads in its own frame: a plan handed back by
 /// value would be moved again, twice, by the open that reads it. A `const fn`, so a region laid
@@ -7235,9 +7203,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     #[cfg(not(wz_on_use))]
     plan.lay_runtime(holds.runtime);
-    // An engine in an allocation of its own (`SharedClaim`) takes no place of the arena.
-    #[cfg(not(wz_on_use))]
-    plan.lay_engine(holds.engine);
     // The admission and the faces' read slots of a session whose tables take their memory on use
     // lie in allocations of their own and take no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -10426,9 +10391,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
-    /// the runtime's span of `runtime` bytes where the arena holds it, the engine's own place and
-    /// its planes'.
-    const fn open_holds(
+    /// the runtime's span of `runtime` bytes where the arena holds it and its planes': the
+    /// engine's own place lies in the session's image (`crate::image`).
+    pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] driver: usize,
         held: &HeldPlaces,
         #[cfg(not(wz_on_use))] runtime: usize,
@@ -10443,7 +10408,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             held,
             #[cfg(not(wz_on_use))]
             runtime,
-            engine: Shared::<Self>::layout().size(),
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
@@ -10465,7 +10429,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(links));
         #[cfg(all(not(wz_on_use), not(wz_round)))]
         debug_assert_eq!(region.cell_bytes(), link_cells(links));
-        debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
         OpenFrom::Region(region)
     }
 
@@ -10597,12 +10560,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
         let row = RowClaim::take().ok_or(OpenError::NoEngineRow)?;
-        // Where the tables take their memory on use, the engine lies in an allocation of its own,
-        // claimed here, after its row where the build keeps the table of engines: an open the
-        // allocator has no room for reserves nothing.
-        #[cfg(wz_on_use)]
-        let claim = SharedClaim::<Self>::try_new()
-            .ok_or_else(|| heap_refused(Shared::<Self>::layout().size()))?;
         // The runtime's tables: placed in the arena, whose plan then holds their span, or made of
         // the allocator where the tables take their memory on use.
         #[cfg(wz_round)]
@@ -10643,14 +10600,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             },
         };
         #[cfg(not(wz_on_use))]
-        let runtime_bytes = from.places().runtime;
+        let runtime_bytes = from.runtime_bytes();
         #[cfg(feature = "udp-listen")]
         let mut ports_at = core::mem::MaybeUninit::<PortsLent>::uninit();
         // What the arena lent, written where the engine keeps it, held there from here and let go
         // of there by any refusal below (`OpenHold`); the hold is given up once nothing refuses.
         let mut held = lend_session::<L, C>(
-            #[cfg(wz_on_use)]
-            claim,
             #[cfg(feature = "udp-listen")]
             &mut ports_at,
             &from,
@@ -11611,6 +11566,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.arena.holds(at)
     }
 
+    /// Whether `at` is a byte of the session's image (`crate::image`).
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn image_holds(&self, at: *const u8) -> bool {
+        self.core.lock().0._state.image_holds::<Self>(at)
+    }
+
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
     /// region the build fixes the session's shape in, the head of the block its arena is the tail
     /// of, or the session's own state where its tables take their memory on use.
@@ -11620,8 +11581,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         any(feature = "queryable", feature = "connectivity")
     ))]
     pub(crate) fn state_holds(&self, at: *const u8) -> bool {
-        let start = self.core.lock().0._state.as_ptr().as_ptr() as usize;
+        let start = self.state_at() as usize;
         (start..start + core::mem::size_of::<StateLayout<FaceRec<C, L>>>()).contains(&(at as usize))
+    }
+
+    /// Where the session's state starts, in its image.
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(feature = "queryable", feature = "connectivity")
+    ))]
+    pub(crate) fn state_at(&self) -> *const u8 {
+        self.core
+            .lock()
+            .0
+            ._state
+            .as_ptr()
+            .as_ptr()
+            .cast_const()
+            .cast()
     }
 
     /// Where the planes the session's state owns lie, each where its feature is.

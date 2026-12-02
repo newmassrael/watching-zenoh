@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The session's image: the one block an open takes ([`take`], [`take_with_arena`]), holding at
+//! its start the count its holders keep it by, then the session's state, zero in every byte as
+//! taken (`ZeroEmpty`), then the place its engine is written in; where the build fixes the
+//! session's shape, the arena of what the open sizes at run time follows on a span's alignment.
+//!
+//! One body reserves every image (`take_block`) and one gives it back (`give`), over a size
+//! and an alignment, so each shape of image adds a typed shell and no copy of either: the pattern
+//! of `alloc::raw_vec`'s non-generic `finish_grow`. The block goes back once, after its last
+//! holder: the state's owner ([`ImageState`]), the arena ([`ImageTail`]) and the engine (its
+//! `SharedClaim`, then its `Shared`) each hold a count, so none of them needs to be let go of
+//! in an order the others know.
+
+use core::alloc::Layout;
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
+
+use wz_runtime_coop::kept::{Kept, SharedClaim, SharedPlace};
+#[cfg(not(wz_on_use))]
+use wz_session_core::bounded::Arena;
+use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
+
+use crate::arena::{ArenaMemory, ArenaRefused};
+
+/// The count an image is kept by and what its last holder gives back: the block's first bytes, the
+/// count first, so a pointer to the count is a pointer to the block.
+#[repr(C)]
+struct ImageKept {
+    kept: Kept,
+    layout: Layout,
+    memory: &'static dyn ArenaMemory,
+}
+
+/// The head of a session's image: its count, the state `S` and the place of the engine `E`.
+/// The count is written by the take; the state is zero, its empty value; the engine's place holds
+/// nothing until the open claims and writes it, and the head's own drop, which never runs, would
+/// drop nothing of it.
+#[repr(C)]
+pub(crate) struct ImageHead<S, E> {
+    kept: MaybeUninit<ImageKept>,
+    state: S,
+    engine: SharedPlace<E>,
+}
+
+/// The last holder of an image let go: the block goes back to the memory that reserved it.
+///
+/// # Safety
+/// `kept` is the count `take_block` wrote at the start of a block, with no holder left: every
+/// value that lay in the block was dropped first.
+unsafe fn give(kept: NonNull<Kept>) {
+    let held = kept.cast::<ImageKept>().as_ptr();
+    // SAFETY: the caller's: the count's place is read whole before the memory that holds it goes,
+    // and the block is given back once, here, with the layout it was reserved for.
+    unsafe {
+        let (layout, memory) = ((*held).layout, (*held).memory);
+        memory.release(kept.cast::<u8>(), layout);
+    }
+}
+
+/// A block of `head`'s layout and, with `tail` bytes, an arena after it on a span's alignment,
+/// reserved from `memory`: its head zero, but for the count of one holder written at its start,
+/// and where its arena starts. A memory that gives its blocks zero
+/// ([`ArenaMemory::reserves_zeroed`]) has nothing but the count written, so its pages are written
+/// only by what the session uses. Refused, having taken nothing, when the block is past the address
+/// space or the memory has none to give, naming the bytes it asked for. Out of line and generic
+/// over nothing: every image is reserved by this one body.
+#[inline(never)]
+fn take_block(
+    head: Layout,
+    tail: Option<usize>,
+    memory: &'static dyn ArenaMemory,
+) -> Result<(NonNull<u8>, usize), ArenaRefused> {
+    let (layout, at, asked) = match tail {
+        None => (head, head.size(), head.size()),
+        // At least one span, so the arena is never of no bytes.
+        Some(bytes) => {
+            let (layout, at) = Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN)
+                .and_then(|tail| head.extend(tail))
+                .map_err(|_| ArenaRefused::TooLarge)?;
+            (layout, at, at.saturating_add(bytes))
+        }
+    };
+    // The head holds the count, so the layout is never of no bytes, which the memory's contract
+    // asks.
+    let base = memory
+        .reserve(layout)
+        .ok_or(ArenaRefused::NoMemory { bytes: asked })?;
+    // SAFETY: the memory gave `layout` to this call alone, which holds the head's bytes at its
+    // start, aligned for the head and so for the count, which lies first in it.
+    unsafe {
+        if !memory.reserves_zeroed() {
+            base.as_ptr().write_bytes(0, head.size());
+        }
+        base.cast::<ImageKept>().as_ptr().write(ImageKept {
+            kept: Kept::new(give),
+            layout,
+            memory,
+        });
+    }
+    Ok((base, at))
+}
+
+/// A session's image as its open takes it: the owner of its state and the claim of its engine's
+/// place, each holding a count of the block.
+pub(crate) struct Taken<S: ZeroEmpty, E> {
+    pub(crate) state: ImageState<S>,
+    pub(crate) engine: SharedClaim<E>,
+}
+
+/// The image of the state `S` and the engine `E` taken from `memory`, its state zero: the one
+/// block of a session whose tables take their memory on use. Refused, having taken nothing, when
+/// the memory has no room for it.
+#[cfg(any(wz_on_use, test))]
+pub(crate) fn take<S: ZeroEmpty, E>(
+    memory: &'static dyn ArenaMemory,
+) -> Result<Taken<S, E>, ArenaRefused> {
+    let (base, _) = take_block(Layout::new::<ImageHead<S, E>>(), None, memory)?;
+    // SAFETY: the block holds an `ImageHead<S, E>` at its start, its count written, its state
+    // zero, its engine's place free, and nothing else reaches it.
+    Ok(unsafe { taken(base.cast()) })
+}
+
+/// The image of the state `S` and the engine `E` and an arena of `bytes` after it, taken from
+/// `memory` as one block: the one block of a session whose shape the build fixes. Refused as
+/// [`take`] is, the bytes named being the whole block's.
+#[cfg(not(wz_on_use))]
+pub(crate) fn take_with_arena<S: ZeroEmpty, E>(
+    bytes: usize,
+    memory: &'static dyn ArenaMemory,
+) -> Result<(Taken<S, E>, ImageTail), ArenaRefused> {
+    let (base, tail) = take_tail(Layout::new::<ImageHead<S, E>>(), bytes, memory)?;
+    // SAFETY: as `take`'s.
+    Ok((unsafe { taken(base.cast()) }, tail))
+}
+
+/// A block of `head`'s layout and an arena of `bytes` after it ([`take_block`]), and the
+/// arena with a count of the block of its own. Out of line, as `take_block` is.
+#[cfg(not(wz_on_use))]
+#[inline(never)]
+fn take_tail(
+    head: Layout,
+    bytes: usize,
+    memory: &'static dyn ArenaMemory,
+) -> Result<(NonNull<u8>, ImageTail), ArenaRefused> {
+    let (base, at) = take_block(head, Some(bytes), memory)?;
+    let hold = ImageHold { kept: base.cast() };
+    // SAFETY: the count is live (the head's, held until the state's owner lets go), so this one is
+    // taken for the arena.
+    unsafe { hold.kept.as_ref() }.retain();
+    // SAFETY: the arena starts `at` bytes into the block, inside it (`Layout::extend`).
+    let at = unsafe { NonNull::new_unchecked(base.as_ptr().add(at)) };
+    Ok((
+        base,
+        ImageTail {
+            at,
+            bytes,
+            zeroed: memory.reserves_zeroed(),
+            hold,
+        },
+    ))
+}
+
+/// The owner of the state and the claim of the engine's place of the image at `head`.
+///
+/// # Safety
+/// `head` is the head of a block [`take_block`] reserved for it, its count of one holder this
+/// call's to hand on, its state zero and its engine's place free, and nothing else reaches the two.
+unsafe fn taken<S: ZeroEmpty, E>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> {
+    let hold = ImageHold { kept: head.cast() };
+    // SAFETY: the caller's: both places lie inside the head, so neither is null; the engine's is
+    // claimed once, here, and takes a count of its own (`SharedClaim::in_place`).
+    unsafe {
+        let at = head.as_ptr();
+        let engine = SharedClaim::in_place(
+            NonNull::new_unchecked(addr_of_mut!((*at).engine)),
+            hold.kept,
+        );
+        Taken {
+            state: ImageState {
+                at: NonNull::new_unchecked(addr_of_mut!((*at).state)),
+                _hold: hold,
+            },
+            engine,
+        }
+    }
+}
+
+/// One count of an image's holders, given back when this is dropped; the last gives the block
+/// back.
+pub(crate) struct ImageHold {
+    kept: NonNull<Kept>,
+}
+
+impl ImageHold {
+    /// The count, for a value placed in the block that takes one of its own (a runtime's span).
+    #[cfg(not(wz_on_use))]
+    pub(crate) fn kept(&self) -> NonNull<Kept> {
+        self.kept
+    }
+}
+
+// SAFETY: the count is atomic, and its last release gives the block back to a memory that is
+// `Sync` (`ArenaMemory`), from whichever thread lets go last.
+unsafe impl Send for ImageHold {}
+// SAFETY: a shared hold hands out nothing but the count's place, as above.
+unsafe impl Sync for ImageHold {}
+
+impl Drop for ImageHold {
+    fn drop(&mut self) {
+        // SAFETY: the hold's count, given back once, here.
+        unsafe { Kept::release(self.kept) }
+    }
+}
+
+/// The session's state in its image, owned here: dropped in place when this is, before the count
+/// it holds is given back. It holds the pointer and never a reference to the whole `S`: what
+/// lies in it is reached by fields projected from [`Self::as_ptr`].
+pub(crate) struct ImageState<S: ZeroEmpty> {
+    at: NonNull<S>,
+    /// Held for its drop alone, after the state's.
+    _hold: ImageHold,
+}
+
+impl<S: ZeroEmpty> ImageState<S> {
+    /// Where the state lies, aligned and of all zero bytes until its owner writes it.
+    pub(crate) fn as_ptr(&self) -> NonNull<S> {
+        self.at
+    }
+
+    /// Whether `at` is a byte of the image the state lies in, whose engine is an `E`.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn image_holds<E>(&self, at: *const u8) -> bool {
+        let start = self.at.as_ptr() as usize - core::mem::offset_of!(ImageHead<S, E>, state);
+        (start..start + core::mem::size_of::<ImageHead<S, E>>()).contains(&(at as usize))
+    }
+}
+
+// SAFETY: the owner holds the `S` at its pointer, which nothing else reaches, as a `Box` holds its
+// value, and a count of the block (`ImageHold`).
+unsafe impl<S: ZeroEmpty + Send> Send for ImageState<S> {}
+// SAFETY: a shared owner hands out nothing but its pointer, as above.
+unsafe impl<S: ZeroEmpty + Sync> Sync for ImageState<S> {}
+
+impl<S: ZeroEmpty> Drop for ImageState<S> {
+    fn drop(&mut self) {
+        // SAFETY: the state is an `S` (zero bytes are one, and every write since kept one),
+        // dropped once, here, in place; the block stands until the hold, a field dropped after
+        // this body, gives its count back.
+        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) }
+    }
+}
+
+/// The arena after a session's image ([`take_with_arena`]): where it starts, its bytes, whether
+/// the memory gave them zero, and the count of the block it holds.
+#[cfg(not(wz_on_use))]
+pub(crate) struct ImageTail {
+    at: NonNull<u8>,
+    bytes: usize,
+    zeroed: bool,
+    hold: ImageHold,
+}
+
+#[cfg(not(wz_on_use))]
+impl ImageTail {
+    /// Where the arena starts.
+    #[cfg(test)]
+    pub(crate) fn at(&self) -> NonNull<u8> {
+        self.at
+    }
+
+    /// The arena over the tail's bytes, lending them as the memory gave them (`Arena::over_zeroed`)
+    /// where it gave them zero, and the count of the block that keeps them.
+    pub(crate) fn into_arena(self) -> (Arena, ImageHold) {
+        let Self {
+            at,
+            bytes,
+            zeroed,
+            hold,
+        } = self;
+        // SAFETY: the tail is `bytes` bytes of the block at `at`, aligned to `ARENA_ALIGN`, used
+        // by nothing else and standing while the count handed back with the arena is held.
+        let arena = unsafe {
+            if zeroed {
+                Arena::over_zeroed(at, bytes)
+            } else {
+                Arena::over(at, bytes)
+            }
+        };
+        (arena, hold)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_session_core::bounded::Arena;
+
+    use crate::arena::AllocatorMemory;
+
+    /// The byte [`Marking`] writes over what it reserves.
+    const MARK: u8 = 0x5a;
+
+    /// The allocator, its blocks written over with [`MARK`], said zero or not as `zeroed` says,
+    /// and counted as they come and go, the bytes of the last kept.
+    struct Marking {
+        zeroed: bool,
+        reserves: AtomicUsize,
+        releases: AtomicUsize,
+        last: AtomicUsize,
+    }
+
+    impl Marking {
+        const fn new(zeroed: bool) -> Self {
+            Self {
+                zeroed,
+                reserves: AtomicUsize::new(0),
+                releases: AtomicUsize::new(0),
+                last: AtomicUsize::new(0),
+            }
+        }
+
+        /// The blocks reserved and the blocks given back.
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.reserves.load(Ordering::SeqCst),
+                self.releases.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl ArenaMemory for Marking {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.reserves.fetch_add(1, Ordering::SeqCst);
+            self.last.store(layout.size(), Ordering::SeqCst);
+            let base = AllocatorMemory.reserve(layout)?;
+            // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
+            unsafe { base.as_ptr().write_bytes(MARK, layout.size()) };
+            Some(base)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            self.zeroed
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            assert_eq!(
+                layout.size(),
+                self.last.load(Ordering::SeqCst),
+                "given back whole"
+            );
+            self.releases.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: the caller's contract, handed on to the allocator that reserved it.
+            unsafe { AllocatorMemory.release(base, layout) }
+        }
+    }
+
+    /// A memory with none to give.
+    struct NoMemory;
+
+    impl ArenaMemory for NoMemory {
+        fn reserve(&self, _: Layout) -> Option<NonNull<u8>> {
+            None
+        }
+
+        unsafe fn release(&self, _: NonNull<u8>, _: Layout) {
+            unreachable!("nothing was reserved");
+        }
+    }
+
+    /// A state of an odd length, so what follows it starts past a pad.
+    type State = [u8; 41];
+    /// An engine as wide as a word.
+    type Engine = u64;
+
+    /// The bytes of the state `state` owns, read while it stands.
+    fn state_bytes(state: &ImageState<State>) -> State {
+        // SAFETY: the state is 41 bytes, any of which is a byte, read while its owner stands.
+        unsafe { *state.as_ptr().as_ptr() }
+    }
+
+    /// An image is one block of its memory, its state zero where the memory gives blocks that are
+    /// not, and the block goes back once, whole, after both its state's owner and its engine's
+    /// claim let go. Turned red by a take that leaves the state as the memory wrote it, by a state's
+    /// owner that holds no count of its own (the block goes back while the claim holds it), or by a
+    /// claim that takes none.
+    #[test]
+    fn an_image_is_one_block_its_state_zero_given_back_after_its_last_holder() {
+        static PLAIN: Marking = Marking::new(false);
+        let Taken { state, engine } = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        assert_eq!(PLAIN.counts(), (1, 0), "one block");
+        assert_eq!(state_bytes(&state), [0; 41], "the state is zero");
+        drop(state);
+        assert_eq!(PLAIN.counts(), (1, 0), "the engine's claim keeps the block");
+        drop(engine);
+        assert_eq!(
+            PLAIN.counts(),
+            (1, 1),
+            "the last holder gives it back, once"
+        );
+    }
+
+    /// A memory that gives its blocks zero has its image's state written by none of the take, so
+    /// a page of it the session never uses is never written. The CONTROL is the memory not said
+    /// zero, whose state reads zero though the memory marked it. Turned red by a take that zeroes
+    /// the state of a memory said zero.
+    #[test]
+    fn an_image_of_zeroed_memory_leaves_its_state_as_the_memory_gave_it() {
+        static SAID_ZERO: Marking = Marking::new(true);
+        static PLAIN: Marking = Marking::new(false);
+        let said_zero = take::<State, Engine>(&SAID_ZERO).expect("the memory answers");
+        assert_eq!(
+            state_bytes(&said_zero.state),
+            [MARK; 41],
+            "the take wrote the state"
+        );
+        let plain = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        assert_eq!(state_bytes(&plain.state), [0; 41], "CONTROL: written zero");
+        drop((said_zero, plain));
+        assert_eq!(SAID_ZERO.counts(), (1, 1));
+        assert_eq!(PLAIN.counts(), (1, 1));
+    }
+
+    /// Counts its drops; of some bytes, so it lies inside its place and not at its end.
+    struct Noted(#[allow(dead_code)] u64);
+
+    static NOTED: AtomicUsize = AtomicUsize::new(0);
+
+    impl Drop for Noted {
+        fn drop(&mut self) {
+            NOTED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An engine written where its image claimed its place lies there, and its last holder drops
+    /// it there and then gives the block back, after the state's owner, which let go first. Turned
+    /// red by an engine's place outside the block, or by an engine whose last holder gives the
+    /// block back before it drops the engine (the drop count would be read after the release).
+    #[test]
+    fn an_engine_written_in_its_image_keeps_the_block_until_its_last_holder() {
+        static PLAIN: Marking = Marking::new(false);
+        let Taken { state, engine } = take::<State, Noted>(&PLAIN).expect("the memory answers");
+        let start = state.as_ptr().as_ptr() as usize;
+        let at = engine.value().as_ptr() as usize;
+        let size = PLAIN.last.load(Ordering::SeqCst);
+        let block = start - core::mem::offset_of!(ImageHead<State, Noted>, state);
+        assert!(
+            (block..block + size).contains(&at),
+            "the engine lies in the image"
+        );
+        // SAFETY: the claim's value is written whole, once.
+        let shared = unsafe {
+            engine.value().as_ptr().write(Noted(7));
+            engine.written()
+        };
+        drop(state);
+        assert_eq!(PLAIN.counts(), (1, 0), "the engine keeps the block");
+        let before = NOTED.load(Ordering::SeqCst);
+        drop(shared);
+        assert_eq!(
+            NOTED.load(Ordering::SeqCst),
+            before + 1,
+            "dropped where it lay"
+        );
+        assert_eq!(PLAIN.counts(), (1, 1), "then the block goes back");
+    }
+
+    /// An image a memory has no room for is refused with the bytes it asked for, the whole
+    /// block's (the image's, and the arena after it on a span's alignment where there is one), and
+    /// one past the address space as too large, having taken nothing. Turned red by a refusal
+    /// that names the arena's bytes alone or the head's alone.
+    #[test]
+    fn an_image_the_memory_refuses_names_the_whole_blocks_bytes() {
+        let head = core::mem::size_of::<ImageHead<State, Engine>>();
+        assert_eq!(
+            take::<State, Engine>(&NoMemory).err(),
+            Some(ArenaRefused::NoMemory { bytes: head })
+        );
+        #[cfg(not(wz_on_use))]
+        {
+            let span = Arena::span(head).expect("a head within the address space");
+            assert_eq!(
+                take_with_arena::<State, Engine>(100, &NoMemory).err(),
+                Some(ArenaRefused::NoMemory { bytes: span + 100 })
+            );
+            assert_eq!(
+                take_with_arena::<State, Engine>(usize::MAX, &NoMemory).err(),
+                Some(ArenaRefused::TooLarge)
+            );
+        }
+        #[cfg(wz_on_use)]
+        let _ = Arena::span;
+    }
+
+    /// The bytes of the tail from `at`, `bytes` long, read while its block stands.
+    #[cfg(not(wz_on_use))]
+    fn tail_bytes(at: NonNull<u8>, bytes: usize) -> &'static [u8] {
+        // SAFETY: the caller reads them while the block stands and nothing writes them.
+        unsafe { core::slice::from_raw_parts(at.as_ptr(), bytes) }
+    }
+
+    /// The arena of a session whose shape the build fixes follows its image in the one block, on
+    /// a span's alignment, written by none of the take, and keeps the block while it is held:
+    /// the block goes back, whole, after the state's owner, the engine's claim and the arena have
+    /// all let go. Turned red by an arena reserved apart, by a tail that starts off a span or
+    /// inside the image, by a take that writes the arena, or by an arena that holds no count.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn an_arena_follows_its_image_in_one_block_and_keeps_it() {
+        static PLAIN: Marking = Marking::new(false);
+        let (Taken { state, engine }, tail) =
+            take_with_arena::<State, Engine>(256, &PLAIN).expect("the memory answers");
+        assert_eq!(PLAIN.counts(), (1, 0), "one block");
+        let head = core::mem::size_of::<ImageHead<State, Engine>>();
+        let span = Arena::span(head).expect("a head within the address space");
+        assert_eq!(
+            PLAIN.last.load(Ordering::SeqCst),
+            span + 256,
+            "image then arena"
+        );
+        let block = state.as_ptr().as_ptr() as usize
+            - core::mem::offset_of!(ImageHead<State, Engine>, state);
+        assert_eq!(tail.at().as_ptr() as usize, block + span, "after the image");
+        assert_eq!(tail.at().as_ptr() as usize % ARENA_ALIGN, 0, "on a span");
+        assert!(
+            tail_bytes(tail.at(), 256).iter().all(|byte| *byte == MARK),
+            "the take wrote the arena"
+        );
+        assert_eq!(state_bytes(&state), [0; 41], "the state is zero");
+        let (arena, hold) = tail.into_arena();
+        assert_eq!(arena.bytes(), 256);
+        drop((state, engine, arena));
+        assert_eq!(PLAIN.counts(), (1, 0), "the arena keeps the block");
+        drop(hold);
+        assert_eq!(PLAIN.counts(), (1, 1), "given back once, whole");
+    }
+
+    /// An arena after an image of a memory said zero lends as the memory gave it, and the image's
+    /// state is not written either. Turned red by an arena over the tail as memory not said zero
+    /// (`Arena::over`), whose tables are written as they are lent.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn an_arena_of_zeroed_memory_is_written_by_none_of_its_take_or_its_lend() {
+        static SAID_ZERO: Marking = Marking::new(true);
+        let (taken, tail) =
+            take_with_arena::<State, Engine>(4096, &SAID_ZERO).expect("the memory answers");
+        assert_eq!(
+            state_bytes(&taken.state),
+            [MARK; 41],
+            "the take wrote the state"
+        );
+        let at = tail.at();
+        let (mut arena, hold) = tail.into_arena();
+        let mut lend = wz_session_core::bounded::TableLender::new(&mut arena);
+        let _cells = lend.byte_cells(1024, 3);
+        lend.finish().expect("the arena holds the table");
+        assert!(arena.high_water() > 3 * 1024, "the table was lent");
+        assert!(
+            tail_bytes(at, 4096).iter().all(|byte| *byte == MARK),
+            "the lend wrote the table"
+        );
+        drop((taken, arena, hold));
+        assert_eq!(SAID_ZERO.counts(), (1, 1));
+    }
+}

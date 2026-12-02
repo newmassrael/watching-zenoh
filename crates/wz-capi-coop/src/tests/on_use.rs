@@ -192,15 +192,14 @@ fn an_on_use_session_makes_no_room_place_its_faces_do_not_hold() {
 }
 
 /// The plan of a session whose tables take their memory on use lays out no row at all once the
-/// open has laid out its holds: no place for its engine, its faces' rooms or its runtime, which
-/// lie in allocations of their own, no table of its links' cells, whose parts are made on the heap
-/// as each link opens, and no count of an arena, which the open reserves none of; the CONTROL is
-/// the plan's count of the chains, which sizes the chains' table on use. Turned red by
-/// `lay_out_open` laying the engine's place (`ArenaPlan::lay_engine`), a place of the rooms
-/// (`ArenaPlan::lay_rooms`, of any bytes) or a count of the arena in the on-use form, or by any
-/// table of the plan laid out on use.
+/// open has laid out its holds: no place for its faces' rooms or its runtime, which lie in
+/// allocations of their own (its engine lies in its image), and no table of its links' cells,
+/// whose parts are made on the heap as each link opens; the CONTROL is the plan's count of the
+/// chains, which sizes the chains' table on use. Turned red by `lay_out_open` laying a place of
+/// the rooms (`ArenaPlan::lay_rooms`, of any bytes) or the runtime's span in the on-use form, or
+/// by any table of the plan laid out on use.
 #[test]
-fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
+fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
     use crate::arena::{ArenaPart, ArenaPlan, HeldPlaces, PlanShape};
     let mut plan = ArenaPlan::planned(
         PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
@@ -211,7 +210,6 @@ fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
         &mut plan,
         &crate::engine::OpenHolds {
             held: &HeldPlaces::NONE,
-            engine: 64,
         },
     )
     .expect("the holds lay out");
@@ -220,9 +218,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
         "CONTROL: the plan counts the chains"
     );
     let laid = |part: ArenaPart| plan.rows().any(|row| row.part() == part.part());
-    assert!(!laid(ArenaPart::ArenaKeep), "no arena is kept");
     assert!(!laid(ArenaPart::RuntimeState), "the runtime lies apart");
-    assert!(!laid(ArenaPart::EngineState), "the engine lies apart");
     assert!(!laid(ArenaPart::LinkRooms), "the rooms lie apart");
     for cells in [
         ArenaPart::LinkCells,
@@ -450,11 +446,12 @@ fn an_on_use_listeners_links_are_bounded_by_the_slots_they_share() {
 }
 
 /// A session whose tables take their memory on use reserves no arena: the one block its open asks
-/// the memory it is handed for is the state its own values and its key budget lie in, and every
-/// plane the state owns lies in that block; the session reports no byte of an arena. Turned red by
-/// an open that reserves an arena on use (`SessionArena::reserve` in `lend_session`), which asks
-/// the memory for a second block, by a state taken of the allocator and not of the open's memory
-/// (`OwnBlock::take`), which asks it for none, or by a plane placed anywhere but the state.
+/// the memory it is handed for is its image, which holds the state its own values and its key
+/// budget lie in, and every plane the state owns lies in that block; the session reports no byte of
+/// an arena. Turned red by an open that reserves an arena on use (`SessionArena::reserve` in
+/// `lend_session`), which asks the memory for a second block, by an image taken of the allocator
+/// and not of the open's memory (`image::take`), which asks it for none, or by a plane placed
+/// anywhere but the state.
 #[test]
 fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     use crate::arena::{
@@ -462,10 +459,12 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
         PlanShape,
     };
 
-    /// The allocator, counting its reservations and keeping the address of the first it gave.
+    /// The allocator, counting its reservations and keeping the address and the bytes of the
+    /// first it gave.
     struct Counted {
         reserves: AtomicUsize,
         first: AtomicUsize,
+        bytes: AtomicUsize,
     }
 
     impl ArenaMemory for Counted {
@@ -473,6 +472,7 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
             let base = AllocatorMemory.reserve(layout)?;
             if self.reserves.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.first.store(base.as_ptr() as usize, Ordering::SeqCst);
+                self.bytes.store(layout.size(), Ordering::SeqCst);
             }
             Some(base)
         }
@@ -487,6 +487,7 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     static BLOCK: Counted = Counted {
         reserves: AtomicUsize::new(0),
         first: AtomicUsize::new(0),
+        bytes: AtomicUsize::new(0),
     };
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
@@ -509,14 +510,16 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     assert_eq!(
         BLOCK.reserves.load(Ordering::SeqCst),
         1,
-        "one block, the state's"
+        "one block, the image's"
     );
     assert_eq!(engine.arena_bytes(), 0, "no arena is reserved");
     let first = BLOCK.first.load(Ordering::SeqCst) as *const u8;
     assert!(!first.is_null(), "the block was given");
     #[cfg(any(feature = "queryable", feature = "connectivity"))]
     {
-        assert!(engine.state_holds(first), "the block is the state");
+        let state = engine.state_at() as usize;
+        let block = first as usize..first as usize + BLOCK.bytes.load(Ordering::SeqCst);
+        assert!(block.contains(&state), "the state lies in the block");
         for at in engine.plane_places() {
             assert!(engine.state_holds(at), "the plane lies in the state");
         }
