@@ -261,7 +261,11 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
             engine.write_filter_active(filter),
             "{scope:?}: no peer declared anything"
         );
-        let put = engine.publish_filtered(filter, b"x", Some(&PublishOptions::put()));
+        let put = engine.publish_filtered(
+            filter,
+            b"x",
+            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+        );
         assert_eq!(
             matches!(put, FilteredPut::Sent(Ok(_))),
             sent == 1,
