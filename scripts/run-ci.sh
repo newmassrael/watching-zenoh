@@ -13561,10 +13561,11 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`).
     # The tokio engine's run is the crate's default test build; this is the cooperative engine's,
     # whose admission rule it reads: with the rule shut off the test fails on a doubled transport.
+    # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
     wz_test_args wz-capi-pico mutual_dial
     _runci_guarded_test "C1co os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
     # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
@@ -13685,7 +13686,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
