@@ -250,12 +250,51 @@ row (receive order, lease mark). Whether a group stands beside unicast faces, an
 declarations are scoped per member, are the multicast design's switches (the breakdown's S2), not
 this one's; the reader reads whichever faces the session has.
 
-The seam with the multicast design is one trait, written once. The multicast design owns the
-group transport (its sockets, its member rows, its join and lease); this design owns the reader
-and the face trait a group plugs into (`FaceRx`: the bytes of one datagram or stream read, the
-face they came from, and the marks the reader sets). The trait is settled with the multicast
-design's owner in one exchange before step D1.5 and stated here then; neither design defines it
-a second time.
+The seam with the multicast design is one trait, written once, settled with that design's owner
+on 2026-12-02. The multicast design owns the group transport (its sockets, its member rows, its
+join and lease, its sends); this design owns the reader and the face trait a face plugs into. A
+group session is one L3 face row, so a group is one `FaceRx`:
+
+```rust
+pub trait FaceRx {
+    /// What the reader's wait set watches for this face: one socket or stack token. A group's
+    /// receive is its one receive socket; its send socket is never waited on.
+    fn handle(&self) -> WaitHandle;
+    /// Read what is ready and walk it, each record handed to `hand` (the one dispatch), with no
+    /// lock taken and no clock read; `marks.heard` set when anything arrived. A group's members
+    /// arrive and leave through `hand.event`, and each record's view names the member's peer row.
+    fn receive<H: RecordHand>(&mut self, marks: &mut RxMarks, hand: &mut H) -> Received;
+    /// The lease timer's tick (4.5): judge the heard marks this face keeps (one for a link, one
+    /// per member row for a group) and clear them; a member lost goes through `hand.event`.
+    fn lease_tick<H: RecordHand>(&mut self, hand: &mut H) -> LeaseTick;
+}
+
+pub enum Received { Walked, Idle, Ended(EndCause) }
+pub enum LeaseTick { Alive { next_ms: u32 }, Lost }
+```
+
+- **The tick's period is the face's.** `LeaseTick::Alive` carries when the face is next judged: a
+  link's fixed lease check period, a group's own, which follows the leases its members' Joins
+  state. The reader schedules the face's next tick from it.
+- **A group's end is no session's end.** `Received::Ended` of a group's face has the session
+  rejoin at its own due (the multicast design's two-phase join); a link's ends the face.
+- **The view names the member.** A record of a group carries its member's peer row (index and
+  generation) beside the face, which the per-member declaration scope keys on (keyexpr aliases,
+  remote declaration rows; zenoh-pico's `_remote_resources`). Reliability and channel ride in the
+  frame header as today.
+- **Order.** Within one `receive`, a member's arrival event comes before its first record, and its
+  last records before its loss event. The two-phase dispatch keeps events and records in that
+  order: an event is dispatched where it falls among the records, never batched after them.
+- **No send in the trait.** A group's Join and a link's keep-alive are the face's one send due on
+  the send side; the replies a record owes go through the face's send place. The reader holds no
+  send place (C7).
+- **Static, not `dyn`.** The reader is generic over its faces, or matches an enum of them once a
+  wake, never a `dyn FaceRx`. In the pico preset a session's carrier is its links or one group, so
+  a group session's reader holds one handle and the wake, and the links' walk is not instantiated
+  on its read path, though both carriers' code is in the image, as in zenoh-pico.
+- **No lock in `receive` or `lease_tick`.** A group's step no longer holds the session across
+  its records, so the group's special hold (`GroupHold`, `DirectSink::hand_push_held`) goes in
+  D1.5.
 
 ## 5. Contracts it changes, and the switch that keeps the stronger one
 
@@ -357,7 +396,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | size, per area | the 12-02 ruler (loaded bytes; zenoh-pico's best build), `pico-client-coop-nostd` and `pico-api-coop-nostd`, every area | every area at or under M0 |
 | size, the job | the bodies of the breakdown's receive-and-delivery row and the bodies that replace them, summed by name from the case's symbol table (`nm -S`; the list is fixed in the M0 commit of this note) | api at or under 0.45 x M0; client at or under 0.75 x M0 |
 | size, the total | the case's total on the 12-02 ruler | api at least 45 KB under M0; client at least 5 KB under M0 |
-| receive Ir | `scripts/pico-compare.sh subprofile 8`: the window harness's net Ir a message (`docs/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`), over TCP and with `PICO_CMP_TRANSPORT=multicast` | at or under M0; target at or under zenoh-pico's in the same run |
+| receive Ir | `scripts/pico-compare.sh subprofile 8`: the window harness's net Ir a message (`docs/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`), over TCP and with `PICO_CMP_TRANSPORT=multicast` | each step at or under its parent's reading; at D1.5's end at or under zenoh-pico's figure in the same run, TCP and multicast, and the window harness's ratio at or under 1.0. The intermediate marks are `docs/c-abi-architecture.md` 8.14's: about 3,560 after D1.4 (its Q2: no look a batch, one clock reading a receive, the wait's lock and gathering gone) and about 3,250 after D1.5 (its Q3: the step's own) |
 | open Ir | `scripts/pico-compare.sh opprofile open` (`scripts/host-bench/op_probe.c`: a configuration made, a session opened and closed) | at or under M0 |
 | fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | at or under M0 |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
@@ -405,15 +444,17 @@ rows of section 7 before it lands.
 |---|---|---|---|---|
 | D1.0 | M0: the readings of section 7 at the base; the job's body list committed in this note | nothing | none | the baseline |
 | D1.1 | folded into D1.5: the switch lands with the off form it selects and its gate pattern with the body the pattern names. A capability row whose off form is not built would state a contract no build keeps, and a required pattern needs a body to name | nothing | none | 0 |
-| D1.2 | one dispatch: `SessionState::on_message` and `Pins`, called by the walk's hand; phase two by the reader | `DirectSink`'s per-kind hand, `RecordsLent`, `Registry::lend_record`'s kind match, `planes_of_record`, `hand_lent_push(_held)`, `hand_pinned`, `let_go_of_drained` | `a_record_kind_is_matched_once` (counts the matches a record takes); `a_callback_runs_with_no_lock_and_sees_the_records_before_it` restated | api -15 to -25 KB; receive Ir down (the four matches and the lock per arm) |
-| D1.3 | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -10 to -15 KB |
-| D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | receive Ir -1,000 or more; api -8 to -12 KB |
-| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | api -10 to -20 KB; client -3 to -6 KB |
+| D1.2 | one dispatch: one match on the record's kind under one take of the session, each arm the one plane that reads the kind, its room in a frame of its own; phase two as today's pinned calls | the per-kind entry table (`entry_of`, `KindHand`, `RecordHanded`), each entry's own take, `hand_lent_push` | the record tests of `tests/direct_receive.rs` restated on the one dispatch (one take a kind, the frame's order, an Interest dropped untaken) | api -1 to -3 KB: the bodies the entries call are the work of reading each kind (reply, push and key resolution, about 1.1 to 1.6 KB a kind in `objdump -l`), which zenoh-pico's handlers do too; the layer itself is a few hundred bytes. Receive Ir: a few instructions a record |
+| D1.3 (after D1.5) | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -6 to -9 KB (`deliver::{closure#0}` 7,618 and the passes it calls) |
+| D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | receive Ir to about 3,560 (8.14's Q2); api -8 to -12 KB (`look` 5,237, `life_turn`, the due words) |
+| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | receive Ir to about 3,250 (8.14's Q3), then at or under zenoh-pico's; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
 | D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
 
-The expected bytes are estimates from the breakdown's bodies; they overlap (D1.2 and D1.3 both shrink
+The order is D1.2, D1.4, D1.5, D1.3, D1.6, D1.7, D1.8 (coordinator, 2026-12-02: the big structural
+wins first). The expected bytes are estimates from the breakdown's bodies, D1.2's re-read from
+the inline attribution of its bodies before its code; they overlap (D1.2 and D1.3 both shrink
 `deliver`), so their sum is not the job's. The groups' read is the multicast design's step; until it
 lands a group face keeps its present read inside the one reader.
 
