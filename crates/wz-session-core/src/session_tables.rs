@@ -2229,10 +2229,10 @@ impl<'a, F: RowCallbacks, P: Storage> PlacedRow<'a, F, P> {
     /// Write the row of `head` and the callback at the place: the row's head, where it lies.
     fn put(self, head: EntityHead<P::Key>) -> &'a EntityHead<P::Key> {
         match self {
-            Self::Samples(place, callback) => &place.insert(SubscriberRow { head, callback }).head,
-            Self::Tokens(place, callback) => &place.insert(SubscriberRow { head, callback }).head,
-            Self::Token(place, callback) => &place.insert(SubscriberRow { head, callback }).head,
-            Self::Queries(place, callback) => &place.insert(SubscriberRow { head, callback }).head,
+            Self::Samples(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
+            Self::Tokens(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
+            Self::Token(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
+            Self::Queries(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
         }
     }
 
@@ -2245,6 +2245,14 @@ impl<'a, F: RowCallbacks, P: Storage> PlacedRow<'a, F, P> {
             Self::Queries(_, callback) => Listener::Queries(callback),
         }
     }
+}
+
+/// Write `row` at `place`, a free place of a column ([`KindColumn::vacant`]), and lend it.
+fn fill<T>(place: &mut Option<T>, row: T) -> &T {
+    // The place holds no row: the `None` taken off it is forgotten, so the write reaches no row
+    // type's drop glue.
+    core::mem::forget(place.take());
+    place.insert(row)
 }
 
 /// What picks one kind's column of the relation of entities, with the relation's slots, apart from
