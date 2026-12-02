@@ -2810,6 +2810,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
+// Out of line: each undeclaration inlined the release of its prefix's hold.
+#[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: &mut Keyexprs<P>,
     handle: KeyexprHandle,
