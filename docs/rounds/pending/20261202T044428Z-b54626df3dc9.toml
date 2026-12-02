@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"]
+decision = '''
+Attribute the foreign CPU time that keeps most unicast throughput cells of the Windows x64 performance matrix from measuring, and take out the part the harness itself made. An ETW context-switch trace of one tcp batching-off thr cell read about 0.3 percent foreign time on the pinned CPUs against the plan's 0.2 limit, spread over the host's desktop processes (a browser, svchost, a screen-capture tool, System) and two processes of the harness: its own PowerShell and the console host Windows made for each measured program. The harness now starts the measured programs detached, so no console host is made, and runs itself on the CPUs no cell is pinned to. A tcp thr rerun (2 reps, x64, the zenoh-pico preset package) read 8 of 24 cells disturbed on the first pass and 6 of 24 lost after the second, where the run of 2026-12-01 read 19 of 36 disturbed and a second pass lost 20 of 36. The rest is the desktop work of the host; debt-windows-perf-unicast-throughput-unmeasured stays open with the attribution written into it.
+'''
+changes = '''
+- scripts/host-bench/windows/perf_matrix.ps1: measured programs start with DETACHED_PROCESS instead of CREATE_NO_WINDOW, so no console host runs beside them
+- scripts/host-bench/windows/perf_matrix.ps1: the runner sets its own affinity to the CPUs no cell is pinned to before the first cell
+- inventory debt-windows-perf-unicast-throughput-unmeasured: reason carries the ETW attribution and the rerun's counts
+'''
+verification = '''
+- ETW CSwitch trace of one tcp batching-off thr cell on the Windows x64 host: foreign time by process read from the trace
+- perf_matrix.ps1 -Mode run, tcp thr, 2 reps, client CPUs 2-5, server CPUs 6-9: 18 measured, 6 lost, 8 disturbed on the first pass
+- mnemosyne-cli validate-workspace: T1 orphans 14 (delta 0), T3 warn 4, entries 4828, sections 266
+'''
+carry = '''
+- the 6 tcp thr cells still lost need the desktop processes kept off the pinned CPUs for a run, or a quieter host: an owner choice
+'''
