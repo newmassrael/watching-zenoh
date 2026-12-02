@@ -828,10 +828,22 @@ enum ControlBody<
     #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
     Close { reason: u8 },
     /// The establishment answer held for a replay, the very bytes that went out.
+    // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        any(
+            wz_frame_admission,
+            all(
+                test,
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "session-unicast-open"
+            )
+        )
     ))]
     HeldAnswer,
 }
@@ -1521,8 +1533,15 @@ impl HandshakeFacts {
     }
 }
 
-/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`).
-#[cfg(feature = "codec-open-body")]
+/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`), under the
+/// condition of the admission that returns it.
+#[cfg(all(
+    feature = "codec-open-body",
+    any(
+        wz_frame_admission,
+        all(test, feature = "alloc", not(feature = "session-slot"))
+    )
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenAckAdmission {
     /// It was the one awaited, and the session took it.
@@ -5604,18 +5623,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         buf: &mut crate::tx_buf::EncodeBuf<'_>,
         body: ControlBody,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let start = buf.len();
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        let mut answer = false;
         match body {
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5628,6 +5635,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
+                let start = buf.len();
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5647,7 +5655,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
-                answer = holds_answer(role);
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5665,6 +5673,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
+                let start = buf.len();
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5694,7 +5703,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
-                answer = holds_answer(role);
+                self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
             ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
@@ -5705,7 +5714,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(all(
                 feature = "tx-lend-only",
                 any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+                any(
+                    wz_frame_admission,
+                    all(
+                        test,
+                        feature = "alloc",
+                        not(feature = "session-slot"),
+                        feature = "codec-init-body",
+                        feature = "codec-open-body",
+                        feature = "session-unicast-open"
+                    )
+                )
             ))]
             ControlBody::HeldAnswer => {
                 // An empty hold is refused as a slot too short: there is nothing to send again.
@@ -5720,15 +5740,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
             }
         }
-        #[cfg(all(
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
-        if answer {
+        Ok(())
+    }
+
+    /// Hold what `write_control` wrote for `role` from `start` on, when it is the establishment
+    /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
+    /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
+    /// the others leave unset.
+    #[cfg(all(
+        feature = "tx-lend-only",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+    ))]
+    fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
+        if holds_answer(role) {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
         }
-        Ok(())
     }
 
     /// Fixed-memory step S4 — the sends this lend-only session refused for want
@@ -7825,10 +7852,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-frame", feature = "session-slot")
         ),
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9316,7 +9340,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The rule the peer's fragments are staged under is written with the seed, from the patch
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
-    #[cfg(feature = "codec-open-body")]
+    // Under the condition of `admit_open_ack`, which holds wherever `admit_open_syn`'s does.
+    #[cfg(all(
+        feature = "codec-open-body",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
+    ))]
     fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
         self.peer.gates().seed(crate::sn::from_wire(initial_sn));
         self.peer.read_chains_at(
@@ -9349,10 +9380,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-open-body",
         feature = "session-unicast-accept",
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -9449,10 +9477,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(feature = "codec-init-body", feature = "codec-open-body"),
         any(feature = "session-unicast-open", feature = "session-unicast-accept"),
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(
                 test,
                 feature = "alloc",
@@ -9519,10 +9544,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(
         feature = "codec-open-body",
         any(
-            all(
-                feature = "codec-frame",
-                any(feature = "alloc", feature = "session-slot")
-            ),
+            wz_frame_admission,
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
@@ -10016,8 +10038,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "codec-init-body",
             all(feature = "codec-open-body", feature = "session-unicast-accept")
         ),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -10038,8 +10059,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         target_has_atomic = "ptr",
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_admitted_for_remote(&self) -> bool {
         if !R::with_mutex_mut(&self.link.link_lease, |slot| slot.is_some()) {
@@ -10060,8 +10080,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         feature = "codec-open-body",
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_confirmed(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -10079,8 +10098,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn link_has_row(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
@@ -10128,8 +10146,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "link-admission",
         target_has_atomic = "ptr",
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        feature = "codec-frame",
-        any(feature = "alloc", feature = "session-slot")
+        wz_frame_admission
     ))]
     pub(crate) fn refuse_link(&self) {
         self.send_close_with_reason(CloseReason::MaxLinks);

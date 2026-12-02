@@ -285,6 +285,12 @@ router-connect-reconcile,transport-link-tcp,transport-link-tls,transport-unicast
     # `unclaimed` by the census, which is the reminder to add its path here.
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|--test=session_close_query"
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
+    # The heap node's grants, read from its declaration when it starts (`node_declaration::`), and
+    # the verifier of the sealed commands it is sent (`lifecycle_seal::`): both modules are
+    # `session-close-ingress`'s, and `transport-link-tls` rides along for the rule stated above the
+    # first row of this feature. One build for the two rows.
+    "wz-runtime-tokio|hook|session-close-ingress,transport-link-tls|lifecycle_seal::"
+    "wz-runtime-tokio|hook|session-close-ingress,transport-link-tls|node_declaration::"
     # R2743 — the storage MANAGER's lib unit tests, and this row exists for a
     # reason none of the rows above had: the census DID NOT ASK FOR IT.
     #
@@ -776,6 +782,10 @@ files::decl_watch_doors::"
     # tree with "wz-host-sync has 2 test(s) only a feature build reaches ... leaving 2 claimed by
     # NOTHING", the feature being new and no row naming it.
     "wz-host-sync|hook|std|"
+    # A link's cause read off an `io::Error` (`wz-link-cause`'s `std`): by the host's number it
+    # carries, and by its kind without one, the one test only that feature compiles. The whole
+    # crate.
+    "wz-link-cause|hook|std|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -902,6 +912,10 @@ files::decl_watch_doors::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
+    # The initiator's half of the same window (`scout_initiator::`): why a datagram that reached it
+    # advanced nothing, each verdict its own (`scout-rx-verdicts`), in a module the two scouting
+    # codecs build. The features of the row above, so one build serves both.
+    "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scout_initiator::"
     # The declaration watch in the same form: a round of one thread tells a catch-up a declaration a
     # round with the links held, which the watch's tests prove only where they run in it.
     "wz-capi-coop|hook|-default,std,liveliness,query,queryable,remote-declaration-watch|"
@@ -1021,7 +1035,16 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     # through a link that proved only a router no grant names (the heap queries and the fixed
     # node's verbs), and the verifier's echo after a start.
     "wz-session-core|hook|sealed-commands,session-unicast,session-close-ingress,secure-channel|lifecycle_query::tests::sealed::"
+    # The entry points' own reading of a sealed command (`sealed_command::`): a sealed write held to
+    # the value it carries before the monitor is asked, a test only `sealed-commands` compiles. The
+    # build of the row above, on the module path.
+    "wz-session-core|hook|sealed-commands,session-unicast,session-close-ingress,secure-channel|sealed_command::"
     "wz-session-mcu|hook|sealed-commands,alloc,adminspace-fixed,session-slot,lifecycle-close|admin_fixed::sealed_tests::"
+    # The fixed verifier's slots, one for each commander an image's lists name, however many lists
+    # name it (`admin_fixed::distinct_commander_tests`, `sealed-commands`). The build of the row
+    # above, on that module.
+    "wz-session-mcu|hook|sealed-commands,alloc,adminspace-fixed,session-slot,lifecycle-close|\
+admin_fixed::distinct_commander_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
@@ -1193,6 +1216,10 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # bound and pinned as its keys say, the group transport's room and input over loopback, and a
     # scouting window's sockets asking, reading and waiting.
     "wz-runtime-posix|hook|host-multicast|"
+    # The same with the group socket that asks where no other member can (`scout-group-socket`):
+    # a scouting window's group plan and the group socket's ask (`multicast::tests`,
+    # `scouting::tests`), which only that feature compiles. The whole crate, as the row above.
+    "wz-runtime-posix|hook|host-multicast,scout-group-socket|"
     # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
     # bytes both ways without a blocking read, the queues discarded, and each refusal's kind.
     "wz-runtime-posix|hook|serial|"
@@ -1419,6 +1446,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to"
+    # The faces of a session where the departures of their links are held for watchers
+    # (`connectivity`): the dial role's face whose link was lost reads its departure told before
+    # it dials again (`faces::tests`), which only that feature compiles. The heap profile's faces,
+    # on their module path.
+    "wz-runtime-coop|hook|alloc,connectivity,session-unicast|faces::"
     "wz-runtime-coop|hook|\
         -default,\
         alloc,\
@@ -1593,6 +1625,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # identity of the same zid), which only this row compiles. The row above is the build the
     # kit's image is, which never sets `rsa`.
     "wz-tls-mbedtls|hook|host-lock,rsa,vendored|"
+    # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
+    # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
+    # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row
+    # of this crate, the kit's, with it.
+    "wz-tls-mbedtls|hook|es256,host-lock,vendored|tests::es256::"
     "wz-runtime-core|hook|alloc|"
     "wz-session-core|hook|\
         attachment-bytes,\
@@ -1756,8 +1793,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the reply registry under a closed gate, and the proof files `key_catalogue_model`
     # (the table against the matcher over generated corpora) and `key_set_cost`. A build
     # without the feature compiles none of them, so no row above reaches them. The features
-    # are what those tests name, on the storage profile the in-place path needs; the filter
-    # is EMPTY so a test added later is claimed without touching this row.
+    # are what those tests name, on the storage profile the in-place path needs, with the
+    # receive of a Push (`rx-push`) the lent path's tests (`pubsub::in_place::tests`) are
+    # built with; the filter is EMPTY so a test added later is claimed without touching this row.
     "wz-session-core|hook|\
         codec-push,\
         codec-declare,\
@@ -1767,6 +1805,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         pubsub-delete,\
         pubsub-put,\
         query-reply,\
+        rx-push,\
         storage-profile\
         |"
     # Fixed-memory step S4 — the LEND-ONLY send profile, a SEPARATE row for the
@@ -2827,6 +2866,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the direct writer as the codec's owned reply names it. Its test is built with
     # `shared-key-ids`; the filter is the module path.
     "wz-session-core|hook|shared-key-ids,codec-response|lent_response::"
+    # A reply that mirrors its query's key, built and read back in either key space
+    # (`response_build`'s aliased response, `shared-key-ids` beside `codec-response`). The build
+    # of the row above, on the module path.
+    "wz-session-core|hook|shared-key-ids,codec-response|response_build::"
     # The unicast receive's per-path counts (`rx-in-place`, which the cooperative runtime forwards):
     # a receive built in place starts with none, and each path is counted under its own name. The
     # filter is the module path. The module is built with `storage-profile` and `session-unicast`.
@@ -2835,9 +2878,12 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # machine and actions: the application layer's deadline is raised before the datagram is read,
     # and the receive counts the path it took. The bundle's tests build with a handshake codec
     # (`codec-init-body`), and the kept datagram's test reads two KeepAlives over two lends, which
-    # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
-    # the test module's path.
-    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # a build without their codec (`codec-keep-alive`) takes for a framing error. A lowlatency
+    # peer's lean unit of data keeps its lease only where the lean receive is built
+    # (`transport-lowlatency`), so that test needs the feature too; the filter is the test
+    # module's path.
+    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive,\
+transport-lowlatency|session_actions::bundle_tests::unicast_transport::"
     # The one record view of the receive: the record fan that hands a lent record to the planes its
     # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
     # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
@@ -2925,6 +2971,18 @@ session_actions::bundle_tests::reply_egress_gate::"
         session-multicast,\
         transport-stats\
         |observer::tests::cross_talk::"
+    # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
+    # read whose sink a walk hands a lent payload through and stops where it says: that test is
+    # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,
+    # which no row above names together. The filter is the module path.
+    "wz-session-core|hook|\
+        codec-close,\
+        codec-declare,\
+        codec-frame,\
+        codec-join,\
+        rx-in-place,\
+        session-multicast\
+        |multicast_member_scope::"
     # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
     # gated tests went with it: the plugins document reader's (step 3) and the history,
     # strip-prefix, replication, aligner, wildcard and garbage-collection subsets (step 4),

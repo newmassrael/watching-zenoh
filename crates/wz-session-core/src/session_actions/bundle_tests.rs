@@ -5383,9 +5383,11 @@ mod unicast_transport {
 
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
-    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
-    /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
-    /// line is busy with data, and so sends no KeepAlive, is expired.
+    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session stands where
+    /// its machine's `Established` entry leaves it, the door the receive reads the lean path by.
+    /// Turned red by a lean receive that stamps nothing: the expiry stays a lease after the
+    /// establishment, and a peer whose line is busy with data, and so sends no KeepAlive, is
+    /// expired.
     #[cfg(all(feature = "transport-lowlatency", feature = "rx-in-place"))]
     #[test]
     fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
@@ -5394,13 +5396,21 @@ mod unicast_transport {
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
         assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
-        actions.link.fact_established_at(|slot| *slot = Some(100));
+        actions.enter_established();
         actions.link.set_lease_armed(true);
         assert!(actions.is_lowlatency() && actions.is_established());
+        let established = actions
+            .link
+            .fact_established_at(|slot| *slot)
+            .expect("the establishment is stamped");
         let lease = actions.adopted_lease_ms();
+        assert!(
+            established < 9_000,
+            "the receipt comes after the establishment"
+        );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(100 + 1 + lease),
+            Some(established + 1 + lease),
             "CONTROL: before any receipt the lease counts from the establishment"
         );
         let oam = wz_codecs::lent::Oam {

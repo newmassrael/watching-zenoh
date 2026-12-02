@@ -11773,6 +11773,56 @@
         "C1bz: broken doc links in wz-session-core, wz-capi-pico, wz-capi-c and others, not from this round.",
         "A classic pcap file with nonzero thiszone or sigfigs joined to another reads as records, by the rule's design; more than eight open SN hole runs per direction are counted untracked."
       ]
+    },
+    "Round 4853": {
+      "decision_summary": "Layer C1g and the session planes beside it (C1d, C1own, C1h) were red on main, each in a narrow feature set where an item outlived its callers or a guard outlived its tests; every one is fixed at the cause. The frame walk's admission now has one name, wz_frame_admission (build.rs: codec-frame on the heap or in a session slot), which drive::decide_admitted and every session action only it calls read, so an acceptor image without the frame codec compiles none of them (OpenAckAdmission, seed_rx_sn and the HeldAnswer body were dead there). write_control's answer flag became the arm's own call (hold_if_answer), since a build whose every arm writes an answer left its false start unread. push_body, its CodecError import and ignore_subscriber_interest are compiled under their callers' conditions. C1own's feature union gains session-unicast and rx-push, which the own-space witnesses have needed since 3e2315471e, and C1d's match-cache guard reads 6 after 95c0410cc1 deleted the plain-put lane's three tests.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs: wz_frame_admission cfg. src/session_actions.rs: admission actions, OpenAckAdmission, seed_rx_sn and HeldAnswer under it; write_control holds an answer by hold_if_answer. src/drive.rs: decide_admitted and its helpers under it.",
+        "crates/wz-session-core/src/frame_encode.rs: push_body and the CodecError import without the tx-lend-only arm. src/pubsub.rs: ignore_subscriber_interest under storage-profile or alloc.",
+        "scripts/run-ci.sh: C1own union adds session-unicast and rx-push; C1d match cache out 9 -> 6."
+      ],
+      "verification_bullets": [
+        "On 6f73bd8679 (origin/main e3f2adec6d plus these commits): Layers C1g, C1c, C1d, C1e, C1f, C1own and C1h each passed through bx. The eight narrow tx-lend-only clippy legs of C1g and the acceptor leg without codec-frame passed, and wz-session-core clippy --all-targets --all-features is clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn is red in wz-capi-coop (SessionLimits not in scope in its all-features lib test) and in wz-capi-pico's zephyr set (lock, try_lock and take unused in wz-capi-coop); neither is moved by this round and neither was read further here."
+      ]
+    },
+    "Round 4854": {
+      "decision_summary": "Layer C1cn's compile and clippy reds on main are paid by taking the two fixes already written on unlanded branches by cherry-pick, keeping their Change-Ids: the registry's test watches name SessionLimits by its path, and the form's lock, try_lock and take are gated to the forms that make them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs: watches_beside names wz_session_core::limits::SessionLimits.",
+        "crates/wz-capi-coop/src/form.rs and src/form/one_thread_lock.rs: lock, try_lock and take built only where a form takes them."
+      ],
+      "verification_bullets": [
+        "On c5d8c7df2b (origin/main 1b35c8053c plus these two commits) Layer C1cn through bx: 48 of 49 crates are clippy-clean with all features on (wz is excluded by gate 7) and wz-capi-pico's zephyr set builds; the layer still ends red in its nondefault-tests census."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's nondefault-tests census, reached now that the compile reds are gone, leaves 89 tests in 10 crates claimed by no leg and no SKIPS row (wz-capi-coop 32, wz-capi-pico 20, wz-session-core 14, wz-runtime-tokio 10, wz-capi-core 5, wz-tls-mbedtls 3, wz-runtime-posix 2, wz-link-cause, wz-runtime-coop and wz-session-mcu 1 each)."
+      ]
+    },
+    "Round 4855": {
+      "decision_summary": "Main's hosted reds outside dissection are paid where they were measured: a doc link to a dissect-only item, two functions built without their callers, three count guards behind the tests their filters select, and the runtime half of the C1cn census, whose rows are derived from the feature that opens each module. The queue's file-round action runs the ledger CLI it declares, which bx checks at its pinned path and does not put on PATH.",
+      "changes_bullets": [
+        "crates/wz-capture/src/doc_revision.rs: KeyMapping named in code, not linked. crates/wz-runtime-tokio/src/lib.rs and src/session/mod.rs: lost_of_io and acl_admits_group under their callers' cfgs.",
+        "scripts/run-ci.sh: C1v 22 -> 23, C1y accept_loop 38 -> 39, C1y linkstate arms 31 -> 32. scripts/file-round.sh: the pinned ledger CLI at the path the action declares goes first on PATH.",
+        "scripts/lib/nondefault-tests-gate.sh: leg rows for wz-runtime-tokio, -posix, -coop, wz-session-mcu, wz-tls-mbedtls, wz-link-cause and wz-session-core; crates/wz-session-core/src/session_actions/bundle_tests.rs: the lean lease test enters Established by its door."
+      ],
+      "verification_bullets": [
+        "On 6f27489b48 through bx: Layers C1bw, C1ao, C1v and C1y pass; wz-runtime-tokio clippy with all features, at defaults and with access-acl-multicast alone is clean. Each new leg row was run by its own command: every one selected tests and passed (the lean lease leg 11 of 11 after its fix). nondefault-tests-gate.sh --list-legs reads the table."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's census still leaves the wz-capi-coop, wz-capi-core and wz-capi-pico tests unclaimed until their rows land. Hosted reds still open: C1bnl wz-runtime-tokio tests/reassembly_lend_allocations, C1bnl wz-ap-demo group rejoin test, C1bz broken doc links in eleven crates."
+      ]
     }
   },
   "inventory_entries": {

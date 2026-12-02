@@ -399,10 +399,7 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
 /// beside them, an Init's or an Open's and empty for any other message, in the form the caller
 /// read it. The event the engine is to take is handed back in `to_engine`; the engine is read
 /// here, never driven. Inlined into each caller, so the frame each had before holds what it held.
-#[cfg(any(
-    all(feature = "alloc", feature = "codec-frame"),
-    all(feature = "codec-frame", feature = "session-slot")
-))]
+#[cfg(wz_frame_admission)]
 #[inline(always)]
 // The engine's state is read only by the handshake checks, which a build without the Init body
 // has none of.
@@ -1090,8 +1087,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// before it is admitted or merged.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
@@ -1122,8 +1118,7 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
@@ -1143,8 +1138,7 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 /// so no state of the establishment awaits nothing.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn awaited_in(
