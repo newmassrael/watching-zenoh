@@ -410,6 +410,8 @@ crate::abi::retire_doors! {
 /// # Safety
 /// `listener`'s slot must be null or valid and writable; `callback` must be null or a
 /// valid moved closure, which is consumed on every path.
+// Out of line: each door that declares a matching listener inlined the closure's checks.
+#[inline(never)]
 pub(crate) unsafe fn declare_on_filter(
     filter: Option<FilterOn<'_>>,
     listener: Option<*mut z_owned_matching_listener_t>,
