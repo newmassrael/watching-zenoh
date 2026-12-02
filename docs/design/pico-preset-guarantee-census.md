@@ -17,25 +17,21 @@ feature sets are set out side by side below ("The twin's features beside the pre
 
 | # | guarantee beyond zenoh-pico | wz site | zenoh-pico behaviour it exceeds | row | bytes (estimate) |
 |---|---|---|---|---|---|
-| G1 | A null loaned or owned pointer handed to a door where zenoh-pico reads through it is answered with a value: a conservative answer for an accessor, `Z_ERR_NULL` for a door that returns a code, null for one that returns a pointer | `crates/wz-capi-pico/src/pubsub.rs` @ `return Z_SAMPLE_KIND_PUT;`; `crates/wz-capi-pico/src/get.rs` @ `unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t)`; `crates/wz-capi-pico/src/connectivity.rs` @ `unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResult {` | dereferences the pointer: `vendor/zenoh-pico/src/api/api.c` @ `z_sample_kind_t z_sample_kind(const z_loaned_sample_t *sample) { return sample->kind; }`, @ `bool z_reply_is_ok(const z_loaned_reply_t *reply) { return reply->data._tag != _Z_REPLY_TAG_ERROR; }` | `null-as-value`, off in the zenoh-pico preset (note 1) | 4,000 to 7,000 B, inlined: 555 `is_null()` tests outside the tests of `crates/wz-capi-pico/src`, of which the doors in this image carry part; an accessor with the test is 16 to 22 B (`z_reply_is_ok` 16, `z_sample_kind` 20, `z_query_accepts_replies` 22) where the bare load and return is 3 to 7 B; 775 door symbols, 33,330 B together |
-| G2 | A reply accessor of the other kind answers null: `z_reply_ok` of an error reply, `z_reply_err` of a data reply | `crates/wz-capi-pico/src/get.rs` @ `Some(marshal) if marshal.is_ok => marshal.sample.as_loaned(),` | answers the union's other member: `vendor/zenoh-pico/src/api/api.c` @ `const z_loaned_sample_t *z_reply_ok(const z_loaned_reply_t *reply) { return &reply->data._result.sample; }` | `null-as-value`, off in the zenoh-pico preset (note 1) | about 20 B: `z_reply_ok` 29 B and `z_reply_err` 19 B, each with its test |
+| G1 | A null loaned or owned pointer handed to a door where zenoh-pico reads through it is answered with a value: a conservative answer for an accessor, `Z_ERR_NULL` for a door that returns a code, null for one that returns a pointer | `crates/wz-capi-pico/src/pubsub.rs` @ `return Z_SAMPLE_KIND_PUT;`; `crates/wz-capi-pico/src/get.rs` @ `unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t)`; `crates/wz-capi-pico/src/connectivity.rs` @ `unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResult {` | dereferences the pointer: `vendor/zenoh-pico/src/api/api.c` @ `z_sample_kind_t z_sample_kind(const z_loaned_sample_t *sample) { return sample->kind; }`, @ `bool z_reply_is_ok(const z_loaned_reply_t *reply) { return reply->data._tag != _Z_REPLY_TAG_ERROR; }` | none: a stated exception (note 1) | 4,000 to 7,000 B, inlined: 555 `is_null()` tests outside the tests of `crates/wz-capi-pico/src`, of which the doors in this image carry part; an accessor with the test is 16 to 22 B (`z_reply_is_ok` 16, `z_sample_kind` 20, `z_query_accepts_replies` 22) where the bare load and return is 3 to 7 B; 775 door symbols, 33,330 B together |
+| G2 | A reply accessor of the other kind answers null: `z_reply_ok` of an error reply, `z_reply_err` of a data reply | `crates/wz-capi-pico/src/get.rs` @ `Some(marshal) if marshal.is_ok => marshal.sample.as_loaned(),` | answers the union's other member: `vendor/zenoh-pico/src/api/api.c` @ `const z_loaned_sample_t *z_reply_ok(const z_loaned_reply_t *reply) { return &reply->data._result.sample; }` | none: a stated exception (note 1) | about 20 B: `z_reply_ok` 29 B and `z_reply_err` 19 B, each with its test |
 | G3 | The text of a key is UTF-8: a text that is not is refused with `Z_ERR_INVALID` before any key is made | `crates/wz-capi-pico/src/keyexpr.rs` @ `return crate::abi::text_of(bytes);` | judges bytes alone, with no test of their encoding: `vendor/zenoh-pico/src/session/keyexpr.c` @ `zp_keyexpr_canon_status_t _z_keyexpr_is_canon(const char *start, size_t len) { return __zp_canon_prefix(start, &len); }` | none: a stated exception (note 2) | 487 B: `core::str::converts::from_utf8`, shared with every other UTF-8 read of the image, plus the readers' calls |
 | G4 | A config's session id text that is not a UUID's shape (36 bytes, dashes at 8, 13, 18, 23, hex digits) is refused | `crates/wz-capi-pico/src/session.rs` @ `if digits.len() != 36 {` | reads fixed indexes whatever the text's length: `vendor/zenoh-pico/src/utils/uuid.c` @ `char val[5] = {'0', 'x', uuid_str[i + n_dash], uuid_str[i + 1 + n_dash], '\0'};` | none: a stated exception (note 3) | about 150 B, inlined into `z_open` (3,945 B); `SessionZid::new` 176 B is the id's own constructor, needed without the check |
 | G5 | An undeclare or a drop made from inside one of the program's callbacks does not wait for that callback's closure to be let go of; it is let go of after the callback returns | `crates/wz-capi-pico/src/ffi.rs` @ `if InCallback::here() {` | waits for every drop notifier of the entity, the running callback's included: `vendor/zenoh-pico/src/net/primitives.c` @ `? _z_sync_group_wait(&sub->_callback_drop_sync_group)` | none: a stated exception (note 3) | under 100 B for the test itself, inlined; the count it reads (`OpenClosures::count_one` 119 B, `CountIn::let_go` 231 B) is the one zenoh-pico's own wait needs too |
 
-Note 1. G1 and G2 are one switch, `null-as-value` (`deploy/wz-config.toml`), on in a build
-that names nothing and in wz's own profiles, off in `configs/zenoh-pico_defconfig`. Off, every
-door that zenoh-pico reads a pointer through tests it and branches to one shared stop
-(`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn null_handed() -> !`, cold and out of line),
-which ends the process as a panic of the library does: never a read through null and never the
-union's other member, and no error value carried back. A door that reads nothing through its
-pointer (a loan that is the pointer's own address, as zenoh-pico's `&obj->_val` is) does not test
-it in either form. A null zenoh-pico itself tests (a drop, an
-options pointer, an undeclare of a publisher, subscriber, queryable, querier or advanced entity)
-is answered as zenoh-pico answers it in both forms, and so is a null wz itself hands out (a
-sample's encoding when the sample carried none). Off is the zenoh-pico preset's form, so the
-release profiles (`configs/profiles/host-peer-ext.conf`) keep it on and the twin
-(`configs/profiles/host-peer.conf`) has it off.
+Note 1. G1 and G2 are a stated exception (ruled 2026-12-02 on the measurement under "Total"):
+a null a door reads through is answered with a value in every build, and a reply's accessor of
+the other kind answers null. The form that stopped the process at one shared trap instead was a
+switch, `null-as-value`, off in the zenoh-pico preset, for its bytes; built both ways it was
+larger, not smaller, and its guarantee weaker, so it was retired and the value is the one
+behaviour. A door that reads nothing through its pointer (a loan that is the pointer's own
+address, as zenoh-pico's `&obj->_val` is) does not test it. A null zenoh-pico itself tests (a
+drop, an options pointer, an undeclare of a publisher, subscriber, queryable, querier or advanced
+entity) is answered as zenoh-pico answers it.
 
 Note 2. G3 is a stated exception (ruled 2026-12-02): a key is text in zenoh 1.10.2 itself, the
 type a key expression is made of being a `str`
@@ -98,7 +94,7 @@ defconfig alone. The two differ only in these lines:
 | `CONFIG_WZ_CAP_CONNECTIVITY` | `n` | `y` | zenoh-pico's |
 
 Every other line is the defconfig's in both: each `advanced-*` behaviour, `config-limits`,
-`outbound-key-canon`, `null-as-value` and the rest of wz's own behaviours are off in both, and no
+`outbound-key-canon` and the rest of wz's own behaviours are off in both, and no
 `zext_*` door is in either. Built as one crate, the twin is the library crate
 `wz-capi-pico-lib` with `--no-default-features --features`
 `abi/os-host,abi/link-udp,abi/scout,abi/peer,abi/multicast-transport,abi/query,abi/queryable,`
@@ -113,32 +109,32 @@ doors of both, G3 to G5 in the open and the declarations of both.
 
 ## Total
 
-G1 and G2, now the switch `null-as-value`, were estimated at about 4,000 to 7,000 B of the
-593,571 B the size ledger counts for this reading. That estimate is the cost of the null tests,
-and the tests are in both forms: off, a door still tests the pointer and branches to the trap
-instead of answering a value, since the ruling forbids a read through null. So the switch off
-takes no bytes out of the twin. Built both ways at `bbb477a3a5` (the twin's features above, with
-and without `abi/null-as-value`, `size -A` of `libwz_capi_pico.so`):
+G1 and G2 were estimated at about 4,000 to 7,000 B of the 593,571 B the size ledger counts for
+this reading. That estimate is the cost of the null tests, and the tests are in the trap form too,
+since it was not to read through null: it branched to the trap where the value form answers. So
+the trap form took no bytes out of the twin. Built both ways at `bbb477a3a5` (the twin's features
+above, with and without `abi/null-as-value`, `size -A` of `libwz_capi_pico.so`):
 
 | twin | `.text` | `.text.run` | `.rodata` | Total |
 |---|---|---|---|---|
-| `null-as-value` on | 597,580 | 6,608 | 11,652 | 702,845 |
-| `null-as-value` off | 597,596 | 7,031 | 11,652 | 703,284 |
+| value | 597,580 | 6,608 | 11,652 | 702,845 |
+| trap | 597,596 | 7,031 | 11,652 | 703,284 |
 
-Off is 439 B larger (941 B of symbols by `nm`). On carries 757 B of code off does not (the
-deferred copy of a query's marshal and its binding, 586 B with their drop; the config value
-reader, 171 B). Off is larger in 265 symbols: 250 doors by 1 to 11 B each, where a branch to the
-out-of-line trap is a longer instruction than the near return of a value, and 15 by 12 to 332 B,
-led by `z_open` (332 B), the get door (149 B) and a query's copy (117 B), which test several
-pointers; it is smaller in 48 symbols by 1 to 47 B. Eight of
-those doors were the connectivity values' loans, which tested a pointer zenoh-pico does not read
-through (`&obj->_val`, an address); they now hand back the owned pointer in both forms
-(`crates/wz-capi-pico/src/connectivity.rs` @ `const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);`),
-11 B each by the reading above. Built again after that fix, on is byte for byte the image above
-and off is 703,268 B (`.text` 597,580, `.text.run` 7,031), 423 B larger than on: the 88 B of
-the eight loans' symbols are 16 B of the image once the doors' alignment is counted. Off is the
-zenoh-pico preset's form for what it does, a defined stop where zenoh-pico's behaviour is
-undefined, not for its bytes.
+The trap form was 439 B larger (941 B of symbols by `nm`). The value form carries 757 B of code
+the trap form did not (the deferred copy of a query's marshal and its binding, 586 B with their
+drop; the config value reader, 171 B). The trap form was larger in 265 symbols: 250 doors by 1 to
+11 B each, where a branch to the out-of-line trap is a longer instruction than the near return of
+a value, and 15 by 12 to 332 B, led by `z_open` (332 B), the get door (149 B) and a query's copy
+(117 B), which test several pointers; it was smaller in 48 symbols by 1 to 47 B. Eight of those
+doors were the connectivity values' loans, which tested a pointer zenoh-pico does not read through
+(`&obj->_val`, an address); they now hand back the owned pointer
+(`crates/wz-capi-pico/src/connectivity.rs` @ `const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);`).
+Built again after that fix, the value form was byte for byte the image above and the trap form
+703,268 B (`.text` 597,580, `.text.run` 7,031), still 423 B larger: the 88 B of the eight loans'
+symbols are 16 B of the image once the doors' alignment is counted. With the switch retired the
+twin is 702,685 B (`.text` 597,436, `.text.run` 6,592), 160 B under the value form above: the
+null tests the switch had put in front of bodies that already answer a null went with it (141 B
+of symbols: the advanced subscriber's declare 103 B, four undeclarations 8 B each).
 
 G3, the stated exception of the key type, is about 500 B. G4 and G5, stated exceptions, are
 under 300 B together.

@@ -100,7 +100,7 @@ struct RcBlock {
 #[no_mangle]
 pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(cnt) {
+        if cnt.is_null() {
             return Z_ERR_INVALID;
         }
         let block = match crate::bytes::try_box(RcBlock {
@@ -163,7 +163,7 @@ pub unsafe extern "C" fn _z_rc_increase_weak(cnt: *mut c_void) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
     guard_val(|| {
-        if crate::ffi::handed_null(cnt) {
+        if cnt.is_null() {
             return false;
         }
         let Some(block) = rc_block(*cnt) else {
@@ -183,7 +183,7 @@ pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn _z_rc_decrease_weak(cnt: *mut *mut c_void) -> bool {
     guard_val(|| {
-        if crate::ffi::handed_null(cnt) {
+        if cnt.is_null() {
             return false;
         }
         let raw = *cnt;
@@ -500,7 +500,7 @@ const RING_MT_BYTES: usize = core::mem::size_of::<RingMtLayout>();
 /// collection.
 #[inline(never)]
 unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
-    if crate::ffi::handed_null(slot) {
+    if slot.is_null() {
         return Z_ERR_INVALID;
     }
     // Zero the WHOLE struct first: the padding is never read by this crate but
@@ -523,7 +523,7 @@ unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
 /// `slot` must be null or point at a collection [`install`] initialised and
 /// whose `clear` has not run.
 unsafe fn channel<'a>(slot: *mut c_void) -> Option<&'a Channel> {
-    if crate::ffi::handed_null(slot) {
+    if slot.is_null() {
         return None;
     }
     let handle = slot.cast::<*mut c_void>().read();
@@ -697,7 +697,7 @@ unsafe fn close(slot: *mut c_void) -> ZResult {
 /// `slot` must be null or an initialised collection no other thread is using.
 #[inline(never)]
 unsafe fn clear(slot: *mut c_void, free_f: z_element_free_f) {
-    if crate::ffi::handed_null(slot) {
+    if slot.is_null() {
         return;
     }
     let handle = slot.cast::<*mut c_void>().read();

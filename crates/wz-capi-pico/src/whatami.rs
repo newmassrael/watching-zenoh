@@ -53,7 +53,7 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     whatami: z_whatami_t,
     str_out: *mut z_view_string_t,
 ) -> ZResult {
-    if crate::ffi::handed_null(str_out) {
+    if str_out.is_null() {
         return crate::result::Z_ERR_INVALID;
     }
     let idx = whatami as usize;

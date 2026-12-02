@@ -113,7 +113,7 @@ impl z_owned_cancellation_token_t {
 /// # Safety
 /// `ptr` must be null or a token this crate produced.
 unsafe fn token_raw(ptr: *const z_loaned_cancellation_token_t) -> Option<*mut c_void> {
-    if crate::ffi::handed_null(ptr) || (*ptr).handle.is_null() {
+    if ptr.is_null() || (*ptr).handle.is_null() {
         return None;
     }
     Some((*ptr).handle)
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn z_cancellation_token_new(
     token: *mut z_owned_cancellation_token_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if crate::ffi::handed_null(token) {
+        if token.is_null() {
             return Z_ERR_NULL;
         }
         match CancellationToken::new() {
@@ -219,7 +219,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
     src: *const z_loaned_cancellation_token_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if crate::ffi::handed_null(dst) {
+        if dst.is_null() {
             return Z_ERR_NULL;
         }
         *dst = z_owned_cancellation_token_t::null_value();

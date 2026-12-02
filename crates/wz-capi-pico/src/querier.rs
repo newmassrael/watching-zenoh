@@ -179,7 +179,7 @@ const _: () = {
 /// `z_querier_get` and `z_get` behave differently for the same program.
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(options: *mut z_querier_options_t) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     *options = z_querier_options_t {
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn z_querier_options_default(options: *mut z_querier_optio
 /// Default per-get options (pico `z_querier_get_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_get_options_t) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     *options = z_querier_get_options_t {
@@ -424,7 +424,7 @@ pub(crate) unsafe fn declare_querier_on(
     options: *mut z_querier_options_t,
     links: crate::door_links::DoorLinks,
 ) -> ZResult {
-    if crate::ffi::handed_null(querier) {
+    if querier.is_null() {
         return Z_ERR_NULL;
     }
     let links = match links.admitted() {
@@ -703,7 +703,7 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(matching_status) {
+        if matching_status.is_null() {
             return Z_ERR_NULL;
         }
         let Some(filter) = querier_filter(querier) else {
@@ -913,7 +913,7 @@ mod tests {
 /// The publisher's and the querier's doors are rows of the one declaration body: refused for no
 /// session, each takes the options' moved encoding (pico steals it before anything can fail) and
 /// leaves its owned block null.
-#[cfg(all(test, feature = "null-as-value"))]
+#[cfg(test)]
 mod declare_row_tests {
     use super::*;
     use crate::pubsub::{

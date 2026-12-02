@@ -1628,7 +1628,7 @@ static LINK_EVENT: ValueFacts = ValueFacts::of(
 /// `obj` is null or points at a value of the type `facts` describes.
 #[inline(never)]
 unsafe fn value_null(obj: *mut u8, facts: &ValueFacts) {
-    if !crate::ffi::handed_null(obj) {
+    if !obj.is_null() {
         core::ptr::write_bytes(obj, 0, usize::from(facts.size));
     }
 }
@@ -1639,8 +1639,7 @@ unsafe fn value_null(obj: *mut u8, facts: &ValueFacts) {
 /// `obj` is null or points at a value of the type `facts` describes.
 #[inline(never)]
 unsafe fn value_check(obj: *const u8, facts: &ValueFacts) -> bool {
-    !crate::ffi::handed_null(obj)
-        && zid_is_set(&*obj.add(usize::from(facts.zid_at)).cast::<z_id_t>())
+    !obj.is_null() && zid_is_set(&*obj.add(usize::from(facts.zid_at)).cast::<z_id_t>())
 }
 
 /// Move the value at `src` into `obj` and leave `src` null (pico `z_*_take` and
@@ -1651,7 +1650,7 @@ unsafe fn value_check(obj: *const u8, facts: &ValueFacts) -> bool {
 /// Each pointer is null or points at a value of the type `facts` describes.
 #[inline(never)]
 unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult {
-    if crate::ffi::handed_null(obj) || crate::ffi::handed_null(src) {
+    if obj.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }
     crate::abi::take_block(obj, src, usize::from(facts.size));
@@ -1669,7 +1668,7 @@ unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult 
 /// points at writable room for one, whose old contents are not released.
 #[inline(never)]
 unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResult {
-    if crate::ffi::handed_null(obj) || crate::ffi::handed_null(src) {
+    if obj.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }
     core::ptr::copy(src, obj, usize::from(facts.size));
@@ -1739,8 +1738,8 @@ macro_rules! value_family {
         }
 
         // The owned value is its loaned value at offset 0, so a loan is the owned pointer
-        // itself, as zenoh-pico's `&obj->_val` is: nothing is read through it, so a null is
-        // neither tested nor stopped at, and comes back null.
+        // itself, as zenoh-pico's `&obj->_val` is: nothing is read through it, so a null
+        // needs no test and comes back null.
         const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);
 
         /// Borrow an owned value — the value itself.
@@ -1833,7 +1832,7 @@ value_family! {
 /// The peer's zid (pico `z_transport_zid`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_zid(transport: *const z_loaned_transport_t) -> z_id_t {
-    if crate::ffi::handed_null(transport) {
+    if transport.is_null() {
         return z_id_t::empty();
     }
     (*transport).zid
@@ -1844,7 +1843,7 @@ pub unsafe extern "C" fn z_transport_zid(transport: *const z_loaned_transport_t)
 pub unsafe extern "C" fn z_transport_whatami(
     transport: *const z_loaned_transport_t,
 ) -> z_whatami_t {
-    if crate::ffi::handed_null(transport) {
+    if transport.is_null() {
         return 0;
     }
     (*transport).whatami
@@ -1853,26 +1852,26 @@ pub unsafe extern "C" fn z_transport_whatami(
 /// Whether QoS was negotiated (pico `z_transport_is_qos`; always `false`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_is_qos(transport: *const z_loaned_transport_t) -> bool {
-    !crate::ffi::handed_null(transport) && (*transport).is_qos
+    !transport.is_null() && (*transport).is_qos
 }
 
 /// Whether the transport is multicast (pico `z_transport_is_multicast`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_is_multicast(transport: *const z_loaned_transport_t) -> bool {
-    !crate::ffi::handed_null(transport) && (*transport).is_multicast
+    !transport.is_null() && (*transport).is_multicast
 }
 
 /// Whether shared memory was negotiated (pico `z_transport_is_shm`; always
 /// `false`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_is_shm(transport: *const z_loaned_transport_t) -> bool {
-    !crate::ffi::handed_null(transport) && (*transport).is_shm
+    !transport.is_null() && (*transport).is_shm
 }
 
 /// The peer's zid (pico `z_link_zid`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_zid(link: *const z_loaned_link_t) -> z_id_t {
-    if crate::ffi::handed_null(link) {
+    if link.is_null() {
         return z_id_t::empty();
     }
     (*link).zid
@@ -1880,7 +1879,7 @@ pub unsafe extern "C" fn z_link_zid(link: *const z_loaned_link_t) -> z_id_t {
 
 /// Copy a link string into an owned string; the null string stays null.
 unsafe fn copy_text(text: &ConnText, out: *mut z_owned_string_t) -> ZResult {
-    if crate::ffi::handed_null(out) {
+    if out.is_null() {
         return Z_ERR_NULL;
     }
     *out = z_owned_string_t::null_value();
@@ -1896,7 +1895,7 @@ pub unsafe extern "C" fn z_link_src(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    if crate::ffi::handed_null(link) {
+    if link.is_null() {
         return Z_ERR_NULL;
     }
     copy_text(&(*link).src, str_out)
@@ -1908,7 +1907,7 @@ pub unsafe extern "C" fn z_link_dst(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    if crate::ffi::handed_null(link) {
+    if link.is_null() {
         return Z_ERR_NULL;
     }
     copy_text(&(*link).dst, str_out)
@@ -1917,7 +1916,7 @@ pub unsafe extern "C" fn z_link_dst(
 /// The link's MTU (pico `z_link_mtu`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_mtu(link: *const z_loaned_link_t) -> u16 {
-    if crate::ffi::handed_null(link) {
+    if link.is_null() {
         return 0;
     }
     (*link).mtu
@@ -1926,13 +1925,13 @@ pub unsafe extern "C" fn z_link_mtu(link: *const z_loaned_link_t) -> u16 {
 /// Whether the link carries a byte stream (pico `z_link_is_streamed`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_is_streamed(link: *const z_loaned_link_t) -> bool {
-    !crate::ffi::handed_null(link) && (*link).is_streamed
+    !link.is_null() && (*link).is_streamed
 }
 
 /// Whether the link delivers reliably (pico `z_link_is_reliable`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_is_reliable(link: *const z_loaned_link_t) -> bool {
-    !crate::ffi::handed_null(link) && (*link).is_reliable
+    !link.is_null() && (*link).is_reliable
 }
 
 /// The link's multicast group (pico `z_link_group`): the null string, as pico's
@@ -1942,7 +1941,7 @@ pub unsafe extern "C" fn z_link_group(
     _link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !crate::ffi::handed_null(str_out) {
+    if !str_out.is_null() {
         *str_out = z_owned_string_t::null_value();
     }
 }
@@ -1954,7 +1953,7 @@ pub unsafe extern "C" fn z_link_auth_identifier(
     _link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !crate::ffi::handed_null(str_out) {
+    if !str_out.is_null() {
         *str_out = z_owned_string_t::null_value();
     }
 }
@@ -1966,7 +1965,7 @@ pub unsafe extern "C" fn z_link_interfaces(
     _link: *const z_loaned_link_t,
     interfaces_out: *mut z_owned_string_array_t,
 ) {
-    if !crate::ffi::handed_null(interfaces_out) {
+    if !interfaces_out.is_null() {
         *interfaces_out = z_owned_string_array_t::null_value();
     }
 }
@@ -1997,7 +1996,7 @@ pub unsafe extern "C" fn z_link_reliability(
 pub unsafe extern "C" fn z_transport_event_kind(
     event: *const z_loaned_transport_event_t,
 ) -> z_sample_kind_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return Z_SAMPLE_KIND_PUT;
     }
     (*event).kind
@@ -2008,7 +2007,7 @@ pub unsafe extern "C" fn z_transport_event_kind(
 pub unsafe extern "C" fn z_transport_event_transport(
     event: *const z_loaned_transport_event_t,
 ) -> *const z_loaned_transport_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return core::ptr::null();
     }
     &(*event).transport
@@ -2020,7 +2019,7 @@ pub unsafe extern "C" fn z_transport_event_transport(
 pub unsafe extern "C" fn z_transport_event_transport_mut(
     event: *mut z_loaned_transport_event_t,
 ) -> *mut z_loaned_transport_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return core::ptr::null_mut();
     }
     &mut (*event).transport
@@ -2029,7 +2028,7 @@ pub unsafe extern "C" fn z_transport_event_transport_mut(
 /// The event's kind (pico `z_link_event_kind`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_event_kind(event: *const z_loaned_link_event_t) -> z_sample_kind_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return Z_SAMPLE_KIND_PUT;
     }
     (*event).kind
@@ -2040,7 +2039,7 @@ pub unsafe extern "C" fn z_link_event_kind(event: *const z_loaned_link_event_t) 
 pub unsafe extern "C" fn z_link_event_link(
     event: *const z_loaned_link_event_t,
 ) -> *const z_loaned_link_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return core::ptr::null();
     }
     &(*event).link
@@ -2051,7 +2050,7 @@ pub unsafe extern "C" fn z_link_event_link(
 pub unsafe extern "C" fn z_link_event_link_mut(
     event: *mut z_loaned_link_event_t,
 ) -> *mut z_loaned_link_t {
-    if crate::ffi::handed_null(event) {
+    if event.is_null() {
         return core::ptr::null_mut();
     }
     &mut (*event).link
@@ -2078,7 +2077,7 @@ pub unsafe extern "C" fn z_info_transports(
     callback: *mut z_moved_closure_transport_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(callback) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         let closure: CClosure<Callback<z_loaned_transport_t>> = adopt(
@@ -2086,7 +2085,7 @@ pub unsafe extern "C" fn z_info_transports(
             |c| (c._this.context, c._this.call, c._this.drop),
             |c| c._this = z_owned_closure_transport_t::null_value(),
         );
-        let Some(handle) = crate::session::handed_session(zs) else {
+        let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
         for (row, _) in rows(engine_ref(handle)).filter(|(row, _)| row.link == 0) {
@@ -2109,7 +2108,7 @@ pub struct z_info_links_options_t {
 /// Default `z_info_links` options (pico `z_info_links_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(options: *mut z_info_links_options_t) {
-    if !crate::ffi::handed_null(options) {
+    if !options.is_null() {
         (*options).transport = core::ptr::null_mut();
     }
 }
@@ -2141,7 +2140,7 @@ pub unsafe extern "C" fn z_info_links(
     options: *mut z_info_links_options_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(callback) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         let closure: CClosure<Callback<z_loaned_link_t>> = adopt(
@@ -2158,7 +2157,7 @@ pub unsafe extern "C" fn z_info_links(
             Ok(filter) => filter,
             Err(()) => return Z_EINVAL,
         };
-        let Some(handle) = crate::session::handed_session(zs) else {
+        let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
         for (row, texts) in rows(engine_ref(handle)) {
@@ -2210,7 +2209,7 @@ pub struct z_link_events_listener_options_t {
 pub unsafe extern "C" fn z_transport_events_listener_options_default(
     options: *mut z_transport_events_listener_options_t,
 ) {
-    if !crate::ffi::handed_null(options) {
+    if !options.is_null() {
         (*options).history = false;
     }
 }
@@ -2220,7 +2219,7 @@ pub unsafe extern "C" fn z_transport_events_listener_options_default(
 pub unsafe extern "C" fn z_link_events_listener_options_default(
     options: *mut z_link_events_listener_options_t,
 ) {
-    if !crate::ffi::handed_null(options) {
+    if !options.is_null() {
         (*options).history = false;
         (*options).transport = core::ptr::null_mut();
     }
@@ -2569,11 +2568,10 @@ unsafe fn declare_link_listener_row(
 
 crate::abi::retire_doors! {
     /// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`): taken off
-    /// its hub and its place let go of. Idempotent on a null handle; a null pointer, which
-    /// zenoh-pico reads through, is a value only where the build answers one.
+    /// its hub and its place let go of. Idempotent on a null pointer or a null handle.
     z_undeclare_transport_events_listener(
         z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
-    ) -> ZResult, reads_through;
+    ) -> ZResult;
     /// Drop a transport listener (pico `z_transport_events_listener_drop`): its undeclaration.
     z_transport_events_listener_drop(
         z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
@@ -2581,7 +2579,7 @@ crate::abi::retire_doors! {
     /// Undeclare a link listener (pico `z_undeclare_link_events_listener`).
     z_undeclare_link_events_listener(
         z_moved_link_events_listener_t => z_owned_link_events_listener_t
-    ) -> ZResult, reads_through;
+    ) -> ZResult;
     /// Drop a link listener (pico `z_link_events_listener_drop`): its undeclaration.
     z_link_events_listener_drop(z_moved_link_events_listener_t => z_owned_link_events_listener_t);
 }
@@ -3656,7 +3654,6 @@ pub(crate) mod tests {
             link_event._val.link.zid = zid;
             assert!(z_internal_link_event_check(&link_event));
 
-            #[cfg(feature = "null-as-value")]
             assert!(!z_internal_link_event_check(core::ptr::null()));
         }
     }
@@ -3747,7 +3744,6 @@ pub(crate) mod tests {
             assert_eq!(source._val.kind, Z_SAMPLE_KIND_PUT);
             assert!(!source._val.transport.is_multicast);
 
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_transport_event_take_from_loaned(
                     core::ptr::null_mut(),
@@ -3759,7 +3755,6 @@ pub(crate) mod tests {
                 z_internal_transport_event_check(&taken),
                 "a refused take leaves its source"
             );
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_transport_event_clone(&mut source, core::ptr::null()),
                 Z_ERR_NULL
@@ -3880,14 +3875,12 @@ mod told_tests {
     use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
 
-    /// A value's loan is its owned pointer, as zenoh-pico's `&obj->_val` is, in both forms of
-    /// `null-as-value`: a null comes back null and is never stopped at, since nothing is read
-    /// through it.
+    /// A value's loan is its owned pointer, as zenoh-pico's `&obj->_val` is: nothing is read
+    /// through it, so a null comes back null.
     ///
     /// # Control
     ///
-    /// A loan that tests its pointer with `handed_null` stops this test at the trap in a build
-    /// without `null-as-value`; one that hands back another address reds the first assertion.
+    /// A loan that hands back another address than the owned pointer reds the first assertion.
     #[test]
     fn a_values_loan_is_its_owned_pointer_and_a_null_comes_back_null() {
         unsafe {
@@ -5006,18 +4999,15 @@ mod listener_door_tests {
             "the closure is still the caller's"
         );
         assert_eq!(DROPS.load(Ordering::SeqCst), before);
-        #[cfg(feature = "null-as-value")]
-        {
-            // SAFETY: a null session and closure.
-            let rc = unsafe {
-                z_declare_background_link_events_listener(
-                    core::ptr::null(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                )
-            };
-            assert_eq!(rc, Z_ERR_NULL, "no closure");
-        }
+        // SAFETY: a null session and closure.
+        let rc = unsafe {
+            z_declare_background_link_events_listener(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL, "no closure");
     }
 
     /// Both listeners' undeclarations are one body, idempotent on a null pointer and a null
@@ -5028,13 +5018,11 @@ mod listener_door_tests {
         let mut listener: z_moved_link_events_listener_t = unsafe { core::mem::zeroed() };
         // SAFETY: null pointers and a null listener.
         unsafe {
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_undeclare_link_events_listener(core::ptr::null_mut()),
                 Z_OK
             );
             assert_eq!(z_undeclare_link_events_listener(&mut listener), Z_OK);
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_undeclare_transport_events_listener(core::ptr::null_mut()),
                 Z_OK

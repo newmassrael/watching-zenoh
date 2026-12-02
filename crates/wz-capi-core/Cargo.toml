@@ -107,8 +107,6 @@ default = [
     "scouting-ext-read-past",
     # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
     "outbound-key-canon",
-    # A null handed to a pico door answered with a value (`null-as-value`), read by the pico ABI.
-    "null-as-value",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -399,9 +397,6 @@ scouting-ext-read-past = []
 # session core with its defaults, which hold the gate, so the feature only carries the
 # capability's name.
 outbound-key-canon = []
-# A null handed to a door of the pico ABI answered with a value (`wz-capi-pico/null-as-value`):
-# the pico ABI's own crate reads it on either engine, so the feature only carries the name.
-null-as-value = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []

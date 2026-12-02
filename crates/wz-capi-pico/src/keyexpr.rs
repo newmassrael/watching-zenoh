@@ -62,9 +62,7 @@ const fn row_capacity<const N: usize>() -> usize {
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
 #[inline(never)]
 pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'a str> {
-    // A key a door is handed, which zenoh-pico reads through; an optional key of an options
-    // struct is tested for null by its reader before it comes here.
-    if crate::ffi::handed_null(ke) {
+    if ke.is_null() {
         return None;
     }
     let bytes = view_bytes((*ke)._start, (*ke)._len)?;
@@ -1159,9 +1157,7 @@ unsafe fn key_from(
     flags: u8,
 ) -> ZResult {
     let has = |flag: u8| flags & flag != 0;
-    if (has(how::VIEW | how::OWNED) && crate::ffi::handed_null(out))
-        || (has(how::LEN_AT) && crate::ffi::handed_null(len_at))
-    {
+    if (has(how::VIEW | how::OWNED) && out.is_null()) || (has(how::LEN_AT) && len_at.is_null()) {
         return Z_ERR_NULL;
     }
     if has(how::OWNED) {
@@ -1362,7 +1358,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
 /// `true` iff the view keyexpr is empty (pico `z_view_keyexpr_is_empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_view_keyexpr_is_empty(keyexpr: *const z_view_keyexpr_t) -> bool {
-    guard_val(|| crate::ffi::handed_null(keyexpr) || (*keyexpr)._len == 0)
+    guard_val(|| keyexpr.is_null() || (*keyexpr)._len == 0)
 }
 
 /// Borrow a view keyexpr immutably (pico `z_view_keyexpr_loan`).
@@ -1384,7 +1380,7 @@ pub unsafe extern "C" fn z_view_keyexpr_loan_mut(
 /// Reset a view keyexpr to empty (pico `z_view_keyexpr_empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_view_keyexpr_empty(keyexpr: *mut z_view_keyexpr_t) {
-    if !crate::ffi::handed_null(keyexpr) {
+    if !keyexpr.is_null() {
         *keyexpr = z_view_keyexpr_t {
             _start: core::ptr::null(),
             _len: 0,
@@ -1401,7 +1397,7 @@ pub unsafe extern "C" fn z_keyexpr_as_view_string(
     string: *mut z_view_string_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(keyexpr) || crate::ffi::handed_null(string) {
+        if keyexpr.is_null() || string.is_null() {
             return Z_ERR_NULL;
         }
         *string = z_view_string_t {
@@ -1449,7 +1445,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     keyexpr: *const z_loaned_keyexpr_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(declared) {
+        if declared.is_null() {
             return Z_ERR_NULL;
         }
         let (state, literal) = match crate::session::declaration_prologue(
@@ -1493,7 +1489,7 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
     keyexpr: *mut z_moved_keyexpr_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(keyexpr) {
+        if keyexpr.is_null() {
             return Z_ERR_NULL;
         }
         // Take the value out first so the owned key is released and the
@@ -1536,7 +1532,7 @@ pub unsafe extern "C" fn z_internal_keyexpr_null(obj: *mut z_owned_keyexpr_t) {
 /// `z_internal_keyexpr_check`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_keyexpr_check(obj: *const z_owned_keyexpr_t) -> bool {
-    !crate::ffi::handed_null(obj) && !(*obj)._state.is_null()
+    !obj.is_null() && !(*obj)._state.is_null()
 }
 
 /// Borrow a declared keyexpr (pico `z_keyexpr_loan`). The owned and loaned
@@ -1790,7 +1786,7 @@ pub unsafe extern "C" fn z_keyexpr_clone(
     src: *const z_loaned_keyexpr_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(dst) {
+        if dst.is_null() {
             return Z_ERR_NULL;
         }
         *dst = z_owned_keyexpr_t::null_value();
@@ -1823,7 +1819,7 @@ pub unsafe extern "C" fn z_keyexpr_take_from_loaned(
     src: *mut z_loaned_keyexpr_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
+        if dst.is_null() || src.is_null() {
             return Z_ERR_NULL;
         }
         let rc = z_keyexpr_clone(dst, src as *const z_loaned_keyexpr_t);
@@ -1881,7 +1877,7 @@ unsafe fn key_compose(
     len: usize,
     form: PartsForm,
 ) -> ZResult {
-    if crate::ffi::handed_null(out) {
+    if out.is_null() {
         return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
@@ -2272,7 +2268,6 @@ mod door_reading_tests {
                 outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts)),
                 gated(Z_ERR_INVALID, "**/c/*")
             );
-            #[cfg(feature = "null-as-value")]
             assert_eq!(outbound_keyexpr(core::ptr::null()), Err(Z_ERR_INVALID));
         }
     }
@@ -2483,13 +2478,11 @@ mod door_reading_tests {
         // SAFETY: a view of this frame and a null pointer.
         unsafe {
             let ab = z_view_keyexpr_loan(&ab);
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_relation_to(ab, core::ptr::null()),
                 Z_KEYEXPR_INTERSECTION_LEVEL_DISJOINT
             );
             assert!(z_keyexpr_equals(ab, ab));
-            #[cfg(feature = "null-as-value")]
             assert!(!z_keyexpr_equals(ab, core::ptr::null()));
             assert!(z_keyexpr_includes(z_view_keyexpr_loan(&any), ab));
             assert!(!z_keyexpr_includes(ab, z_view_keyexpr_loan(&any)));
@@ -2542,7 +2535,6 @@ mod door_reading_tests {
             }
         }
         // SAFETY: a view of this frame and a null pointer.
-        #[cfg(feature = "null-as-value")]
         unsafe {
             let ab = unchecked(c"a/b");
             let ab = z_view_keyexpr_loan(&ab);
@@ -2792,7 +2784,6 @@ mod key_from_tests {
     /// reads its length back from a null place, which leaves its view, its key and the caller's
     /// text as they were. Turned red by a door that writes or reads through either pointer
     /// before it is checked.
-    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_door_handed_no_object_or_no_length_writes_nothing() {
         for door in [
@@ -3461,9 +3452,7 @@ mod bound_tests {
         unsafe {
             let (rc, mut ab) = owned("a/b");
             assert_eq!(rc, Z_OK);
-            #[cfg(feature = "null-as-value")]
             let c = b"c".as_ptr() as *const c_char;
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_join(
                     core::ptr::null_mut(),
@@ -3472,25 +3461,21 @@ mod bound_tests {
                 ),
                 Z_ERR_NULL
             );
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_concat(core::ptr::null_mut(), z_keyexpr_loan(&ab), c, 1),
                 Z_ERR_NULL
             );
             let mut out = z_owned_keyexpr_t::null_value();
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_join(&mut out, z_keyexpr_loan(&ab), core::ptr::null()),
                 Z_ERR_NULL,
                 "a join's right side is a key, and no key cannot be read"
             );
             assert!(!z_internal_keyexpr_check(&out), "nothing is left behind");
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_join(&mut out, core::ptr::null(), z_keyexpr_loan(&ab)),
                 Z_ERR_NULL
             );
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_keyexpr_concat(&mut out, core::ptr::null(), c, 1),
                 Z_ERR_NULL

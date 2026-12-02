@@ -46,7 +46,7 @@ pub extern "C" fn _z_zint_len(v: u64) -> u8 {
 /// `uint8_t buf[16]`, and `_z_zint_len` bounds the write at 9.
 #[no_mangle]
 pub unsafe extern "C" fn _z_zint64_encode_buf(buf: *mut u8, v: u64) -> u8 {
-    if crate::ffi::handed_null(buf) {
+    if buf.is_null() {
         return 0;
     }
     encode_zint_into(&mut *buf.cast::<[u8; VLE_LEN]>(), v) as u8
@@ -114,7 +114,6 @@ mod tests {
             assert_eq!(written[..n], expected[..n], "bytes at {v:#x}");
         }
         // SAFETY: a null buffer is refused before anything is written.
-        #[cfg(feature = "null-as-value")]
         assert_eq!(unsafe { _z_zint64_encode_buf(core::ptr::null_mut(), 1) }, 0);
     }
 

@@ -452,14 +452,7 @@ pub(crate) unsafe fn store_encoding(
 }
 
 /// Read the encoding behind a loaned encoding, where its state keeps it.
-///
-/// A null is `None` in every build: wz hands one out itself, for a sample that carried no
-/// encoding (`z_sample_encoding`), where zenoh-pico hands out its default, so it is not a null
-/// a program can only have made by mistake.
 pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Option<EncodingRef<'a>> {
-    if ptr.is_null() {
-        return None;
-    }
     handle_ref::<z_loaned_encoding_t, EncodingState>(ptr).map(EncodingState::view)
 }
 
@@ -513,7 +506,7 @@ pub unsafe extern "C" fn z_encoding_from_substr(
     len: usize,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(encoding) {
+        if encoding.is_null() {
             return Z_ERR_NULL;
         }
         // pico nulls the slot first and treats a NULL string as "leave it
@@ -543,7 +536,7 @@ pub unsafe extern "C" fn z_encoding_to_string(
     string: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(string) {
+        if string.is_null() {
             return Z_ERR_NULL;
         }
         // The null encoding is rendered as the default it reads as, through the one rendering.
@@ -595,7 +588,7 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
     len: usize,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(encoding) {
+        if encoding.is_null() {
             return Z_ERR_NULL;
         }
         // pico copies the bytes it is handed and asks nothing of them
@@ -810,7 +803,7 @@ pub unsafe extern "C" fn z_encoding_clone(
     this_: *const z_loaned_encoding_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(dst) {
+        if dst.is_null() {
             return Z_ERR_NULL;
         }
         *dst = z_owned_encoding_t::null_value();
@@ -842,7 +835,7 @@ pub unsafe extern "C" fn z_encoding_take_from_loaned(
     src: *mut z_loaned_encoding_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
+        if dst.is_null() || src.is_null() {
             return Z_ERR_NULL;
         }
         *dst = z_owned_encoding_t {
@@ -1453,7 +1446,6 @@ mod tests {
                 ENCODING_ID_TO_STR[usize::from(ENCODING_ID_DEFAULT)].as_bytes()
             );
             crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut out));
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_encoding_to_string(core::ptr::null(), core::ptr::null_mut()),
                 Z_ERR_NULL

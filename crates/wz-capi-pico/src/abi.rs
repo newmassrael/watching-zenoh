@@ -516,9 +516,7 @@ impl TypeFacts {
     }
 }
 
-/// Zero the owned block at `obj` (pico `z_internal_*_null`); a null pointer is left alone where
-/// the build answers it as a value and stops at the trap otherwise ([`crate::ffi::handed_null`]),
-/// as zenoh-pico writes through it.
+/// Zero the owned block at `obj` (pico `z_internal_*_null`); a null pointer is left alone.
 ///
 /// The facts come last here and in the bodies below: an export's own arguments then stay in the
 /// registers they arrived in, and the export is the facts' address and a jump.
@@ -527,25 +525,24 @@ impl TypeFacts {
 /// `obj` is null or points at an owned block of the type `facts` describes.
 #[inline(never)]
 pub(crate) unsafe fn obj_null(obj: *mut u8, facts: &TypeFacts) {
-    if !crate::ffi::handed_null(obj) {
+    if !obj.is_null() {
         core::ptr::write_bytes(obj, 0, usize::from(facts.size));
     }
 }
 
 /// Whether the owned block at `obj` holds a live handle (pico `z_internal_*_check`). It reads one
 /// word, the handle every owned block leads with, so it is the same for every type and needs no
-/// facts, and no guard: nothing in it can panic. A null pointer is a block without one where the
-/// build answers it as a value, and stops at the trap otherwise, as zenoh-pico reads through it.
+/// facts, and no guard: nothing in it can panic.
 ///
 /// # Safety
 /// `obj` is null or points at an owned block.
 #[inline(never)]
 pub(crate) unsafe fn obj_check(obj: *const u8) -> bool {
-    !crate::ffi::handed_null(obj) && !obj.cast::<Handle>().read().is_null()
+    !obj.is_null() && !obj.cast::<Handle>().read().is_null()
 }
 
 /// Move the owned block at `src` into `dst` and leave `src` null (pico `z_*_take`); either pointer
-/// null takes nothing where the build answers a null as a value ([`take_block`]).
+/// null takes nothing.
 ///
 /// # Safety
 /// Each pointer is null or points at an owned block of the type `facts` describes.
@@ -585,16 +582,15 @@ pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: &TypeFacts) -> crate::result:
 }
 
 /// Move the `size`-byte owned block at `src` into `dst` and leave `src` null. Either pointer
-/// null takes nothing where the build answers a null as a value, and stops at the trap otherwise
-/// ([`crate::ffi::handed_null`]), as zenoh-pico reads through both. The body of [`obj_move`], and
-/// of the doors that move a block whose loaned form shares its layout (`z_bytes_take_from_loaned`).
+/// null takes nothing. The body of [`obj_move`], and of the doors that move a block whose loaned
+/// form shares its layout (`z_bytes_take_from_loaned`).
 ///
 /// # Safety
 /// Each pointer is null or points at an owned block of `size` bytes whose null value is all zero
 /// bits.
 #[inline]
 pub(crate) unsafe fn take_block(dst: *mut u8, src: *mut u8, size: usize) {
-    if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
+    if dst.is_null() || src.is_null() {
         return;
     }
     core::ptr::copy(src, dst, size);
@@ -612,9 +608,7 @@ pub(crate) type KeepCopy = unsafe fn(*const c_void) -> Result<*mut c_void, crate
 ///
 /// # Safety
 /// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
-/// handle; `src` is null or a loaned element `keep` reads. Either null stops at the trap in a
-/// build that does not answer it as a value ([`crate::ffi::handed_null`]), as zenoh-pico reads
-/// through both.
+/// handle; `src` is null or a loaned element `keep` reads.
 #[inline(never)]
 pub(crate) unsafe fn element_copy_into(
     dst: *mut u8,
@@ -622,11 +616,11 @@ pub(crate) unsafe fn element_copy_into(
     facts: &TypeFacts,
     keep: KeepCopy,
 ) -> crate::result::ZResult {
-    if crate::ffi::handed_null(dst) {
+    if dst.is_null() {
         return crate::result::Z_ERR_NULL;
     }
     obj_null(dst, facts);
-    if crate::ffi::handed_null(src) {
+    if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
     match keep(src) {
@@ -674,20 +668,19 @@ pub(crate) static CLOSURE: TypeFacts = TypeFacts::of(core::mem::size_of::<Closur
 /// `obj` is null or points at an owned closure.
 #[inline(never)]
 pub(crate) unsafe fn closure_check(obj: *const u8) -> bool {
-    !crate::ffi::handed_null(obj) && !(*obj.cast::<ClosureBlock>()).call.is_null()
+    !obj.is_null() && !(*obj.cast::<ClosureBlock>()).call.is_null()
 }
 
 /// Drop the closure at `obj` (pico `z_closure_*_drop`): the block is left null before the
 /// program's `drop` runs with the context, so a drop the callback reaches again finds nothing to
-/// let go of. Idempotent on a null closure, and on a null pointer where the build answers it as a
-/// value; zenoh-pico's closure drop reads through the pointer, so it stops at the trap otherwise.
+/// let go of. Idempotent on a null pointer or a null closure.
 ///
 /// # Safety
 /// `obj` is null or points at an owned closure whose `drop`, if any, takes its context.
 #[inline(never)]
 pub(crate) unsafe fn closure_drop(obj: *mut u8) -> crate::result::ZResult {
     crate::ffi::guarded(|| {
-        if crate::ffi::handed_null(obj) {
+        if obj.is_null() {
             return crate::result::Z_OK;
         }
         let taken = core::ptr::replace(obj.cast::<ClosureBlock>(), ClosureBlock::NULL);
@@ -718,8 +711,7 @@ macro_rules! closure_shares_the_block {
 pub(crate) use closure_shares_the_block;
 
 /// Build the closure at `obj` from its parts (pico `z_closure_*`, which C11 writes as a macro
-/// into the same three words): `Z_ERR_NULL` for a null `obj` where the build answers it as a
-/// value, the trap otherwise ([`crate::ffi::handed_null`]). One body for every closure, each
+/// into the same three words): `Z_ERR_NULL` for a null `obj`. One body for every closure, each
 /// constructor a call into it.
 ///
 /// # Safety
@@ -732,7 +724,7 @@ pub(crate) unsafe fn closure_make(
     drop: Option<unsafe extern "C" fn(*mut c_void)>,
     context: *mut c_void,
 ) -> crate::result::ZResult {
-    if crate::ffi::handed_null(obj) {
+    if obj.is_null() {
         return crate::result::Z_ERR_NULL;
     }
     obj.cast::<ClosureBlock>().write(ClosureBlock {
@@ -743,16 +735,15 @@ pub(crate) unsafe fn closure_make(
     crate::result::Z_OK
 }
 
-/// Call the closure at `obj` with `arg` (pico `z_closure_*_call`); a closure with no callback
-/// calls nothing, as zenoh-pico's tests it, and a null pointer calls nothing where the build
-/// answers it as a value and stops at the trap otherwise, as zenoh-pico reads through it. Every closure's callback takes its argument by one pointer and the
+/// Call the closure at `obj` with `arg` (pico `z_closure_*_call`); a null closure or one with
+/// no callback calls nothing. Every closure's callback takes its argument by one pointer and the
 /// context by another, so one body calls each.
 ///
 /// # Safety
 /// `obj` is null or a loaned closure; `arg` is what its callback takes.
 #[inline(never)]
 pub(crate) unsafe fn closure_call(obj: *const u8, arg: *const c_void) {
-    if crate::ffi::handed_null(obj) {
+    if obj.is_null() {
         return;
     }
     let block = &*obj.cast::<ClosureBlock>();
@@ -1018,14 +1009,9 @@ pub(crate) use impl_handle_ownership7;
 /// `drop` is the entity's own release. One row a door, beside the type it names:
 ///
 /// ```text
-/// door(Moved => Owned) -> ZResult;               // an undeclaration: answers the body's code
-/// door(Moved => Owned) -> ZResult, reads_through; // one whose zenoh-pico body reads the pointer
-/// door(Moved => Owned);                          // a drop: answers nothing
+/// door(Moved => Owned) -> ZResult;   // an undeclaration: answers the body's code
+/// door(Moved => Owned);              // a drop: answers nothing
 /// ```
-///
-/// A null pointer is a value (`Z_OK`, nothing released) at every row but a `reads_through` one,
-/// which is a value only where the build answers a null as one and stops at the trap otherwise
-/// ([`crate::ffi::handed_null`]): zenoh-pico's other undeclarations and its drops test the null.
 ///
 /// A row's attributes (its doc, a `cfg`) go to its export, so a row of a feature has no export in
 /// a build without it. The owned type's `facts()` comes from its ownership family or from
@@ -1046,20 +1032,10 @@ macro_rules! retire_doors {
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts())
         }
     };
-    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] reads_through) => {
-        $($attr)*
-        #[no_mangle]
-        pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
-            if $crate::ffi::handed_null(obj) {
-                return $crate::result::Z_OK;
-            }
-            $crate::abi::obj_drop(obj.cast(), <$Owned>::facts())
-        }
-    };
-    ($($(#[$attr:meta])* $door:ident($Moved:ty => $Owned:ty) $(-> $ret:ty)? $(, $reads:ident)?;)*) => {
+    ($($(#[$attr:meta])* $door:ident($Moved:ty => $Owned:ty) $(-> $ret:ty)?;)*) => {
         $(
             $crate::abi::retire_doors!(
-                @door [$(#[$attr])*] $door($Moved => $Owned) [$($ret)?] $($reads)?
+                @door [$(#[$attr])*] $door($Moved => $Owned) [$($ret)?]
             );
         )*
     };
@@ -1109,7 +1085,7 @@ macro_rules! impl_value_ownership {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            if $crate::ffi::handed_null(dst) || $crate::ffi::handed_null(src) {
+            if dst.is_null() || src.is_null() {
                 return $crate::result::Z_ERR_NULL;
             }
             $crate::abi::obj_move(dst.cast(), src.cast(), <$Owned>::facts());
@@ -1223,7 +1199,7 @@ macro_rules! impl_boxed_element {
         /// is the same address a callback receives.
         #[no_mangle]
         pub unsafe extern "C" fn $loan(obj: *const $Owned) -> *const $Loaned {
-            if $crate::ffi::handed_null(obj) {
+            if obj.is_null() {
                 return ::core::ptr::null();
             }
             (*obj).handle as *const $Loaned
@@ -1232,7 +1208,7 @@ macro_rules! impl_boxed_element {
         /// Borrow the marshal mutably (pico `z_*_loan_mut`).
         #[no_mangle]
         pub unsafe extern "C" fn $loan_mut(obj: *mut $Owned) -> *mut $Loaned {
-            if $crate::ffi::handed_null(obj) {
+            if obj.is_null() {
                 return ::core::ptr::null_mut();
             }
             (*obj).handle as *mut $Loaned
@@ -1282,8 +1258,7 @@ pub(crate) use impl_boxed_element;
 // ---------------------------------------------------------------------------
 
 /// Read the boxed payload behind a loaned/owned value's handle slot as `&T`,
-/// or `None` if the handle is null, or the pointer where the build answers a null as a value
-/// ([`handle_at`]).
+/// or `None` if the pointer or handle is null.
 ///
 /// # Safety
 /// The handle at offset 0 of `*ptr` must be a live `Box::into_raw::<T>`
@@ -1295,15 +1270,13 @@ pub(crate) unsafe fn handle_ref<'a, S, T>(ptr: *const S) -> Option<&'a T> {
 
 /// The object behind a loaned/owned value's handle slot as the pointer its place was filled at,
 /// for a door that reads past the object into its place (an entity's engine, which its place's
-/// lender holds); `None` if the handle is null. The pointer is one a door was handed, which
-/// zenoh-pico reads through: a null one is `None` where the build answers it as a value and stops
-/// at the trap otherwise ([`crate::ffi::handed_null`]).
+/// lender holds); `None` if the pointer or handle is null.
 ///
 /// # Safety
 /// As [`handle_ref`].
 #[inline]
 pub(crate) unsafe fn handle_at<S, T>(ptr: *const S) -> Option<*const T> {
-    if crate::ffi::handed_null(ptr) {
+    if ptr.is_null() {
         return None;
     }
     // Every value type in this module lays its handle out at offset 0.
@@ -1387,23 +1360,20 @@ mod tests {
         assert_eq!(words(&dst), [0x10, 1, 2, 3]);
         assert_eq!(words(&src), [0; 4]);
 
-        #[cfg(feature = "null-as-value")]
-        {
-            let mut kept = block(0x20, [4, 5, 6]);
-            // SAFETY: a null destination takes nothing.
-            unsafe {
-                take_block(
-                    core::ptr::null_mut(),
-                    (&mut kept as *mut z_owned_config_t).cast(),
-                    SIZE,
-                )
-            };
-            assert_eq!(
-                words(&kept),
-                [0x20, 4, 5, 6],
-                "a null destination leaves the source"
-            );
-        }
+        let mut kept = block(0x20, [4, 5, 6]);
+        // SAFETY: a null destination takes nothing.
+        unsafe {
+            take_block(
+                core::ptr::null_mut(),
+                (&mut kept as *mut z_owned_config_t).cast(),
+                SIZE,
+            )
+        };
+        assert_eq!(
+            words(&kept),
+            [0x20, 4, 5, 6],
+            "a null destination leaves the source"
+        );
     }
 
     /// The facts of a block of `SIZE` bytes whose handle `free_counted` lets go of.
@@ -1449,19 +1419,17 @@ mod tests {
     #[test]
     fn an_element_copy_nulls_its_block_then_holds_the_copy() {
         static FACTS: TypeFacts = TypeFacts::of(SIZE, None);
-        #[cfg(feature = "null-as-value")]
-        {
-            let mut obj = block(0x60, [1, 2, 3]);
-            let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
-            // SAFETY: a block of `SIZE` bytes; a null source is answered before it is read.
-            let copied = unsafe { element_copy_into(at, core::ptr::null(), &FACTS, keep_plus_one) };
-            assert_eq!(copied, crate::result::Z_ERR_NULL);
-            assert_eq!(words(&obj), [0; 4], "a null source leaves the block null");
-        }
-        let mut obj = block(0x61, [4, 5, 6]);
+        let mut obj = block(0x60, [1, 2, 3]);
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
         // SAFETY: a block of `SIZE` bytes and sources `keep_plus_one` reads as numbers.
         unsafe {
+            assert_eq!(
+                element_copy_into(at, core::ptr::null(), &FACTS, keep_plus_one),
+                crate::result::Z_ERR_NULL
+            );
+            assert_eq!(words(&obj), [0; 4], "a null source leaves the block null");
+            obj = block(0x61, [4, 5, 6]);
+            let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
                 element_copy_into(at, 1 as *const c_void, &FACTS, keep_plus_one),
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
@@ -1472,7 +1440,6 @@ mod tests {
                 crate::result::Z_OK
             );
             assert_eq!(words(&obj), [0x71, 0, 0, 0]);
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 element_copy_into(
                     core::ptr::null_mut(),
@@ -1504,7 +1471,6 @@ mod tests {
         let at = core::ptr::from_mut(&mut block).cast::<u8>();
         // SAFETY: a live block, a callback of the argument the call below hands.
         unsafe {
-            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 closure_make(
                     core::ptr::null_mut(),
@@ -1532,7 +1498,6 @@ mod tests {
                 "argument, then context"
             );
             CALLED.store(0, Ordering::SeqCst);
-            #[cfg(feature = "null-as-value")]
             closure_call(core::ptr::null(), 0x2 as *const c_void);
             assert!(closure_check(at));
             obj_null(at, &CLOSURE);
@@ -1682,9 +1647,7 @@ mod tests {
             assert!(obj_check(at));
             obj_null(at, &HALF);
             assert!(!obj_check(at));
-            #[cfg(feature = "null-as-value")]
             assert!(!obj_check(core::ptr::null()));
-            #[cfg(feature = "null-as-value")]
             obj_null(core::ptr::null_mut(), &HALF);
         }
         assert_eq!(
@@ -1738,9 +1701,7 @@ mod tests {
                 1,
                 "a null closure drops nothing"
             );
-            #[cfg(feature = "null-as-value")]
             assert_eq!(closure_drop(core::ptr::null_mut()), crate::result::Z_OK);
-            #[cfg(feature = "null-as-value")]
             assert!(!closure_check(core::ptr::null()));
         }
         assert!(closure.context.is_null() && closure.call.is_null() && closure.drop.is_none());
@@ -1851,7 +1812,6 @@ mod tests {
             z_slice_drop(z_slice_move(&mut moved));
             assert!(!z_internal_slice_check(&moved));
             z_internal_slice_null(&mut moved);
-            #[cfg(feature = "null-as-value")]
             assert!(!z_internal_slice_check(core::ptr::null()));
         }
     }

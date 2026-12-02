@@ -418,7 +418,7 @@ crate::abi::impl_boxed_element!(
 /// # Safety
 /// `reply` must be null or a pointer this crate handed to a reply callback.
 unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
-    if crate::ffi::handed_null(reply) {
+    if reply.is_null() {
         return None;
     }
     Some(&*(reply as *const ReplyMarshal))
@@ -430,7 +430,7 @@ unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyM
 /// # Safety
 /// `err` must be null or a pointer this crate handed back from `z_reply_err`.
 unsafe fn reply_err_marshal<'a>(err: *const z_loaned_reply_err_t) -> Option<&'a ReplyMarshal> {
-    if crate::ffi::handed_null(err) {
+    if err.is_null() {
         return None;
     }
     Some(&*(err as *const ReplyMarshal))
@@ -767,7 +767,7 @@ pub struct GetOptionsLayoutProvenance;
 /// [`Z_GET_TIMEOUT_DEFAULT`] — 0 here means "default", never "infinite".
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).payload = core::ptr::null_mut();
@@ -1147,7 +1147,7 @@ impl GetMoved {
         &self,
         callback: *mut z_moved_closure_reply_t,
     ) -> Result<CReplyClosure, ZResult> {
-        if crate::ffi::handed_null(callback) {
+        if callback.is_null() {
             return Err(Z_ERR_NULL);
         }
         let closure = adopt_reply_closure(callback);
@@ -1311,9 +1311,9 @@ pub(crate) struct GetFor {
 ///
 /// The moved closure and the moved parts of the options are consumed on EVERY path
 /// ([`GetMoved`]); from the adoption on the closure owns the C `drop(context)`, so every early
-/// return frees it and, because the drop IS the completion signal, reports the get over. zenoh-pico
-/// reads through a null callback, so one is a value only where the build answers it as one
-/// ([`crate::ffi::handed_null`]).
+/// return frees it and, because the drop IS the completion signal, reports the get over. There is
+/// no pico behaviour to mirror for a null callback (pico dereferences it and crashes); the standard
+/// is this function's own consume-on-every-path contract.
 ///
 /// # Safety
 /// The pointers `from` carries are null or valid values of their types; `parameters` is null or
@@ -1870,17 +1870,16 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
 // --- loaned-reply accessors ------------------------------------------------
 
 /// Whether the reply is a data reply rather than an error (pico
-/// `z_reply_is_ok`). A null reply reports `false`, the conservative answer, where the build
-/// answers a null as a value; zenoh-pico reads through it, so it stops at the trap otherwise.
+/// `z_reply_is_ok`). A null / spent reply reports `false`, the conservative
+/// answer (pico would dereference and crash).
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool {
     guard_val(|| reply_marshal(reply).is_some_and(|marshal| marshal.is_ok))
 }
 
 /// Borrow a data reply's sample (pico `z_reply_ok`). The C side must check
-/// [`z_reply_is_ok`] first — pico documents the same precondition and answers the error's bytes
-/// read as a sample; here a mismatched call yields null where the build answers it as a value and
-/// stops at the trap otherwise ([`crate::ffi::other_kind_asked`]).
+/// [`z_reply_is_ok`] first — pico documents the same precondition; here a
+/// mismatched call yields null rather than a garbage sample.
 ///
 /// Read the sample's Put/Del discriminant with `z_sample_kind`: R3a's
 /// `z_query_reply_del` can produce a Del reply, whose payload is legitimately
@@ -1889,14 +1888,12 @@ pub unsafe extern "C" fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool {
 pub unsafe extern "C" fn z_reply_ok(reply: *const z_loaned_reply_t) -> *const z_loaned_sample_t {
     guard_val(|| match reply_marshal(reply) {
         Some(marshal) if marshal.is_ok => marshal.sample.as_loaned(),
-        Some(_) => crate::ffi::other_kind_asked(core::ptr::null()),
-        None => core::ptr::null(),
+        _ => core::ptr::null(),
     })
 }
 
 /// Borrow an error reply's error (pico `z_reply_err`). Null unless the reply is
-/// an Err where the build answers a mismatched call as a value, the trap otherwise: the mirror
-/// of [`z_reply_ok`]'s gate.
+/// an Err — the mirror of [`z_reply_ok`]'s gate.
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_err(
     reply: *const z_loaned_reply_t,
@@ -1905,8 +1902,7 @@ pub unsafe extern "C" fn z_reply_err(
         Some(marshal) if !marshal.is_ok => {
             marshal as *const ReplyMarshal as *const z_loaned_reply_err_t
         }
-        Some(_) => crate::ffi::other_kind_asked(core::ptr::null()),
-        None => core::ptr::null(),
+        _ => core::ptr::null(),
     })
 }
 
@@ -2014,7 +2010,7 @@ pub unsafe extern "C" fn z_reply_err_loan(
     err: *const z_owned_reply_err_t,
 ) -> *const z_loaned_reply_err_t {
     guard_val(|| {
-        if crate::ffi::handed_null(err) {
+        if err.is_null() {
             return core::ptr::null();
         }
         (*err).handle as *const z_loaned_reply_err_t
@@ -2030,7 +2026,7 @@ pub unsafe extern "C" fn z_reply_err_loan_mut(
     err: *mut z_owned_reply_err_t,
 ) -> *mut z_loaned_reply_err_t {
     guard_val(|| {
-        if crate::ffi::handed_null(err) {
+        if err.is_null() {
             return core::ptr::null_mut();
         }
         (*err).handle as *mut z_loaned_reply_err_t
@@ -2161,7 +2157,7 @@ pub unsafe extern "C" fn z_reply_replier_id(
     out_id: *mut crate::entity::z_entity_global_id_t,
 ) -> bool {
     guard_val(|| {
-        if crate::ffi::handed_null(out_id) {
+        if out_id.is_null() {
             return false;
         }
         *out_id = crate::entity::z_entity_global_id_t {
@@ -2212,54 +2208,6 @@ mod tests {
         fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
             self.time
                 .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] })
-        }
-    }
-
-    /// A reply answers only the kind it holds: a data reply's error and an error reply's sample
-    /// are null where the build answers such a call as a value, and the kind each holds is read
-    /// through. Turned red by an `other_kind_asked` arm that answers the other member, as
-    /// zenoh-pico does.
-    #[cfg(feature = "null-as-value")]
-    #[test]
-    fn a_reply_answers_null_for_the_kind_it_does_not_hold() {
-        struct Failed;
-        impl ReplyView for Failed {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                2
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/failed"
-            }
-            fn kind(&self) -> ReplyKind {
-                ReplyKind::Err
-            }
-            fn payload(&self) -> &[u8] {
-                b"e"
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                None
-            }
-        }
-        let data = Stamped { time: None };
-        let error = Failed;
-        // SAFETY: both marshals are bound where they lie and dropped before their views.
-        unsafe {
-            let mut ok = ReplyMarshal::new(&data);
-            ok.bind();
-            let mut failed = ReplyMarshal::new(&error);
-            failed.bind();
-            let ok_at = (&ok as *const ReplyMarshal).cast::<z_loaned_reply_t>();
-            let failed_at = (&failed as *const ReplyMarshal).cast::<z_loaned_reply_t>();
-            assert!(!z_reply_ok(ok_at).is_null(), "a data reply holds a sample");
-            assert!(z_reply_err(ok_at).is_null(), "a data reply holds no error");
-            assert!(
-                z_reply_ok(failed_at).is_null(),
-                "an error reply holds no sample"
-            );
-            assert!(
-                !z_reply_err(failed_at).is_null(),
-                "an error reply holds an error"
-            );
         }
     }
 
@@ -2331,16 +2279,13 @@ mod tests {
             z_reply_drop(z_reply_move(&mut reply));
             z_reply_err_drop(z_reply_err_move(&mut err));
 
-            #[cfg(feature = "null-as-value")]
-            {
-                assert_eq!(z_reply_clone(core::ptr::null_mut(), at.cast()), Z_ERR_NULL);
-                err.handle = at.cast_mut().cast::<c_void>();
-                assert_eq!(z_reply_err_clone(&mut err, core::ptr::null()), Z_ERR_NULL);
-                assert!(
-                    err.handle.is_null(),
-                    "a refused clone leaves its destination null"
-                );
-            }
+            assert_eq!(z_reply_clone(core::ptr::null_mut(), at.cast()), Z_ERR_NULL);
+            err.handle = at.cast_mut().cast::<c_void>();
+            assert_eq!(z_reply_err_clone(&mut err, core::ptr::null()), Z_ERR_NULL);
+            assert!(
+                err.handle.is_null(),
+                "a refused clone leaves its destination null"
+            );
         }
     }
 
@@ -3026,13 +2971,10 @@ mod tests {
             owned
         };
 
-        #[cfg(feature = "null-as-value")]
-        {
-            // SAFETY: a null callback is refused before anything is adopted.
-            let refused = unsafe { GetMoved::none().adopt(core::ptr::null_mut()) };
-            assert!(matches!(refused, Err(Z_ERR_NULL)));
-            assert_eq!(DROPS.load(Ordering::SeqCst), 0);
-        }
+        // SAFETY: a null callback is refused before anything is adopted.
+        let refused = unsafe { GetMoved::none().adopt(core::ptr::null_mut()) };
+        assert!(matches!(refused, Err(Z_ERR_NULL)));
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
 
         for (payload, attachment) in [
             (Err(crate::bytes::NoRoom), Ok(None)),
@@ -3089,7 +3031,6 @@ mod tests {
     /// session and a get through no querier each run the closure's drop once, answer
     /// `Z_ERR_NULL` and leave the caller's closure null. Turned red by an arm of `get_door` that
     /// reads the session or the querier before the adoption (the drop count stays where it was).
-    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_get_from_a_querier_and_from_a_session_adopt_alike() {
         use core::sync::atomic::{AtomicUsize, Ordering};

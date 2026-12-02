@@ -73,7 +73,7 @@ use crate::result::{
     ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::session::{engine_held, handed_session, z_loaned_session_t, EngineHold};
+use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
@@ -152,7 +152,7 @@ pub unsafe extern "C" fn ze_closure_miss(
     context: *mut c_void,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(closure) {
+        if closure.is_null() {
             return Z_ERR_NULL;
         }
         *closure = ze_owned_closure_miss_t {
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn ze_closure_miss_call(
     miss: *const ze_miss_t,
 ) {
     let _ = guarded(|| {
-        if crate::ffi::handed_null(closure) {
+        if closure.is_null() {
             return Z_OK;
         }
         if let Some(call) = (*closure).call {
@@ -306,7 +306,7 @@ pub struct ze_advanced_publisher_delete_options_t {
 pub unsafe extern "C" fn ze_advanced_publisher_cache_options_default(
     options: *mut ze_advanced_publisher_cache_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).is_enabled = true;
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_cache_options_default(
 pub unsafe extern "C" fn ze_advanced_publisher_sample_miss_detection_options_default(
     options: *mut ze_advanced_publisher_sample_miss_detection_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).is_enabled = true;
@@ -343,7 +343,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_sample_miss_detection_options_def
 pub unsafe extern "C" fn ze_advanced_publisher_options_default(
     options: *mut ze_advanced_publisher_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     crate::pubsub::z_publisher_options_default(&mut (*options).publisher_options);
@@ -362,7 +362,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_options_default(
 pub unsafe extern "C" fn ze_advanced_publisher_put_options_default(
     options: *mut ze_advanced_publisher_put_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     crate::pubsub::z_publisher_put_options_default(&mut (*options).put_options);
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put_options_default(
 pub unsafe extern "C" fn ze_advanced_publisher_delete_options_default(
     options: *mut ze_advanced_publisher_delete_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).timestamp = core::ptr::null_mut();
@@ -538,13 +538,8 @@ unsafe fn advanced_publisher_options<'a>(
     // The metadata pico appends to the detection token's key in place of the `_`
     // chunk (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     // `// suffix = KE_ADV_PREFIX / KE_PUB / ZID / [ EID | KE_UHLC ] / [ meta | KE_EMPTY]`).
-    // A NULL key is none, as zenoh-pico tests it (`if (metadata != NULL)`).
-    let metadata = (*options).publisher_detection_metadata;
-    out.metadata = if metadata.is_null() {
-        None
-    } else {
-        keyexpr_str(metadata)
-    };
+    // A NULL key is none, which `keyexpr_str` reports as `None`.
+    out.metadata = keyexpr_str((*options).publisher_detection_metadata);
     out
 }
 
@@ -633,11 +628,11 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(pub_) {
+        if pub_.is_null() {
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
-        let Some(handle) = handed_session(zs) else {
+        let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
         let Some(ke) = keyexpr_str(keyexpr) else {
@@ -851,7 +846,7 @@ pub struct ze_advanced_subscriber_options_t {
 pub unsafe extern "C" fn ze_advanced_subscriber_history_options_default(
     options: *mut ze_advanced_subscriber_history_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).is_enabled = true;
@@ -866,7 +861,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_history_options_default(
 pub unsafe extern "C" fn ze_advanced_subscriber_last_sample_miss_detection_options_default(
     options: *mut ze_advanced_subscriber_last_sample_miss_detection_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).is_enabled = true;
@@ -880,7 +875,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_last_sample_miss_detection_optio
 pub unsafe extern "C" fn ze_advanced_subscriber_recovery_options_default(
     options: *mut ze_advanced_subscriber_recovery_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).is_enabled = true;
@@ -895,7 +890,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_recovery_options_default(
 pub unsafe extern "C" fn ze_advanced_subscriber_options_default(
     options: *mut ze_advanced_subscriber_options_t,
 ) {
-    if crate::ffi::handed_null(options) {
+    if options.is_null() {
         return;
     }
     (*options).subscriber_options = 0;
@@ -1335,12 +1330,8 @@ unsafe fn advanced_subscriber_options(
     // read by nothing, so `subscriber_detection = true` declared no token.
     if (*options).subscriber_detection {
         let mut detection = SubscriberDetection::new();
-        let metadata = (*options).subscriber_detection_metadata;
-        // A NULL key is none, as zenoh-pico tests it (`if (metadata != NULL)`).
-        if !metadata.is_null() {
-            if let Some(meta) = keyexpr_str(metadata) {
-                detection = detection.with_metadata(meta);
-            }
+        if let Some(meta) = keyexpr_str((*options).subscriber_detection_metadata) {
+            detection = detection.with_metadata(meta);
         }
         out.subscriber_detection = Some(detection);
     }
@@ -1358,7 +1349,7 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(subscriber) || crate::ffi::handed_null(callback) {
+        if subscriber.is_null() || callback.is_null() {
             return Z_ERR_NULL;
         }
         *subscriber = ze_owned_advanced_subscriber_t::null_value();
@@ -1624,21 +1615,17 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        // zenoh-pico answers a null subscriber before it reads the closure or the listener.
-        if crate::ffi::handed_null_after(callback, subscriber.is_null()) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         // Consume the moved closure FIRST. Its row is what an undeclare waits on, so it is counted
         // in nothing.
         let parts = take_miss_listener(callback);
 
-        if crate::ffi::handed_null_after(listener, subscriber.is_null()) {
+        if listener.is_null() {
             return Z_ERR_NULL;
         }
         *listener = ze_owned_sample_miss_listener_t::null_value();
-        if subscriber.is_null() {
-            return Z_ERR_NULL;
-        }
         // The state as its place was filled, as the row and the keep are read past it.
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
@@ -1734,7 +1721,7 @@ unsafe fn declare_miss_row(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
     listener: *mut ze_owned_sample_miss_listener_t,
 ) {
-    if !crate::ffi::handed_null(listener) {
+    if !listener.is_null() {
         *listener = ze_owned_sample_miss_listener_t::null_value();
     }
 }
@@ -1744,7 +1731,7 @@ pub unsafe extern "C" fn ze_internal_sample_miss_listener_null(
 pub unsafe extern "C" fn ze_internal_sample_miss_listener_check(
     listener: *const ze_owned_sample_miss_listener_t,
 ) -> bool {
-    guard_val(|| !crate::ffi::handed_null(listener) && !(*listener).handle.is_null())
+    guard_val(|| !listener.is_null() && !(*listener).handle.is_null())
 }
 
 /// Borrow a sample-miss listener.
@@ -1777,7 +1764,7 @@ pub unsafe extern "C" fn ze_sample_miss_listener_take(
     dst: *mut ze_owned_sample_miss_listener_t,
     src: *mut ze_moved_sample_miss_listener_t,
 ) {
-    if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
+    if dst.is_null() || src.is_null() {
         return;
     }
     (*dst).handle = (*src)._this.handle;
@@ -1871,8 +1858,7 @@ unsafe fn detect_publishers_on(
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        // zenoh-pico answers a null subscriber before it reads the closure or the handle.
-        if crate::ffi::handed_null_after(callback, subscriber.is_null()) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         // Consume the moved closure FIRST.
@@ -1880,10 +1866,7 @@ unsafe fn detect_publishers_on(
         let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
         *owned = z_owned_closure_sample_t::null_value();
 
-        if out.is_some_and(|handle| crate::ffi::handed_null_after(handle, subscriber.is_null())) {
-            return Z_ERR_NULL;
-        }
-        if subscriber.is_null() {
+        if out.is_some_and(|handle| handle.is_null()) {
             return Z_ERR_NULL;
         }
         let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
@@ -2029,7 +2012,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
     matching_status: *mut crate::matching::z_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if crate::ffi::handed_null(matching_status) {
+        if matching_status.is_null() {
             return Z_ERR_NULL;
         }
         let Some(filter) = advanced_publisher_filter(publisher) else {
@@ -2123,14 +2106,10 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        // zenoh-pico answers a null subscriber before it reads the closure.
-        if crate::ffi::handed_null_after(callback, subscriber.is_null()) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         let parts = take_miss_listener(callback);
-        if subscriber.is_null() {
-            return Z_ERR_NULL;
-        }
         // The state as its place was filled, as the row is read past it.
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
@@ -2234,7 +2213,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if crate::ffi::handed_null(callback) {
+        if callback.is_null() {
             return Z_ERR_NULL;
         }
         match declare_subscriber_state(zs, keyexpr, callback, options, true) {

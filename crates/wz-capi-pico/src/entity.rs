@@ -26,7 +26,7 @@ pub struct z_entity_global_id_t {
 /// The zid half of a global entity id (pico `z_entity_global_id_zid`).
 #[no_mangle]
 pub unsafe extern "C" fn z_entity_global_id_zid(gid: *const z_entity_global_id_t) -> z_id_t {
-    if crate::ffi::handed_null(gid) {
+    if gid.is_null() {
         return z_id_t::empty();
     }
     (*gid).zid
@@ -35,7 +35,7 @@ pub unsafe extern "C" fn z_entity_global_id_zid(gid: *const z_entity_global_id_t
 /// The eid half of a global entity id (pico `z_entity_global_id_eid`).
 #[no_mangle]
 pub unsafe extern "C" fn z_entity_global_id_eid(gid: *const z_entity_global_id_t) -> u32 {
-    if crate::ffi::handed_null(gid) {
+    if gid.is_null() {
         return 0;
     }
     (*gid).eid
