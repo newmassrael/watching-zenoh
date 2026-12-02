@@ -28,8 +28,17 @@
 //! (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`).
 //! A member holds at most `MAX_MEMBER_KEYEXPRS` of them, in rows of its own, so one member cannot
 //! take the room of the others.
-
-use alloc::vec::Vec;
+//!
+//! The subscriber, queryable and token ids a member holds are rows of its own too, one column of
+//! each kind, `MAX_REMOTE_DECLS` rows each: what one peer may hold open to a session of one kind,
+//! and a member is one peer. Neither upstream bounds them: zenoh-pico keeps each peer's
+//! declarations in a list of the session that grows with each
+//! (`vendor/zenoh-pico/src/session/interest.c` @
+//! `zn->_remote_declares = _z_declare_data_slist_push_empty(zn->_remote_declares);`), and zenoh in a
+//! map that grows (`zenoh/src/api/session.rs` @
+//! `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`). A declaration of
+//! one more new id of a kind is refused and not handed on, so no declaration reaches the observer
+//! that the member's departure would not retract.
 
 /// The tags a dispatcher hands its members, from 1, so no member's scoped id is a raw one.
 #[derive(Debug)]
@@ -53,7 +62,7 @@ impl MemberTags {
         };
         MemberDeclarations {
             tag,
-            held: Vec::new(),
+            held: [HeldIds::new(), HeldIds::new(), HeldIds::new()],
             keyexprs: MemberKeyexprs::new(),
         }
     }
@@ -64,11 +73,74 @@ impl MemberTags {
 #[derive(Debug)]
 pub(crate) struct MemberDeclarations {
     tag: u64,
-    /// The raw ids the member holds declared, each under its kind's rank in the high half
-    /// ([`DeclKind::rank`]), in ascending order: one vector for the three kinds, read kind by kind
-    /// and id by id when the member leaves.
-    held: Vec<u64>,
+    /// The raw ids the member holds declared, one column of each kind at its index of
+    /// [`DeclKind::HELD`], the order the member's departure retracts them in.
+    held: [HeldIds; 3],
     keyexprs: MemberKeyexprs,
+}
+
+/// The raw ids of one kind one member holds declared, in ascending order, in rows of its own.
+#[derive(Debug)]
+struct HeldIds {
+    ids: [u32; crate::caps::MAX_REMOTE_DECLS],
+    held: usize,
+}
+
+impl HeldIds {
+    const fn new() -> Self {
+        Self {
+            ids: [0; crate::caps::MAX_REMOTE_DECLS],
+            held: 0,
+        }
+    }
+
+    fn held(&self) -> &[u32] {
+        self.ids.get(..self.held).unwrap_or_default()
+    }
+
+    /// Note that the member declared `id`: `false` for a new id with every row held, which is
+    /// not noted. A redeclared id is held already.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn declare(&mut self, id: u32) -> bool {
+        let at = match self.held().binary_search(&id) {
+            Ok(_) => return true,
+            Err(at) => at,
+        };
+        // The rows from the id's place to the first free one, which is past the held ones: none
+        // when every row is held.
+        let Some(rows) = self.ids.get_mut(at..=self.held) else {
+            return false;
+        };
+        rows.rotate_right(1);
+        if let Some(row) = rows.first_mut() {
+            *row = id;
+        }
+        // Below the rows' count, as the row just taken says.
+        self.held = self.held.saturating_add(1);
+        true
+    }
+
+    /// Note that the member retracted `id`; an id it does not hold has nothing to let go of.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn undeclare(&mut self, id: u32) {
+        let Ok(at) = self.held().binary_search(&id) else {
+            return;
+        };
+        if let Some(rows) = self.ids.get_mut(at..self.held) {
+            rows.rotate_left(1);
+        }
+        self.held = self.held.saturating_sub(1);
+    }
 }
 
 /// The keyexpr ids one member holds declared, in rows of its own.
@@ -128,16 +200,23 @@ impl MemberKeyexprs {
     }
 }
 
-/// A keyexpr of a new id a member declared past the ids it may hold (`MAX_MEMBER_KEYEXPRS`): no
-/// alias is bound for it (`MemberDeclarations::scope_lent`).
+/// A declaration of a new id a member made past the ids it may hold of its kind
+/// (`MemberDeclarations::scope_lent`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
 ))]
-#[derive(Debug)]
-pub(crate) struct PastBound;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PastBound {
+    /// A keyexpr past `MAX_MEMBER_KEYEXPRS`: no alias is bound for it, and the record is handed
+    /// on marked so for the alias table to count.
+    Keyexpr,
+    /// A subscriber, queryable or token past `MAX_REMOTE_DECLS`: the record is not handed on,
+    /// since the member's departure could not retract it.
+    Entity,
+}
 
 impl MemberDeclarations {
     /// The tag the member's records reach the observer under.
@@ -163,30 +242,30 @@ impl MemberDeclarations {
 
     /// Note that this member declared (`declared`) or retracted the raw id `raw` of `kind`, and
     /// answer the id it reaches the observer under; `None` for an id that is not scoped (0, or
-    /// past 32 bits), which is left as sent. Gated as its one caller, `Self::scope_lent`.
+    /// past 32 bits), which is left as sent, and a refusal for a new id past the kind's rows.
+    /// Gated as its one caller, `Self::scope_lent`.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    fn note(&mut self, kind: DeclKind, raw: u64, declared: bool) -> Option<u64> {
-        if raw == 0 || raw > u64::from(u32::MAX) {
-            return None;
-        }
+    fn note(&mut self, kind: DeclKind, raw: u64, declared: bool) -> Result<Option<u64>, PastBound> {
+        let Ok(id) = u32::try_from(raw) else {
+            return Ok(None);
+        };
         // A keyexpr is held in the member's own table (`MemberKeyexprs`), by its own id under the
         // member's tag, and is not an entity id this scopes.
-        let rank = kind.rank()?;
-        let key = (rank << 32) | raw;
-        match (self.held.binary_search(&key), declared) {
-            (Err(at), true) => self.held.insert(at, key),
-            (Ok(at), false) => {
-                let _ = self.held.remove(at);
-            }
-            // A redeclared id is held already, and an id never held has nothing to let go of.
-            (Ok(_), true) | (Err(_), false) => {}
+        let column = kind.column().and_then(|column| self.held.get_mut(column));
+        let Some(column) = column.filter(|_| id != 0) else {
+            return Ok(None);
+        };
+        if !declared {
+            column.undeclare(id);
+        } else if !column.declare(id) {
+            return Err(PastBound::Entity);
         }
-        Some((self.tag << 32) | raw)
+        Ok(Some((self.tag << 32) | raw))
     }
 
     /// Whether the member holds anything a departure retracts: an entity id, or, where its
@@ -195,13 +274,13 @@ impl MemberDeclarations {
         if !self.keyexprs.held().is_empty() {
             return true;
         }
-        !self.held.is_empty()
+        self.held.iter().any(|column| !column.held().is_empty())
     }
 
     /// Put the subscriber, queryable or token id of one Declare read where its frame lies under
     /// this member's tag: a copy of it with the id scoped, the raw id kept declared, or the
     /// declaration as it lies for one this does not scope. A keyexpr the member declares or
-    /// retracts is noted, and one of a new id past the ids it may hold is refused.
+    /// retracts is noted, and one of a new id past the ids it may hold of its kind is refused.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
@@ -225,7 +304,7 @@ impl MemberDeclarations {
                 return if self.keyexprs.declare(declared_expr_id(d.id)) {
                     Ok(None)
                 } else {
-                    Err(PastBound)
+                    Err(PastBound::Keyexpr)
                 };
             }
             V::CodecZenohUndeclKexpr(u) => {
@@ -234,7 +313,7 @@ impl MemberDeclarations {
             }
             _ => return Ok(None),
         };
-        let Some(scoped_id) = self.note(kind, raw, declared) else {
+        let Some(scoped_id) = self.note(kind, raw, declared)? else {
             return Ok(None);
         };
         let mut scoped = declare.clone();
@@ -259,10 +338,16 @@ impl MemberDeclarations {
             id: self.scoped(id),
             sender: self.tag,
         };
-        let entities = self.held.iter().filter_map(move |&key| {
-            let kind = DeclKind::of_rank(key >> 32)?;
-            Some(entity(kind, key & u64::from(u32::MAX)))
-        });
+        let entities =
+            DeclKind::HELD
+                .into_iter()
+                .zip(&self.held)
+                .flat_map(move |(kind, column)| {
+                    column
+                        .held()
+                        .iter()
+                        .map(move |&id| entity(kind, u64::from(id)))
+                });
         entities.chain(self.keyexprs.held().iter().map(move |&id| Retraction {
             kind: DeclKind::Keyexpr,
             id: u64::from(id),
@@ -285,30 +370,24 @@ pub(crate) enum DeclKind {
 }
 
 impl DeclKind {
-    /// The rank a held id of this kind is kept under (`MemberDeclarations::held`), in the order a
-    /// departure retracts the kinds; `None` for a keyexpr, which the member's own rows hold.
+    /// The kinds a member's ids are held of, in the order its departure retracts them: the column
+    /// of each in `MemberDeclarations::held` is its index here.
+    const HELD: [Self; 3] = [Self::Subscriber, Self::Queryable, Self::Token];
+
+    /// The column of `MemberDeclarations::held` an id of this kind is held in, its index of
+    /// [`Self::HELD`]; `None` for a keyexpr, which the member's own rows hold.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    const fn rank(self) -> Option<u64> {
+    const fn column(self) -> Option<usize> {
         match self {
             Self::Subscriber => Some(0),
             Self::Queryable => Some(1),
             Self::Token => Some(2),
             Self::Keyexpr => None,
-        }
-    }
-
-    /// The kind a held id's rank names.
-    const fn of_rank(rank: u64) -> Option<Self> {
-        match rank {
-            0 => Some(Self::Subscriber),
-            1 => Some(Self::Queryable),
-            2 => Some(Self::Token),
-            _ => None,
         }
     }
 }
@@ -485,9 +564,10 @@ mod tests {
 
     /// What a departed member retracts comes kind by kind (its subscribers, its queryables, its
     /// tokens), each kind's ids in ascending order, an id declared twice once and an id it
-    /// undeclared not at all; a member that holds nothing owes nothing. Turned red by a held
-    /// vector kept out of order (`note`'s insert at its search's place), a rank out of the
-    /// retraction's order (`DeclKind::rank`), or a redeclared id held twice.
+    /// undeclared not at all; a member that holds nothing owes nothing. Turned red by a column
+    /// kept out of order (`HeldIds::declare`'s rotation from its search's place), a kind out of
+    /// the retraction's order (`DeclKind::HELD` against `DeclKind::column`), or a redeclared id
+    /// held twice.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
@@ -570,7 +650,8 @@ mod tests {
         match scoped {
             Ok(None) => "as sent",
             Ok(Some(_)) => "scoped",
-            Err(PastBound) => "past bound",
+            Err(PastBound::Keyexpr) => "past bound",
+            Err(PastBound::Entity) => "an entity past bound",
         }
     }
 
@@ -608,6 +689,79 @@ mod tests {
                 "the retraction freed a row"
             );
         }
+    }
+
+    /// A member holds as many ids of each kind as one peer may hold open (`MAX_REMOTE_DECLS`): one
+    /// more new id of a kind is refused, while a held id is declared again and an id of another
+    /// kind is held in that kind's rows; a retraction frees a row for the next, and the member's
+    /// departure retracts what it holds of the full kind and no refused id. Turned red by a column
+    /// that takes an id past its rows (`HeldIds::declare`'s `get_mut(at..=self.held)`), a
+    /// refusal that is not one (`note`'s `Err(PastBound::Entity)`), or a retraction that frees
+    /// no row (`HeldIds::undeclare`).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_member_holds_each_kinds_ids_to_its_rows() {
+        use crate::declare_build::{build_declare_token, build_undeclare_subscriber};
+        let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
+        let past = rows + 1;
+        let mut member = MemberTags::new().admit();
+        let scope = |member: &mut MemberDeclarations, declare| {
+            let wire = lent_wire(&declare);
+            let view = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            match member.scope_lent(&view) {
+                Ok(Some(_)) => "scoped",
+                Ok(None) => "as sent",
+                Err(PastBound::Entity) => "refused",
+                Err(PastBound::Keyexpr) => "a keyexpr past bound",
+            }
+        };
+        // Declared from the highest id down, so each id is noted ahead of every held one.
+        for id in (1..=rows).rev() {
+            assert_eq!(scope(&mut member, subscriber(id)), "scoped", "id {id}");
+        }
+        assert_eq!(
+            scope(&mut member, subscriber(past)),
+            "refused",
+            "one more new subscriber id than the member's rows"
+        );
+        assert_eq!(
+            scope(&mut member, subscriber(1)),
+            "scoped",
+            "CONTROL: a held id again"
+        );
+        assert_eq!(
+            scope(
+                &mut member,
+                build_declare_token(past, 0, Some("demo/mc/t")).expect("a token")
+            ),
+            "scoped",
+            "CONTROL: a token is held in rows of its own"
+        );
+        assert_eq!(scope(&mut member, build_undeclare_subscriber(1)), "scoped");
+        assert_eq!(
+            scope(&mut member, subscriber(past)),
+            "scoped",
+            "the retraction freed a row"
+        );
+        let scoped = |id: u64| (member.tag << 32) | id;
+        let subscribers: Vec<u64> = member
+            .retracted()
+            .filter(|retraction| retraction.kind == DeclKind::Subscriber)
+            .map(|retraction| retraction.id)
+            .collect();
+        let held: Vec<u64> = (2..=past).map(scoped).collect();
+        assert_eq!(
+            subscribers, held,
+            "the departure retracts every subscriber id held, in order, and not the one let go of"
+        );
     }
 
     /// A member that leaves retracts the keyexprs it still holds, each by its own id under its
@@ -706,6 +860,67 @@ mod tests {
             "the member's record scoped and tagged, the record with no column as it lies"
         );
     }
+    /// A walk handed a member's column hands on no subscriber declaration of a new id past the
+    /// member's rows, while the same member's declaration of an id it holds is handed on scoped.
+    /// Turned red by a walk that hands on a record `scope_lent_record` refused (its
+    /// `Some(Err(PastBound::Entity)) => None` arm, or `report_lent_record`'s `else { return; }`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "rx-control",
+    ))]
+    #[test]
+    fn a_walk_hands_on_no_declaration_past_the_members_rows() {
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
+        let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
+        let mut member = MemberTags::new().admit();
+        for id in 1..=rows {
+            let wire = lent_wire(&subscriber(id));
+            let view = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            assert!(member.scope_lent(&view).is_ok(), "id {id} within the rows");
+        }
+        let tag = member.tag();
+        let mut seen: Vec<Option<u64>> = Vec::new();
+        {
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::InPlace(record) = event {
+                    seen.push(record.declare().and_then(|declare| match &declare.body {
+                        wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(d) => {
+                            Some(d.id)
+                        }
+                        _ => None,
+                    }));
+                }
+            };
+            for id in [rows + 1, rows] {
+                let payload = lent_wire(&subscriber(id));
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+                let walk = LentWalk::new(
+                    &payload,
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                    false,
+                    #[cfg(feature = "transport-stats")]
+                    &mut count,
+                )
+                .with_member(Some(&mut member));
+                sink.walk_lent(walk).expect("the payload walks");
+            }
+        }
+        assert_eq!(
+            seen,
+            [Some((tag << 32) | rows)],
+            "the new id past the rows is not handed on; CONTROL: a held id is, scoped"
+        );
+    }
+
     /// A read's sink walks a payload through the session's sink: each record reaches the session's
     /// sink, and a walk that may stop ends before the next record once the session's sink takes no
     /// other, answered as stopped; one that may not reads the payload to its end. CONTROL a session

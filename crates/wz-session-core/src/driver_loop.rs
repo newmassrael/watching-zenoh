@@ -1898,9 +1898,11 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        let record = match member {
+        let Some(record) = (match member {
             Some(member) => scope_lent_record(record, member, &mut scoped),
-            None => record,
+            None => Some(record),
+        }) else {
+            return;
         };
         // A key the sending member named through an alias of its own travels as its literal, which
         // the router's forwarding and the host's ingress read: they hold no member's aliases.
@@ -2438,7 +2440,9 @@ impl<'a> LentWalk<'a> {
 
 /// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
 /// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
-/// borrow, one past the ids it may hold marked so, and every record under the member's tag.
+/// borrow, a keyexpr past the ids it may hold marked so, and every record under the member's tag;
+/// `None` for a subscriber, queryable or token past the ids it may hold of the kind, which is not
+/// handed on.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
@@ -2452,22 +2456,25 @@ fn scope_lent_record<'a, 'f>(
     record: InPlaceRecord<'a, 'f>,
     member: &mut crate::multicast_member_scope::MemberDeclarations,
     scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
-) -> InPlaceRecord<'a, 'f> {
+) -> Option<InPlaceRecord<'a, 'f>> {
     use crate::multicast_member_scope::PastBound;
     let tag = member.tag();
     match record.declare().map(|declare| member.scope_lent(declare)) {
         Some(Ok(Some(declare))) => {
             let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
-            InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Declare(declare),
-                record.reliable(),
-                record.sn(),
-                record.priority(),
+            Some(
+                InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Declare(declare),
+                    record.reliable(),
+                    record.sn(),
+                    record.priority(),
+                )
+                .sent_by(tag),
             )
-            .sent_by(tag)
         }
-        Some(Err(PastBound)) => record.past_sender_bound().sent_by(tag),
-        Some(Ok(None)) | None => record.sent_by(tag),
+        Some(Err(PastBound::Keyexpr)) => Some(record.past_sender_bound().sent_by(tag)),
+        Some(Err(PastBound::Entity)) => None,
+        Some(Ok(None)) | None => Some(record.sent_by(tag)),
     }
 }
 
