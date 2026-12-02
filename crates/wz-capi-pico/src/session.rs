@@ -416,6 +416,11 @@ pub(crate) fn resolve_open(
 /// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
 /// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
 /// The process pools are sized by the same (`crate::process_pool`).
+///
+/// The bound is what a table holds, not what the open writes: where the session's tables take
+/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
+/// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
     SessionLimits::BUILD
 }

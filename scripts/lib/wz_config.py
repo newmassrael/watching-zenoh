@@ -558,8 +558,9 @@ def validate_images(data: dict) -> list[str]:
             out.append(f"option {option.get('id')!r} names axis {option.get('axis')!r}, which is not declared")
             continue
         options[option["axis"]].append(option)
-        # `features`: the cargo features a build that chooses the option names in the place of its
-        # ABI base's engine feature (the engine axis, `engine_features`).
+        # `features`: the cargo features a build that chooses the option names: on the engine axis
+        # in the place of its ABI base's engine feature (`engine_features`), on any other global
+        # axis beside its list (`axis_option_features`).
         named = option.get("features")
         if named is not None and (not isinstance(named, list)
                                   or not all(isinstance(f, str) and f for f in named)):
@@ -2529,21 +2530,45 @@ def engine_features(abi: str, base: list[str], feats: list[str], coop: bool,
     return out
 
 
+def axis_option_features(decl: dict, kconf) -> list[str]:
+    """The features the chosen option of each global axis but the engine's names (its `features`
+    key), in declared order, each once: a form the configuration chooses that no capability states,
+    such as the moment a session's tables take their memory (`table-memory`). An option `kconf`
+    does not choose, or whose symbol it lacks (a tree generated before its axis), names none. They
+    are the cooperative engine's features of the pico ABI, which the caller adds only there."""
+    out: list[str] = []
+    for axis in global_axes(decl):
+        if axis["id"] == ENGINE_AXIS:
+            continue
+        for option in decl["options"]:
+            if option["axis"] != axis["id"]:
+                continue
+            sym = kconf.syms.get(option["kconfig"])
+            if sym is None or sym.tri_value != 2:
+                continue
+            out += [f for f in option.get("features", []) if f not in out]
+    return out
+
+
 def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     """The `--features` list of `abi` a resolved configuration gives: its capabilities on the
     engine it chose. A tree generated before the engine axis was declared has no such symbol and
     takes the pico base's engine, the cooperative one. The axis is the pico ABI's: another ABI has
     one engine, so its configuration is refused only where it states the cooperative choice
-    itself, not where the axis's default makes it."""
+    itself, not where the axis's default makes it. A pico build on the cooperative engine also
+    names what the other global axes' chosen options do (`axis_option_features`)."""
     sym = kconf.syms.get(ENGINE_COOP_SYMBOL)
     coop = sym is None or sym.tri_value == 2
     if abi != "pico":
         coop = (sym is not None and coop and sym.choice is not None
                 and sym.choice.user_selection is sym)
     table = manifest_features(MANIFESTS["pico"]) if abi == "pico" and coop else {}
-    return engine_features(abi, decl["base"][abi],
-                           features_for(decl, abi, resolved_caps(decl, kconf)), coop, table,
-                           engine_option_features(decl, "tokio"))
+    feats = engine_features(abi, decl["base"][abi],
+                            features_for(decl, abi, resolved_caps(decl, kconf)), coop, table,
+                            engine_option_features(decl, "tokio"))
+    if abi == "pico" and coop:
+        feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
+    return feats
 
 
 def coop_features(feats: list[str], table: dict) -> list[str]:
@@ -2760,6 +2785,9 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     abi = BASE_ABI[PICO_BENCH_ORIGINAL]
     named = engine_features(abi, decl["base"][abi], features_for(decl, abi, resolved_caps(decl, kconf)),
                             engine == "coop", table, engine_option_features(decl, "tokio"))
+    if engine == "coop":
+        # The preset's form on the cooperative engine, as its library is built (`resolved_features`).
+        named += [f for f in axis_option_features(decl, kconf) if f not in named]
     named += [f for f in asked if f not in named]
     if engine == "tokio":
         return named
@@ -6031,6 +6059,25 @@ def cmd_selftest() -> int:
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
     # The tokio engine is the base's list with its engine feature replaced where it stands.
+    # A global axis's chosen option but the engine's names its features beside the list: the
+    # moment a session's tables take their memory is a form no capability states (table-memory).
+    class ChosenSym:
+        def __init__(self, chosen: bool):
+            self.tri_value = 2 if chosen else 0
+
+    class Chosen:
+        def __init__(self, on: set[str]):
+            self.syms = {name: ChosenSym(name in on) for name in (
+                "WZ_TABLE_MEMORY_AT_OPEN", "WZ_TABLE_MEMORY_ON_USE", "WZ_ENGINE_TOKIO",
+                "WZ_ENGINE_COOP")}
+
+    expect("the chosen table-memory option names its features, the engine's options and an "
+           "unchosen one none, and a tree without the axis's symbols none",
+           axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_ON_USE", "WZ_ENGINE_TOKIO"}))
+           == ["tables-on-use"]
+           and axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_AT_OPEN", "WZ_ENGINE_TOKIO"})) == []
+           and axis_option_features(decl, Chosen({"WZ_ENGINE_COOP"})) == []
+           and axis_option_features(decl, type("NoAxis", (), {"syms": {}})()) == [])
     switches = engine_option_features(decl, "tokio")
     expect("the tokio option names the tokio engine and its drive",
            switches[:1] == ["engine-tokio"] and not engine_option_features(decl, "coop")
@@ -6210,6 +6257,14 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
+        # The zenoh-pico preset's tables take their memory on use, as zenoh-pico allocates; the
+        # release library and its like-for-like twin keep the open's (D12).
+        expect("zenoh-pico's preset takes its tables' memory on use and the release profiles at the open",
+               "tables-on-use" in on_preset
+               and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
+               and "tables-on-use" not in resolved_features(
+                   decl, "pico", resolve([PROFILES / "host-peer.conf"]))
+               and "tables-on-use" not in preset_named_features("tokio", [], good, None, decl, preset))
         expect("a bench's form is the one its engine builds, and a standard library of the other is refused",
                preset_named_features("coop", [], good, "nostd", decl, preset)
                == preset_named_features("coop", [], good, None, decl, preset)
