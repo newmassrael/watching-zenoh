@@ -28,7 +28,9 @@ that names nothing and in wz's own profiles, off in `configs/zenoh-pico_defconfi
 door that zenoh-pico reads a pointer through tests it and branches to one shared stop
 (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn null_handed() -> !`, cold and out of line),
 which ends the process as a panic of the library does: never a read through null and never the
-union's other member, and no error value carried back. A null zenoh-pico itself tests (a drop, an
+union's other member, and no error value carried back. A door that reads nothing through its
+pointer (a loan that is the pointer's own address, as zenoh-pico's `&obj->_val` is) does not test
+it in either form. A null zenoh-pico itself tests (a drop, an
 options pointer, an undeclare of a publisher, subscriber, queryable, querier or advanced entity)
 is answered as zenoh-pico answers it in both forms, and so is a null wz itself hands out (a
 sample's encoding when the sample carried none). Off is the zenoh-pico preset's form, so the
@@ -112,6 +114,31 @@ doors of both, G3 to G5 in the open and the declarations of both.
 ## Total
 
 G1 and G2, now the switch `null-as-value`, were estimated at about 4,000 to 7,000 B of the
-593,571 B the size ledger counts for this reading; what the switch off takes out of the twin is
-read by building the twin both ways. G3, the stated exception of the key type, is about 500 B.
-G4 and G5, stated exceptions, are under 300 B together.
+593,571 B the size ledger counts for this reading. That estimate is the cost of the null tests,
+and the tests are in both forms: off, a door still tests the pointer and branches to the trap
+instead of answering a value, since the ruling forbids a read through null. So the switch off
+takes no bytes out of the twin. Built both ways at `bbb477a3a5` (the twin's features above, with
+and without `abi/null-as-value`, `size -A` of `libwz_capi_pico.so`):
+
+| twin | `.text` | `.text.run` | `.rodata` | Total |
+|---|---|---|---|---|
+| `null-as-value` on | 597,580 | 6,608 | 11,652 | 702,845 |
+| `null-as-value` off | 597,596 | 7,031 | 11,652 | 703,284 |
+
+Off is 439 B larger (941 B of symbols by `nm`). On carries 757 B of code off does not (the
+deferred copy of a query's marshal and its binding, 586 B with their drop; the config value
+reader, 171 B). Off is larger in 265 symbols: 250 doors by 1 to 11 B each, where a branch to the
+out-of-line trap is a longer instruction than the near return of a value, and 15 by 12 to 332 B,
+led by `z_open` (332 B), the get door (149 B) and a query's copy (117 B), which test several
+pointers; it is smaller in 48 symbols by 1 to 47 B. Eight of
+those doors were the connectivity values' loans, which tested a pointer zenoh-pico does not read
+through (`&obj->_val`, an address); they now hand back the owned pointer in both forms
+(`crates/wz-capi-pico/src/connectivity.rs` @ `const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);`),
+11 B each by the reading above. Built again after that fix, on is byte for byte the image above
+and off is 703,268 B (`.text` 597,580, `.text.run` 7,031), 423 B larger than on: the 88 B of
+the eight loans' symbols are 16 B of the image once the doors' alignment is counted. Off is the
+zenoh-pico preset's form for what it does, a defined stop where zenoh-pico's behaviour is
+undefined, not for its bytes.
+
+G3, the stated exception of the key type, is about 500 B. G4 and G5, stated exceptions, are
+under 300 B together.
