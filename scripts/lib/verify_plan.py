@@ -157,6 +157,10 @@ UNITS: tuple[Unit, ...] = (
     Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     Unit("host-os", "wz-capi-port", "args", (), lanes=MIRI, filters=("os::",)),
+    # The heads of the answers a thread's callbacks nest, each answer in the frame of its call:
+    # the head read back through an address the frame exposed.
+    Unit("answer-heads", "wz-capi-coop", "args", ("--features", "queryable"), lanes=MIRI,
+         filters=("engine::query::answering::",)),
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with

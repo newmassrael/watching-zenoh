@@ -13102,21 +13102,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn run_queryable(&self, call: &QueryableCall, query: &dyn QueryView, generation: u64) {
         let mut onward = Onward::to(self, generation);
         if !call.retired() {
-            let _answering =
-                query::Answering::enter(self as *const Self as usize, generation, query.rid());
-            let mut responder = query::responder_for(
-                query.rid(),
-                query.keyexpr(),
-                query.parameters(),
-                query.qos(),
-                self.reply_keys,
-                &mut onward,
-            );
-            // The queries the callback keeps are held through the session, as the face's holder.
-            let holder = CoopHolder::<L, C> {
-                engine: EngineHandle::reaching(self.reach),
+            let answer = query::answering::Answer {
+                engine: self as *const Self as usize,
+                generation,
+                rid: query.rid(),
             };
-            call.ask(query, &mut responder, &holder);
+            query::answering::HEADS.answering(answer, || {
+                let mut responder = query::responder_for(
+                    query.rid(),
+                    query.keyexpr(),
+                    query.parameters(),
+                    query.qos(),
+                    self.reply_keys,
+                    &mut onward,
+                );
+                // The queries the callback keeps are held through the session, as the face's
+                // holder.
+                let holder = CoopHolder::<L, C> {
+                    engine: EngineHandle::reaching(self.reach),
+                };
+                call.ask(query, &mut responder, &holder);
+            });
         }
         self.answer(
             generation,
