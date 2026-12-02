@@ -663,7 +663,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # doors.
         # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
         # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
-        # `zext_link_event_t` and `zext_link_event_callback_t`, and in `pub mod connectivity`
+        # `zext_link_event_with_cause_t` and `zext_link_event_with_cause_callback_t`, and in `pub mod connectivity`
         # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
         # upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors

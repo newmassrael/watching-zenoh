@@ -97,6 +97,10 @@ FEAT = re.compile(r"--features[= ]+([A-Za-z0-9_,./-]+)")
 # also a FAIL, so the list cannot rot into a permission slip. That is the
 # `ext_name::DECLARED_EMPTY` shape, which this workspace already trusts.
 UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
+    ("scripts/lib/nondefault_legs.py", "x"): (
+        "the planner's selftest spells the command it shows for a leg of a fictional package "
+        "`a` with a fictional feature, a fixture no workspace's metadata holds"
+    ),
     ("scripts/build-sce.sh", "cli"): (
         "builds SCE's own `sce-codegen` after `cd \"$SCE_DIR\"`, so the package "
         "is a vendored foreign crate and this workspace's metadata cannot "

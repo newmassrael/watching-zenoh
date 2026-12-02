@@ -1354,11 +1354,11 @@ mod tests {
         let key = b"demo/replay/@r";
         let other = b"demo/other";
         let event = |kind: u8, id: u64, keyexpr: Option<&[u8]>| zext_decl_event_t {
+            struct_size: core::mem::size_of::<zext_decl_event_t>(),
             kind,
             entity: ZEXT_DECL_QUERYABLE,
             zid_len: 2,
             reserved: 0,
-            struct_size: core::mem::size_of::<zext_decl_event_t>() as u32,
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),

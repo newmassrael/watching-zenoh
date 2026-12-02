@@ -285,6 +285,12 @@ UPSTREAM_UNCARRIED = frozenset(
         # listening transport holds. The tree names each outside prose now, in the rows of
         # `deploy/wz-config.toml` that judge them (the config text's preset and the limit on a
         # session's faces) and in the message of the test that holds the arena to that bound.
+        # pico's default multicast locator came back into this set when the preset row of
+        # `deploy/wz-config.toml` that named it went (4cb894c469: the pico preset keeps only
+        # zenoh-pico's own bounds). The drop-in config.h still defines it, rendered from pico's
+        # own config template under vendor/, which this gate does not read; no tracked file of
+        # this tree names it in code. Described, not spelled, for the reason below.
+        "Z_CONFIG_MULTICAST_LOCATOR_DEFAULT",
         "Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
         "Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT",
         "Z_CONFIG_SCOUTING_WHAT_DEFAULT",
@@ -321,7 +327,6 @@ UPSTREAM_UNCARRIED = frozenset(
         "Z_PROTO_VERSION",
         "Z_QUERY_TARGET_DEFAULT",
         "Z_SAMPLE_KIND_DEFAULT",
-        "Z_SELECTOR_QUERY_MATCH",
         "Z_SELECTOR_TIME",
         "Z_ZID_LENGTH",
     }

@@ -281,10 +281,12 @@ step: the read task's loop and the door.
 
 ```c
 typedef struct zext_session_step_report_t {
+    size_t struct_size;       /* set by the program; the bytes written */
     uint32_t next_due_ms;     /* how long the session can go unstepped */
     uint32_t sends_not_made;  /* datagrams not sent off the drive thread (5.7) */
     uint32_t writes_not_sent; /* writes refused with no link up (5.8) */
     uint16_t faces_up;        /* links up: the open is done once > 0 */
+    uint16_t reserved;        /* zero */
 } zext_session_step_report_t;
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
@@ -292,9 +294,14 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 ```
 
 - The step is `zext_session_step`'s, with the same answers, plus `Z_ERR_NULL` for a NULL report,
-  the drive thread refusal of 4 and the re-entry refusal of 5.6; the report is written only with
-  `Z_OK`. `zext_session_step` stays as it is for a library-driven session; in the mode it never
-  waits (5.5).
+  `Z_EINVAL` for a `struct_size` short of the struct (the session not stepped), the drive thread
+  refusal of 4 and the re-entry refusal of 5.6; the report is written only with `Z_OK`.
+  `zext_session_step` stays as it is for a library-driven session; in the mode it never waits
+  (5.5).
+- The report is a sized struct (`zext.h` SIZED STRUCTS, `crates/wz-capi-pico/src/sized.rs`): the
+  program sets `struct_size`, the door writes no further than it and sets it to the bytes
+  written, and a later build appends its fields after `reserved`, which names the bytes a
+  compiler would otherwise pad the struct with.
 - `next_due_ms`: 0 when input is held for the next step; otherwise how long until the earliest of
   the session's dues (the life and the keep-alive of each link, a redial's wait, a get's deadline,
   a replay's next turn, a periodic job, a group's next turn), in milliseconds of the session's

@@ -853,9 +853,12 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Answer the kept query `id` ([`crate::QueryHolder::keep_query`]) now, with what `answer`
     /// writes into a responder built as its handler's was (the replies its parameters accept and
     /// its QoS, which the engine keeps, and `key`, the query's key, which the caller keeps), on
-    /// the route it came in on. A query no longer kept, one of a closed session and one whose link
-    /// has since been lost send nothing; an engine that keeps no query answers nothing, which is
-    /// the provided answer.
+    /// the route it came in on. The caller holds the keep `id` for the length of the call and
+    /// releases it only after ([`Self::release_held`]), as an owned query holds its keep until
+    /// the last of its copies is let go of, so the engine takes no keep of its own for the reply
+    /// and the query's Final cannot leave before it. A query no longer kept, one of a closed
+    /// session and one whose link has since been lost send nothing; an engine that keeps no query
+    /// answers nothing, which is the provided answer.
     fn reply_held(&self, id: HeldQueryId, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         let _ = (id, key, answer);
     }

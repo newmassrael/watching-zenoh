@@ -92,7 +92,18 @@ extern crate alloc;
 // by the std `TokioRuntime` crate alone (`wz-runtime-tokio/Cargo.toml`), and a payload of
 // several slices that stay apart (`link.rs` @ `struct SlicedStorage {`) joins them once, the
 // first time a reader asks for one run, behind a `std::sync::OnceLock`.
-#[cfg(any(test, feature = "transport-multilink", feature = "rx-shared-bytes"))]
+//
+// And in a debug build wherever a panic unwinds (`panic = "unwind"`), which only `std`'s unwinder
+// does: an arrival dropped as a panic unwinds asks `std` whether one is before its debug assertion,
+// so as not to panic a second time (`reply_stage.rs` @
+// `impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {`). A release build asserts nothing,
+// and an image that aborts on panic unwinds nothing: neither links `std` for it.
+#[cfg(any(
+    test,
+    all(debug_assertions, panic = "unwind"),
+    feature = "transport-multilink",
+    feature = "rx-shared-bytes"
+))]
 extern crate std;
 
 // R311y211 (reconnect×multilink coherence slice-1) — the y205
@@ -869,6 +880,12 @@ pub mod round;
 // session's own hands its queryables. Gated as [`round`] is, which holds the queries.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod query_plane;
+
+// The rows of the queries a session answers, one each from its Request's arrival until its Final
+// leaves, and the answers of those a program keeps. No allocator: a table of the policy the
+// engine names, so every engine holds its queries in the same rows. Gated as the stages are.
+#[cfg(feature = "storage-profile")]
+pub mod query_rows;
 
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built

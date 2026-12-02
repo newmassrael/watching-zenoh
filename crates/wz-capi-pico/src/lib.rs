@@ -664,6 +664,7 @@ mod sim_world;
     feature = "event-ring",
     feature = "segment-sender",
     feature = "switch-doors",
+    feature = "session-step",
     all(
         not(wz_additional_apart),
         any(

@@ -357,6 +357,38 @@ os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethern
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
+# The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
+# tests the package; the entry does not package for it, so its lane is none and it is `built`).
+# `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
+# (wz-host-net multicast.rs), GetAdaptersAddresses (link_interfaces.rs), the system's random source,
+# files, the calendar clock and name resolution. `unix-sockets` is left out (the unixsock-stream
+# link is a Unix target's) and so is `raw-ethernet` (zenoh-pico's raweth transport is Linux
+# AF_PACKET). No `system_assumed`: the DLLs a package needs are read by the package script, not the
+# entry, so the entry's lanes do not list this row.
+[[platform]]
+id = "windows-x86_64-msvc"
+triple = "x86_64-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# the same host code and so the same facilities as the x86_64 row above.
+[[platform]]
+id = "windows-x86-msvc"
+triple = "i686-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
 # The packages of an executable whose code asks the operating system for something, each with what
