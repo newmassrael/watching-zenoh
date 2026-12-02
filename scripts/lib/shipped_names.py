@@ -56,7 +56,9 @@ _UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){%d,}" % MIN_RUN)
 
 #: (rule, pattern) of a path of the build in a run.
 PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("a drive path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][A-Za-z0-9_.$-]")),
+    # A drive, then a directory named under it: a build's paths are always that deep, and a run of
+    # five bytes of a library's data that happens to read `A:\$4` is not one.
+    ("a drive path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][A-Za-z0-9_.$ -]+[\\/]")),
     ("a home directory", re.compile(r"(?<![A-Za-z0-9_.-])/(?:home|Users|root)/")),
     ("the cargo home or a toolchain home",
      re.compile(r"[\\/]\.cargo[\\/]|registry[\\/]src[\\/]|git[\\/]checkouts[\\/]|[\\/]\.rustup[\\/]")),
@@ -238,6 +240,8 @@ def selftest() -> int:
     expect("a mapped path left as it was is found",
            any("a mapped path" in f for f in findings(b"/srv/tree/crates/a/src/lib.rs", rule, "f")))
     expect("a drive path is found", one(b"D:\\a\\tree\\x", "a drive path"))
+    expect("a drive and a few bytes with no directory under it are not a drive path",
+           findings(b"\x00A:\\$4\x00", rule, "f") == [] and one(b"\x00C:\\Users\\x\x00", "a drive path"))
     expect("a scheme or a host and port is not a drive path",
            findings(b"\x00ws://host:7447/\x00tcp/1.2.3.4:7447\x00", rule, "f") == [])
     expect("a home directory is found", one(b"\x00/home/someone/x\x00", "a home directory"))
