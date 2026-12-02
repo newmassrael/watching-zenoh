@@ -696,7 +696,8 @@ pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold,
 
 /// See the lent form: an allocation of its own for each place, made at its first face.
 #[cfg(wz_on_use)]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Allocated<FacePlace<Rec>>;
+pub(super) type FacePlaceStore<Rec> =
+    wz_session_core::face_table::Allocated<FacePlace<Rec>, { crate::arena::MAX_FACE_SETS }>;
 /// See the lent form: the array of places the build's region lays out (`placed`).
 #[cfg(not(wz_on_use))]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
@@ -2768,8 +2769,7 @@ pub(super) mod test_faces {
         any(feature = "listen", feature = "group")
     ))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<()> {
-        let store = wz_session_core::face_table::Allocated::counted(sets.face_places())
-            .expect("the host has the memory");
+        let store = FacePlaceStore::counted(sets.face_places());
         FaceTable::made_by(store, sets)
     }
 

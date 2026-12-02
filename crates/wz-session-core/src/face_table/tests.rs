@@ -214,7 +214,7 @@ fn a_table_holds_no_place_past_its_kinds() {
 #[test]
 fn an_allocated_place_is_made_at_its_first_take_alone() {
     let dropped = Rc::new(Cell::new(0));
-    let store = Allocated::<Place>::counted(3).expect("the host has the memory");
+    let store = Allocated::<Place, 3>::counted(3);
     let mut table = FaceTable::<Place, _, 3>::over(store);
     assert!(
         table.store.made(2).is_none(),
@@ -238,6 +238,60 @@ fn an_allocated_place_is_made_at_its_first_take_alone() {
         "the place made once serves the next face"
     );
     assert_eq!(table.get(2).map(|place| place.row.tag), Some(6));
+}
+
+/// A store of the build's bound that made no place is all zero bytes, and takes no memory until a
+/// face first takes a place; one counted under the bound holds that count, a place past it refused;
+/// a full heap refuses a place as a value, the store left with none made. Turned red by a count
+/// kept as itself (zero bytes a store of no places), a column taken when the store is counted, a
+/// place past the count made, or a refused allocation that aborts.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_allocated_store_of_the_bound_is_zero_bytes_and_takes_memory_at_its_first_place() {
+    let at_bound = Allocated::<Place, 4>::counted(4);
+    // SAFETY: the store is plain bytes for this read: a column's pointer, length and lowered count.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&at_bound as *const Allocated<Place, 4>).cast::<u8>(),
+            core::mem::size_of::<Allocated<Place, 4>>(),
+        )
+    };
+    assert!(
+        bytes.iter().all(|byte| *byte == 0),
+        "the bound is zero bytes"
+    );
+    assert_eq!(at_bound.places(), 4);
+    // SAFETY: `Allocated` is `ZeroEmpty`: all zero bytes are a valid store of the bound.
+    let mut zeroed: Allocated<Place, 4> = unsafe { core::mem::zeroed() };
+    assert_eq!(zeroed.places(), 4);
+    assert!(!zeroed.places.holds_rows(), "CONTROL: no place, no memory");
+    assert!(zeroed.place(3).is_some());
+    assert!(
+        zeroed.places.holds_rows(),
+        "the first place took the column"
+    );
+    assert!(zeroed.made(3).is_some() && zeroed.made(0).is_none());
+
+    let mut lowered = Allocated::<Place, 4>::counted(2);
+    assert_eq!(lowered.places(), 2);
+    assert!(lowered.place(2).is_none(), "past the count");
+    assert!(
+        !lowered.places.holds_rows(),
+        "a refused place takes no column"
+    );
+    assert!(lowered.place(1).is_some(), "CONTROL: within the count");
+    assert_eq!(Allocated::<Place, 4>::counted(9).places(), 4, "held to N");
+
+    let mut full = Allocated::<Place, 4>::counted(4);
+    let refused = crate::test_heap::refused(|| full.place(0).is_none());
+    assert!(refused, "a full heap refuses the column");
+    assert!(!full.places.holds_rows());
+    assert!(full.made(0).is_none());
+    let mut placed = Allocated::<Place, 4>::counted(4);
+    assert!(placed.place(0).is_some(), "CONTROL: the column taken");
+    let refused = crate::test_heap::refused(|| placed.place(1).is_none());
+    assert!(refused, "a full heap refuses the place");
+    assert!(placed.made(1).is_none() && placed.made(0).is_some());
 }
 
 /// A split hands out the value of one place to write and those of the other held places to read,
@@ -703,7 +757,7 @@ fn a_face_tables_peer_rows_past_the_arena_are_refused() {
 #[test]
 fn a_face_tables_peer_rows_taken_on_use_take_memory_at_the_first_peer() {
     let dropped = Rc::new(Cell::new(0));
-    let store = Allocated::<Place>::counted(3).expect("the host has the memory");
+    let store = Allocated::<Place, 3>::counted(3);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<64, 3, OnUse>>::made_with(
         store,
         (),

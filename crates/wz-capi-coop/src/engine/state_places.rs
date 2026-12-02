@@ -659,6 +659,45 @@ mod tests {
         drop(tables);
     }
 
+    /// The plain tables on use, each counted to the build's bound, are all zero bytes, and tables of
+    /// all zero bytes hold the bound's rows free and none taken: a zeroed state holds them as the
+    /// open would count them at the bound. Turned red by a table that keeps its count as itself
+    /// (zero bytes a table of no rows) or a lowered count read the wrong way round.
+    #[cfg(all(feature = "queryable", wz_on_use))]
+    #[test]
+    fn the_plain_tables_on_use_at_the_bound_are_zero_bytes() {
+        fn zero_empty<T: ZeroEmpty>() {}
+        zero_empty::<query::HeldFinals<StatePolicy>>();
+        zero_empty::<query::RefusedFinals<StatePolicy>>();
+        const BOUND: usize = wz_session_core::caps::MAX_PENDING_FINALS;
+        let at_bound = PlacedTables {
+            held_finals: BoundedVec::counted(BOUND),
+            refused_finals: BoundedVec::counted(BOUND),
+        };
+        // SAFETY: the tables are read as plain bytes: each a column's pointer, length and lowered
+        // count, with no padding between.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&at_bound as *const PlacedTables).cast::<u8>(),
+                core::mem::size_of::<PlacedTables>(),
+            )
+        };
+        assert!(
+            bytes.iter().all(|byte| *byte == 0),
+            "the bound is zero bytes"
+        );
+        // SAFETY: each field is an on-use `BoundedVec`, `ZeroEmpty` (checked above).
+        let zeroed: PlacedTables = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.held_finals.free_slots(), BOUND);
+        assert_eq!(zeroed.refused_finals.free_slots(), BOUND);
+        assert!(!zeroed.held_finals.holds_rows() && !zeroed.refused_finals.holds_rows());
+        let lowered = PlacedTables {
+            held_finals: BoundedVec::counted(BOUND.saturating_sub(1)),
+            refused_finals: BoundedVec::counted(BOUND),
+        };
+        assert_eq!(lowered.held_finals.free_slots(), BOUND.saturating_sub(1));
+    }
+
     /// The state a session whose tables take their memory on use holds apart from its arena is an
     /// allocation of its own: it holds the session's key budget, which the open writes at the
     /// session's `KEY_ARENA_BYTES`, a key made through the handle it hands back counted there as

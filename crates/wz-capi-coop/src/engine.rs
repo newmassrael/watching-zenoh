@@ -1539,12 +1539,7 @@ fn lend_session<Rec: 'static>(
     // tables, the parts' maker lends it below; an allocation of each place's own made at its first
     // face where the tables take their memory on use; or the region's places.
     #[cfg(wz_on_use)]
-    let face_places = wz_session_core::face_table::Allocated::counted(plan.peers().sets())
-        .ok_or_else(|| {
-            heap_refused(plan.peers().sets().saturating_mul(core::mem::size_of::<
-                Option<NonNull<registry::FacePlace<Rec>>>,
-            >()))
-        })?;
+    let face_places = registry::FacePlaceStore::<Rec>::counted(plan.peers().sets());
     // The groups' members take their rows at the first member, as many as the plan counts.
     #[cfg(all(wz_on_use, feature = "group"))]
     let faces = FaceTable::made_with(

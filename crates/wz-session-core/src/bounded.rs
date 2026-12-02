@@ -1551,6 +1551,11 @@ impl<T, const N: usize> BoundedVec<T, N, OnUse> {
         self.inner.holds_rows()
     }
 
+    /// The most values the table holds: the rows it was counted with, held to the build's `N`.
+    pub fn count(&self) -> usize {
+        self.inner.count()
+    }
+
     /// The next row, for `write` to build a value in where the table keeps it, counted as held
     /// once `write` returns, and the value built: the table's rows taken now where none were, all of
     /// its count at once, as its first push takes them. `None`, `write` not called, when the table
