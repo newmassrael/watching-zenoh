@@ -2019,9 +2019,6 @@ pub enum RowCount {
     Queryables,
     /// `MAX_LOCAL_TOKENS`.
     Tokens,
-    /// `MAX_LIVELINESS_SUBSCRIPTIONS`: the liveliness subscribers' column of the relation of
-    /// entities.
-    LivelinessSubscribers,
     /// The one table of entities of tables that keep a kind besides the subscribers:
     /// `MAX_SUBSCRIPTIONS` and, where the build lays them out, `MAX_LIVELINESS_SUBSCRIPTIONS`,
     /// `MAX_LOCAL_TOKENS` and `MAX_QUERYABLES` summed, its rows of any of those kinds.

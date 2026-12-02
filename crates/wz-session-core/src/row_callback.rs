@@ -499,33 +499,6 @@ pub enum ListenerKind {
     Queries,
 }
 
-impl ListenerKind {
-    /// How many kinds the one table of entities holds: the counts it keeps, one a kind.
-    pub const COUNT: usize = 4;
-
-    /// The kind's place among the one table's counts, the byte its rows carry in their slots
-    /// ([`crate::slot_map::SlotMap::vacant_of`]).
-    pub const fn index(self) -> u8 {
-        self as u8
-    }
-
-    /// The walk of this kind's rows alone ([`crate::slot_map::SlotMap::iter_in`]).
-    pub const fn rows(self) -> crate::slot_map::KindMask {
-        crate::slot_map::KindMask::of(self.index())
-    }
-
-    /// The kind at `index` among the one table's counts; `None` past them.
-    pub const fn of_index(index: u8) -> Option<Self> {
-        match index {
-            0 => Some(Self::Samples),
-            1 => Some(Self::Tokens),
-            2 => Some(Self::Token),
-            3 => Some(Self::Queries),
-            _ => None,
-        }
-    }
-}
-
 impl<S, L, T, Q> Listener<S, L, T, Q> {
     /// The row's kind.
     pub fn kind(&self) -> ListenerKind {
@@ -1155,25 +1128,5 @@ mod tests {
         assert!(!row.drained());
         assert!(ended(&row, call));
         assert!(holder.drained(), "the call ended on one is ended on both");
-    }
-
-    /// Each kind's place among the one table's counts reads back as that kind, each place its
-    /// own, within the counts the table keeps, and its walk is of it alone. Turned red by two kinds
-    /// at one place, which would count and walk the rows of one as the other's.
-    #[test]
-    fn each_kind_reads_back_from_its_own_place() {
-        let kinds = [
-            ListenerKind::Samples,
-            ListenerKind::Tokens,
-            ListenerKind::Token,
-            ListenerKind::Queries,
-        ];
-        for (at, kind) in kinds.into_iter().enumerate() {
-            assert_eq!(usize::from(kind.index()), at);
-            assert!(usize::from(kind.index()) < ListenerKind::COUNT);
-            assert_eq!(ListenerKind::of_index(kind.index()), Some(kind));
-            assert_eq!(kind.rows(), crate::slot_map::KindMask::of(kind.index()));
-        }
-        assert_eq!(ListenerKind::of_index(4), None);
     }
 }

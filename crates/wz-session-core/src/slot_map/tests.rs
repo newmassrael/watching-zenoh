@@ -272,7 +272,7 @@ fn iter_mut_changes_the_live_rows_only() {
 }
 
 /// A lent table's walks are the one walk every table shares, a call for each row: `iter`,
-/// `iter_mut` and the walk of some kinds hand each live row once, in slot order, and pass a retired
+/// `iter_mut` and the walks of places hand each live row once, in slot order, and pass a retired
 /// row. Turned red by a walk that hands out a retired row, skips a live one, or hands one twice.
 #[test]
 fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
@@ -294,8 +294,8 @@ fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
         [(a, 11), (c, 13)]
     );
     assert_eq!(
-        map.iter_mut_in(KindMask::ALL)
-            .map(|(handle, _)| (handle.place(), handle))
+        map.live_handles_mut()
+            .map(|(place, handle, _)| (place, handle))
             .collect::<std::vec::Vec<_>>(),
         [(a.place(), a), (c.place(), c)]
     );
@@ -661,34 +661,24 @@ fn an_entry_discards_its_row_as_its_handle_does() {
 #[test]
 fn the_core_takes_a_slot_only_off_its_free_list() {
     let mut meta = BoundedVec::<Meta, 4, Static>::default();
-    let mut held_of = [0_u16; 2];
     let mut slots = Core::new(4);
-    assert!(
-        slots.take_free(&mut meta, &mut held_of, 1).is_none(),
-        "no slot was added"
-    );
-    assert_eq!(held_of, [0, 0], "a refused take counts nothing");
+    assert!(slots.take_free(&mut meta).is_none(), "no slot was added");
     assert!(meta.push(Meta::FREED).is_ok());
     slots.adopt(&mut meta, 0);
     assert_eq!(slots.held, 0, "an added slot holds no row");
-    assert_eq!(slots.take_free(&mut meta, &mut held_of, 1), Some((0, 0)));
-    assert_eq!((slots.held, held_of), (1, [0, 1]));
+    assert_eq!(slots.take_free(&mut meta), Some((0, 0)));
+    assert_eq!(slots.held, 1);
     assert!(
-        slots.take_free(&mut meta, &mut held_of, 0).is_none(),
+        slots.take_free(&mut meta).is_none(),
         "the one slot is taken"
     );
-    slots.free(&mut meta, &mut held_of, 0);
+    slots.free(&mut meta, 0);
     assert_eq!(
-        held_of,
-        [0, 0],
-        "the freed slot's kind is counted one fewer"
-    );
-    assert_eq!(
-        slots.take_free(&mut meta, &mut held_of, 0),
+        slots.take_free(&mut meta),
         Some((0, 1)),
         "a freed slot is taken again at its next generation"
     );
-    assert_eq!((meta.len(), slots.held, held_of), (1, 1, [1, 0]));
+    assert_eq!((meta.len(), slots.held), (1, 1));
 }
 
 /// A table at its bound adds no slot to its columns: the refused insert leaves both as they were.
@@ -1270,192 +1260,6 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     let mut map = ContractMap::<crate::bounded::Heap>::new();
     map.limit_to(CONTRACT_ROWS);
     keeps_the_table_contract(&mut map);
-}
-
-/// A table of three kinds made to hold `CONTRACT_ROWS` rows.
-type KindsMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P, 3>;
-
-/// Put `value` in `map` as a row of kind `kind`.
-fn put_of<P: Storage>(map: &mut KindsMap<P>, kind: u8, value: u32) -> Handle<Test> {
-    map.vacant_of(kind)
-        .expect("a slot under the count")
-        .insert(value)
-        .0
-}
-
-/// The counts of the three kinds of `map`.
-fn counts<P: Storage>(map: &KindsMap<P>) -> (usize, usize, usize) {
-    (map.held_of(0), map.held_of(1), map.held_of(2))
-}
-
-/// Hold `map`, made empty, to what a table of several kinds answers whatever its storage policy:
-/// a row is counted among its kind's rows from its insert until its slot is freed, at its removal
-/// or, removed while pinned, at its last unpin; a walk of some kinds hands the rows of those kinds
-/// alone, in slot order; a kind past the table's is refused with nothing taken; a slot taken and
-/// dropped unwritten counts nothing; a slot freed of one kind is taken again for another and
-/// counted there, the one free list serving every kind.
-///
-/// Turned red by `Core::take_free` or `Core::free` leaving a kind's count, by `Core::retire_at`
-/// counting a pinned row out before its last unpin, by `next_in_slots` handing a row of a kind
-/// the walk was not asked for, or by `SlotMap::vacant_of` taking a slot for a kind the table does
-/// not count.
-fn keeps_the_kinds_contract<P: Storage>(map: &mut KindsMap<P>) {
-    assert_eq!(counts(map), (0, 0, 0));
-    let a = put_of(map, 0, 10);
-    let b = put_of(map, 1, 11);
-    let c = put_of(map, 0, 12);
-    let d = put_of(map, 2, 13);
-    assert_eq!(counts(map), (2, 1, 1));
-    assert_eq!(map.held_of(3), 0, "no kind past the table's");
-    assert!(
-        map.vacant_of(3).is_none(),
-        "a kind the table does not count"
-    );
-    assert_eq!(map.len(), 4, "the refused kind took no slot");
-    assert_eq!(map.kind_of(b), Some(1));
-    assert_eq!(map.kind_of(d), Some(2));
-
-    let zeros: std::vec::Vec<_> = map
-        .iter_in(KindMask::of(0))
-        .map(|(handle, row)| (handle, *row))
-        .collect();
-    assert_eq!(zeros, [(a, 10), (c, 12)]);
-    let others: std::vec::Vec<u32> = map
-        .iter_in(KindMask::of(1).with(KindMask::of(2)))
-        .map(|(_, row)| *row)
-        .collect();
-    assert_eq!(others, [11, 13]);
-    assert_eq!(map.iter().count(), 4);
-    let mut cursor = 0;
-    assert_eq!(
-        map.next_in_kinds(&mut cursor, KindMask::of(2)),
-        Some((d, &13))
-    );
-    assert_eq!(map.next_in_kinds(&mut cursor, KindMask::of(2)), None);
-    assert_eq!(map.get_in(b, KindMask::of(0)), None);
-    assert_eq!(map.get_in(b, KindMask::of(1)), Some(&11));
-    for (_, row) in map.iter_mut_in(KindMask::of(0)) {
-        *row += 100;
-    }
-    assert_eq!(
-        (map.get(a), map.get(b), map.get(c), map.get(d)),
-        (Some(&110), Some(&11), Some(&112), Some(&13))
-    );
-
-    drop(map.vacant_of(1));
-    assert_eq!(
-        counts(map),
-        (2, 1, 1),
-        "a slot dropped unwritten counts nothing"
-    );
-
-    assert_eq!(map.remove(a), Some(Removal::Taken(110)));
-    assert_eq!(counts(map), (1, 1, 1));
-
-    let pin = map.pin(b).expect("a live row is pinned");
-    assert_eq!(map.remove(b), Some(Removal::AfterCalls));
-    assert_eq!(
-        map.held_of(1),
-        1,
-        "a retired row is counted until its last unpin"
-    );
-    assert_eq!(map.iter_in(KindMask::of(1)).count(), 0);
-    assert_eq!(map.kind_of(b), None);
-    assert_eq!(map.unpin(pin), Some(11));
-    assert_eq!(counts(map), (1, 0, 1));
-
-    let e = put_of(map, 2, 14);
-    assert_eq!(e.place(), b.place(), "the slot the last unpin freed");
-    assert_eq!(map.kind_of(e), Some(2));
-    assert_eq!(counts(map), (1, 0, 2));
-    let f = put_of(map, 1, 15);
-    assert_eq!(f.place(), a.place(), "the slot of a row of another kind");
-    assert_eq!(counts(map), (1, 1, 2));
-    assert_eq!(map.iter_in(KindMask::of(1)).count(), 1);
-}
-
-/// The fixed policy keeps the kinds contract.
-#[test]
-fn a_fixed_table_keeps_the_kinds_contract() {
-    keeps_the_kinds_contract(&mut KindsMap::<Static>::new());
-}
-
-/// The lent policy keeps the kinds contract, its slots taken by the body every lent table shares.
-#[test]
-fn a_lent_table_keeps_the_kinds_contract() {
-    let bytes = KindsMap::<Lent>::arena_bytes(CONTRACT_ROWS).expect("a table's bytes");
-    let mut arena = arena(bytes);
-    let mut map = KindsMap::<Lent>::lent(&mut arena, CONTRACT_ROWS).expect("the rows lent");
-    keeps_the_kinds_contract(&mut map);
-}
-
-/// The region policy keeps the kinds contract, its counts zero in a block of zero bytes.
-#[test]
-fn a_region_table_keeps_the_kinds_contract() {
-    #[repr(C)]
-    struct OneTable {
-        table: KindsMap<Region>,
-        rows: SlotRows<u32, CONTRACT_ROWS>,
-    }
-    // SAFETY: both fields are `ZeroEmpty`.
-    unsafe impl ZeroEmpty for OneTable {}
-    const LINES: [SeqPlace; 2] = KindsMap::<Region>::places(
-        core::mem::offset_of!(OneTable, table),
-        core::mem::offset_of!(OneTable, rows),
-    );
-    let layout = std::alloc::Layout::new::<OneTable>();
-    // SAFETY: the layout is of a type of some bytes.
-    let block = unsafe { std::alloc::alloc_zeroed(layout) };
-    let region = NonNull::new(block).expect("the test allocator answers");
-    // SAFETY: the lines name the table's two columns and the rows beside it, aligned, which
-    // nothing but the table reaches.
-    unsafe { crate::bounded::place_seqs(region, &LINES) };
-    // SAFETY: the zeroed block is a `OneTable`, its table placed over its rows just above, and
-    // nothing else reaches it until it goes back below.
-    let one = unsafe { &mut *block.cast::<OneTable>() };
-    keeps_the_kinds_contract(&mut one.table);
-    // SAFETY: the rows hold nothing that drops; the block goes back with its layout.
-    unsafe { std::alloc::dealloc(block, layout) };
-}
-
-/// The on-use policy keeps the kinds contract.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_table_keeps_the_kinds_contract() {
-    keeps_the_kinds_contract(&mut KindsMap::<crate::bounded::OnUse>::new());
-}
-
-/// The growable policy keeps the kinds contract, held to the count.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_growable_table_keeps_the_kinds_contract() {
-    let mut map = KindsMap::<crate::bounded::Heap>::new();
-    map.limit_to(CONTRACT_ROWS);
-    keeps_the_kinds_contract(&mut map);
-}
-
-/// A table of one kind counts no kind and refuses any kind but its one, and its walk of that kind
-/// is its whole walk. Turned red by `SlotMap::vacant_of` taking a slot for a kind past `0` in a
-/// table that keeps no count of it.
-#[test]
-fn a_table_of_one_kind_counts_none_and_refuses_another_kind() {
-    let mut map = Map::<4>::new();
-    let a = map.insert(1).expect("a row under the count");
-    assert!(map.vacant_of(1).is_none());
-    assert_eq!(map.len(), 1);
-    assert_eq!(map.held_of(0), 0);
-    assert_eq!(map.kind_of(a), Some(0));
-    assert_eq!(map.iter_in(KindMask::of(0)).count(), 1);
-    assert_eq!(map.iter_in(KindMask::of(1)).count(), 0);
-}
-
-/// A kind past what a mask holds is in no mask, and the mask of every kind holds each one.
-#[test]
-fn a_mask_holds_the_kinds_it_was_made_of() {
-    let two = KindMask::of(0).with(KindMask::of(3));
-    assert!(two.holds(0) && two.holds(3) && !two.holds(1));
-    assert!(!KindMask::of(16).holds(16));
-    assert!(KindMask::ALL.holds(15));
 }
 
 /// The lent and the region policies hand their two columns to the bodies every lent table shares,

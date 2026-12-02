@@ -760,20 +760,21 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
             return Some(Declared::Keyexpr(row.id(), row.key()));
         }
-        // One relation holds every kind of entity, whichever of their names the word gives: the
-        // row's kind is read off its slot. A liveliness subscriber's row is told as its Interest, with
+        // One table holds every kind of entity, whichever of their names the word gives: the row's
+        // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
         // the tokens alive now when it asked for them.
         DeclaredTable::Subscribers
         | DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
         | DeclaredTable::Queryables => {
-            let (kind, row) = tables.subscribers().entity(Handle::from_bits(bits)?)?;
-            let kind = match kind {
+            let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
+            let kind = match row.callback().kind() {
                 ListenerKind::Samples => DeclaredKind::Subscriber,
                 #[cfg(feature = "liveliness")]
                 ListenerKind::Token => DeclaredKind::Token,
                 #[cfg(feature = "liveliness")]
                 ListenerKind::Tokens => {
+                    let row = row.liveliness()?;
                     return Some(Declared::Ask {
                         id: row.id(),
                         key: row.key().as_str(),

@@ -136,7 +136,7 @@ fn subscribe(
 fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
     tables
         .subscribers_for(key, local)
-        .map(|(_, row)| *row.callback())
+        .map(|(_, row)| *row.callback().samples().unwrap())
         .collect()
 }
 
@@ -280,7 +280,15 @@ fn every_kind_of_entity_takes_its_id_from_one_space() {
         .declare_liveliness_subscriber("d", true, KeyForm::default(), 3)
         .unwrap();
     assert_eq!([sub.id, qbl.id, token.id, live.id], [1, 2, 3, 4]);
-    assert_eq!(tables.subscribers().get(sub.handle).unwrap().callback(), &1);
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(sub.handle)
+            .unwrap()
+            .callback()
+            .samples(),
+        Some(&1)
+    );
     assert_eq!(
         tables.subscribers().get(sub.handle).unwrap().key().as_str(),
         "a"
@@ -457,8 +465,9 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
 /// One walk over a table named as data takes out each drained row once, as its kind's variant.
 /// Every kind of entity with a callback is a row of one table, so any of their names walks every
 /// kind. The CONTROL is the walk while the calls still run, which takes nothing. Turned red by an
-/// arm of `release_drained_row` that walks a table of its own for a kind or hands a row under
-/// another kind's variant, and by one that answers a table whose rows hold no callback with a row.
+/// arm of `release_drained_row` that walks a table of its own for a kind or wraps another kind's
+/// variant (`TakenRow::of_listener`), and by one that answers a table whose rows hold no callback
+/// with a row.
 #[test]
 fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
     let mut tables = latched_tables();
@@ -519,19 +528,19 @@ fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
     assert!(
         matches!(
             tables.release_drained_row(DeclaredTable::Queryables, &mut cursor),
-            Some(TakenRow::Listener(Listener::Samples(_)))
+            Some(TakenRow::Subscriber(_))
         ),
         "the queryables' name walks the one table, its first drained row a subscriber's"
     );
     assert!(tables.queryables().holds_slot(qbl.handle));
     assert!(matches!(
         tables.release_drained_row(DeclaredTable::Subscribers, &mut cursor),
-        Some(TakenRow::Listener(Listener::Queries(_)))
+        Some(TakenRow::Queryable(_))
     ));
     assert!(
         matches!(
             tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut cursor),
-            Some(TakenRow::Listener(Listener::Tokens(_)))
+            Some(TakenRow::LivelinessSubscriber(_))
         ),
         "the same table's next drained row, as its kind's variant"
     );
@@ -752,10 +761,9 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
 
 /// A row's retraction names its key as the row says, read off the row by the one undeclaration:
 /// a liveliness subscriber's names none, its retraction being its Interest's Final, whatever form
-/// its key was declared in, and its facts are handed all the same: its kind and its key. The
-/// CONTROL is the subscriber of the same form, whose retraction names its key. Turned red by
-/// `undeclare_entity` reading the row as of another kind, by `read_head` naming a key it says is
-/// not retracted by one, or by a retraction handed only where it names a key.
+/// its key was declared in. The CONTROL is the subscriber of the same form, whose retraction names
+/// its key. Turned red by `RetractedEntity::retracted_by_key` reading the row as of another kind,
+/// or by `read_row` naming a key it says is not retracted by one.
 #[test]
 fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
     let mut tables = Tables::new();
@@ -772,24 +780,18 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         .unwrap();
     let sub = tables.undeclare_row(DeclaredRow::of(sub.handle)).unwrap();
     assert!(
-        sub.retraction
-            .as_ref()
-            .and_then(Retracting::names)
-            .is_some(),
+        sub.retraction.is_some(),
         "CONTROL: a subscriber's retraction names its key"
     );
     let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
     assert!(matches!(
         live.taken,
-        Some(TakenRow::Listener(Listener::Tokens(2)))
+        Some(TakenRow::LivelinessSubscriber(2))
     ));
-    let live = live
-        .retraction
-        .expect("a liveliness subscriber's facts are handed");
-    assert_eq!(live.names(), None, "its retraction names no key");
-    assert!(live.retraction_key().is_none());
-    assert_eq!(live.kind(), ListenerKind::Tokens);
-    assert_eq!(live.key(), "r/l");
+    assert!(
+        live.retraction.is_none(),
+        "a liveliness subscriber's retraction names no key"
+    );
 }
 
 #[test]
@@ -1207,12 +1209,12 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
-/// A subscriber declared moves the subscribers' epoch and keeps its callback; one refused, past
-/// the last id or at a full table, declares nothing, takes no slot, moves no epoch and hands its
-/// callback back. Turned red by a refusal that leaves a row or its slot taken, or a declaration
-/// that does not move the subscribers' epoch.
+/// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped
+/// unput declares nothing and gives its slot back; an admission refused hands nothing back, the
+/// callback never having left its caller. Turned red by a place dropped unput that leaves a row
+/// or its slot taken, or a put that does not move the subscribers' epoch.
 #[test]
-fn a_refused_subscriber_declares_nothing_and_hands_its_callback_back() {
+fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
     let mut tables = Tables::new();
     tables.limit_to(&TableRows {
         subscribers: 1,
@@ -1220,38 +1222,32 @@ fn a_refused_subscriber_declares_nothing_and_hands_its_callback_back() {
     });
     let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
     let start = epoch(&tables);
-    let next = tables.next_entity_id();
-    tables.entity_ids_from(None);
-    let refused = tables
-        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 3)
-        .unwrap_err();
-    assert_eq!(
-        (refused.why, refused.callback),
-        (RegisterError::IdsExhausted, 3)
-    );
+    let place = tables
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("a table of one has room");
+    drop(place);
     assert_eq!(tables.subscribers().len(), 0);
     assert_eq!(epoch(&tables), start, "nothing was declared");
-    tables.entity_ids_from(next);
     let declared = tables
-        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 4)
-        .expect("the slot is free");
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("the slot is free again")
+        .put(4)
+        .expect("put");
     assert_eq!(epoch(&tables), start.wrapping_add(1));
     assert_eq!(
         tables
             .subscribers()
             .get(declared.handle)
-            .map(|row| *row.callback()),
+            .and_then(|row| row.callback().samples().copied()),
         Some(4)
     );
     assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
-    let refused = tables
-        .declare_subscriber("c", Locality::Any, KeyForm::default(), 5)
-        .unwrap_err();
     assert_eq!(
-        (refused.why, refused.callback),
-        (RegisterError::TableFull, 5)
+        tables
+            .admit_subscriber("c", Locality::Any, KeyForm::default())
+            .err(),
+        Some(RegisterError::TableFull)
     );
-    assert_eq!(tables.subscribers().len(), 1);
 }
 
 #[cfg(feature = "keyexpr-wildcard-single")]
@@ -1275,7 +1271,7 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
     let token = tables.declare_token("t", KeyForm::default()).unwrap();
     let qbls: Vec<u32> = tables
         .queryables_for("q", false)
-        .map(|(_, row)| *row.callback())
+        .filter_map(|(_, row)| row.callback().queries().copied())
         .collect();
     assert_eq!(qbls, std::vec![1]);
     assert_eq!(tables.queryables_for("q", true).count(), 0);
@@ -2700,7 +2696,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.entities)
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
             .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
@@ -2722,10 +2718,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let undeclared = tables
         .undeclare_row(word)
         .expect("a walk of the table's slots undeclares a token");
-    assert!(matches!(
-        undeclared.taken,
-        Some(TakenRow::Listener(Listener::Token(_)))
-    ));
+    assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
 }
@@ -2868,14 +2861,14 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.entities)
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
             .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.entities)
+        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -2925,10 +2918,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     let undeclared = tables
         .undeclare_row(word)
         .expect("a walk of the table's slots undeclares a queryable");
-    assert!(matches!(
-        undeclared.taken,
-        Some(TakenRow::Listener(Listener::Queries(2)))
-    ));
+    assert!(matches!(undeclared.taken, Some(TakenRow::Queryable(2))));
     assert_eq!(undeclared.id, qbl.id);
     assert!(!tables.queryables().holds_slot(qbl.handle));
 }
@@ -3404,8 +3394,7 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     let rows = small_rows();
     let none = SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap();
     let kept_alone = <Keyexprs<Lent>>::arena_bytes(rows.keyexprs).unwrap()
-        + EntitySlots::<Lent>::arena_bytes(rows.subscribers).unwrap()
-        + SamplesColumn::<NoneKept, Lent>::arena_bytes(rows.subscribers).unwrap()
+        + <Subscribers<Calls, Lent>>::arena_bytes(rows.subscribers).unwrap()
         + held_arena_bytes(rows.held_replies);
     assert_eq!(none, kept_alone, "the optional kinds take no byte");
     let mut lent = arena(none);
@@ -3701,7 +3690,7 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
     assert_eq!(undeclared.named, Some(own.id), "it went with the row");
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().and_then(Retracting::names),
+        undeclared.retraction.as_ref().map(Retracting::names),
         Some((own.id, "/**")),
         "the retraction names it as the row did"
     );
@@ -3710,11 +3699,7 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_subscriber(key, Locality::Any, KeyForm::default(), 2)
         .unwrap();
     let undeclared = tables.undeclare_subscriber(quiet.handle).unwrap();
-    let facts = undeclared
-        .retraction
-        .expect("its facts, retracted by its id alone");
-    assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.key(), key, "its key all the same");
+    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
     assert_eq!(undeclared.taken, Some(2));
 }
 
@@ -3747,7 +3732,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
     assert!(tables.release_subscriber(sub.handle).is_some());
     assert!(!tables.subscribers().holds_slot(sub.handle));
     assert_eq!(
-        undeclared.retraction.as_ref().and_then(Retracting::names),
+        undeclared.retraction.as_ref().map(Retracting::names),
         Some((own.id, "/x")),
         "the retraction's own hold reads the key past the row"
     );
@@ -3785,7 +3770,7 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
     assert_eq!(undeclared.named, Some(own.id), "it went with the row");
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().and_then(Retracting::names),
+        undeclared.retraction.as_ref().map(Retracting::names),
         Some((own.id, "/**")),
         "the retraction names it as the row did"
     );
@@ -3794,11 +3779,7 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_queryable(key, Locality::Any, false, KeyForm::default(), 2)
         .unwrap();
     let undeclared = tables.undeclare_queryable(quiet.handle).unwrap();
-    let facts = undeclared
-        .retraction
-        .expect("its facts, retracted by its id alone");
-    assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.key(), key, "its key all the same");
+    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
     assert_eq!(undeclared.taken, Some(2));
 }
 
@@ -3831,7 +3812,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
     assert!(tables.release_queryable(qbl.handle).is_some());
     assert!(!tables.queryables().holds_slot(qbl.handle));
     assert_eq!(
-        undeclared.retraction.as_ref().and_then(Retracting::names),
+        undeclared.retraction.as_ref().map(Retracting::names),
         Some((own.id, "/x")),
         "the retraction's own hold reads the key past the row"
     );
@@ -3870,7 +3851,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
     assert_eq!(
-        undeclared.retraction.as_ref().and_then(Retracting::names),
+        undeclared.retraction.as_ref().map(Retracting::names),
         Some((declared.id, "/a")),
         "the retraction names it as the row's announcement did"
     );
@@ -3879,93 +3860,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .declare_token("demo/tk/a", KeyForm::default())
         .unwrap();
     let undeclared = tables.undeclare_token(quiet.handle).unwrap();
-    let facts = undeclared
-        .retraction
-        .expect("its facts, retracted by its id alone");
-    assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.kind(), ListenerKind::Token);
-    assert_eq!(facts.key(), "demo/tk/a");
-}
-
-/// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
-/// the origin it was declared with, its key whole, and the declaration its key was named by while
-/// the row stood, though that declaration went with the row. Turned red by `read_head` reading
-/// the alias after the row's holds were let go (`0`), by a retraction handed only where it names
-/// a key, or by `Retracting` reading the origin or kind of another row.
-#[test]
-fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
-    let mut tables = Tables::new();
-    let declared = tables.declare_keyexpr("demo/f").unwrap();
-    let form = KeyForm {
-        prefix: Some(declared.handle),
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let sub = tables
-        .declare_subscriber("demo/f/x", Locality::Remote, form, 1)
-        .unwrap();
-    assert_eq!(
-        tables.undeclare_keyexpr(declared.handle),
-        None,
-        "the subscriber holds it"
-    );
-    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(
-        undeclared.keyexpr,
-        Some(declared.id),
-        "it went with the row"
-    );
-    let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Samples);
-    assert_eq!(facts.origin(), Locality::Remote);
-    assert_eq!(facts.key(), "demo/f/x");
-    assert_eq!(
-        facts.alias(),
-        declared.id,
-        "the declaration it was named by"
-    );
-    assert!(
-        facts.retraction_key().is_none(),
-        "retracted by its id alone"
-    );
-    assert_eq!(facts.names(), None);
-    let whole = tables
-        .declare_subscriber("demo/w", Locality::SessionLocal, KeyForm::default(), 2)
-        .unwrap();
-    let facts = tables
-        .undeclare_subscriber(whole.handle)
-        .unwrap()
-        .retraction
-        .expect("its facts");
-    assert_eq!(facts.alias(), 0, "a key sent whole is named by none");
-    assert_eq!(facts.origin(), Locality::SessionLocal);
-}
-
-/// A queryable retracted by its id alone, undeclared while a call of its callback runs, hands its
-/// facts with its key held once more: the row stays in its slot until the call ends, and the key
-/// reads after the row went. Turned red by `read_head` keeping the key of a row a call keeps only
-/// where its retraction names it.
-#[test]
-fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_the_row() {
-    let mut tables = latched_tables();
-    let qbl = tables
-        .declare_queryable(
-            "demo/qi",
-            Locality::Any,
-            false,
-            KeyForm::default(),
-            latched(3),
-        )
-        .unwrap();
-    let call = tables.begin_queryable(qbl.handle).unwrap();
-    let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
-    assert!(undeclared.taken.is_none(), "a call of it runs");
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
-    assert!(tables.release_queryable(qbl.handle).is_some());
-    let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Queries);
-    assert_eq!(facts.key(), "demo/qi", "the key read past the row");
-    assert_eq!(facts.names(), None);
+    assert!(undeclared.retraction.is_none(), "retracted by its id alone");
 }
 
 /// A declaration an entity's key is named by and its retraction names alike is held once, and
@@ -4767,7 +4662,15 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
 
 /// How many samples the subscriber `handle` names was handed.
 fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
-    tables.subscribers().get(handle).unwrap().callback().0.get()
+    tables
+        .subscribers()
+        .get(handle)
+        .unwrap()
+        .callback()
+        .samples()
+        .unwrap()
+        .0
+        .get()
 }
 
 /// A pair reads each half under the storage policy that keeps it: the peer's aliases of the
@@ -4884,6 +4787,8 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
             .get(second.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         1
@@ -4977,6 +4882,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(peers.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         4
@@ -4987,6 +4894,8 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(own.handle)
             .unwrap()
             .callback()
+            .samples()
+            .unwrap()
             .0
             .get(),
         0,
@@ -5044,11 +4953,25 @@ fn every_subscriber_is_told_a_plain_frame_ended() {
         .unwrap();
     tables.end_plain_frame(&mut ());
     assert_eq!(
-        tables.subscribers().get(any.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(any.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
     assert_eq!(
-        tables.subscribers().get(own.handle).unwrap().callback().0,
+        tables
+            .subscribers()
+            .get(own.handle)
+            .unwrap()
+            .callback()
+            .samples()
+            .unwrap()
+            .0,
         1
     );
 }
@@ -5210,7 +5133,7 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     }
     let fire = |tables: &mut Tables, remote: bool, target: Option<QueryTarget>| {
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.entities)
+        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.subscribers)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -5256,14 +5179,15 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired =
-            LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
-                .fire_matching(
-                    "l/a",
-                    historical,
-                    |_| true,
-                    |_, row: RowAccess<'_, u32>| told.push(*row.row()),
-                );
+        let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
+            &mut tables.subscribers,
+        )
+        .fire_matching(
+            "l/a",
+            historical,
+            |_| true,
+            |_, row: RowAccess<'_, u32>| told.push(*row.row()),
+        );
         assert_eq!(fired, told.len());
         told
     };
@@ -5278,7 +5202,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     );
     assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
+        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -5291,7 +5215,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
+    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
         .mark_history_complete(id);
     assert!(complete(&tables));
 }
@@ -7459,7 +7383,7 @@ fn facts_of(
 
 /// A walk of the subscribers' one table by its slots, as a session's close walks it, names each row
 /// as a subscriber's, and each is undeclared as the kind its callback is: the liveliness
-/// subscriber's callback is handed back as its own, its retraction naming no key. The CONTROL is the
+/// subscriber's callback is handed back as its own, with no retraction. The CONTROL is the
 /// subscriber's row, the first slot. Turned red by `undeclare_row` refusing a liveliness
 /// subscriber's row named by the subscribers' table, which leaves a close walking it for good, or
 /// by its callback wrapped as a subscriber's.
@@ -7479,16 +7403,12 @@ fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
             })
             .expect("each row of the table is undeclared");
         assert!(
-            undeclared
-                .retraction
-                .as_ref()
-                .and_then(Retracting::names)
-                .is_none(),
+            undeclared.retraction.is_none(),
             "each is retracted by its id"
         );
         taken.push(match undeclared.taken.unwrap() {
-            TakenRow::Listener(Listener::Samples(n)) => (0, n),
-            TakenRow::Listener(Listener::Tokens(n)) => (3, n),
+            TakenRow::Subscriber(n) => (0, n),
+            TakenRow::LivelinessSubscriber(n) => (3, n),
             _ => (9, 0),
         });
     }
@@ -7552,11 +7472,11 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
         .map(|row| {
             let undeclared = tables.undeclare_row(*row).unwrap();
             let (kind, callback) = match undeclared.taken.unwrap() {
-                TakenRow::Listener(Listener::Samples(n)) => (0, n),
-                TakenRow::Listener(Listener::Queries(n)) => (1, n),
-                TakenRow::Listener(Listener::Token(_)) => (2, 0),
-                TakenRow::Listener(Listener::Tokens(n)) => (3, n),
-                TakenRow::Uncalled => (4, 0),
+                TakenRow::Subscriber(n) => (0, n),
+                TakenRow::Queryable(n) => (1, n),
+                TakenRow::Token => (2, 0),
+                TakenRow::LivelinessSubscriber(n) => (3, n),
+                TakenRow::WriteFilter => (4, 0),
             };
             (undeclared.id, kind, callback)
         })
@@ -7653,18 +7573,12 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
-    assert!(matches!(
-        refused.callback,
-        TakenRow::Listener(Listener::Queries(5))
-    ));
+    assert!(matches!(refused.callback, TakenRow::Queryable(5)));
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
-    assert!(matches!(
-        refused.callback,
-        TakenRow::Listener(Listener::Token(_))
-    ));
+    assert!(matches!(refused.callback, TakenRow::Token));
 }
 
 /// A write filter is declared by the one declaration of every kind: its row is in the Interests'
@@ -7725,7 +7639,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), filter(None))
         .unwrap_err();
-    assert!(matches!(refused.callback, TakenRow::Uncalled));
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
     let token = fixed
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
         .unwrap();
@@ -7824,7 +7738,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::IdsExhausted, "an entity's");
-    assert!(matches!(refused.callback, TakenRow::Uncalled));
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
 }
 
 /// A write filter is admitted as every entity is: it holds the declaration its key is named by only
@@ -7878,7 +7792,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
-    assert!(matches!(refused.callback, TakenRow::Uncalled));
+    assert!(matches!(refused.callback, TakenRow::WriteFilter));
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
@@ -8109,7 +8023,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(
-        matches!(refused.callback, TakenRow::Listener(Listener::Samples(2))),
+        matches!(refused.callback, TakenRow::Subscriber(2)),
         "handed back"
     );
     let qbl = tables
@@ -8190,7 +8104,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity("t", KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.callback, TakenRow::Uncalled));
+    assert!(matches!(refused.callback, TakenRow::Token));
     let subscriber = tables
         .declare_entity(
             "s",
@@ -8204,115 +8118,18 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     assert_eq!(subscriber.id, 1, "no id spent");
 }
 
-/// Callbacks a call of may run after the tables are let go, of tables that keep no kind but the
-/// subscribers: a queryable's row is of a subscriber's row type, and the tables keep none.
-enum SinksAlone {}
-
-impl RowCallbacks for SinksAlone {
-    type Subscriber = Counted;
-    type Queryable = Counted;
-    type LivelinessSubscriber = u32;
-    type Matching = u32;
-    type Reply = u32;
-    type QueryablePresence = Absent;
-    type LivelinessPresence = Absent;
-    type FilterPresence = Absent;
-    type GetPresence = Absent;
-}
-
-/// A kind the tables keep none of reaches no column, even where its column holds a row: a
-/// subscriber's row moved into the queryables' column, under a slot of the queryables' kind, is
-/// not read off its slot, read by its handle or at its place, begun, found by its address, retired,
-/// judged drained or taken. The CONTROL is the same row and slot read through the column and the
-/// slots themselves. Turned red by any one dispatch of the relation that reads a column by a kind
-/// the tables keep none of (`Entities::keeps`).
-#[test]
-fn a_kind_the_tables_keep_none_of_reaches_no_column() {
-    let mut tables = SessionTables::<SinksAlone>::new();
-    let declared = tables
-        .declare_subscriber("q", Locality::Any, KeyForm::default(), Counted::default())
-        .unwrap();
-    let entities = &mut tables.entities;
-    let from = entities
-        .slots
-        .place_of(declared.handle, ListenerKind::Samples.rows(), false)
-        .unwrap();
-    let row = entities.samples.give(from).unwrap();
-    entities.slots.give_slot(declared.handle);
-    let (at, vacant) = entities.queries.vacant().expect("the column has room");
-    let lies = core::ptr::from_ref(&*vacant.insert(row)).cast::<u8>();
-    let handle = entities
-        .slots
-        .take_slot(ListenerKind::Queries.index(), at)
-        .unwrap();
-    assert_eq!(
-        entities.slots.kind_of(handle),
-        Some(ListenerKind::Queries.index()),
-        "CONTROL: its slot names the queryables' kind"
-    );
-    assert_eq!(
-        entities.queries.row(at).map(|row| row.head.id()),
-        Some(declared.id),
-        "CONTROL: its row stands in the queryables' column"
-    );
-    assert_eq!(
-        entities.queries.place_over(lies),
-        Some(at),
-        "CONTROL: the column finds it by its address"
-    );
-    assert_eq!(entities.kind_of(handle), None, "read off its slot");
-    assert!(entities.entity(handle).is_none(), "read by its handle");
-    assert!(
-        entities.head_at(ListenerKind::Queries, at).is_none(),
-        "read at its place"
-    );
-    assert!(
-        entities.begin_at(ListenerKind::Queries, at).is_none(),
-        "begun"
-    );
-    assert!(
-        entities.place_over(ListenerKind::Queries, lies).is_none(),
-        "found by its address"
-    );
-    assert!(
-        entities.retire_at(ListenerKind::Queries, at).is_none(),
-        "retired"
-    );
-    assert!(
-        entities
-            .queries
-            .row(at)
-            .is_some_and(|row| row.callback.retire() && row.callback.drained()),
-        "CONTROL: retired through its column, no call running"
-    );
-    assert!(
-        !entities.drained_at(ListenerKind::Queries, at),
-        "judged drained"
-    );
-    assert!(
-        entities.take_at(ListenerKind::Queries, at).is_none(),
-        "taken"
-    );
-    assert!(
-        entities.queries.give(at).is_some(),
-        "CONTROL: the row still stands in its column"
-    );
-}
-
-/// An entity takes the hold of each declaration its key names once, as it is declared: one refused
-/// before its holds are taken leaves the count as it was; a row declared keeps its hold; a
+/// An entity takes the hold of each declaration its key names once, at its put: an admitted place
+/// holds nothing, so dropped unput it leaves the count as it was; a row put keeps its hold; a
 /// declaration that is both the key's prefix and its own is held once; and a refusal for one full
-/// count gives back the hold it took of the other, where it lies, keeping none, with its id and
-/// its slot.
+/// count gives back the hold it took of the other, where it lies, keeping none.
 ///
 /// # Control
 ///
-/// The first declaration, which holds the prefix once. A refusal that keeps a hold it took reds
-/// `nothing held refused`; a declaration that holds a declaration twice reds `held once`; a
-/// refusal that keeps the prefix's hold reds `the prefix's hold given back`, and one that keeps
-/// the slot it took reds `and its slot`.
+/// The first put, which holds the prefix once. A place that takes its holds at the admission and
+/// keeps them unput reds `nothing held unput`; one that holds a declaration twice reds
+/// `held once`; a refusal that keeps the prefix's hold reds `the prefix's hold given back`.
 #[test]
-fn an_entity_holds_each_declaration_once_from_its_declaration() {
+fn an_entity_holds_each_declaration_once_from_its_put() {
     let mut tables = Tables::new();
     let declared = tables.declare_keyexpr("demo/h").unwrap();
     let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
@@ -8321,20 +8138,20 @@ fn an_entity_holds_each_declaration_once_from_its_declaration() {
         own: None,
         retraction: Retraction::ById,
     };
-    let first = tables.next_entity_id();
-    tables.entity_ids_from(None);
-    assert!(tables
-        .declare_subscriber("demo/h/x", Locality::Any, form, 0)
-        .is_err());
+    let place = tables
+        .admit_subscriber("demo/h/x", Locality::Any, form)
+        .unwrap();
+    drop(place);
     assert_eq!(
         holds(&tables, declared.handle),
         Some(1),
-        "nothing held refused"
+        "nothing held unput"
     );
-    tables.entity_ids_from(first);
     tables
-        .declare_subscriber("demo/h/x", Locality::Any, form, 1)
-        .expect("declared");
+        .admit_subscriber("demo/h/x", Locality::Any, form)
+        .unwrap()
+        .put(1)
+        .expect("put");
     assert_eq!(
         holds(&tables, declared.handle),
         Some(2),
@@ -8350,7 +8167,6 @@ fn an_entity_holds_each_declaration_once_from_its_declaration() {
     let full = tables.declare_keyexpr("demo/h/f").unwrap();
     while tables.retain_keyexpr(full.handle) {}
     let next = tables.next_entity_id();
-    let rows = tables.subscribers().len();
     let refusing = KeyForm {
         own: Some(OwnDeclaration::held(full.handle)),
         ..form
@@ -8366,7 +8182,6 @@ fn an_entity_holds_each_declaration_once_from_its_declaration() {
         "the prefix's hold given back"
     );
     assert_eq!(tables.next_entity_id(), next, "and its id");
-    assert_eq!(tables.subscribers().len(), rows, "and its slot");
 }
 
 /// The declaration at `handle` as an entity's put finds it: its handle and its count.
@@ -8613,108 +8428,4 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
         !tables.limit_write_filter_links(filter, one),
         "a filter that went keeps nothing"
     );
-}
-
-// The declaration of an entity whole, and the one table of entities by kind.
-mod insert;
-
-/// Whether a free place of a column of `T` rows costs no byte beside its row: the row has a niche
-/// that `None` fills.
-fn place_is_its_row<T>() -> bool {
-    core::mem::size_of::<Option<T>>() == core::mem::size_of::<T>()
-}
-
-/// That each kind's column of the relation of `F`'s callbacks in `P` keeps its rows at their own
-/// kind's size.
-fn keeps_each_kind_at_its_own_size<F: RowCallbacks, P: Storage>() {
-    use core::mem::size_of;
-    assert!(
-        place_is_its_row::<SamplesRow<F, P>>(),
-        "a subscriber's place"
-    );
-    assert!(
-        place_is_its_row::<TokensRow<F, P>>(),
-        "a liveliness subscriber's place"
-    );
-    assert!(place_is_its_row::<TokenRow<F, P>>(), "a token's place");
-    assert!(
-        place_is_its_row::<QueriesRow<F, P>>(),
-        "a queryable's place"
-    );
-    let any = size_of::<Subscriber<F, P>>();
-    for (kind, bytes) in [
-        ("subscriber", size_of::<SamplesRow<F, P>>()),
-        ("liveliness subscriber", size_of::<TokensRow<F, P>>()),
-        ("queryable", size_of::<QueriesRow<F, P>>()),
-    ] {
-        assert!(bytes <= any, "a {kind}'s row: {bytes} B against {any} B");
-    }
-    assert!(
-        size_of::<TokenRow<F, P>>() < any,
-        "a token's row holds no callback"
-    );
-}
-
-/// A declaration is admitted for a free place of the column of its callback's kind; a column with
-/// no place left, or an admission refused, hands the callback back under its own kind and writes
-/// no row. The CONTROL is tables whose columns grow on use, where a subscriber's callback is
-/// admitted for the first place of the subscribers' column. Turned red by an arm of
-/// `Entities::place_with` that reaches another kind's column, admits where its column has no
-/// place, writes a row its admission refused, or hands the callback back under another kind's
-/// variant.
-#[test]
-fn a_place_is_taken_in_the_column_of_the_callbacks_kind() {
-    let mut tables = Tables::new();
-    let mut asked = None;
-    let refused = tables
-        .entities
-        .place_with(Listener::Samples(4), |_, place| {
-            asked = Some(place);
-            Err((RegisterError::IdsExhausted, (None, None)))
-        });
-    assert!(matches!(
-        refused,
-        Err((
-            (RegisterError::IdsExhausted, (None, None)),
-            Listener::Samples(4)
-        ))
-    ));
-    assert_eq!(asked, Some(0));
-    assert!(
-        tables.entities.samples.row(0).is_none(),
-        "a refused admission writes no row"
-    );
-    // Lent no places, every column refuses its row before anything is admitted.
-    let mut lent = Entities::<Calls, Lent>::new();
-    let never = |_: &mut EntitySlots<Lent>, _| -> Result<Admitted<Lent>, AdmitRefused> {
-        panic!("a column with no place admits nothing")
-    };
-    assert!(matches!(
-        lent.place_with(Listener::Samples(1), never),
-        Err(((RegisterError::TableFull, _), Listener::Samples(1)))
-    ));
-    assert!(matches!(
-        lent.place_with(Listener::Tokens(2), never),
-        Err(((RegisterError::TableFull, _), Listener::Tokens(2)))
-    ));
-    assert!(matches!(
-        lent.place_with(Listener::Token(()), never),
-        Err(((RegisterError::TableFull, _), Listener::Token(())))
-    ));
-    assert!(matches!(
-        lent.place_with(Listener::Queries(3), never),
-        Err(((RegisterError::TableFull, _), Listener::Queries(3)))
-    ));
-}
-
-/// Each kind's column of the relation of entities keeps its rows at their own kind's size, in
-/// every policy: a free place is its row's niche, and no kind's row is larger than a row that
-/// holds a callback of any kind, which a token's row, holding none, is smaller than. Turned red
-/// by a column whose places keep a state beside the row, and by a column whose rows hold a
-/// callback of any kind.
-#[test]
-fn each_kinds_column_keeps_its_rows_at_their_own_size() {
-    keeps_each_kind_at_its_own_size::<Calls, Static>();
-    keeps_each_kind_at_its_own_size::<Latched, Lent>();
-    keeps_each_kind_at_its_own_size::<Calls, Region>();
 }
