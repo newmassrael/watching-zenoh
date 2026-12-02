@@ -69,7 +69,7 @@ wz pays neither: that is the structural margin every form keeps.
 
 **Heap and RSS.** The std form adds, beside the nostd form's rows: each thread's `std::thread`
 handle (an `Arc` of the thread's record and its name, taken when the read task is spawned,
-`crates/wz-capi-port/src/os.rs` @ `let thread = std::thread::Builder::new().spawn(body).ok()?;`),
+`crates/wz-platform/src/os.rs` @ `let thread = std::thread::Builder::new().spawn(body).ok()?;`),
 the thread-local blocks of `std` (the critical section's `DEPTH` and `HELD`, the thread's
 `Thread` handle, its panic count), and the text pages of 1.46 MB of which a run touches part. None
 of these is measured apart: **measure** the std form's RSS and heap under the preset's limits.
@@ -79,7 +79,7 @@ of these is measured apart: **measure** the std form's RSS and heap under the pr
 ### S1. The C ABI libraries have no std form
 
 A C program asks a C library for sockets, threads, locks, a clock and memory; every one of them is
-already answered without `std` by the port the nostd form stands on: `wz-capi-port`'s `os` made of
+already answered without `std` by the port the nostd form stands on: `wz-platform`'s `os` made of
 the host's calls (`os-sys`), the locks of `wz-host-sync` on the futex or Win32's slim lock, the
 runtime's critical section on the thread's number (`wz-runtime-coop`'s `host-lock-sys`), the
 allocator `CHeap` (`calloc`/`malloc`) or `ProcessHeap` and an aborting `#[panic_handler]`
@@ -240,9 +240,9 @@ lane that takes it (section 4).
 | text, symbolizer and panic hook | about 177 KB | 0 | 0 | S1: `std` not linked, the panic handler of `no_std_host.rs` aborts | `crates/wz-capi-pico/src/os/no_std_host.rs`, `Cargo.toml` | SH2 |
 | text, the rest of `std` and the doors' landing pads | about 0.21 MB (derived) | 0 | 0 | S1: `catch` is a plain call, threads and locks from the port | `crates/wz-capi-pico/src/ffi/boundary.rs`, the modules of S1 | SH1, SH2 |
 | text, total | about 1.46 MB | 505,302 | at most 505,302 | S1 brings it to the nostd form; [text](text.md) takes that to the target | as above | SH1 to SH3, then the text lanes |
-| heap, `std`'s own | **measure** (thread handles and names) | 0 | 0 | S1: threads from the port, no `Thread` handle | `crates/wz-capi-port/src/os.rs` | SH1 |
+| heap, `std`'s own | **measure** (thread handles and names) | 0 | 0 | S1: threads from the port, no `Thread` handle | `crates/wz-platform/src/os.rs` | SH1 |
 | heap, peak | 1.29 MB without limits; 382,008 with them (nostd) | 32,124 | at most 32,124 (same probe on both sides) | S5 and [heap](heap.md); nothing after the open | [heap](heap.md)'s | heap lanes |
-| RSS, `std`'s own | **measure** | 0 | 0 | S1, S4: no `std` pages, stacks of the proven bound | `crates/wz-capi-port/src/os.rs`, `crates/wz-host-sync` | SH1, SH4 |
+| RSS, `std`'s own | **measure** | 0 | 0 | S1, S4: no `std` pages, stacks of the proven bound | `crates/wz-platform/src/os.rs`, `crates/wz-host-sync` | SH1, SH4 |
 | RSS, malloc arenas | 1 (the caller's), **measure** | 2 or more (its read thread allocates), **measure** | no arena beyond the caller's | S4: zero allocations on the library's threads | `crates/wz-capi-pico/tests/allocation_faults.rs` | SH4 |
 | RSS, pages the open touches | the arena written whole at the open (and by `calloc`'s `memset` of a reused chunk) | its heap as it grows | the rows in use | S4: fresh pages of the system, all-zero empty rows, written on first use | `crates/wz-host-sync/src/pages.rs`, `crates/wz-capi-pico/src/os/pages.rs`, `crates/wz-capi-coop/src/arena.rs`, `no_std_host.rs` | SH5 (rss-zero) |
 | RSS, total | 1.42 of zenoh-pico's by `perf` (2026-11-26); **measure** after rss-zero (nostd 5,774 KiB) | 4,888 KiB | at most 4,888 KiB | S1, S4 and the text and heap targets | as above | all |
@@ -273,7 +273,7 @@ preset's reading of section 3.1, not a third arm of these runs.
 |---|---|---|---:|---|---|---|---|
 | text, difference against the same program without it | **measure** | **measure** | 505,302 | at most upstream; at most zenoh-pico for pub/sub | S7: one engine, no tokio linked by wz | `crates/wz-zenoh`, `crates/wz-zenoh-runtime` | SH8 |
 | heap peak and heap per message | **measure** | **measure** (its per-message allocations are a reading, not asserted here) | 32,124 | as above, and 0 per message | S5, S7: buffers as arena rows, samples lend them | `crates/wz-zenoh` | SH8 |
-| RSS, threads | **measure** (tokio engine) | six workers of its five runtimes and their stacks | its two tasks | at most zenoh-pico's thread count with `threads` | S7: read task per face, one timer task | `crates/wz-zenoh`, `crates/wz-capi-port/src/os.rs` | SH8 |
+| RSS, threads | **measure** (tokio engine) | six workers of its five runtimes and their stacks | its two tasks | at most zenoh-pico's thread count with `threads` | S7: read task per face, one timer task | `crates/wz-zenoh`, `crates/wz-platform/src/os.rs` | SH8 |
 | Ir per received message | **measure** | **measure** | 4,042 (window harness) | at most zenoh-pico | S7 on section 8's read | `crates/wz-zenoh` | SH8 |
 
 ## 4. Lanes and order

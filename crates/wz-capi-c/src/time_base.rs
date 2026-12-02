@@ -12,7 +12,7 @@
 //! its handshake, its opens and its other deadlines by it, and a wait for one of them ends when
 //! the program says its time has moved on (`wz_capi_c_time_base_advanced`).
 //!
-//! The time base is made by the port both C ABIs share (`wz_capi_port::time_base`), as the pico
+//! The time base is made by the port both C ABIs share (`wz_node_time::time_base`), as the pico
 //! ABI's `zext_time_base_*` doors make theirs; this file is this ABI's names, result codes and
 //! ownership around it. The program makes the time base and holds it; a config given it holds a
 //! reference, and so does a session opened from that config, for as long as it runs; the
@@ -31,10 +31,10 @@ use crate::result::{ZResult, Z_ENULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing. Called from
 /// whichever thread reads a session's clock, possibly several at once.
-pub type wz_capi_c_time_base_now_fn = wz_capi_port::time_base::NowFn;
+pub type wz_capi_c_time_base_now_fn = wz_capi_core::runtime::time_base::NowFn;
 
 /// The program's `drop(context)`, run once when the time base is gone.
-pub type wz_capi_c_time_base_drop_fn = wz_capi_port::time_base::DropFn;
+pub type wz_capi_c_time_base_drop_fn = wz_capi_core::runtime::time_base::DropFn;
 
 /// The calls the program supplies. `now_ns` is required; `drop` may be NULL.
 #[repr(C)]
@@ -115,8 +115,9 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new(
             return Z_ENULL;
         };
         // SAFETY: the caller's contract on `now_ns`, `drop` and `context`.
-        let hold =
-            unsafe { wz_capi_port::time_base::over_calls(calls.context, now_ns, calls.drop) };
+        let hold = unsafe {
+            wz_capi_core::runtime::time_base::over_calls(calls.context, now_ns, calls.drop)
+        };
         // SAFETY: the caller's contract.
         unsafe {
             *this_ = wz_capi_c_owned_time_base_t {

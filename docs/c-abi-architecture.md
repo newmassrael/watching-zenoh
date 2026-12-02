@@ -294,7 +294,7 @@ orders the payment (largest first) and is not a measurement of what clippy repor
 with every feature, and its build with every feature but `session-slot`, which takes three modules
 out; those of `wz-capi-port` over its default build and its build with every feature.
 
-The register holds no row: no module of the six crates is allowed a totality lint.
+The register holds no row: no module of the seven crates is allowed a totality lint.
 
 | id | crate | module | lints | sites | class |
 |---|---|---|---|---:|---|

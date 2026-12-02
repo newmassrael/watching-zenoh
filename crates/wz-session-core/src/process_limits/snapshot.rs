@@ -20,10 +20,10 @@
 //! ([`ProcessRows`]): a value over the build's is refused when it is stated, under the limit's
 //! name, so no machine is ever handed one.
 
-use wz_session_core::limits::RuntimeLimits;
-use wz_session_core::process_limits::{ProcessRefused, ProcessRows, ProcessStatement};
+use super::{ProcessRefused, ProcessRows, ProcessStatement};
+use crate::limits::RuntimeLimits;
 
-use crate::sync::Lock;
+use wz_platform::sync::Lock;
 
 /// Why the process's runtime limits were not stated; the process holds what it held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +110,8 @@ pub fn held() -> ProcessRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::caps;
-    use wz_session_core::limit_binding::Quota;
+    use crate::caps;
+    use crate::limit_binding::Quota;
 
     /// A process that states nothing lends the build's rows, and its first machine takes them.
     #[test]

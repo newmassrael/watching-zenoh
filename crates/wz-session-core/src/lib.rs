@@ -290,7 +290,8 @@ pub mod limits;
 
 // What a runtime's limits give the machines a process holds apart from any session (its
 // supervisor, its reception supervisors, its message catalogs), each lent under the build's value.
-// Unconditional, no_std and no_alloc, like `limits`. Documented from inside.
+// Unconditional, no_std and no_alloc, like `limits`; the one snapshot a process holds of them is
+// `process-runtime`'s, under the platform's lock. Documented from inside.
 pub mod process_limits;
 
 // The open stage of the policies: a document's statements composed in layers over a base into one

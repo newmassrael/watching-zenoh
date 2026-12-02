@@ -1588,6 +1588,12 @@ transport-compose = [
     "transport-qos",
 ]
 
+# The one snapshot of the runtime's limits a process holds (`process_limits::state`, `take`,
+# `agree`, `held`): stated once before the first machine a C ABI makes apart from any session, and
+# taken by that machine, under the platform's lock (`wz-platform`). The C ABIs and the engine port's
+# supervisor name it; a build without it holds no process-wide state.
+process-runtime = ["dep:wz-platform"]
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates
@@ -1597,6 +1603,9 @@ transport-compose = [
 # Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
 # a host's error numbers into them, which every engine reads a link's failure through.
 wz-link-cause = { path = "../wz-link-cause" }
+# The lock the process's snapshot of its runtime limits is held under (`process-runtime`): the host's,
+# or the critical section an image links. Without its default `std`: a host build's C ABI names it.
+wz-platform = { path = "../wz-platform", default-features = false, optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by
@@ -1727,8 +1736,12 @@ libc = { version = "0.2", default-features = false, optional = true }
 # with `transport-tx-lend`, and read the action counters, which exist only
 # with `action-trace`. A dev-dependency on itself turns the features on for
 # the test build alone; the library an image links is unchanged. The tests
-# select every value of a policy, which `policy-selection` keeps in its domain.
-wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "policy-selection"] }
+# select every value of a policy, which `policy-selection` keeps in its domain, and
+# read the process's snapshot of its runtime limits, which `process-runtime` holds.
+wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "policy-selection", "process-runtime"] }
+# The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
+# critical-section implementation.
+wz-platform = { path = "../wz-platform", features = ["std"] }
 # R311ds — the four declare/* registries' wider behavioural tests
 # (callback fan-out value capture, mixed-message dispatch) migrated
 # here from the wz-runtime-tokio shells, joining the existing R311dm

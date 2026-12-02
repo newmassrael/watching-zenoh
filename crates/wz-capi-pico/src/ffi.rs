@@ -17,7 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
-use wz_capi_port::os::{Condvar, Mutex};
+use wz_platform::os::{Condvar, Mutex};
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
@@ -364,11 +364,11 @@ impl OpenClosures {
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            wz_capi_port::os::mutex_in(
+            wz_platform::os::mutex_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).state)),
                 |open| open.write(Open::default()),
             );
-            wz_capi_port::os::condvar_in(core::ptr::NonNull::new_unchecked(
+            wz_platform::os::condvar_in(core::ptr::NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at).none_open),
             ));
         }
@@ -524,7 +524,7 @@ mod callback_depth {
 mod callback_table {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_capi_port::os;
+    use wz_platform::os;
     #[cfg(feature = "multi-thread")]
     use wz_session_core::caps;
 

@@ -408,7 +408,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/face_record.rs` | S7 | |
 | `crates/wz-capi-port/src/face_rows.rs` | S7 | |
 | `crates/wz-capi-port/src/held_tick.rs` | S7 | |
-| `crates/wz-capi-port/src/image_stand_in.rs` | excluded: test | The functions an MCU image links for the port's `os`, made of the test process's own `std` so the kernel arm's tests link as an image would; reached only by `#[cfg(all(test, not(feature = "std"), not(feature = "os-sys")))] mod image_stand_in` (`lib.rs:139`). |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/listeners.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
@@ -417,15 +416,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/observation/mod.rs` | S7 | |
 | `crates/wz-capi-port/src/observation/snapshot.rs` | S7 | |
 | `crates/wz-capi-port/src/observation/supervision.rs` | S7 | |
-| `crates/wz-capi-port/src/os.rs` | S7 | |
 | `crates/wz-capi-port/src/peers.rs` | S7 | |
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
-| `crates/wz-capi-port/src/runtime_limits.rs` | S7 | |
 | `crates/wz-capi-port/src/scout_ask.rs` | S7 | |
-| `crates/wz-capi-port/src/sync.rs` | S7 | |
-| `crates/wz-capi-port/src/time_base.rs` | S7 | |
-| `crates/wz-capi-port/src/tls_material.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |
@@ -511,6 +505,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/node_clock/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |
+| `crates/wz-node-time/src/time_base/program_calls.rs` | S9 | |
 | `crates/wz-node-time/src/timestamp_source.rs` | S9 | |
 | `crates/wz-node-time/src/timestamp_source/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-oa-tc6/src/lib.rs` | S9 | |
@@ -519,6 +514,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |
 | `crates/wz-packet-socket/src/live_capture.rs` | S9 | |
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
+| `crates/wz-platform/src/image_stand_in.rs` | excluded: test | The functions an MCU image links for the platform's `os`, made of the test process's own `std` so the kernel arm's callers link as an image would; reached only by `mod image_stand_in` under `all(any(test, feature = "image-stand-in"), not(feature = "std"), not(feature = "os-sys"))` (`lib.rs:49`), the feature named by a dev-dependency alone. |
+| `crates/wz-platform/src/lib.rs` | S7 | |
+| `crates/wz-platform/src/os.rs` | S7 | |
+| `crates/wz-platform/src/sync.rs` | S7 | |
+| `crates/wz-platform/src/tls_material.rs` | S7 | |
 | `crates/wz-plugin-abi/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/admin.rs` | S10 | |
 | `crates/wz-rest/src/bridge.rs` | S10 | |
@@ -1004,6 +1004,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/policy_generated.rs` | S3 | |
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
+| `crates/wz-session-core/src/process_limits/snapshot.rs` | S10 | |
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |

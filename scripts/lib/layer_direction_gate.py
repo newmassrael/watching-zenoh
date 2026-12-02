@@ -53,6 +53,19 @@ core and never named by it.
 A population of zero is a FAIL, not a pass: no workspace member, no core among
 them, or no core source file means nothing was measured.
 
+## The platform below the core
+
+`wz-platform` is what the core, the engine port, the engines and the C ABIs ask
+of the system they run on (the lock shared state is held under, the host's or an
+MCU kernel's mutex, condition variable and threads, the TLS material of an open).
+Every one of them is built on it, so it is built on none of them:
+
+9. THE PLATFORM'S EDGES, as `cargo metadata` reads them. A crate of `BELOW_CORE`
+   has no dependency of any kind (normal, build, dev, any target's) on a workspace
+   member outside its own row: the host's lock and threads (`wz-host-sync`) and
+   nothing that names a session. A crate of the table that is not a workspace
+   member is a failure to grade, not a pass.
+
 ## The extension layer of the pico C ABI
 
 The doors of the additional features (end-to-end protection, reception
@@ -136,6 +149,13 @@ ABOVE_CORE = {
     **UPPER,
     "wz-app-frame": "wz_app_frame",
     "wz-app-schema": "wz_app_schema",
+}
+
+# The crates below the core (rule 9) and the workspace members each may depend on. The core, the
+# engine port, the engines and the C ABIs are built on these; a row widens only for a crate that
+# names no session either.
+BELOW_CORE: dict[str, frozenset[str]] = {
+    "wz-platform": frozenset({"wz-host-sync"}),
 }
 
 # A module stem is server-layer when it matches this. `extauth` itself and
@@ -232,6 +252,19 @@ def grade(meta: dict, in_core: frozenset[str]) -> tuple[list[str], str]:
                 f"on the core"
             )
 
+    # 9. The platform below the core: its edges reach no member outside its row.
+    for platform, allowed in BELOW_CORE.items():
+        if platform not in pkgs:
+            raise InputError(f"{platform} is not a workspace member")
+        for dep in pkgs[platform].get("dependencies", []):
+            name = dep.get("name")
+            if name in pkgs and name not in allowed:
+                findings.append(
+                    f"{platform} has a {_kind(dep)} dependency on {name}: the platform is "
+                    f"built on no crate of the stack above it (BELOW_CORE allows "
+                    f"{', '.join(sorted(allowed)) or 'none'})"
+                )
+
     # 3. The source.
     rust_files = sorted(
         p for p in core_dir.rglob("*.rs") if "target" not in p.relative_to(core_dir).parts
@@ -249,6 +282,7 @@ def grade(meta: dict, in_core: frozenset[str]) -> tuple[list[str], str]:
     census = (
         f"{len(found)} server module(s) still in {CORE} of {len(in_core)} listed; "
         f"{len(present_upper)} of {len(ABOVE_CORE)} upper crate(s) built; "
+        f"{len(BELOW_CORE)} platform crate(s) read; "
         f"{len(rust_files)} core Rust file(s) read"
     )
     return findings, census
@@ -822,6 +856,7 @@ def _fixture(
     core_deps: tuple[dict, ...] = (),
     upper: dict[str, tuple[dict, ...]] | None = None,
     core_line: str = "",
+    platform_deps: tuple[dict, ...] = (_dep("wz-host-sync"),),
 ) -> dict:
     """A core source tree under `root` and the metadata a workspace of it reads as."""
     upper = upper or {}
@@ -838,7 +873,7 @@ def _fixture(
             "dependencies": list(core_deps),
         }
     ]
-    for name, deps in upper.items():
+    for name, deps in {"wz-host-sync": (), "wz-platform": platform_deps, **upper}.items():
         packages.append(
             {
                 "name": name,
@@ -975,6 +1010,33 @@ def selftest() -> int:
             False,
             "",
         ),
+        (
+            "the platform built on the core",
+            {"platform_deps": (_dep("wz-host-sync"), _dep(CORE))},
+            True,
+            "wz-platform has a normal dependency on wz-session-core",
+        ),
+        (
+            "the platform reaches the engine port in its tests",
+            {"upper": {"wz-capi-port": ()}, "platform_deps": (_dep("wz-capi-port", "dev"),)},
+            True,
+            "wz-platform has a dev dependency on wz-capi-port",
+        ),
+        (
+            "the platform reaches an upper crate on one target",
+            {
+                "platform_deps": (_dep("wz-auth", "build", "cfg(unix)"),),
+                "upper": {"wz-auth": (_dep(CORE),)},
+            },
+            True,
+            "build (cfg(unix)) dependency on wz-auth",
+        ),
+        (
+            "a crate outside the workspace is not the platform's edge",
+            {"platform_deps": (_dep("wz-host-sync"), _dep("critical-section"))},
+            False,
+            "",
+        ),
     ]
     bad = 0
     for name, kwargs, should_fail, needle in rows:
@@ -1000,6 +1062,11 @@ def selftest() -> int:
          lambda m: m["packages"].append({"name": "other", "id": "other"})
          or m.update(workspace_members=["other"]),
          "not a workspace member"),
+        ("the platform is missing among members",
+         lambda m: m.update(
+             workspace_members=[x for x in m["workspace_members"] if x != "wz-platform"]
+         ),
+         "wz-platform is not a workspace member"),
     ]
     for name, spoil, needle in zero_rows:
         with tempfile.TemporaryDirectory() as tmp:

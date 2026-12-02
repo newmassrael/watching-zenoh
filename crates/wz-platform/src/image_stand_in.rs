@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The functions an MCU image links for the port's `os` (its module doc), made of the test
-//! process's own `std`, for a test build with neither `std` nor `os-sys`: the kernel arm's
-//! tests run on the host linked as an image would link them, where without these the test binary
-//! has no definition of a name the kernel arm calls. The places are the kernel arm's, so each
+//! The functions an MCU image links for the platform's `os` (its module doc), made of the test
+//! process's own `std`, for a test build with neither `std` nor `os-sys`, of this crate or of
+//! one over it (`image-stand-in`, which only a dev-dependency names): the kernel arm's tests run
+//! on the host linked as an image would link them, where without these the test binary has no
+//! definition of a name the kernel arm calls. The places are the kernel arm's, so each
 //! object here fits the words it states (`MUTEX_WORDS`, `CONDVAR_WORDS`).
 
 extern crate std;
@@ -147,7 +148,8 @@ unsafe extern "C" fn wz_os_condvar_wait_ms(
 ) -> c_int {
     // SAFETY: as for `wz_os_condvar_wait`.
     let condvar = unsafe { placed::<StandInCondvar>(condvar) };
-    let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
+    let wait = Duration::from_millis(u64::from(ms));
+    let start = Instant::now();
     let mut seen = taken(&condvar.notified);
     let since = *seen;
     // SAFETY: as for `wz_os_condvar_wait`.
@@ -156,7 +158,7 @@ unsafe extern "C" fn wz_os_condvar_wait_ms(
         if *seen != since {
             break true;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = wait.saturating_sub(start.elapsed());
         if left.is_zero() {
             break false;
         }

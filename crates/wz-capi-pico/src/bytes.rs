@@ -103,7 +103,7 @@ pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, NoRoom> {
 
 /// The value `make` writes in a box of its own, where it stays, or [`NoRoom`] when the heap
 /// refuses the box, with `make` not called: what a value holding a lock is made in, its locks
-/// made there ([`wz_capi_port::os::mutex_in`]). Laid out as [`try_box`] lays a box out.
+/// made there ([`wz_platform::os::mutex_in`]). Laid out as [`try_box`] lays a box out.
 ///
 /// # Safety
 /// `make` leaves a valid `T` in the place it is handed, which is valid for writes of one, aligned

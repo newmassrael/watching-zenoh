@@ -5150,7 +5150,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The one supervisor of a C ABI's process is made by the first call of a supervision door, from
-# the process's runtime limits (wz-capi-port runtime_limits, ProcessRows of wz-session-core); the
+# the process's runtime limits (the snapshot of wz-session-core's process_limits, ProcessRows); the
 # build's value sizes its storage and a stated value is lent under it.
 read = "snapshot"
 wire = "none"
@@ -5176,7 +5176,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "open"
 # `zext_stream_supervisor_new` makes a reception supervisor with the rows the process's runtime
-# limits lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's
+# limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's
 # value.
 read = "snapshot"
 wire = "none"
@@ -5369,7 +5369,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # `zext_message_catalog_new` reads a catalog against the messages the process's runtime limits
-# lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's value.
+# lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
 wire = "none"
 help = '''

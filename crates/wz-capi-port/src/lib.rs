@@ -44,10 +44,11 @@
 //!
 //! `no_std` with `alloc`: an MCU image's pico ABI names the same port as the host's
 //! (`docs/upstream-parity.md` step M5; the C ABI is one definition, a driver trait the host
-//! runtime and the MCU slot host implement, and thin artefact crates binding the two). The `std`
-//! feature, on by default, gives the port's lock to the process ([`sync`]); without it the lock
-//! is a critical section the image links, or in a host library built without `std` the host's
-//! own lock (`os-sys`). The cancellation token waits on the port's condition variable ([`os`])
+//! runtime and the MCU slot host implement, and thin artefact crates binding the two). The lock,
+//! the mutex and the condition variable the port's state is held under are the platform's
+//! (`wz_platform`): the `std` feature, on by default, gives them to the process; without it the
+//! lock is a critical section the image links, or in a host library built without `std` the
+//! host's own lock (`os-sys`). The cancellation token waits on the platform's condition variable
 //! in every build.
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -92,7 +93,7 @@ pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
-// (`os::mutex_in`) and an image's engine numbers its changes in its own plane.
+// (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
 // A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
@@ -104,23 +105,21 @@ mod held_slab;
 mod held_tick;
 pub mod listeners;
 pub mod lodge;
-// The instruments of the observation plane and the time base keep process-wide state under the
-// host's lock and read its clocks (`wz-host-sync`): a host's, with `std` or its own calls
-// (`os-sys`). An image's kernel answers neither, so a build of one without a host is refused here
-// by name.
+// The instruments of the observation plane keep process-wide state under the host's lock and read
+// its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
+// answers neither, so a build of one without a host is refused here by name.
 #[cfg(all(
     any(
         feature = "clock-source",
         feature = "event-ring",
         feature = "supervision",
-        feature = "resource-snapshot",
-        feature = "time-base"
+        feature = "resource-snapshot"
     ),
     not(any(feature = "std", feature = "os-sys"))
 ))]
 compile_error!(
-    "wz-capi-port: the observation plane and the time base need a host's lock and clock: `std`, or \
-     `os-sys` for a host library without it"
+    "wz-capi-port: the observation plane needs a host's lock and clock: `std`, or `os-sys` for a \
+     host library without it"
 );
 
 // What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
@@ -132,22 +131,10 @@ compile_error!(
     feature = "resource-snapshot"
 ))]
 pub mod observation;
-pub mod os;
-// The functions an image links for `os`, in a test build of neither host form: the kernel arm's
-// tests link as an image's code does.
-#[cfg(all(test, not(feature = "std"), not(feature = "os-sys")))]
-mod image_stand_in;
 mod peers;
 mod query;
 mod refusal;
-// The limits of the process's runtime, which the machines it makes apart from any session read.
-pub mod runtime_limits;
 pub mod scout_ask;
-pub mod sync;
-// A time base the program supplies, made from the calls each C ABI's door is handed.
-#[cfg(feature = "time-base")]
-pub mod time_base;
-pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,

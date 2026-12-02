@@ -13738,7 +13738,7 @@ layer_c1p32_pico_i686() {
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
-        -p wz-node-time -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
+        -p wz-node-time -p wz-platform -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
         -p wz-runtime-posix -p wz-runtime-tokio -p wz-session-core -p wz-session-mcu \
         -p wz-storage -p wz-workload
     _runci_legs_close
@@ -30488,7 +30488,7 @@ layer_fz_fuzz_regress() {
 # ─── Layers Vcov, Vtsan, Vasan, Vmiri — measured verification of the engine's crates ──
 # What the tests reach and whether the code they run is sound, measured over the crates of the
 # cooperative engine (wz-session-core, wz-session-mcu, wz-runtime-coop, wz-capi-coop, wz-capi-pico
-# and, for the interpreter, wz-capi-port), each in the feature sets the shipped builds give it: the
+# and, for the interpreter, wz-platform), each in the feature sets the shipped builds give it: the
 # pico C library's profile and the MCU kit images (scripts/lib/verify_plan.py resolves them when
 # the lane runs). scripts/verify.sh builds every lane with the nightly crates/wz-fuzz pins. What
 # each lane proves and what it does not: docs/verification.md.

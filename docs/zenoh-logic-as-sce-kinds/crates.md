@@ -72,6 +72,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-oa-tc6` | S9 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |
 | `wz-packet-socket` | S9 | |
+| `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
