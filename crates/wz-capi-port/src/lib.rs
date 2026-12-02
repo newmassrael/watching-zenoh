@@ -103,6 +103,9 @@ pub mod held_key;
 mod held_slab;
 mod held_tick;
 pub mod listeners;
+// What an engine says of each link beside its row: which end opened it, whether the two ends
+// have told each other their declarations.
+mod link_facts;
 pub mod lodge;
 // The instruments of the observation plane and the time base keep process-wide state under the
 // host's lock and read its clocks (`wz-host-sync`): a host's, with `std` or its own calls
@@ -165,6 +168,7 @@ pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 pub use held_slab::HeldSlab;
 pub use held_tick::HeldTick;
+pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };

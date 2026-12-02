@@ -4941,6 +4941,9 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over loopback, each stepped by its read task.
+#[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
+mod link_facts;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;

@@ -5167,9 +5167,14 @@ struct UpFacts {
     /// Whether the link's peer and this session meet as the peer hat's two north-bound peers
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
-    /// initial interest, which a build that listens or answers Interests sends.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    /// initial interest, which a build that listens or answers Interests sends, and whether the
+    /// peer's own initial declarations end with one (`wz_capi_port::LinkFacts::synced`).
+    #[cfg(any(wz_interest_answer, feature = "listen", feature = "link-facts"))]
     peer_hat: Option<bool>,
+    /// Whether the link's establishment had this session answer the InitSyn
+    /// (`SessionLinkActions::link_accepted`): a session that takes no link off a port dials all.
+    #[cfg(all(feature = "link-facts", feature = "listen"))]
+    accepted: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
@@ -5215,8 +5220,10 @@ impl UpFacts {
         Self {
             peer: actions.peer_session_zid(),
             whatami: actions.peer_whatami_wire(),
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(any(wz_interest_answer, feature = "listen", feature = "link-facts"))]
             peer_hat: actions.meets_remote_as_peer_hat(),
+            #[cfg(all(feature = "link-facts", feature = "listen"))]
+            accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
             generation: 0,
             ended: false,
@@ -5239,6 +5246,16 @@ impl UpFacts {
     fn names_into(mut self, names: &mut EndNames) -> Self {
         *names = core::mem::take(&mut self.names);
         self
+    }
+
+    /// Which end opened the link: the establishment it ran says, where the session listens.
+    #[cfg(feature = "link-facts")]
+    fn role(&self) -> wz_capi_port::LinkRole {
+        #[cfg(feature = "listen")]
+        if self.accepted {
+            return wz_capi_port::LinkRole::Accepted;
+        }
+        wz_capi_port::LinkRole::Dialled
     }
 
     /// These facts, while the session they were read off stands.
@@ -17108,6 +17125,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.live().and_then(|core| core.0.face_link_at(at))
     }
 
+    #[cfg(feature = "link-facts")]
+    fn face_link_facts_at(
+        &self,
+        at: usize,
+    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
+        self.live().and_then(|core| core.0.face_link_facts_at(at))
+    }
+
     // The number a history starts at is read, and its watcher registered, in the span of the core
     // lock the hand-out takes each change out under, so no change falls between the two.
     #[cfg(feature = "connectivity")]
@@ -19059,8 +19084,10 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(any(wz_interest_answer, feature = "listen", feature = "link-facts"))]
             peer_hat: None,
+            #[cfg(all(feature = "link-facts", feature = "listen"))]
+            accepted: false,
             #[cfg(feature = "queryable")]
             generation: 0,
             ended: false,

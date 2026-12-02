@@ -96,11 +96,11 @@ typedef struct zext_link_facts_t {
   size_t struct_size;
   uint8_t role;                /* ZEXT_LINK_ROLE_* */
   uint8_t declarations_synced; /* 1 once both ends told each other what they held */
-  uint8_t reserved[2];         /* zero */
-  uint64_t lost_frames;        /* frames handed to the link that it did not write */
+  uint8_t reserved[6];         /* zero */
 } zext_link_facts_t;
 
-z_result_t zext_link_facts(const z_loaned_link_t *link, zext_link_facts_t *out);
+z_result_t zext_link_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,
+                           zext_link_facts_t *out);
 
 typedef struct zext_session_links_t {
   size_t struct_size;
@@ -108,17 +108,20 @@ typedef struct zext_session_links_t {
   size_t accepted;         /* unicast links up that it accepted */
   size_t dialled_synced;   /* of those, the ones whose declarations are synced */
   size_t accepted_synced;
-  uint64_t lost_frames;    /* summed over the links up, saturating */
 } zext_session_links_t;
 
 z_result_t zext_session_links(const z_loaned_session_t *session, zext_session_links_t *out);
 ```
 
-`zext_link_facts` reads the link a `z_info_links` callback or a link event is handed, as the row was
-read (the facts of a link that stands change after it). `zext_session_links` walks the session's
-links once, as `z_info_links` does, and counts them; nothing is sent and nothing waits. Both answer
-`Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under the base, nothing
-written; `Z_ERR_SESSION_CLOSED` for a closed session.
+`zext_link_facts` reads the link a `z_info_links` callback or a link event is handed (or a clone of
+one), found among the session's links by its peer and its two ends as `z_info_links` writes them,
+and answers what the session says of it now. pico's `z_loaned_link_t` is upstream's layout and
+holds no handle on the session's link, so the door takes the session beside it. `zext_session_links`
+walks the session's links once, as `z_info_links` does, and counts them; nothing is sent and nothing
+waits. Both answer `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under
+the base, nothing written; `_Z_ERR_SESSION_CLOSED` for a closed session. `zext_link_facts` answers
+`ZEXT_ERR_LINK_UNKNOWN` when no link of the session is the one named (it went since, or its ends
+were taken out of the value).
 
 - **Role.** Read off the establishment the link ran: the session that sent the InitSyn dialled it,
   the one that answered accepted it (`SessionLinkActions::link_accepted`). A member of a group is
@@ -126,30 +129,37 @@ written; `Z_ERR_SESSION_CLOSED` for a closed session.
   handshake has not completed is not listed, as `z_info_links` lists none.
 - **Declarations synced.** Both ends have told each other what they held when the link came up: the
   session's replay of its declarations over the link has sent its last turn (with the
-  `DeclareFinal` of the initial interest where it owes one), and the peer's own initial declarations
-  are settled (`SessionLinkActions::peer_declarations_settled`: their Final arrived, or a quiet
-  window settled an accepted link's as empty) where the two meet as peers that end them with a
-  Final; where they do not, the session's side alone. A declaration made after does not withdraw it.
-  It is read when it is asked; a link can change after.
-- **Lost frames.** The frames the session handed the link that the link did not write: the driver
-  refused the write (its writer gone, a frame past what one write holds), or the build that lends
-  each frame's memory found no slot for a frame it had built. Each such frame carried messages the
-  session had already answered as sent, so a program that reads a growing count knows its puts were
-  taken and did not leave. The count is the link's, from its establishment, and starts again with
-  the next establishment of the same endpoint. A message refused before the session answered it (a
-  congestion drop the put reports) is not counted: the program was told.
+  `DeclareFinal` of the initial interest where it owes one), and, where the two meet as the peer
+  hat's two north-bound peers (`SessionLinkActions::meets_remote_as_peer_hat`, the rule that decides
+  whether a replay ends with that Final), the peer's own initial declarations ended with theirs;
+  where they do not, the session's side alone. One rule reads it for every engine
+  (`wz_capi_port::LinkFacts::synced`). A declaration made after does not withdraw it. It is read
+  when it is asked; a link can change after. A group's member reads 0: no exchange of a group marks
+  its declarations told.
+- **Lost frames.** Not in this change. A count of the frames the session handed a link that the link
+  did not write needs a word of the link's transmit half (`TransportTx::emit_on_link`, the one seam
+  every frame of a session leaves by) that the session core does not keep yet; it is appended to
+  both structs, past their base, when that word lands, and stays on the debt under this section
+  until then.
 
-**Engines.** The three facts are read where each engine reads a link's row for `z_info_links`
-(`SessionEngine::face_link_at`), so both engines answer them alike: the row
-(`wz_session_core::face::FaceLinkRow`) carries them, filled from the link's session as the row is
-read. The lost-frame count is a word of the link's transmit half (`TransportTx::emit_on_link`, the one
-seam every frame of a session leaves by), present only in a build with the session core's
-`link-loss-count`, which this capability selects. A group's rows carry its role and no count.
+**Engines.** The facts are read where each engine reads a link's row for `z_info_links`, beside it
+(`SessionEngine::face_link_facts_at`, whose provided answer states neither fact), so both engines
+answer them alike. The cooperative engine reads the role and the peer hat from what its face keeps of
+the link as it came up (`UpFacts`), its own side from the face's replay, and the peer's Final from the
+face's row of the session's tables; the tokio engine reads all three off the face's session
+(`declarations_synced`, `peer_declarations_settled`). A group's rows carry their role and no sync.
 
-**Why this shape.** zenoh-pico's link is a struct of upstream's layout, which cannot grow, so wz's facts
-of it ride beside it in a sized struct read through the link, and a fact added later is a member past
-the base. The two session counts are the ones a program polls before it writes (are the peers it waits
-for there and synced), so one door answers them without a callback.
+**Why this shape.** zenoh-pico's link is a struct of upstream's layout, which cannot grow, so wz's
+facts of it ride beside it in a sized struct read through the session, and a fact added later is a
+member past the base. The two session counts are the ones a program polls before it writes (are the
+peers it waits for there and synced), so one door answers them without a callback.
+
+**Tests.** On the cooperative engine over loopback: the listener reads its link accepted and a
+client dialling it reads dialled, both synced (turned red by a role read from the face's place); two
+peers where the listener sends no Final leave the dialler unsynced while the listener reads synced
+(turned red by a sync of the session's side alone). Through the pico doors in the simulated world:
+each end reads its role inside `z_info_links`, the counts agree, a link of no link of the session is
+unknown, and a closed session refuses both doors.
 
 ## 3. One entity's declarations told again
 

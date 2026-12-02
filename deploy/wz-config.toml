@@ -1342,6 +1342,20 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member)
+# and whether both ends told each other their declarations, for one link a program was handed and
+# counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
+# pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "link-facts"
+kconfig = "WZ_CAP_LINK_FACTS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "Which end opened each link and whether its declarations are synced (zext_link_facts, zext_session_links, wz-own doors)."
+
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
 # `@/<zid>/pico/**` documents, and the open options' `auto_start_admin_space`. pico's CMake

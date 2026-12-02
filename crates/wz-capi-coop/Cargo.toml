@@ -500,6 +500,11 @@ connectivity = [
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
 ]
+# What a connectivity reader is told of one link beside its row
+# (`SessionEngine::face_link_facts_at`): which end opened it and whether the two ends have told
+# each other their declarations, read off what the face keeps of its link as it came up. The pico
+# ABI's `link-facts`; without it the engine answers the port's unstated facts.
+link-facts = ["connectivity"]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

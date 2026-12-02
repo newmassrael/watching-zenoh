@@ -2376,6 +2376,61 @@ z_result_t zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
 void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
 #endif
 
+/* ================================================ what a session says of each link
+ *
+ * Which end opened each link of a session, and whether the two ends have
+ * told each other the declarations they held when it came up: both its own
+ * replay has sent its last turn, and, where the two meet as two peers that end
+ * their declarations with the DeclareFinal of the initial interest, the peer's
+ * Final has arrived (any other pair, the session's side alone). A declaration
+ * made after does not withdraw it. Each is read as it stands when it is asked;
+ * nothing is sent and nothing waits. Every struct here is sized by the
+ * program, struct_size first. Present in a build with the link-facts
+ * capability (WZ_FEATURE_LINK_FACTS of the config.h of the library's build). */
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_FACTS) && WZ_FEATURE_LINK_FACTS == 1
+#define ZEXT_LINK_ROLE_UNSTATED 0 /* the engine cannot say */
+#define ZEXT_LINK_ROLE_DIALLED 1  /* this session dialled it */
+#define ZEXT_LINK_ROLE_ACCEPTED 2 /* the peer dialled it, on a port the
+                                     session listens on */
+#define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session
+                                     joined */
+
+typedef struct zext_link_facts_t {
+  size_t struct_size;
+  uint8_t role;                /* ZEXT_LINK_ROLE_* */
+  uint8_t declarations_synced; /* 1 once both ends told each other */
+  uint8_t reserved[6];         /* zero */
+} zext_link_facts_t;
+
+/* What session says of link, a link z_info_links or a link event handed the
+ * program (or a clone of one), found among the session's links by its peer
+ * and its two ends, written to out no further than its struct_size. Z_OK;
+ * Z_ERR_NULL for a NULL session, link or out; Z_EINVAL for a struct_size short
+ * of the struct; _Z_ERR_SESSION_CLOSED for a closed session;
+ * ZEXT_ERR_LINK_UNKNOWN when no link of the session is link (it went since,
+ * or its ends were taken out of the value). out is written only with Z_OK. */
+z_result_t zext_link_facts(const z_loaned_session_t *session,
+                           const z_loaned_link_t *link, zext_link_facts_t *out);
+
+typedef struct zext_session_links_t {
+  size_t struct_size;
+  size_t dialled;         /* unicast links up that the session dialled */
+  size_t accepted;        /* unicast links up that it accepted */
+  size_t dialled_synced;  /* of dialled, those whose declarations are synced */
+  size_t accepted_synced; /* of accepted, those whose declarations are synced */
+} zext_session_links_t;
+
+/* The session's unicast links that are up, counted by the end that opened
+ * each and by whether its declarations are synced, in one walk of the links
+ * and no callback; a group's members are counted in none. Written to out no
+ * further than its struct_size. Z_OK; Z_ERR_NULL for a NULL session or out;
+ * Z_EINVAL for a struct_size short of the struct; _Z_ERR_SESSION_CLOSED for a
+ * closed session. out is written only with Z_OK. */
+z_result_t zext_session_links(const z_loaned_session_t *session,
+                              zext_session_links_t *out);
+#endif
+
 /* ================================================ a time base the program supplies
  *
  * The clock the timers of a session run on, in place of the system's

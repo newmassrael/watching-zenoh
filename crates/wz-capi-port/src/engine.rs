@@ -264,6 +264,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// [`Self::face_link_at`], with what the engine says of the link beside its row
+    /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states neither fact
+    /// ([`crate::LinkFacts::unstated`]), for an engine that keeps none.
+    fn face_link_facts_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts, crate::LinkFacts)> {
+        self.face_link_at(at).map(|(row, texts)| {
+            let facts = crate::LinkFacts::unstated(&row);
+            (row, texts, facts)
+        })
+    }
+
     /// Begin a history of the faces for a watcher being registered, and hand `register` the
     /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
     /// numbered below it were taken out to be told, and the faces as they left them are read with

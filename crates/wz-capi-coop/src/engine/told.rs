@@ -152,11 +152,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// face's from what its link said as it came up, then each group member's, a peer row of its
     /// group's face, copied in place with nothing allocated.
     pub(super) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
+        self.face_link_saying(at, |_, _, _| (), |_| ())
+            .map(|(row, texts, ())| (row, texts))
+    }
+
+    /// [`Self::face_link_at`], with what the face keeps of its link beside the row
+    /// (`SessionEngine::face_link_facts_at`): the end that opened it, as its establishment said,
+    /// and whether the two ends told each other their declarations, read as it is asked. A group's
+    /// member is a member by its row, and no exchange of the group's marks its declarations synced.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn face_link_facts_at(
+        &self,
+        at: usize,
+    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
+        self.face_link_saying(
+            at,
+            |face, row, facts| wz_capi_port::LinkFacts {
+                role: facts.role(),
+                declarations_synced: wz_capi_port::LinkFacts::synced(
+                    face.replay.finished(),
+                    facts.peer_hat,
+                    row.peer.remote_subscribers.initial_declarations_final(),
+                ),
+            },
+            wz_capi_port::LinkFacts::unstated,
+        )
+    }
+
+    /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
+    /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
+    /// record, its row of the session's table and its facts, or `member_says` of a member's row.
+    fn face_link_saying<T>(
+        &self,
+        at: usize,
+        face_says: impl FnOnce(&Face<C, L>, &registry::RowHold, &UpFacts) -> T,
+        member_says: impl FnOnce(&FaceLinkRow) -> T,
+    ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
         let groups = self.config.groups.as_slice();
         for (_, place) in self.session.faces.placed() {
             let face = place.face;
-            let Some(row) = face.facts(place.row).and_then(|facts| facts.standing_row()) else {
+            let Some(facts) = face.facts(place.row) else {
+                continue;
+            };
+            let Some(row) = facts.standing_row() else {
                 continue;
             };
             // A face holds one link, the row its facts keep: past it the cursor moves on by one.
@@ -167,7 +206,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         names: Some(&face.names),
                         groups,
                     };
-                    return Some(LinkTexts::copied(row, &texts));
+                    let (row, texts) = LinkTexts::copied(row, &texts);
+                    let said = face_says(face, place.row, facts);
+                    return Some((row, texts, said));
                 }
             }
         }
@@ -188,9 +229,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     names: None,
                     groups,
                 };
-                return Some(LinkTexts::copied(&row, &texts));
+                let (row, texts) = LinkTexts::copied(&row, &texts);
+                let said = member_says(&row);
+                return Some((row, texts, said));
             }
         }
+        #[cfg(not(feature = "group"))]
+        let _ = member_says;
         None
     }
 

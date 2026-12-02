@@ -956,6 +956,10 @@ connectivity = ["unstable-api", "wz-capi-core?/connectivity", "wz-capi-coop?/con
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
+# `link-facts`: wz's facts of each link of a session (`zext_link_facts`, `zext_session_links`):
+# the end that opened it and whether both ends told each other their declarations. Off by
+# default, as zenoh-pico's link has no room for either.
+link-facts = ["connectivity", "wz-capi-core?/link-facts", "wz-capi-coop?/link-facts"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.

@@ -553,6 +553,10 @@ pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
+// Which end opened each link of a session and whether its declarations are synced: wz doors
+// (`zext.h`) of the unstable surface, read beside pico's link through the session.
+#[cfg(feature = "link-facts")]
+pub mod link_facts;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
@@ -657,6 +661,7 @@ mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "link-event-cause",
+    feature = "link-facts",
     feature = "object-pool",
     feature = "session-memory",
     feature = "event-ring",
