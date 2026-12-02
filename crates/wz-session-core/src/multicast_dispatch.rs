@@ -1646,7 +1646,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if self.departed.is_empty() {
             return None;
         }
-        Some(self.departed.remove(0))
+        Some(self.take_first_departed())
+    }
+
+    /// The first of the departed members' declarations, taken out of a list that holds one: out
+    /// of line, as a member leaves seldom and the read asks after every step.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn take_first_departed(&mut self) -> crate::multicast_member_scope::MemberDeclarations {
+        self.departed.remove(0)
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
