@@ -63,8 +63,11 @@ The probe is compiled once for each pair of arm and target.
   capabilities may ask for (`os_needs`, read with `wz_config.platform_gaps`). A raw Ethernet arm
   is therefore held on Linux and not on Windows, by the same declaration the entry contract reads.
   When the catalogue cannot say, the pair is **not judged**. That is printed, it is not a pass,
-  and no baseline may be frozen while such a pair remains. The catalogue declares no Windows
-  platform today, so the Windows pairs are not judged until a row for it lands.
+  and no baseline may be frozen while such a pair remains. Every target's platform has a row,
+  so every pair is judged today. The Windows row (`windows-x86_64-msvc`, libc `msvc`) states
+  the facilities wz's own Windows code provides: threads, TCP and UDP sockets, multicast, the
+  file system, entropy, the wall clock, the interface list and name resolution. It does not
+  state Unix sockets or raw Ethernet, so the raw Ethernet arm is not held there.
 
 - **One compiler.** gcc and clang spell a type's name differently in DWARF (`long int`,
   `long`), and two versions of one compiler may too. A baseline that a machine's own compiler
