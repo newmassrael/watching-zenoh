@@ -720,6 +720,10 @@ pub mod sync;
 // whichever engine the build has.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+// The memory the TLS library's arena lies in, which the program may place before the library
+// starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
+#[cfg(feature = "tls-mbedtls")]
+pub mod tls_memory;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

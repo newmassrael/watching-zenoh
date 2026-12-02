@@ -2605,6 +2605,29 @@ typedef struct zext_object_pool_kind_t {
  * the cooperative engine lies in its own arena). A refusal writes nothing. */
 z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
 
+/* ================================================ the TLS library's memory
+ *
+ * In a library built with the TLS channel of tls/ links, the first tls/
+ * link of the process starts the TLS library on an arena: by default a
+ * block of the heap the library sizes (4 MiB on a host), or the memory the
+ * program placed before then. Once the library has started on placed
+ * memory, the memory is the library's for the process: its allocator is
+ * process-wide and what it made from it is lent for the program's life. */
+
+/* Hand the TLS library the len bytes at base for its arena, which the
+ * program must not touch until zext_tls_memory_release gives them back and,
+ * once the library has started on them, never again. A second call before
+ * the start replaces the first, whose memory is the program's again. Z_OK;
+ * _Z_ERR_NULL for a NULL base; Z_EINVAL for a len of 0, or once the library
+ * has started. A refusal takes nothing. */
+z_result_t zext_tls_memory_place(void *base, size_t len);
+
+/* Give the placed memory back while the library has not started on it, so
+ * that the first start takes the heap's block. Z_OK, also with nothing
+ * placed or when the library started without it; Z_EINVAL once the library
+ * has started on the placed memory, which it keeps. */
+z_result_t zext_tls_memory_release(void);
+
 /* ================================================ the message catalog
  *
  * A deployment's messages, declared once as data: one JSON5 text names the
