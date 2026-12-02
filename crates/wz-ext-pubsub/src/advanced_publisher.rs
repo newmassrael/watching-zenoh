@@ -628,11 +628,21 @@ pub trait SampleKeep {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     );
+
+    /// Take back the room [`Self::check_room`] admitted `body` to, for a put that failed after it
+    /// and keeps nothing. A cache that reserves nothing when it admits does nothing.
+    fn withdraw(&self, body: &SampleBody<'_>) {
+        let _ = body;
+    }
 }
 
 impl SampleKeep for CacheStore {
     fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
         CacheStore::check_room(self, body)
+    }
+
+    fn withdraw(&self, body: &SampleBody<'_>) {
+        CacheStore::withdraw(self, body);
     }
 
     fn keep(
@@ -683,7 +693,10 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
                 },
             };
             keep.check_room(&body)?;
-            Some((keep, body))
+            Some(Admitted {
+                keep,
+                body: Some(body),
+            })
         }
         None => None,
     };
@@ -716,10 +729,31 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         opts.set_attachment(att);
     }
     let written = send(&mut opts)?;
-    if let (Some((keep, body)), Some(timestamp)) = (kept, &opts.timestamp) {
-        keep.keep(body, opts.source_info.as_ref(), timestamp);
+    if let (Some(mut admitted), Some(timestamp)) = (kept, &opts.timestamp) {
+        if let Some(body) = admitted.body.take() {
+            admitted
+                .keep
+                .keep(body, opts.source_info.as_ref(), timestamp);
+        }
     }
     Ok(written)
+}
+
+/// A sample its cache admitted ([`SampleKeep::check_room`]) and has not kept yet: dropped before
+/// it is kept, on any refusal of the put after the admission, it gives the room back
+/// ([`SampleKeep::withdraw`]), so a cache that reserves room for what it admits loses none to a
+/// put that sent nothing.
+struct Admitted<'k, 'b, K: SampleKeep + ?Sized> {
+    keep: &'k K,
+    body: Option<SampleBody<'b>>,
+}
+
+impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
+    fn drop(&mut self) {
+        if let Some(body) = self.body.take() {
+            self.keep.withdraw(&body);
+        }
+    }
 }
 
 /// What an advanced publisher adds to the plain publisher it is: the stamps every sample takes (a

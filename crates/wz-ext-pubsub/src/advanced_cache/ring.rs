@@ -111,6 +111,18 @@ pub(crate) const fn most_records(span: usize) -> usize {
     capacity(span) / RECORD_HEAD_BYTES
 }
 
+/// The bytes of a span that holds `samples` records (one at least) of `sample_bytes` each beyond
+/// their headers, the ring's own state included; `None` past the address space.
+pub(super) fn span_for(samples: usize, sample_bytes: usize) -> Option<usize> {
+    let record = RECORD_HEAD_BYTES.checked_add(sample_bytes)?;
+    if record > usize::MAX - ALIGN {
+        return None;
+    }
+    round_up(record)
+        .checked_mul(samples.max(1))?
+        .checked_add(RING_HEAD_BYTES)
+}
+
 /// The bytes `body`'s record takes, padding included; `None` past the address space.
 pub(super) fn record_bytes(body: &SampleBody<'_>) -> Option<usize> {
     #[cfg(feature = "transport-shm")]
@@ -246,6 +258,9 @@ pub(super) enum Room {
     /// held-back sample let go would be lost with its order.
     #[cfg(feature = "advanced-recovery")]
     Spare,
+    /// A cache that refuses a new sample rather than let a kept one go: at most this many records
+    /// of the owner (one at least), and the dead records at the ring's tail and nothing live.
+    Within(usize),
 }
 
 /// A session's ring, read and written over the bytes of its span. It holds the span by its
@@ -498,6 +513,22 @@ impl<'a> RecordRing<'a> {
         Some(at)
     }
 
+    /// The bytes the next record may take without letting any record go: what lies after the
+    /// newest record, before the span's end or, once the ring wrapped, before its oldest. Room
+    /// at the span's start before the oldest of a ring that has not wrapped is not counted, so
+    /// records kept one after another each take their own bytes of this.
+    pub(super) fn room_ahead(&self) -> usize {
+        if self.state(COUNT) == 0 {
+            return self.capacity();
+        }
+        let head = self.state(HEAD);
+        if self.state(WRAPPED) == 0 {
+            self.capacity().saturating_sub(head)
+        } else {
+            self.state(TAIL).saturating_sub(head)
+        }
+    }
+
     /// Keep `body`, sent or received with `stamps`, as a record of `owner`, taking the room
     /// `room` allows: a cache's bound lets the owner's own oldest go past it and then the ring's
     /// oldest of any owner while the ring has no room; the spare room takes back the dead records at
@@ -532,6 +563,12 @@ impl<'a> RecordRing<'a> {
             }
             #[cfg(feature = "advanced-recovery")]
             Room::Spare => false,
+            Room::Within(max_samples) => {
+                if self.live(owner) >= max_samples.max(1) {
+                    return None;
+                }
+                false
+            }
         };
         loop {
             if let Some(at) = self.take_room(need) {
@@ -1269,6 +1306,58 @@ mod tests {
         assert_eq!(
             payloads(&ring, b),
             vec![b"b-one".to_vec(), b"b-two".to_vec(), b"b-thr".to_vec()]
+        );
+    }
+
+    /// A keep within a bound lets nothing kept go: past the bound, or with no room ahead, the
+    /// sample is refused and every record stays; the room ahead shrinks by each record kept.
+    /// Turned red by `Room::Within` read as `Room::Bounded` (the oldest goes), or a room ahead
+    /// that counts the span's start before the oldest record.
+    #[test]
+    fn a_keep_within_a_bound_refuses_rather_than_let_a_kept_record_go() {
+        let mut span = words(RING_HEAD_BYTES + 3 * 96);
+        let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
+        let zid = [0x11u8; 16];
+        let stamp = TimestampHint::new(1, &zid).expect("a stamp of a zid");
+        let owner = ring.register();
+        assert_eq!(ring.room_ahead(), 3 * 96);
+        for payload in [b"one-1", b"two-2"] {
+            assert!(ring.keep(
+                owner,
+                Room::Within(2),
+                small(payload),
+                &Stamps::sent(None, &stamp)
+            ));
+        }
+        assert_eq!(ring.room_ahead(), 96);
+        assert!(
+            !ring.keep(
+                owner,
+                Room::Within(2),
+                small(b"thr-3"),
+                &Stamps::sent(None, &stamp)
+            ),
+            "the bound is reached"
+        );
+        assert!(ring.keep(
+            owner,
+            Room::Within(3),
+            small(b"thr-3"),
+            &Stamps::sent(None, &stamp)
+        ));
+        assert_eq!(ring.room_ahead(), 0);
+        assert!(
+            !ring.keep(
+                owner,
+                Room::Within(9),
+                small(b"for-4"),
+                &Stamps::sent(None, &stamp)
+            ),
+            "the ring is full and nothing kept goes"
+        );
+        assert_eq!(
+            payloads(&ring, owner),
+            vec![b"one-1".to_vec(), b"two-2".to_vec(), b"thr-3".to_vec()]
         );
     }
 
