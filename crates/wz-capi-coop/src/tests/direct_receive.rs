@@ -198,8 +198,8 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
 /// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
 /// the query to the queryable, the token to the liveliness subscriber, none to another's plane.
-/// The CONTROL is each count before the records. Turned red by an entry of `DirectSink::entry_of`
-/// that hands a kind to another kind's plane, or reads one as nothing.
+/// The CONTROL is each count before the records. Turned red by an arm of the one dispatch
+/// (`DirectSink::on_record`) that hands a kind to another kind's plane, or reads one as nothing.
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -307,11 +307,11 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 }
 
 /// Every kind of record lent to the rows after the lock is read under one take of the session by
-/// its kind's entry (`DirectSink::entry_of`) and handed: a Push to its subscriber and a peer's
+/// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
 /// reply to its get, each taking the session once, a peer's query to its queryable, and a peer's
 /// token to the liveliness subscriber, whose Declare takes the session a second time, after its
 /// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
-/// CONTROL is the count of the records of each kind handed. Turned red by an entry that takes the
+/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session again for a kind (a lookup and a read each under a take of its own), or that reads a
 /// kind as nothing.
 #[cfg(all(
@@ -441,10 +441,10 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
 }
 
 /// The records of one frame are handed in the frame's order whatever their kinds, each by its
-/// kind's entry (`DirectSink::entry_of`): a Push, a Request and a Push carried by one frame reach
+/// kind's arm of the one dispatch (`DirectSink::on_record`): a Push, a Request and a Push carried by one frame reach
 /// the subscriber, the queryable and the subscriber again in that order, each callback with the
 /// session free. The CONTROL is that one frame carried the three (the Pushes' run is drained within
-/// it before the Request). Turned red by an entry that hands a Push's sample after a later record
+/// it before the Request). Turned red by an arm that hands a Push's sample after a later record
 /// of its frame, or that holds the session across a callback.
 #[cfg(all(feature = "queryable", feature = "std", not(wz_round)))]
 #[test]
@@ -2288,7 +2288,7 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
 
 /// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
 /// take of the session's lock, what the read hands out after each record apart. The CONTROL is
-/// the count of the records of each kind handed. Turned red by an entry that takes the session
+/// the count of the records of each kind handed. Turned red by an arm that takes the session
 /// twice for one record (a read and a dispatch each under a take of its own), or by a record
 /// handed through another kind's entry.
 #[cfg(all(feature = "query", not(wz_round)))]
@@ -2325,10 +2325,10 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     });
 }
 
-/// An Interest a link answers none of is dropped by its kind's entry with the session not taken,
+/// An Interest a link answers none of is dropped by the one dispatch with the session not taken,
 /// as a record no plane of the session reads is. The CONTROL is the count of the Interests handed.
-/// Turned red by an entry that takes the session before it reads whether the face drops the
-/// record (`DirectSink::hand_interest`).
+/// Turned red by a dispatch that takes the session before it reads whether the face drops the
+/// record (`DirectSink::on_record`).
 #[cfg(all(wz_interest_answer, not(feature = "interest-answer"), not(wz_round)))]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
