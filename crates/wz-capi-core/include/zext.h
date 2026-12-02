@@ -3289,6 +3289,49 @@ z_result_t zext_session_memory_row(const z_loaned_session_t *session,
                                      size_t index,
                                      zext_session_memory_row_t *out);
 
+/* ================================================ a locality, an encoding
+ *
+ * Doors that read a value of the drop-in API apart from any session. Part of
+ * the unstable surface; each is in a build with its capability, off by
+ * default. */
+
+/* ---- A locality's reach (locality-check) --------------------------------- */
+
+/* zenoh-pico's two predicates of a locality, which its library keeps to
+ * itself: whether locality admits the session's own traffic, and whether it
+ * admits the traffic of other sessions. A value zenoh-pico does not name
+ * admits both, as its predicates' default arms do. */
+#if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
+bool zext_locality_allows_local(z_locality_t locality);
+bool zext_locality_allows_remote(z_locality_t locality);
+#endif
+
+/* ---- An encoding's parts (encoding-parts) -------------------------------- */
+
+/* An encoding read as its id, the id's text and its schema, apart and where
+ * they lie, so a program without a heap reads it (z_encoding_to_string
+ * allocates a string). Nothing is copied: mime is the library's static table,
+ * not NUL-terminated, and NULL for an id the table does not name; schema lies
+ * in the encoding and is valid while the encoding is, NULL for none (an empty
+ * schema is none). A struct the library writes, under the SIZED STRUCTS rule;
+ * its base is the whole struct as declared here. */
+typedef struct zext_encoding_parts_t {
+  size_t struct_size;   /* set by the program */
+  uint16_t id;          /* the encoding's id */
+  const char *mime;     /* the id's text, static; NULL for an id not in it */
+  size_t mime_len;
+  const uint8_t *schema; /* the schema, in the encoding; NULL for none */
+  size_t schema_len;
+} zext_encoding_parts_t;
+
+/* The parts of encoding, in out. A NULL encoding reads as the default it is
+ * taken for, zenoh/bytes with no schema. Z_OK; Z_ERR_NULL for a NULL out;
+ * Z_EINVAL for a struct_size short of the struct, nothing written. */
+#if defined(WZ_FEATURE_ENCODING_PARTS) && WZ_FEATURE_ENCODING_PARTS == 1
+z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding,
+                                 zext_encoding_parts_t *out);
+#endif
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,
