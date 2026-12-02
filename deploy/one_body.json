@@ -309,6 +309,16 @@
           "helper": "<wz_capi_coop::engine::deliveries::Active as core::ops::drop::Drop>::drop",
           "count": 1,
           "why": "a delivery counted out, and the deferred run by the last out, in one body (311b69351c)"
+        },
+        {
+          "helper": "wz_session_core::bounded::placed_text::push_counted",
+          "count": 1,
+          "why": "a fixed text's counted append of every capacity in one body (bc8b9b3c49)"
+        },
+        {
+          "helper": "<wz_capi_pico::endpoint::PicoEndpoint>::write_pieces",
+          "count": 1,
+          "why": "an endpoint's kept text written for every sink in one body (be39df2fe5)"
         }
       ]
     },
@@ -514,6 +524,11 @@
           "helper": "<wz_capi_pico::keyexpr::KeyText>::owned",
           "count": 1,
           "why": "a key's text copied in one body (788dbf4eb7)"
+        },
+        {
+          "helper": "<wz_capi_pico::endpoint::PicoEndpoint>::write_pieces",
+          "count": 1,
+          "why": "an endpoint's kept text written in one body (be39df2fe5)"
         }
       ]
     }
