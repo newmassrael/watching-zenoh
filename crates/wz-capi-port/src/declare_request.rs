@@ -14,6 +14,7 @@
 //! or gives one back, and no hold of the declaration is taken twice.
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
@@ -133,6 +134,48 @@ impl EntityOrder {
             sink,
         } = self;
         (allowed_origin, sink)
+    }
+}
+
+impl EntityOrder {
+    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
+    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
+    /// query's selector.
+    fn gated_kind(&self) -> Option<EntityKind> {
+        match self {
+            Self::Subscriber { .. } => Some(EntityKind::Subscriber),
+            #[cfg(feature = "queryable")]
+            Self::Queryable { .. } => Some(EntityKind::Queryable),
+            #[cfg(feature = "liveliness")]
+            Self::Token => Some(EntityKind::LivelinessToken),
+            #[cfg(feature = "liveliness")]
+            Self::LivelinessSubscriber { .. } => None,
+        }
+    }
+}
+
+/// The kind of the entity that writes through a write filter counting `plane`, as the session's
+/// key gate admits its key: a publisher, or a querier.
+fn writer_kind(plane: FilterPlane) -> EntityKind {
+    match plane {
+        FilterPlane::Subscribers => EntityKind::Publisher,
+        FilterPlane::Queryables { .. } => EntityKind::Querier,
+    }
+}
+
+/// The session's key gate asked (`ask`, the engine's [`SessionEngine::admit_declared`]) of a local
+/// declaration of `kind`, before anything of it is declared or told: the entity refused for a key
+/// the gate does not admit in that role. Asked only where `closed_built` (the closed key set is
+/// compiled in, [`CLOSED_BUILT`]), whose gate may refuse; elsewhere a gate admits every key and the
+/// engine's lock is not taken for it. A kind of `None` is not asked.
+fn admitted(
+    closed_built: bool,
+    kind: Option<EntityKind>,
+    ask: impl FnOnce(EntityKind) -> Result<(), Refusal>,
+) -> Result<(), DeclareRefusal> {
+    match kind {
+        Some(kind) if closed_built => ask(kind).map_err(DeclareRefusal::Entity),
+        _ => Ok(()),
     }
 }
 
@@ -384,6 +427,9 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         links,
         order,
     } = request;
+    admitted(CLOSED_BUILT, order.gated_kind(), |kind| {
+        engine.admit_declared(keyexpr, kind)
+    })?;
     let own =
         OwnDeclaration::take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
@@ -412,6 +458,9 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         schema,
         links,
     } = request;
+    admitted(CLOSED_BUILT, Some(writer_kind(plane)), |kind| {
+        engine.admit_declared(keyexpr, kind)
+    })?;
     // The filter's Interest is asked of every link, naming the key by this declaration, so the
     // declaration is told to every link whatever set the entity's writes are limited to.
     let own = OwnDeclaration::take(
@@ -456,7 +505,10 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::{non_wild_prefix, InterestRule, OwnDeclaration, OwnPrefix};
+    use super::{
+        admitted, non_wild_prefix, writer_kind, DeclareRefusal, EntityKind, FilterPlane,
+        InterestRule, OwnDeclaration, OwnPrefix, Refusal,
+    };
     use crate::WireKey;
     use wz_session_core::session_tables::KeyexprRef;
 
@@ -622,6 +674,57 @@ mod tests {
         assert_eq!(
             OwnPrefix::NonWild.split("d\u{e9}mo/\u{d55c}/*"),
             ("d\u{e9}mo/\u{d55c}", "/*")
+        );
+    }
+
+    /// In a build whose gate may refuse, the engine is asked of the entity's kind and its refusal
+    /// refuses the entity; elsewhere, and for an entity of no gated kind, nothing is asked. Turned
+    /// red by an `admitted` that asks in an open build, drops the engine's refusal, or answers it
+    /// as the key's.
+    #[test]
+    fn the_gate_is_asked_of_the_entitys_kind_where_it_may_refuse() {
+        let mut asked = None;
+        assert_eq!(
+            admitted(true, Some(EntityKind::Querier), |kind| {
+                asked = Some(kind);
+                Err(Refusal::NoRoom)
+            }),
+            Err(DeclareRefusal::Entity(Refusal::NoRoom))
+        );
+        assert_eq!(asked, Some(EntityKind::Querier));
+        assert_eq!(
+            admitted(true, Some(EntityKind::Subscriber), |_| Ok(())),
+            Ok(())
+        );
+        let unasked = |_| -> Result<(), Refusal> { panic!("the gate is not asked") };
+        assert_eq!(
+            admitted(false, Some(EntityKind::Subscriber), unasked),
+            Ok(())
+        );
+        assert_eq!(admitted(true, None, unasked), Ok(()));
+    }
+
+    /// A publisher's filter counts subscribers and a querier's queryables: each writer's key is
+    /// admitted in its own role. Turned red by the two kinds swapped.
+    #[test]
+    fn a_writers_key_is_admitted_in_its_own_role() {
+        assert_eq!(writer_kind(FilterPlane::Subscribers), EntityKind::Publisher);
+        assert_eq!(
+            writer_kind(FilterPlane::Queryables {
+                complete_required: true
+            }),
+            EntityKind::Querier
+        );
+    }
+
+    /// A token's key is admitted in the token's role. Turned red by a token read as another kind or
+    /// left unasked.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_tokens_key_is_admitted_in_the_tokens_role() {
+        assert_eq!(
+            super::EntityOrder::Token.gated_kind(),
+            Some(EntityKind::LivelinessToken)
         );
     }
 }

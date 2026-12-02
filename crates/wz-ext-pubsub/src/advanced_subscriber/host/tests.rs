@@ -358,6 +358,13 @@ impl SessionEngine for Script {
     fn has_router_peer(&self) -> bool {
         false
     }
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
     fn publish_on_wire_all(
         &self,
         _keyexpr: &str,

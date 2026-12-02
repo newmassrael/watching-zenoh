@@ -44,6 +44,10 @@ pub enum Refusal {
     /// What the call sends went out on no link: every link it was sent on was down or did not
     /// take it. A property of the moment: the same call made once a link takes it goes out.
     Unavailable,
+    /// The session's key gate admits no local declaration of the entity's kind on its key: the key
+    /// is outside the image's closed key set, or the image declares no entity of that kind on it.
+    /// Nothing of the entity was declared or told.
+    KeyNotDeclared(wz_session_core::key_gate::Refusal),
 }
 
 impl From<StatementNotHonoured> for Refusal {
@@ -88,6 +92,10 @@ impl core::fmt::Display for Refusal {
             Self::KeyHoldsFull => "a declaration the key names has no room for one more holder",
             Self::NoRoom => "no place was lent for what the call keeps",
             Self::Unavailable => "no link took what the call sends",
+            Self::KeyNotDeclared(reason) if reason.key_is_of_set() => {
+                "the image declares no entity of this kind on the key"
+            }
+            Self::KeyNotDeclared(_) => "the key is outside the image's key set",
         })
     }
 }

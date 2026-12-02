@@ -17525,6 +17525,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // A declaration on a set is a row of its own (`declare_keyexpr_on`), told to the faces and
     // groups of its set alone by the one announcement and replay of every row.
     #[inline(never)]
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Declined> {
+        match self.live() {
+            Some(mut core) => tables_mut(&mut core.0.session.app)
+                .admit_declared(keyexpr, kind)
+                .map_err(Declined::KeyNotDeclared),
+            None => Ok(()),
+        }
+    }
+
     fn acquire_keyexpr_on(
         &self,
         keyexpr: &str,

@@ -25,6 +25,7 @@ use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
+use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
@@ -476,6 +477,15 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<DeclaredFiltered, DeclareRefusal> {
         crate::declare_request::declare_filtered(self, request)
     }
+
+    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
+    /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
+    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
+    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
+    /// Asked only in a build with the closed key set compiled in
+    /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
+    fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
 
     /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
     /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as

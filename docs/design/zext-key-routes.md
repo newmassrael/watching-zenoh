@@ -253,9 +253,13 @@ declare on it, is made, told to the peers and served: `KeyGate::admit_declared`
 records or tells anything: a subscriber as `EntityKind::Subscriber`, a queryable as `Queryable`, a
 token as `LivelinessToken`, a publisher's write filter as `Publisher`, a querier's as `Querier`.
 A liveliness subscriber is an Interest, a pattern and no data key, and is not asked, as the gate's
-note says of a query's and an Interest's selectors. An open gate (every build of the C ABIs today)
-answers at once and costs one test; the code of the closed mode is compiled only with
-`wz-session-core/key-set-closed`.
+note says of a query's and an Interest's selectors. The one place is the port's two declaration
+bodies (`declare`, `declare_filtered`), which ask `SessionEngine::admit_declared` before the
+entity's key is declared; each engine answers it from its tables' gate
+(`SessionTables::admit_declared`), and a closed session admits, so the step that follows refuses
+it as before. The gate is asked only where `wz_session_core::key_gate::CLOSED_BUILT` (the code of
+the closed mode is compiled only with `wz-session-core/key-set-closed`): every build of the C ABIs
+today takes no lock and makes no call for it.
 
 The refusal is the port's `Refusal::KeyNotDeclared(reason)`, answered by the C ABI as
 `ZEXT_ERR_KEY_OUTSIDE_SET` (-30, the key is not one of the set) or `ZEXT_ERR_KEY_ROLE_UNDECLARED`

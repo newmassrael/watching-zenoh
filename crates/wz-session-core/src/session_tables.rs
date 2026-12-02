@@ -3421,6 +3421,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.key_gate.refused()
     }
 
+    /// Admit a local declaration of an entity of `kind` on `key` by the key gate, before anything of
+    /// it is recorded or told: a closed gate admits a key of the set on which the image declares an
+    /// entity of that kind, and counts each refusal by its reason; an open gate admits every key.
+    pub fn admit_declared(
+        &mut self,
+        key: &str,
+        kind: crate::key_gate::EntityKind,
+    ) -> Result<(), crate::key_gate::Refusal> {
+        self.key_gate.admit_declared(key, kind).map(drop)
+    }
+
     /// Whether the subscribers' one table holds a liveliness subscriber's rows: where the tables
     /// keep liveliness subscribers and the build lays their rows out.
     const LIVELINESS_ROWS: bool =

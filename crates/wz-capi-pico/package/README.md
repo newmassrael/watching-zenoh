@@ -175,7 +175,7 @@ Each door returns zenoh-pico's result codes, and wz's own two outside their rang
 answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
 application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read task,
 `ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
-`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call. A door that refuses a text
+`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-30) or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-31). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
 (-20), `_TYPE` (-21), `_RANGE` (-22), `_ABSENT` (-23) or `_WIRE` (-24), and

@@ -550,6 +550,18 @@ impl SessionEngine for SharedSession {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
 
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        SharedSession::admit_declared(self, keyexpr, kind).map_err(Refusal::KeyNotDeclared)
+    }
+
     fn acquire_keyexpr_on(
         &self,
         keyexpr: &str,

@@ -5983,6 +5983,16 @@ impl SharedSession {
     /// apart from one of the same key on other links or on none
     /// ([`SessionTables::declare_keyexpr_on`]), so its id reaches no peer outside the set, and a
     /// face that comes up later is told it only if its slot is named ([`Self::face_up`]).
+    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
+    /// (`SessionTables::admit_declared`), before anything of it is declared or told.
+    pub fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), wz_session_core::key_gate::Refusal> {
+        self.lock().tables.admit_declared(keyexpr, kind)
+    }
+
     pub fn acquire_keyexpr_on(&self, keyexpr: String, links: LinkRestriction) -> Option<KeyHold> {
         let mut guard = self.lock();
         let declared = guard

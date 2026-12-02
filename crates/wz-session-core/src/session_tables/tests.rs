@@ -6679,6 +6679,47 @@ fn gated_tables(gate: KeyGate<'static>) -> LatchedTables {
     tables
 }
 
+/// A closed key set admits a local declaration on a key of the set in a role the image declares
+/// there, refuses one on a key outside it and one in a role it does not declare, and counts each
+/// by its reason; an open gate admits every one. Turned red by an `admit_declared` that asks the
+/// gate of a message's key (no role) or does not ask it.
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_closed_key_set_admits_a_local_declaration_in_a_declared_role_alone() {
+    use crate::key_catalogue::tests::TABLE;
+    use crate::key_gate::{EntityKind, Refusal};
+    let mut open = latched_tables();
+    open.set_key_gate(KeyGate::open());
+    assert_eq!(
+        open.admit_declared("a/c", EntityKind::Subscriber),
+        Ok(()),
+        "CONTROL: an open gate admits every key"
+    );
+    let mut tables = latched_tables();
+    tables.set_key_gate(KeyGate::closed(&TABLE));
+    assert_eq!(tables.admit_declared("a/b", EntityKind::Publisher), Ok(()));
+    assert_eq!(tables.admit_declared("a/*", EntityKind::Subscriber), Ok(()));
+    assert_eq!(
+        tables.admit_declared("a/c", EntityKind::Subscriber),
+        Err(Refusal::OutsideSet)
+    );
+    assert_eq!(
+        tables.admit_declared("a/b", EntityKind::Subscriber),
+        Err(Refusal::RoleNotDeclared(EntityKind::Subscriber))
+    );
+    assert!(!Refusal::OutsideSet.key_is_of_set());
+    assert!(Refusal::RoleNotDeclared(EntityKind::Queryable).key_is_of_set());
+    assert_eq!(
+        tables.key_gate_refused(),
+        crate::key_gate::Refused {
+            total: 2,
+            outside_set: 1,
+            role_not_declared: 1,
+            ..crate::key_gate::Refused::default()
+        }
+    );
+}
+
 /// The subscribers a peer of `class` reaches with a message on `key` through the fan-out.
 #[cfg(feature = "key-set-closed")]
 fn fanned_out(tables: &mut LatchedTables, key: &str, class: Option<ClassId>) -> usize {

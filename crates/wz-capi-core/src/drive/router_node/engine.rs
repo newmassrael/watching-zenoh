@@ -429,6 +429,16 @@ impl SessionEngine for RouterState {
         self.engine.entity_id()
     }
 
+    // The node's router holds no key gate: a closed key set is a session's tables', and a node
+    // admits every key its hosted entities are declared on.
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// A peer's key is its place among the node's faces.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
         self.forwarder

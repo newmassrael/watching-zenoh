@@ -1183,6 +1183,11 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_ERR_UNSUPPORTED (-3) /* the session's engine, or this build, does
                                        not do what the call asks; nothing was
                                        declared or sent */
+/* A declaration refused by a closed key set (key-set = closed): the key is
+ * not one of the image's set, or the image declares no entity of this kind on
+ * it. Nothing was declared or told. */
+#define ZEXT_ERR_KEY_OUTSIDE_SET (-30)
+#define ZEXT_ERR_KEY_ROLE_UNDECLARED (-31)
 #define ZEXT_ERR_SCOUT_REENTERED (-25) /* z_scout, or a z_open that scouts,
                                             asked from inside a scout's callback
                                             on the cooperative engine: refused
