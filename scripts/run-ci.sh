@@ -11206,6 +11206,16 @@ pico_nostd_args() {
     echo "--profile capi-nostd --config .cargo/capi-nostd.toml --target $host"
 }
 
+# The cargo words of the same library's debug build, as the Windows package makes its debug build
+# (`pico_windows_package.py`, `NOSTD_BUILDS`): the dev profile with the same configuration, so it
+# lands in `<target dir>/<host>/debug/`. The dev profile unwinds, so the build is run with
+# `CARGO_PROFILE_DEV_PANIC=abort`, as the package's is. Run from `crates/`.
+pico_nostd_debug_args() {
+    local host
+    host="$(rust_host_triple)" || return 1
+    echo "--config .cargo/capi-nostd.toml --target $host"
+}
+
 # The host's own target triple, as rustc names it: the directory under a target directory that a
 # build naming the host as its target (`--target`) puts its products in.
 rust_host_triple() {
@@ -17861,6 +17871,10 @@ layer_c1so_cdylib_soname() {
 #
 # Each crate is built ALONE (one `-p` per call): cargo unifies features across the packages of a
 # single invocation, and the pin is a claim about the DEFAULT build of each family.
+#
+# The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
+# Windows package builds its debug library, and that image is held to carry no compiler message for
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -17894,6 +17908,18 @@ layer_c1st_abi_stamp() {
         "capi-c=$t/debug/libwz_capi_c.so" "capi-c=$t/release/libwz_capi_c.so" \
         "ap-demo-surface=$t/debug/wz-ap-demo" "ap-demo-surface=$t/release/wz-ap-demo" \
         "declared-node=$n/debug/declared-node" "declared-node=$n/release/declared-node" || return 1
+    # A debug image keeps, wherever its code declares a value of a type that has none made, the
+    # compiler's message naming that type by its crate's path, and no type that has no value (a
+    # datagram socket, stream or link a build has none of) may reach such code in any image. The
+    # library's debug build, as the Windows package makes its own, is held to that rule alone
+    # (`shipped_names.py --uninhabited`); a release image is held to it by the package's check.
+    local debug_args
+    debug_args="$(pico_nostd_debug_args)" || return 1
+    python3 scripts/lib/shipped_names.py --selftest >/dev/null || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
+        || return 1
+    python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each

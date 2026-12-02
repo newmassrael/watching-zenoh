@@ -6,6 +6,7 @@
 path of its build and no internal name (docs/design/capi-library-shipping.md section 3.4).
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
+    shipped_names.py --uninhabited PATH...
     shipped_names.py --selftest
 
 A file a deployer receives (a C library, its import library, a header) is read as text the way
@@ -27,6 +28,11 @@ checked file by file.
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
+  type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
+  type by its crate's path, and no type that has no value may reach such code in any image (owner,
+  2026-12-02). A debug image, which keeps its paths and symbols, is held to this rule alone
+  (`--uninhabited`).
 
 Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 """
@@ -76,6 +82,10 @@ TOOLCHAIN_LIBRARY = re.compile(
     r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
     + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]"
     + r"|(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*[\\/]")
+#: The compiler's message for a value of a type that has none, which an unoptimised build keeps where
+#: its code declares one made (`MaybeUninit::assume_init` of such a type), the type named after it.
+UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
+UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
 #: as a schema keyword).
 INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
@@ -135,6 +145,9 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
         match = SOURCE_FILE.search(run)
         if match:
             out.append(("a source file name", match.group()))
+    uninhabited = UNINHABITED.search(run)
+    if uninhabited:
+        out.append((UNINHABITED_KIND, run[uninhabited.start():]))
     own = _own_spans(run, rule.own)
     for name in rule.internal:
         if name in rule.own:
@@ -176,6 +189,28 @@ def findings(data: bytes, rule: Rule, what: str) -> list[str]:
                 out.append(f"{what}: {kind}: {matched!r}")
     out += [f"{what}: {kind}: {count - SHOWN} more" for kind, count in counted.items() if count > SHOWN]
     return out
+
+
+def uninhabited_findings(data: bytes, what: str) -> list[str]:
+    """The compiler's messages for a value of a type that has none in the bytes of the image named
+    `what`, each with the type it names, past `SHOWN` counted."""
+    found = [run[m.start():] for run in runs(data) for m in [UNINHABITED.search(run)] if m]
+    out = [f"{what}: {UNINHABITED_KIND}: {message!r}" for message in found[:SHOWN]]
+    if len(found) > SHOWN:
+        out.append(f"{what}: {UNINHABITED_KIND}: {len(found) - SHOWN} more")
+    return out
+
+
+def uninhabited_path_findings(path: pathlib.Path, root: pathlib.Path | None = None) -> list[str]:
+    """`uninhabited_findings` of a file, or of every file under a directory, each named by its path
+    from `root` (the path itself when not given)."""
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += uninhabited_path_findings(child, root or path)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    return uninhabited_findings(path.read_bytes(), name)
 
 
 def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = None) -> list[str]:
@@ -319,6 +354,27 @@ def selftest() -> int:
         names.write_text("# the product's own\nprod-core  # a crate\n\nprod_core\n", encoding="utf-8")
         expect("a names file is one name a line, comments and blank lines skipped",
                read_names(names) == ("prod-core", "prod_core"))
+    message = b"attempted to instantiate uninhabited type `x::Never`"
+    expect("the compiler's message for a value of a type that has none is found in a shipped file",
+           findings(b"\x00" + message + b"\x00", Rule(), "f")
+           == [f"f: {UNINHABITED_KIND}: 'attempted to instantiate uninhabited type `x::Never`'"])
+    debug_image = b"\x00/home/u/src/m.rs\x00" + message + b"\x00wz-session-core\x00"
+    expect("a debug image is held to the message alone: its paths and names are not findings there",
+           uninhabited_findings(debug_image, "d")
+           == [f"d: {UNINHABITED_KIND}: 'attempted to instantiate uninhabited type `x::Never`'"]
+           and uninhabited_findings(b"\x00/home/u/src/m.rs\x00wz-session-core\x00", "d") == [])
+    expect("past the shown messages, the rest are counted",
+           uninhabited_findings(b"\x00".join([message] * (SHOWN + 2)), "d")[-1]
+           == f"d: {UNINHABITED_KIND}: 2 more")
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+        (top / "lib").mkdir()
+        (top / "lib" / "a.so").write_bytes(b"\x00/home/u/x.rs\x00")
+        clean_dir = uninhabited_path_findings(top) == []
+        (top / "lib" / "b.so").write_bytes(debug_image)
+        found = uninhabited_path_findings(top)
+        expect("a directory is read file by file for the message, each file named by its path in it",
+               clean_dir and len(found) == 1 and found[0].startswith("lib/b.so: "))
     graph = {
         "workspace_members": ["a"],
         "packages": [{"id": "a", "name": "wz-a", "manifest_path": "/w/a/Cargo.toml", "source": None},
@@ -337,6 +393,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="A shipped file's paths and internal names (see the module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
+    mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
     ap.add_argument("--internal", action="append", default=[], metavar="NAME")
@@ -344,6 +401,17 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.uninhabited:
+        rc = 0
+        for name in args.uninhabited:
+            path = pathlib.Path(name)
+            if not path.exists():
+                print(f"shipped-names: {path} does not exist", file=sys.stderr)
+                return 2
+            for finding in uninhabited_path_findings(path):
+                print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
     try:
         extra = read_names(args.names_file) if args.names_file else ()
     except OSError as err:
