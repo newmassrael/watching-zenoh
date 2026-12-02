@@ -2143,7 +2143,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    #[cfg(all(feature = "declare-subscriber", not(feature = "interest-answer")))]
+    /// Called by the two record entries, `take_control_of_record` (`storage-profile`) and
+    /// `take_control_record` (`alloc`), so a build with neither has no caller.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        not(feature = "interest-answer"),
+        any(feature = "storage-profile", feature = "alloc")
+    ))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
     /// R311y530 — `alloc` inbound-parse entry: consume an inbound

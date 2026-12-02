@@ -12179,7 +12179,9 @@ layer_c1d_cargo_test_pubsub() {
     # 3 -> 4: a key whose positions pass 16 bits is scanned each time, which the filter reaches.
     # 4 -> 7 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 7 -> 9 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test "C1d match cache out" 9 \
+    # 9 -> 6: 95c0410cc1 deleted the plain-put receive lane and its three tests this filter took,
+    # the frame of repeated keys among them; the owned path's own tests stay.
+    _runci_guarded_test "C1d match cache out" 6 \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
         --lib --quiet -- match_mem repeated_key || return 1
@@ -12796,7 +12798,10 @@ layer_c1own_own_space_witnesses() {
     python3 scripts/lib/own_space_witness_lint.py >/dev/null || return 1
     local log union
     log="$(mktemp)"
-    union=codec-push,codec-declare,codec-response,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-reply,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber,liveliness-get,switchboard
+    # `session-unicast` and `rx-push`: the witnesses are handed frames, and since 3e2315471e
+    # every one of them is compiled only with the receive that lends them (the fan's fixtures and
+    # the switchboard plane's test read `session-unicast`, the latter `rx-push` too).
+    union=codec-push,codec-declare,codec-response,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-reply,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber,liveliness-get,switchboard,session-unicast,rx-push
     # Two legs into one executed list: the growable backing, and the fixed one
     # (`bounded-heapless`), where the slot observer's fan exists. That module is
     # compiled only there, so its witness pair would be in the source and never in
