@@ -48,7 +48,12 @@ the table to the vendored tree, so a program upstream adds is a red there until 
 THE SCRIPTS of zenoh-pico's `tests/` (the `scripts` set, `SCRIPT_CASES`) are played case by case as
 each script plays its programs: the same arguments, order, pauses and stops, beside the router its
 CI starts, and held to the statuses and outputs the script holds them to, read from the script's
-own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason.
+own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason. A case whose
+script sends what the library's own build does not carry (a message past its FRAG_MAX_SIZE, a
+multicast batch zenohd does not take) plays at zenoh-pico's `make` values of its value switches
+(`MAKE_SWITCHES`, read from its GNUmakefile at the pin), which upstream's CI builds the scripts'
+programs with: the library is built again at them through the limits those switches are anchored to,
+and the control with them; a package is its own build alone and does not play such a case.
 
 THE PEERS are real: a program that talks to another is paired with zenoh-pico's own counterpart
 program built against zenoh-pico itself, which is compiled from the pinned tree with CMake as the
@@ -721,7 +726,10 @@ class ScriptCase:
     for to end by itself), or `restore` (the link and router faults of `connection_restore.py`, the
     test function `test` with its `timeout_s`). `quotes` are texts that must occur in a file of
     zenoh-pico's tree (path, text): the command lines and the CI arguments the case copies, so a case
-    whose source moved is a finding. `tool` is a host program the script runs its programs under."""
+    whose source moved is a finding. `tool` is a host program the script runs its programs under.
+    `build` is `make` for a case whose script sends what the library's own build does not carry, which
+    upstream's CI builds with zenoh-pico's `make` (`MAKE_SWITCHES`): it plays on the library and the
+    control built at those values (`make_values`), and on the library's own build otherwise."""
 
     script: str
     name: str
@@ -739,6 +747,7 @@ class ScriptCase:
     timeout_s: float = 0.0
     tool: tuple[str, ...] = ()
     quotes: tuple[tuple[str, str], ...] = ()
+    build: str | None = None
 
     @property
     def id(self) -> str:
@@ -841,11 +850,16 @@ ROUTED_LOCATORS = (("tcp4", "tcp/127.0.0.1:7447"), ("tcp6", "tcp/[::1]:7447"), (
 
 
 def routed_cases() -> list[ScriptCase]:
-    # The shell script's status is the last test's; each locator is held to 0 here.
+    # The shell script's status is the last test's; each locator is held to 0 here. Over a reliable
+    # link the client test puts messages of `FRAGMENT_MSG_LEN` bytes, past the FRAG_MAX_SIZE of the
+    # library's own build, which zenoh-pico's integration CI builds at its `make` value.
     return [ScriptCase(ROUTED, name, "alone", (ScriptProc("client", "tests/z_client_test.c", (locator,), 0),),
                        router=RouterPlan(listen=(locator,)), own_network="its router listens on the fixed port 7447",
                        bound_s=TEST_BOUND_OF["z_client_test"],
-                       quotes=((ROUTED, '"$TESTBIN" "$LOCATOR"'), (ROUTED, '-l "$LOCATOR"')))
+                       quotes=((ROUTED, '"$TESTBIN" "$LOCATOR"'), (ROUTED, '-l "$LOCATOR"'),
+                               ("tests/z_client_test.c", "#define FRAGMENT_MSG_LEN 100000"),
+                               ("tests/z_client_test.c", "if (is_reliable) {")),
+                       build="make" if locator.startswith("tcp/") else None)
             for name, locator in ROUTED_LOCATORS]
 
 
@@ -869,6 +883,9 @@ def routed_peer_client_cases() -> list[ScriptCase]:
                 ROUTED_PEER_CLIENT, f"{arm}_{first}", "pair", procs, router=RouterPlan(listen=listen), hosts=hosts,
                 own_network="its router listens on the fixed port 7447 and the fixed group 224.0.0.123:7447",
                 delay_s=2.0, waits_for="pub",
+                # zenohd ignores a Join whose batch is not its own multicast batch (8192 at most), which
+                # zenoh-pico's CI builds the peer with and its own build's BATCH_MULTICAST_SIZE is not.
+                build="make" if arm == "udp" else None,
                 quotes=((ROUTED_PEER_CLIENT, '/z_pub {pub_args} -n 10"'),
                         (ROUTED_PEER_CLIENT, '/z_sub {sub_args} -n 1"'),
                         (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -e {locator}"'),
@@ -876,7 +893,8 @@ def routed_peer_client_cases() -> list[ScriptCase]:
                         (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -l {udp_locator}"'),
                         (ROUTED_PEER_CLIENT, 'sub_args = f"-m client -e {tcp_locator}"'),
                         (PICO_CI, "routed_peer_client.py tcp/127.0.0.1:7447 udp/224.0.0.123:7447#iface=$IFACE"),
-                        (PICO_CI, "-l tcp/127.0.0.1:7447 -l udp/224.0.0.123:7447#iface=$IFACE"))))
+                        (PICO_CI, "-l tcp/127.0.0.1:7447 -l udp/224.0.0.123:7447#iface=$IFACE"),
+                        (PICO_CI, "BATCH_MULTICAST_SIZE=8192 BATCH_UNICAST_SIZE=49152 CMAKE_GENERATOR=Ninja make"))))
     return out
 
 
@@ -933,8 +951,11 @@ def fragment_cases() -> list[ScriptCase]:
                 ScriptProc("tx", "tests/z_test_fragment_tx.c", args, t("z_tx_expected_status"),
                            (t("z_tx_expected_output"),)))
 
-    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stop": "q",
-              "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),)}
+    # The pair sends a message of 10,000 bytes, past the FRAG_MAX_SIZE of the library's own build,
+    # which zenoh-pico's CI builds at its `make` value.
+    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stop": "q", "build": "make",
+              "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),
+                         (PICO_CI, "CMAKE_GENERATOR=Ninja make\n          python3 ./build/tests/fragment.py"))}
     return [
         ScriptCase(FRAGMENT, "client", "pair", pair(()), router=RouterPlan(listen=("tcp/0.0.0.0:7447",)),
                    own_network=FIXED_ROUTER, **common),
@@ -1659,9 +1680,12 @@ def host_triple() -> str:
     raise Refusal("rustc names no host target")
 
 
-def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str]]:
+def host_library(profile: str, scratch: pathlib.Path,
+                 values: dict[str, int] | None = None) -> tuple[Library, list[str]]:
     """The library without `std` of a registered profile, built here for the host's own target, and
-    its features, with zenoh-pico's headers carrying the config.h of exactly that build."""
+    its features, with zenoh-pico's headers carrying the config.h of exactly that build; with
+    `values`, zenoh-pico's value switches at those values, each through the limit it is anchored to
+    (`make_fragment`), merged over the profile."""
     if not sys.platform.startswith("linux"):
         raise Refusal("--host-library builds the POSIX library without std, on Linux; a Windows host runs a "
                       "package (--package)")
@@ -1671,6 +1695,13 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
                       "unset them")
     decl = wz_config.load_decl()
     plan = pwp.resolve_profile(decl, profile)
+    said = f"{pwp.LIBRARY} {profile}"
+    if values:
+        base = wz_config.preset_header((wz_config.PROFILES / f"{profile}.conf").read_text(encoding="utf-8")).get("base")
+        fragment = scratch / "make-values.conf"
+        fragment.write_text(make_fragment(decl, values, str(base)), encoding="utf-8")
+        plan = pwp.resolve_profile(decl, profile, (fragment,))
+        said += " at zenoh-pico's make values"
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     features = pwp.library_features(plan["features"], table)
     env = {**os.environ, **plan["env"]}
@@ -1691,7 +1722,7 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
     (arm / "zenoh-pico" / "config.h").write_text(pwp.arm_header(decl, features, plan["env"]), encoding="utf-8",
                                                  newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
-    return Library(LIBRARY, f"{pwp.LIBRARY} {profile} without std ({target})", [arm], link, []), features
+    return Library(LIBRARY, f"{said} without std ({target})", [arm], link, []), features
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -1714,11 +1745,54 @@ def export_pico(into: pathlib.Path) -> pathlib.Path:
 # receive memo (`MatchMemo`) on, so a pass of the library there is also the case pico gets wrong.
 REFERENCE_CORRECTIONS = {"Z_FEATURE_RX_CACHE": 0}
 
+# zenoh-pico's GNUmakefile: what its `make` builds, which upstream's CI builds every test script's
+# programs with (`.github/workflows/ci.yml`, `integration.yaml`).
+MAKEFILE = PICO / "GNUmakefile"
+# The value switches `make` sets past zenoh-pico's CMake defaults, which the library's own build keeps
+# (`wz_config.pico_reference`): the largest message rejoined from fragments and the batch of a
+# unicast and of a multicast session.
+MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
+MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 
-def reference_library(host, features: list[str], scratch: pathlib.Path) -> Library:
+
+def make_values(text: str) -> dict[str, int]:
+    """The value of each of `MAKE_SWITCHES` zenoh-pico's GNUmakefile (`text`) builds with."""
+    found = {m["name"]: int(m["value"]) for m in MAKE_VALUE_RE.finditer(text)}
+    missing = [name for name in MAKE_SWITCHES if name not in found]
+    if missing:
+        raise Refusal(f"zenoh-pico's GNUmakefile states no value of {', '.join(missing)}")
+    return {name: found[name] for name in MAKE_SWITCHES}
+
+
+def make_fragment(decl: dict, values: dict[str, int], base: str) -> str:
+    """A configuration fragment over a profile of `base` that states, for each of zenoh-pico's switches
+    in `values`, the limit the declaration anchors it to at that value; a switch anchored to no one
+    limit with a symbol of its own is refused."""
+    symbols = {lim["id"]: lim.get("kconfig") for lim in decl["limits"]}
+    lines = ["# wz-preset: 1", f"# catalog: {decl['catalog_version']}", f"# base: {base}", "#",
+             "# zenoh-pico's make values of its value switches (scripts/lib/pico_upstream_programs.py)."]
+    for name, value in sorted(values.items()):
+        anchors = [str(row.get("anchor", "")).removeprefix("limit:") for row in decl["switches"]
+                   if row.get("original") == "zenoh-pico" and row.get("switch") == name
+                   and str(row.get("anchor", "")).startswith("limit:")]
+        if len(anchors) != 1 or not symbols.get(anchors[0]):
+            raise Refusal(f"the declaration anchors zenoh-pico's {name} to no one limit with a Kconfig symbol")
+        lines.append(f"CONFIG_{symbols[anchors[0]]}={value}")
+    return "\n".join(lines) + "\n"
+
+
+def unstated_values(values: dict[str, int], header: str) -> list[str]:
+    """The value switches of `values` zenoh-pico's generated config.h does not state at their value."""
+    return sorted(name for name, value in values.items()
+                  if re.search(rf"^#define Z_{name} {value}[ \t]*$", header, re.M) is None)
+
+
+def reference_library(host, features: list[str], scratch: pathlib.Path,
+                      values: dict[str, int] | None = None) -> Library:
     """zenoh-pico built as the same build as the library of `features`: every switch the declaration
-    answers set from those features (`wz_config.pico_reference`), a shared library, no examples and
-    no tests; its headers are its source tree's with the config.h its CMake generated on top."""
+    answers set from those features (`wz_config.pico_reference`), and the value switches of `values`
+    at those values, a shared library, no examples and no tests; its headers are its source tree's
+    with the config.h its CMake generated on top."""
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     try:
         enabled = wz_config.enabled_features(table, features)
@@ -1728,7 +1802,8 @@ def reference_library(host, features: list[str], scratch: pathlib.Path) -> Libra
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
     configure = ["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
-                 "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *reference_flags(switches)]
+                 "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *reference_flags(switches),
+                 *reference_flags(values or {})]
     if host.name == "windows":
         # NMake in the environment of the package's width: the compiler of that width builds it.
         quoted = " ".join(f'"{w}"' if " " in w or "\\" in w else w for w in configure)
@@ -1745,10 +1820,13 @@ def reference_library(host, features: list[str], scratch: pathlib.Path) -> Libra
     if refused:
         say(f"pico-upstream on {host.name} {host.width}: zenoh-pico's build does not state as asked: "
             f"{', '.join(refused)}")
+    unstated = unstated_values(values or {}, header)
+    if unstated:
+        raise Refusal(f"zenoh-pico's build does not state {', '.join(unstated)} at the values asked")
     include = scratch / "include-P"
     shutil.copytree(src / "include", include)
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
-    label = "zenoh-pico (control)"
+    label = "zenoh-pico (control)" if not values else "zenoh-pico (control) at its make values"
     if host.name == "windows":
         def one(pattern: str) -> pathlib.Path:
             hits = [x for x in build.rglob(pattern) if "CMakeFiles" not in x.relative_to(build).parts]
@@ -2637,15 +2715,12 @@ class Runner:
         print(shown, flush=True)
         return verdict
 
-    def run(self, scenarios: list[Scenario | ScriptCase]) -> int:
+    def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
+        """How many of the scenarios pass, fail and are not measured on the library under test."""
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0}
         for sc in scenarios:
             tally[self.scenario(sc)] += 1
-        subject = self.libs[LIBRARY]
-        say(f"pico-upstream on {self.host.name} {self.host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
-            f"pass on {subject.label}; {tally['FAIL']} fail, {tally['NOT-MEASURED']} not measured"
-            + ("" if self.control else " (no control was run)"))
-        return 0 if tally["PASS"] == len(scenarios) else 1
+        return tally
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -2661,6 +2736,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     # temporary directory's, not a verdict.
     with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
         scratch = pathlib.Path(tmp)
+        # The cases that play at zenoh-pico's make values (`ScriptCase.build`) have a library and a
+        # control of their own; every other scenario plays on the library's own build.
+        made = [sc for sc in scenarios if isinstance(sc, ScriptCase) and sc.build == "make"]
+        own = [sc for sc in scenarios if not (isinstance(sc, ScriptCase) and sc.build == "make")]
+        subject = None
         if args.package:
             subject, features, arch = package_library(pathlib.Path(args.package), scratch)
             host = Windows(pwp.ARCHES[arch][1], arch)
@@ -2668,13 +2748,39 @@ def cmd_run(args: argparse.Namespace) -> int:
             network = Network("own")
         else:
             host = Linux()
-            subject, features = host_library(args.host_library, scratch)
+            if own:
+                subject, features = host_library(args.host_library, scratch)
             network = linux_network()
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
             + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
                "shared": f"on the host's shared network; {network.why}"}[network.mode])
-        reference = reference_library(host, features, scratch)
-        return Runner(host, subject, reference, zenohd, scratch, not args.no_control, network).run(scenarios)
+        tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0}
+        labels = []
+
+        def count(runner: Runner, played: list[Scenario | ScriptCase]) -> None:
+            for verdict, n in runner.tally(played).items():
+                tally[verdict] += n
+            labels.append(runner.libs[LIBRARY].label)
+
+        if own:
+            reference = reference_library(host, features, scratch)
+            count(Runner(host, subject, reference, zenohd, scratch, not args.no_control, network), own)
+        if made and subject is not None and args.package:
+            for sc in made:
+                say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: NOT-MEASURED: it "
+                    "plays on a library built at zenoh-pico's make values, and a package is its own build alone")
+            tally["NOT-MEASURED"] += len(made)
+        elif made:
+            values = make_values(MAKEFILE.read_text(encoding="utf-8"))
+            at = scratch / "make"
+            at.mkdir()
+            made_subject, made_features = host_library(args.host_library, at, values)
+            made_reference = reference_library(host, made_features, at, values)
+            count(Runner(host, made_subject, made_reference, zenohd, at, not args.no_control, network), made)
+        say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
+            f"pass on {' and '.join(labels) or 'no library'}; {tally['FAIL']} fail, "
+            f"{tally['NOT-MEASURED']} not measured" + ("" if not args.no_control else " (no control was run)"))
+        return 0 if tally["PASS"] == len(scenarios) else 1
 
 
 def cmd_list() -> int:
@@ -2847,6 +2953,32 @@ def selftest() -> int:
            refused_switches({"Z_FEATURE_A": 1, "Z_FEATURE_B": 0}, header) == [])
     expect("a switch the header states otherwise is refused",
            refused_switches({"Z_FEATURE_A": 0, "Z_FEATURE_B": 1}, header) == ["Z_FEATURE_A", "Z_FEATURE_B"])
+    made = make_values(MAKEFILE.read_text(encoding="utf-8"))
+    expect("zenoh-pico's GNUmakefile states a make value of each value switch, read as written",
+           list(made) == list(MAKE_SWITCHES) and all(value > 0 for value in made.values()), made)
+    expect("a GNUmakefile that states a value switch no value is refused",
+           refused(lambda: make_values("FRAG_MAX_SIZE?=300000\nBATCH_UNICAST_SIZE?=65535\n")))
+    decl = wz_config.load_decl()
+    fragment = make_fragment(decl, made, "zenoh-pico")
+    expect("each make value is stated through the limit the declaration anchors its switch to",
+           all(f"CONFIG_WZ_LIMIT_{limit}={made[name]}\n" in fragment
+               for name, limit in (("FRAG_MAX_SIZE", "PICO_FRAG_MAX_BYTES"),
+                                   ("BATCH_UNICAST_SIZE", "PICO_UNICAST_BATCH_BYTES"),
+                                   ("BATCH_MULTICAST_SIZE", "PICO_MULTICAST_BATCH_BYTES")))
+           and wz_config.check_preset_header(decl, "make-values.conf", fragment) == [], fragment)
+    expect("a switch anchored to no limit is refused a value",
+           refused(lambda: make_fragment(decl, {"Z_FEATURE_PUBLICATION": 1}, "zenoh-pico")))
+    values_header = "#define Z_FRAG_MAX_SIZE 300000\n#define Z_BATCH_UNICAST_SIZE 2048\n"
+    expect("a value the header states otherwise, or not at all, is unstated",
+           unstated_values({"FRAG_MAX_SIZE": 300000, "BATCH_UNICAST_SIZE": 65535, "BATCH_MULTICAST_SIZE": 8192},
+                           values_header) == ["BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE"]
+           and unstated_values({"FRAG_MAX_SIZE": 300000}, values_header) == [])
+    expect("the cases played at make's values are those whose script sends past the library's own build",
+           {case.id for case in SCRIPT_CASES if case.build == "make"}
+           == {f"{SCRIPTS}/routed/tcp4", f"{SCRIPTS}/routed/tcp6", f"{SCRIPTS}/fragment/client",
+               f"{SCRIPTS}/fragment/peer", f"{SCRIPTS}/routed_peer_client/udp_pub_first",
+               f"{SCRIPTS}/routed_peer_client/udp_sub_first"}
+           and all(case.build in (None, "make") for case in SCRIPT_CASES))
 
     sc = Scenario(Proc("examples/unix/c11/z_get.c", E), Proc("examples/unix/c11/z_queryable.c", E, ends=False),
                   witnesses=(("subject", GOT_REPLY), ("peer", GOT_QUERY)))
