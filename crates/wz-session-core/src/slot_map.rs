@@ -2363,7 +2363,7 @@ fn lend_columns(
 }
 
 mod kinds;
-pub use kinds::{ColumnRows, KindColumn, KindSlots, KindVacant, SlotMetaRows};
+pub use kinds::{ColumnIter, ColumnRows, KindColumn, KindSlots, SlotMetaRows};
 
 #[cfg(test)]
 mod tests;

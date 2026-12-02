@@ -42,44 +42,50 @@ impl<T, const SERVES: u16, const N: usize, P: Storage> KindColumn<T, SERVES, N, 
         }
     }
 
-    /// A free place: the first one that holds no row, else one added after the last. `None`,
-    /// nothing added, when the column has no place left.
-    // A walk of the places rather than a list of the free ones: a column is as long as its kind's
-    // bound, and a place is taken only by a declaration.
-    fn take(&mut self) -> Option<u16> {
-        if let Some(at) = self.places.iter().position(Option::is_none) {
-            return u16::try_from(at).ok();
-        }
-        let at = self.places.iter().count();
-        if at >= MAX_SLOTS || !self.places.room_for_one() {
-            return None;
-        }
-        self.places.push(None).ok()?;
-        u16::try_from(at).ok()
+    /// Whether the column keeps the rows of `kind`.
+    pub const fn keeps(kind: u8) -> bool {
+        Self::KINDS.holds(kind)
     }
 
-    /// The place `at`, to write a row in.
-    fn place_mut(&mut self, at: u16) -> Option<&mut Option<T>> {
-        self.places.get_mut(usize::from(at))
+    /// A free place, to write a row in, with its index: the first one that holds no row, else one
+    /// added after the last. `None`, nothing added, when the column has no place left. A place
+    /// left unwritten holds no row, so it is free as it was.
+    // A walk of the places rather than a list of the free ones: a column is as long as its kind's
+    // bound, and a place is taken only by a declaration.
+    pub fn vacant(&mut self) -> Option<(u16, &mut Option<T>)> {
+        let free = self.places.iter().position(Option::is_none);
+        let at = match free {
+            Some(at) => at,
+            None => {
+                let at = self.places.iter().count();
+                if at >= MAX_SLOTS || !self.places.room_for_one() {
+                    return None;
+                }
+                self.places.push(None).ok()?;
+                at
+            }
+        };
+        let place = u16::try_from(at).ok()?;
+        Some((place, self.places.get_mut(at)?))
     }
 
     /// Free the place `at` and hand back the row it held, if it held one.
-    fn give(&mut self, at: u16) -> Option<T> {
-        self.place_mut(at)?.take()
+    pub fn give(&mut self, at: u16) -> Option<T> {
+        self.places.get_mut(usize::from(at))?.take()
     }
 
     /// The row at `at`.
-    fn row(&self, at: u16) -> Option<&T> {
+    pub fn row(&self, at: u16) -> Option<&T> {
         self.places.get(usize::from(at))?.as_ref()
     }
 
     /// The row at `at`, to change.
-    fn row_mut(&mut self, at: u16) -> Option<&mut T> {
-        self.place_mut(at)?.as_mut()
+    pub fn row_mut(&mut self, at: u16) -> Option<&mut T> {
+        self.places.get_mut(usize::from(at))?.as_mut()
     }
 
     /// The place of the row that lies over the address `at`, if one does.
-    fn place_over(&self, at: *const u8) -> Option<u16> {
+    pub fn place_over(&self, at: *const u8) -> Option<u16> {
         let place = self.places.place_over(at)?;
         self.places.get(place)?.as_ref()?;
         u16::try_from(place).ok()
@@ -245,23 +251,21 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         }
     }
 
-    /// The place in its kind's column of the row of the slot at `at`, when the slot holds a row of
-    /// a kind in `kinds`, live or with `retired_too` retired, at `generation`.
-    fn place_of(&self, handle: Handle<K>, kinds: KindMask, retired_too: bool) -> Option<u16> {
+    /// The place in its kind's column of the row `handle` names, when its slot holds a row of a
+    /// kind in `kinds`, live or with `retired_too` retired.
+    pub fn place_of(&self, handle: Handle<K>, kinds: KindMask, retired_too: bool) -> Option<u16> {
         let at = Core::find(&self.meta, handle.place(), handle.generation, retired_too)?;
         let slot = self.meta.get(at)?;
         kinds.holds(slot.kind).then_some(slot.next)
     }
 
-    /// A free slot taken for a row of `kind` in `column`, and a place of the column for it
-    /// ([`KindVacant`]); `None`, nothing taken, for a kind the column does not keep or the table does
-    /// not count, or when the column or the slots have no room.
-    pub fn vacant<'a, T, const SERVES: u16, const M: usize>(
-        &'a mut self,
-        column: &'a mut KindColumn<T, SERVES, M, P>,
-        kind: u8,
-    ) -> Option<KindVacant<'a, K, T, N, P, KINDS>> {
-        if usize::from(kind) >= KINDS || !KindColumn::<T, SERVES, M, P>::KINDS.holds(kind) {
+    /// A free slot taken for a row of `kind` whose place in its kind's column is `place`: its
+    /// handle. `None`, nothing taken, for a kind past the table's, or when the slots have no room.
+    /// The row is written in its column by the caller, which frees the slot with
+    /// [`Self::give_slot`] when it writes none.
+    // Of no row type: the one take of a slot of every kind.
+    pub fn take_slot(&mut self, kind: u8, place: u16) -> Option<Handle<K>> {
+        if usize::from(kind) >= KINDS {
             return None;
         }
         if self.core.free == NIL {
@@ -270,10 +274,6 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         if self.core.held >= self.core.limit() || self.core.free == NIL {
             return None;
         }
-        // A place left free holds no row, so a refusal past this point gives nothing back to the
-        // column.
-        let place = column.take()?;
-        let row = column.place_mut(place)?;
         let (at, generation) = self
             .core
             .take_free(&mut self.meta, &mut self.held_of, kind)?;
@@ -284,12 +284,40 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         if let Some(slot) = self.meta.get_mut(at) {
             slot.next = place;
         }
-        Some(KindVacant {
-            slots: self,
-            row,
-            handle,
-            written: false,
-        })
+        Some(handle)
+    }
+
+    /// Free the live slot `handle` names, taken by [`Self::take_slot`] for a row that was not
+    /// written.
+    pub fn give_slot(&mut self, handle: Handle<K>) {
+        if Core::find(&self.meta, handle.place(), handle.generation, false).is_some() {
+            self.core
+                .free(&mut self.meta, &mut self.held_of, handle.place());
+        }
+    }
+
+    /// Write `row` of `kind` in `column`: a place of the column and a slot taken for it, its
+    /// handle. The row handed back, nothing taken, for a kind the column does not keep or the
+    /// table does not count, or when the column or the slots have no room.
+    pub fn insert<T, const SERVES: u16, const M: usize>(
+        &mut self,
+        column: &mut KindColumn<T, SERVES, M, P>,
+        kind: u8,
+        row: T,
+    ) -> Result<Handle<K>, T> {
+        if !KindColumn::<T, SERVES, M, P>::keeps(kind) {
+            return Err(row);
+        }
+        let Some((place, vacant)) = column.vacant() else {
+            return Err(row);
+        };
+        match self.take_slot(kind, place) {
+            Some(handle) => {
+                *vacant = Some(row);
+                Ok(handle)
+            }
+            None => Err(row),
+        }
     }
 
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
@@ -340,7 +368,7 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
     /// Retire the live row `handle` names, of a kind in `kinds`: the place of its row when it
     /// leaves its slot now, `None` inside when it is pinned and stays until its last unpin.
     // Of no row type: the one body of every column's removal, each column giving its place alone.
-    fn retire(&mut self, handle: Handle<K>, kinds: KindMask) -> Option<Option<u16>> {
+    pub fn retire(&mut self, handle: Handle<K>, kinds: KindMask) -> Option<Option<u16>> {
         let place = self.place_of(handle, kinds, false)?;
         match self
             .core
@@ -390,7 +418,7 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
     /// Give back a pin of the row `handle` names, of a kind in `kinds`: the place of its row when
     /// it was retired and this was its last pin.
     // Of no row type, as `Self::retire` is.
-    fn unpin_place(&mut self, handle: Handle<K>, kinds: KindMask) -> Option<u16> {
+    pub fn unpin_place(&mut self, handle: Handle<K>, kinds: KindMask) -> Option<u16> {
         let place = self.place_of(handle, kinds, true)?;
         match self.core.unpin(
             &mut self.meta,
@@ -412,19 +440,20 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         self.unpin(column, Pinned { handle })
     }
 
-    /// The handle and the kind of the next row at or after `cursor` whose slot is in `state` and
-    /// whose kind is in `kinds`, the cursor moved past it.
+    /// The next slot at or after `cursor` in `state` whose kind is in `kinds`, the cursor moved
+    /// past it: the row's handle, its kind and its place in its kind's column.
+    // Of no row type: the one walk of the slots of every kind and every column.
     fn next_at(
         &self,
         cursor: &mut usize,
         state: State,
         kinds: KindMask,
-    ) -> Option<(Handle<K>, u8)> {
+    ) -> Option<(Handle<K>, u8, u16)> {
         while let Some(slot) = self.meta.get(*cursor) {
             let at = *cursor;
             *cursor = at.saturating_add(1);
             if slot.state == state && kinds.holds(slot.kind) {
-                return Some((Handle::at(at, slot.generation)?, slot.kind));
+                return Some((Handle::at(at, slot.generation)?, slot.kind, slot.next));
             }
         }
         None
@@ -433,12 +462,18 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
     /// The next live row at or after `cursor` of a kind in `kinds`, with its kind, the cursor moved past
     /// it: a walk of rows of several kinds, each read through its own kind's column.
     pub fn next_live(&self, cursor: &mut usize, kinds: KindMask) -> Option<(Handle<K>, u8)> {
-        self.next_at(cursor, State::Live, kinds)
+        let (handle, kind, _) = self.next_at(cursor, State::Live, kinds)?;
+        Some((handle, kind))
     }
 
-    /// The next retired row at or after `cursor` of a kind in `kinds`, with its kind, the cursor moved
-    /// past it: one removed while pinned, which keeps its slot until its last pin is given back.
-    pub fn next_retired(&self, cursor: &mut usize, kinds: KindMask) -> Option<(Handle<K>, u8)> {
+    /// The next retired row at or after `cursor` of a kind in `kinds`, the cursor moved past it:
+    /// one removed while pinned, which keeps its slot until its last pin is given back. Its handle,
+    /// its kind and its place in its kind's column.
+    pub fn next_retired(
+        &self,
+        cursor: &mut usize,
+        kinds: KindMask,
+    ) -> Option<(Handle<K>, u8, u16)> {
         self.next_at(cursor, State::Retired, kinds)
     }
 
@@ -448,8 +483,9 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         column: &'c KindColumn<T, SERVES, M, P>,
         cursor: &mut usize,
     ) -> Option<(Handle<K>, &'c T)> {
-        let (handle, _) = self.next_live(cursor, KindColumn::<T, SERVES, M, P>::KINDS)?;
-        Some((handle, self.get(column, handle)?))
+        let (handle, _, place) =
+            self.next_at(cursor, State::Live, KindColumn::<T, SERVES, M, P>::KINDS)?;
+        Some((handle, column.row(place)?))
     }
 
     /// [`Self::next_in`], the row to change: a walk that changes the rows it passes, one at a time.
@@ -458,17 +494,33 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         column: &'c mut KindColumn<T, SERVES, M, P>,
         cursor: &mut usize,
     ) -> Option<(Handle<K>, &'c mut T)> {
-        let (handle, _) = self.next_live(cursor, KindColumn::<T, SERVES, M, P>::KINDS)?;
-        Some((handle, self.get_mut(column, handle)?))
+        let (handle, _, place) =
+            self.next_at(cursor, State::Live, KindColumn::<T, SERVES, M, P>::KINDS)?;
+        Some((handle, column.row_mut(place)?))
     }
 
-    /// Every live row of the kinds `column` keeps, in slot order.
+    /// Every live row of the kinds `column` keeps, in slot order ([`ColumnIter`]).
     pub fn iter<'a, T, const SERVES: u16, const M: usize>(
         &'a self,
         column: &'a KindColumn<T, SERVES, M, P>,
-    ) -> impl Iterator<Item = (Handle<K>, &'a T)> + 'a {
-        let mut cursor = 0;
-        core::iter::from_fn(move || self.next_in(column, &mut cursor))
+    ) -> ColumnIter<'a, K, T, N, P, KINDS, SERVES, M> {
+        ColumnIter {
+            slots: self,
+            column,
+            cursor: 0,
+        }
+    }
+
+    /// [`Self::iter`] that hands no row: a walk of a column the table keeps no row of.
+    pub fn iter_none<'a, T, const SERVES: u16, const M: usize>(
+        &'a self,
+        column: &'a KindColumn<T, SERVES, M, P>,
+    ) -> ColumnIter<'a, K, T, N, P, KINDS, SERVES, M> {
+        ColumnIter {
+            slots: self,
+            column,
+            cursor: usize::MAX,
+        }
     }
 
     /// The live row at `place` of a kind `column` keeps, whatever its generation, with its handle.
@@ -479,7 +531,10 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
     ) -> Option<(Handle<K>, &'c T)> {
         let slot = self.meta.get(place)?;
         let handle = Handle::at(place, slot.generation)?;
-        Some((handle, self.get(column, handle)?))
+        if !(slot.state == State::Live && KindColumn::<T, SERVES, M, P>::KINDS.holds(slot.kind)) {
+            return None;
+        }
+        Some((handle, column.row(slot.next)?))
     }
 
     /// [`Self::live_at`], the row to change.
@@ -490,7 +545,10 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
     ) -> Option<(Handle<K>, &'c mut T)> {
         let slot = self.meta.get(place)?;
         let handle = Handle::at(place, slot.generation)?;
-        Some((handle, self.get_mut(column, handle)?))
+        if !(slot.state == State::Live && KindColumn::<T, SERVES, M, P>::KINDS.holds(slot.kind)) {
+            return None;
+        }
+        Some((handle, column.row_mut(slot.next)?))
     }
 
     /// The live row of a kind `column` keeps whose place lies over the address `at` (an address
@@ -500,10 +558,14 @@ impl<K, const N: usize, P: Storage, const KINDS: usize> KindSlots<K, N, P, KINDS
         column: &KindColumn<T, SERVES, M, P>,
         at: *const u8,
     ) -> Option<Handle<K>> {
-        let place = column.place_over(at)?;
-        let kinds = KindColumn::<T, SERVES, M, P>::KINDS;
-        // A column keeps no slot of its places: the slot that names this one is found among the
-        // live slots of the column's kinds, a walk a door that kept only a row's address pays.
+        self.live_at_place(KindColumn::<T, SERVES, M, P>::KINDS, column.place_over(at)?)
+    }
+
+    /// The live row of a kind in `kinds` whose row lies at `place` of its kind's column, named by
+    /// its handle.
+    // A column keeps no slot of its places: the slot that names this one is found among the live
+    // slots of the column's kinds, a walk a door that kept only a row's address pays.
+    pub fn live_at_place(&self, kinds: KindMask, place: u16) -> Option<Handle<K>> {
         let (at, slot) = self.meta.iter().enumerate().find(|(_, slot)| {
             slot.state == State::Live && kinds.holds(slot.kind) && slot.next == place
         })?;
@@ -594,40 +656,38 @@ impl<K, const N: usize, P: LaidOut, const KINDS: usize> KindSlots<K, N, P, KINDS
     }
 }
 
-/// A free slot of a [`KindSlots`] taken for one row, with the place of its kind's column the row
-/// is written in ([`KindSlots::vacant`]). Dropped unwritten, the slot is free again, and the place,
-/// which holds no row, is free as it was.
-pub struct KindVacant<'a, K, T, const N: usize, P: Storage, const KINDS: usize> {
-    slots: &'a mut KindSlots<K, N, P, KINDS>,
-    row: &'a mut Option<T>,
-    handle: Handle<K>,
-    written: bool,
+/// The live rows of the kinds a [`KindColumn`] keeps, in slot order ([`KindSlots::iter`]): a
+/// cursor over the slots, each row read at the place its slot names.
+pub struct ColumnIter<
+    'a,
+    K,
+    T,
+    const N: usize,
+    P: Storage,
+    const KINDS: usize,
+    const SERVES: u16,
+    const M: usize,
+> {
+    slots: &'a KindSlots<K, N, P, KINDS>,
+    column: &'a KindColumn<T, SERVES, M, P>,
+    cursor: usize,
 }
 
-impl<K, T, const N: usize, P: Storage, const KINDS: usize> KindVacant<'_, K, T, N, P, KINDS> {
-    /// The handle the row is named by once written.
-    pub fn handle(&self) -> Handle<K> {
-        self.handle
-    }
-
-    /// Write `row` in the place taken for it: its handle, and the row as it lies there.
-    pub fn insert(&mut self, row: T) -> (Handle<K>, &T) {
-        self.written = true;
-        (self.handle, self.row.insert(row))
-    }
-}
-
-impl<K, T, const N: usize, P: Storage, const KINDS: usize> Drop
-    for KindVacant<'_, K, T, N, P, KINDS>
+impl<
+        'a,
+        K,
+        T,
+        const N: usize,
+        P: Storage,
+        const KINDS: usize,
+        const SERVES: u16,
+        const M: usize,
+    > Iterator for ColumnIter<'a, K, T, N, P, KINDS, SERVES, M>
 {
-    fn drop(&mut self) {
-        if self.written {
-            return;
-        }
-        let slots = &mut *self.slots;
-        slots
-            .core
-            .free(&mut slots.meta, &mut slots.held_of, self.handle.place());
+    type Item = (Handle<K>, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.slots.next_in(self.column, &mut self.cursor)
     }
 }
 

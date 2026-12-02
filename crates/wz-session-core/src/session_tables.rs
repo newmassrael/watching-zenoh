@@ -91,8 +91,8 @@ use crate::registry_error::RegisterError;
 use crate::row_callback::{Listener, ListenerCall, ListenerKind, RowCallback};
 use crate::sink::RowAccess;
 use crate::slot_map::{
-    ColumnRows, Handle, KindColumn, KindMask, KindSlots, KindVacant, Removal, SlotMap,
-    SlotMetaRows, SlotRows, Slots, Vacant,
+    ColumnRows, Handle, KindColumn, KindMask, KindSlots, Removal, SlotMap, SlotMetaRows, SlotRows,
+    Slots, Vacant,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -1990,37 +1990,103 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
         Some((kind, self.head(handle, kind)?))
     }
 
-    /// What the row `handle` names keeps of its entity, a row of `kind`.
+    /// What the live row `handle` names keeps of its entity, a row of `kind`.
     fn head(&self, handle: SubscriberHandle, kind: ListenerKind) -> Option<&EntityHead<P::Key>> {
+        self.head_at(kind, self.slots.place_of(handle, kind.rows(), false)?)
+    }
+
+    // Each kind's column reached by the kind as data: the only code a row's type reaches. Every
+    // walk and every change of the relation is one body of no row type that calls these.
+
+    /// What the row at `place` of `kind`'s column keeps of its entity.
+    fn head_at(&self, kind: ListenerKind, place: u16) -> Option<&EntityHead<P::Key>> {
         match kind {
-            ListenerKind::Samples => Some(&self.slots.get(&self.samples, handle)?.head),
-            ListenerKind::Tokens => Some(&self.slots.get(&self.tokens, handle)?.head),
-            ListenerKind::Token => Some(&self.slots.get(&self.token, handle)?.head),
-            ListenerKind::Queries => Some(&self.slots.get(&self.queries, handle)?.head),
+            ListenerKind::Samples => Some(&self.samples.row(place)?.head),
+            ListenerKind::Tokens => Some(&self.tokens.row(place)?.head),
+            ListenerKind::Token => Some(&self.token.row(place)?.head),
+            ListenerKind::Queries => Some(&self.queries.row(place)?.head),
+        }
+    }
+
+    /// Retire the callback of the row at `place` of `kind`'s column ([`RowCallback::retire`]):
+    /// whether no call of it runs.
+    fn retire_at(&self, kind: ListenerKind, place: u16) -> Option<bool> {
+        Some(match kind {
+            ListenerKind::Samples => self.samples.row(place)?.callback.retire(),
+            ListenerKind::Tokens => self.tokens.row(place)?.callback.retire(),
+            ListenerKind::Token => self.token.row(place)?.callback.retire(),
+            ListenerKind::Queries => self.queries.row(place)?.callback.retire(),
+        })
+    }
+
+    /// Whether the last call of the row at `place` of `kind`'s column has ended
+    /// ([`RowCallback::drained`]).
+    fn drained_at(&self, kind: ListenerKind, place: u16) -> bool {
+        match kind {
+            ListenerKind::Samples => self
+                .samples
+                .row(place)
+                .is_some_and(|row| row.callback.drained()),
+            ListenerKind::Tokens => self
+                .tokens
+                .row(place)
+                .is_some_and(|row| row.callback.drained()),
+            ListenerKind::Token => self
+                .token
+                .row(place)
+                .is_some_and(|row| row.callback.drained()),
+            ListenerKind::Queries => self
+                .queries
+                .row(place)
+                .is_some_and(|row| row.callback.drained()),
+        }
+    }
+
+    /// Take the row at `place` out of `kind`'s column, as a row of any kind.
+    fn take_at(&mut self, kind: ListenerKind, place: u16) -> Option<Subscriber<F, P>> {
+        Some(match kind {
+            ListenerKind::Samples => self.samples.give(place)?.map_callback(Listener::Samples),
+            ListenerKind::Tokens => self.tokens.give(place)?.map_callback(Listener::Tokens),
+            ListenerKind::Token => self.token.give(place)?.map_callback(Listener::Token),
+            ListenerKind::Queries => self.queries.give(place)?.map_callback(Listener::Queries),
+        })
+    }
+
+    /// The place in `kind`'s column of the row that lies over the address `at`, if one does.
+    fn place_over(&self, kind: ListenerKind, at: *const u8) -> Option<u16> {
+        match kind {
+            ListenerKind::Samples => self.samples.place_over(at),
+            ListenerKind::Tokens => self.tokens.place_over(at),
+            ListenerKind::Token => self.token.place_over(at),
+            ListenerKind::Queries => self.queries.place_over(at),
         }
     }
 
     /// The live row whose place lies over the address `at`, named by its handle, with its kind:
-    /// each column asked whether the address is one of its rows'.
+    /// each kind's column asked in turn whether the address is one of its rows', and the slot that
+    /// names that place found among the live slots of the kind.
     fn handle_over(&self, at: *const u8) -> Option<(SubscriberHandle, ListenerKind)> {
-        let found = |handle: Option<SubscriberHandle>, kind| Some((handle?, kind));
-        found(
-            self.slots.handle_over(&self.samples, at),
-            ListenerKind::Samples,
-        )
-        .or_else(|| {
-            found(
-                self.slots.handle_over(&self.tokens, at),
-                ListenerKind::Tokens,
-            )
-        })
-        .or_else(|| found(self.slots.handle_over(&self.token, at), ListenerKind::Token))
-        .or_else(|| {
-            found(
-                self.slots.handle_over(&self.queries, at),
-                ListenerKind::Queries,
-            )
-        })
+        let mut index = 0;
+        while let Some(kind) = ListenerKind::of_index(index) {
+            index = index.saturating_add(1);
+            let Some(place) = self.place_over(kind, at) else {
+                continue;
+            };
+            return Some((self.slots.live_at_place(kind.rows(), place)?, kind));
+        }
+        None
+    }
+
+    /// Give back the pin the row `handle` names, of `kind`, was retired under: when that was its
+    /// last, its slot freed and its row taken out of its kind's column, as a row of any kind.
+    /// `None` while another pin of it is held, and for a handle of a row of another kind.
+    fn release(
+        &mut self,
+        handle: SubscriberHandle,
+        kind: ListenerKind,
+    ) -> Option<Subscriber<F, P>> {
+        let place = self.slots.unpin_place(handle, kind.rows())?;
+        self.take_at(kind, place)
     }
 
     /// The next row at or after `cursor` that was removed while a call of it ran and whose last
@@ -2029,42 +2095,18 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
     /// found by this walk and no list of them is kept beside the relation.
     fn release_drained(&mut self, cursor: &mut usize) -> Option<Subscriber<F, P>> {
         loop {
-            let (handle, kind) = self.slots.next_retired(cursor, KindMask::ALL)?;
-            let slots = &mut self.slots;
-            let released = match ListenerKind::of_index(kind) {
-                Some(ListenerKind::Samples) => {
-                    release_if_drained(slots, &mut self.samples, handle, Listener::Samples)
-                }
-                Some(ListenerKind::Tokens) => {
-                    release_if_drained(slots, &mut self.tokens, handle, Listener::Tokens)
-                }
-                Some(ListenerKind::Token) => {
-                    release_if_drained(slots, &mut self.token, handle, Listener::Token)
-                }
-                Some(ListenerKind::Queries) => {
-                    release_if_drained(slots, &mut self.queries, handle, Listener::Queries)
-                }
-                None => None,
+            let (handle, kind, place) = self.slots.next_retired(cursor, KindMask::ALL)?;
+            let Some(kind) = ListenerKind::of_index(kind) else {
+                continue;
             };
-            if released.is_some() {
-                return released;
+            if !self.drained_at(kind, place) {
+                continue;
+            }
+            if let Some(place) = self.slots.unpin_place(handle, kind.rows()) {
+                return self.take_at(kind, place);
             }
         }
     }
-}
-
-/// The row `handle` names in `column`, retired, taken out as a row of any kind by `into` when its
-/// last call has ended; `None` while a call of it runs.
-fn release_if_drained<Key, C: RowCallback, D, const S: u16, const M: usize, P: Storage>(
-    slots: &mut EntitySlots<P>,
-    column: &mut KindColumn<SubscriberRow<Key, C>, S, M, P>,
-    handle: SubscriberHandle,
-    into: fn(C) -> D,
-) -> Option<SubscriberRow<Key, D>> {
-    if !slots.held(column, handle)?.callback.drained() {
-        return None;
-    }
-    Some(slots.release(column, handle)?.map_callback(into))
 }
 
 /// What picks one kind's column of the relation of entities, with the relation's slots, apart from
@@ -2217,11 +2259,12 @@ impl<F: RowCallbacks, P: Storage> OwnQueryables<F, P> {
 
     /// Every queryable standing, in the relation's order; none where the relation keeps none.
     pub fn iter(&self) -> impl Iterator<Item = (QueryableHandle, &QueriesRow<F, P>)> + '_ {
-        Self::KEPT
-            .then(|| self.0.slots.iter(&self.0.queries))
-            .into_iter()
-            .flatten()
-            .map(|(handle, row)| (handle.tag(), row))
+        let rows = if Self::KEPT {
+            self.0.slots.iter(&self.0.queries)
+        } else {
+            self.0.slots.iter_none(&self.0.queries)
+        };
+        rows.map(|(handle, row)| (handle.tag(), row))
     }
 
     /// Whether the relation still holds the row `handle` names in a slot, live or retired while a
@@ -2697,6 +2740,18 @@ pub struct Undeclared<T, R = ()> {
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
 
 impl<T, R> Undeclared<T, R> {
+    /// The same undeclaration, with what the caller drops made into `U` by `into`, `None` where
+    /// `into` makes none of it.
+    fn taking_some<U>(self, into: impl FnOnce(T) -> Option<U>) -> Undeclared<U, R> {
+        Undeclared {
+            id: self.id,
+            taken: self.taken.and_then(into),
+            keyexpr: self.keyexpr,
+            named: self.named,
+            retraction: self.retraction,
+        }
+    }
+
     /// The same undeclaration, with what the caller drops made into `U` by `into`.
     fn taking<U>(self, into: impl FnOnce(T) -> U) -> Undeclared<U, R> {
         Undeclared {
@@ -3252,8 +3307,6 @@ struct RowRead<Key> {
 /// no call of the row runs, retired. The retraction is read here, before the row's holds are let go
 /// of: a declaration the row held last still names the key now. A row whose retraction is not by
 /// its key (`by_key` false: a liveliness subscriber's, its Interest's Final) names none.
-// Of no row type: the one read of every kind's undeclaration, each kind retiring its callback.
-#[inline(never)]
 fn read_head<P: Storage>(
     keyexprs: &Keyexprs<P>,
     head: &EntityHead<P::Key>,
@@ -3272,49 +3325,6 @@ fn read_head<P: Storage>(
         idle,
         retraction: names.map(|names| (names, (!idle).then(|| key.key.clone()))),
     }
-}
-
-/// Remove the entity `handle` names from `column` of the relation whose slots are `slots`, and its
-/// holds of the declarations it names, with what its retraction names read off the row
-/// ([`Retracting`]), its callback handed back as `into` makes it. A row a call of which runs is
-/// retired, kept in its slot for the call that ends last to let go of (`release_*`), and its key
-/// held once more for the retraction; a row no call runs leaves its slot now, its key moved to the
-/// retraction. `None`, nothing removed, when `handle` names no live row of the column's kind or a
-/// call of it runs and its pins are at their count's end.
-fn undeclare_in<P: Storage, C: RowCallback, D, const S: u16, const M: usize>(
-    slots: &mut EntitySlots<P>,
-    column: &mut KindColumn<SubscriberRow<P::Key, C>, S, M, P>,
-    keyexprs: &mut Keyexprs<P>,
-    handle: SubscriberHandle,
-    by_key: bool,
-    into: fn(C) -> D,
-) -> Option<RetractedUndeclared<D, P::Key>> {
-    let row = slots.get(column, handle)?;
-    let idle = row.callback.retire();
-    let read = read_head(&*keyexprs, &row.head, idle, by_key);
-    if !(read.idle || slots.pin(handle).is_some()) {
-        return None;
-    }
-    let row = slots.remove(column, handle)?.taken();
-    let (prefix, named) = read.holds;
-    let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
-    let named = named.and_then(|named| release_keyexpr(keyexprs, named));
-    let (taken, key) = row
-        .map(|row| (into(row.callback), row.head.key.key))
-        .unzip();
-    let retraction = read.retraction.and_then(|(names, kept)| {
-        Some(Retracting {
-            names,
-            key: kept.or(key)?,
-        })
-    });
-    Some(Undeclared {
-        id: read.id,
-        taken,
-        keyexpr,
-        named,
-        retraction,
-    })
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -3397,47 +3407,24 @@ impl<'a, P: Storage> Declaring<'a, P> {
         table: &'a mut SlotMap<K, R, N, P>,
         text: &str,
         form: KeyForm,
-    ) -> Result<TablePlace<'a, K, R, N, P>, RegisterError> {
-        let room = !table.is_full();
-        self.admit_where(room, text, form, || table.vacant())
-    }
-
-    /// [`Self::admit`] of a row of kind `kind` into its column of the relation of entities whose
-    /// slots are `slots`, where that kind has room under its own bound only when `room`: the slot is
-    /// taken as one of that kind and the row's place in the column with it
-    /// ([`KindSlots::vacant`]).
-    fn admit_in<T, const S: u16, const M: usize>(
-        self,
-        kind: ListenerKind,
-        room: bool,
-        slots: &'a mut EntitySlots<P>,
-        column: &'a mut KindColumn<T, S, M, P>,
-        text: &str,
-        form: KeyForm,
-    ) -> Result<EntityPlace<'a, EntityVacant<'a, T, P>, P::Key>, RegisterError> {
-        let room = room && slots.len() < slots.capacity();
-        self.admit_where(room, text, form, || slots.vacant(column, kind.index()))
-    }
-
-    /// The admission of [`Self::admit`] and [`Self::admit_in`]: the key's, under `room`, then the
-    /// slot `vacant` takes. A table that has no slot after all (a growable one that could not grow,
-    /// a column with no place left) refuses as a full one; the key is let go of here, and nothing
-    /// was held or numbered.
-    fn admit_where<V>(
-        self,
-        room: bool,
-        text: &str,
-        form: KeyForm,
-        vacant: impl FnOnce() -> Option<V>,
-    ) -> Result<EntityPlace<'a, V, P::Key>, RegisterError> {
+    ) -> Result<EntityPlace<'a, K, R, N, P>, RegisterError> {
         let Self {
             keys,
             keyexprs,
             next_entity,
         } = self;
         let keyexprs: &'a Keyexprs<P> = keyexprs;
-        let admitted = admit_key(keys, keyexprs, next_entity.as_deref(), room, text, form)?;
-        let vacant = vacant().ok_or(RegisterError::TableFull)?;
+        let admitted = admit_key(
+            keys,
+            keyexprs,
+            next_entity.as_deref(),
+            !table.is_full(),
+            text,
+            form,
+        )?;
+        // A table that has no slot after all (a growable one that could not grow) refuses as a
+        // full one; the key is let go of here, and nothing was held or numbered.
+        let vacant = table.vacant().ok_or(RegisterError::TableFull)?;
         Ok(EntityPlace {
             vacant,
             ids: next_entity,
@@ -3560,73 +3547,26 @@ fn take_holds(wanted: [Option<FoundDeclaration<'_>>; 2]) -> Result<(), HeldKeyex
     }
 }
 
-/// A slot of the relation of entities taken for one row of its kind's column ([`KindSlots::vacant`]).
-type EntityVacant<'a, T, P> =
-    KindVacant<'a, kind::Subscriber, T, SUBSCRIBER_ROWS, P, { ListenerKind::COUNT }>;
-
-/// A slot taken for one row of a table, written once: a slot map's ([`Vacant`]) or a slot of the
-/// relation of entities with its row's place in its kind's column ([`KindVacant`]).
-trait RowVacancy<R: KeyedRow> {
-    /// The kind of handle the row is named by.
-    type Kind;
-    /// Write `row`: its handle, and its key as it lies there ([`KeyedRow::row_key`]).
-    fn write(self, row: R) -> (Handle<Self::Kind>, RowKey);
-}
-
-impl<K, R: KeyedRow, const N: usize, P: Storage, const KINDS: usize> RowVacancy<R>
-    for Vacant<'_, K, R, N, P, KINDS>
-{
-    type Kind = K;
-    fn write(self, row: R) -> (Handle<K>, RowKey) {
-        let (handle, row) = self.insert(row);
-        (handle, row.row_key())
-    }
-}
-
-impl<R: KeyedRow, P: Storage> RowVacancy<R> for EntityVacant<'_, R, P> {
-    type Kind = kind::Subscriber;
-    fn write(mut self, row: R) -> (SubscriberHandle, RowKey) {
-        let (handle, row) = self.insert(row);
-        (handle, row.row_key())
-    }
-}
-
-/// An entity admitted to its table ([`Declaring::admit`]): its key, the slot `vacant` its row is
-/// written in, the ids it is numbered from, and the declarations the key names, which its put
-/// holds. Dropped unput, the slot is free again and the key let go of, and nothing was held or
-/// numbered.
-struct EntityPlace<'a, V, Key> {
-    vacant: V,
+/// An entity admitted to its table ([`Declaring::admit`]): its key, the slot its row is written
+/// in, the ids it is numbered from, and the declarations the key names, which its put holds.
+/// Dropped unput, the slot is free again and the key let go of, and nothing was held or numbered.
+struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
+    vacant: Vacant<'a, K, R, N, P>,
     ids: Option<&'a mut EntityIds>,
-    key: EntityKey<Key>,
+    key: EntityKey<P::Key>,
     holds: [Option<FoundDeclaration<'a>>; 2],
 }
 
-/// An entity admitted to a slot of a table of one row type ([`Declaring::admit`]).
-type TablePlace<'a, K, R, const N: usize, P> =
-    EntityPlace<'a, Vacant<'a, K, R, N, P>, <P as Storage>::Key>;
-
-/// An entity admitted to its kind's column of the relation of entities, its callback a `C`
-/// ([`Declaring::admit_in`]).
-type ColumnPlace<'a, P, C> = EntityPlace<
-    'a,
-    EntityVacant<'a, SubscriberRow<<P as Storage>::Key, C>, P>,
-    <P as Storage>::Key,
->;
-
-impl<V, Key> EntityPlace<'_, V, Key> {
+impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     /// Write the row `make` builds of the entity's id, its key and `carried`, what the caller
     /// handed it (its callback), in the slot taken for it: numbered, then holding the declarations
     /// its key names, each held once, here. Refused, with `carried` handed back, the id given back
     /// and nothing held but what [`Refused::kept`] names, where a count is full ([`take_holds`]).
-    fn put<R: KeyedRow, X>(
+    fn put<X>(
         self,
         carried: X,
-        make: impl FnOnce(EntityId, EntityKey<Key>, X) -> R,
-    ) -> Result<Declared<V::Kind>, Refused<X>>
-    where
-        V: RowVacancy<R>,
-    {
+        make: impl FnOnce(EntityId, EntityKey<P::Key>, X) -> R,
+    ) -> Result<Declared<K>, Refused<X>> {
         let Self {
             vacant,
             mut ids,
@@ -3651,8 +3591,88 @@ impl<V, Key> EntityPlace<'_, V, Key> {
                 kept,
             });
         }
-        let (handle, key) = vacant.write(make(id, key, carried));
-        Ok(Declared { handle, id, key })
+        let (handle, row) = vacant.insert(make(id, key, carried));
+        Ok(Declared {
+            handle,
+            id,
+            key: row.row_key(),
+        })
+    }
+}
+
+/// What the admission of an entity of any kind to the relation of entities reads and moves
+/// ([`Self::admit`]): the relation's slots, the keys, the declarations and the ids, and the
+/// subscribers' epoch. Its row's column is not among them: the one admission of every kind takes
+/// the slot that names the row's place, and the caller writes the row there.
+struct EntityAdmission<'a, P: Storage> {
+    slots: &'a mut EntitySlots<P>,
+    keys: &'a P::Keys,
+    keyexprs: &'a Keyexprs<P>,
+    ids: &'a mut EntityIds,
+    epoch: &'a mut u64,
+}
+
+/// An admission refused ([`EntityAdmission::admit`]): why, and the hold it could not give back
+/// where it lies ([`Refused::kept`]).
+type AdmitRefused = (RegisterError, HeldKeyexprs);
+
+impl<P: Storage> EntityAdmission<'_, P> {
+    /// Admit an entity of the kind `facts` names on `text`, as `form` asks, whose row is to lie at
+    /// `place` of its kind's column, its kind's room read by the caller: its key kept, a slot taken
+    /// that names the place, an id minted and the declarations its key names held, each once; then
+    /// what its row keeps of it, for the caller to write with its callback. The first refusal met
+    /// gives back what was taken before it, the slot, the id and the holds, as
+    /// [`take_holds`] gives them back. A subscriber's moves the epoch a sample's match cache is
+    /// read under; no other kind's row is reached by a sample.
+    // Of no row type: the one admission of every kind, the kind as data.
+    #[inline(never)]
+    fn admit(
+        self,
+        place: u16,
+        text: &str,
+        form: KeyForm,
+        facts: RowFacts,
+    ) -> Result<(SubscriberHandle, EntityHead<P::Key>), AdmitRefused> {
+        let Self {
+            slots,
+            keys,
+            keyexprs,
+            ids,
+            epoch,
+        } = self;
+        let refused = |why| (why, (None, None));
+        let room = slots.len() < slots.capacity();
+        let admitted = admit_key(keys, keyexprs, Some(&*ids), room, text, form).map_err(refused)?;
+        let handle = slots
+            .take_slot(facts.kind.index(), place)
+            .ok_or(refused(RegisterError::TableFull))?;
+        let Some(id) = ids.take() else {
+            slots.give_slot(handle);
+            return Err(refused(RegisterError::IdsExhausted));
+        };
+        if let Err(kept) = take_holds(admitted.holds) {
+            ids.give_back(id);
+            slots.give_slot(handle);
+            return Err((RegisterError::KeyexprHoldsFull, kept));
+        }
+        if facts.kind == ListenerKind::Samples {
+            *epoch = epoch.wrapping_add(1);
+        }
+        let key = admitted.key;
+        Ok((
+            handle,
+            EntityHead {
+                facts: KeyFacts::of(key.as_str()),
+                id,
+                key,
+                origin: facts.origin,
+                complete: facts.complete,
+                history: facts.history,
+                history_complete: Cell::new(false),
+                loan: KeyLoan::zero(),
+                links: facts.links,
+            },
+        ))
     }
 }
 
@@ -3680,82 +3700,6 @@ impl RowFacts {
             history: false,
             links: RowLinks::ANY,
         }
-    }
-}
-
-/// An entity admitted to its kind's column of the relation of entities, its callback a `C`
-/// ([`SessionTables::admit_subscriber`] and its kin): its row is written, holding its callback, by
-/// [`Self::put`]. Dropped unput, nothing was declared.
-struct ListenerPlace<'a, P: Storage, C> {
-    place: ColumnPlace<'a, P, C>,
-    facts: RowFacts,
-    epoch: &'a mut u64,
-}
-
-impl<P: Storage, C> ListenerPlace<'_, P, C> {
-    /// Write the row of the kind the place was admitted as, calling `callback`, in the slot and
-    /// the place it was admitted to: the one write of every kind's row. A subscriber's moves the
-    /// epoch a sample's match cache is read under; no other kind's row is reached by a sample. A
-    /// refusal hands `callback` back, as `EntityPlace::put` refuses.
-    fn put(self, callback: C) -> Result<Declared<kind::Subscriber>, Refused<C>> {
-        let RowFacts {
-            kind,
-            origin,
-            complete,
-            history,
-            links,
-        } = self.facts;
-        let declared = self
-            .place
-            .put(callback, |id, key, callback| SubscriberRow {
-                head: EntityHead {
-                    facts: KeyFacts::of(key.as_str()),
-                    id,
-                    key,
-                    origin,
-                    complete,
-                    history,
-                    history_complete: Cell::new(false),
-                    loan: KeyLoan::zero(),
-                    links,
-                },
-                callback,
-            })?;
-        if kind == ListenerKind::Samples {
-            *self.epoch = self.epoch.wrapping_add(1);
-        }
-        Ok(declared)
-    }
-
-    /// [`Self::put`], the row named by the table of its kind ([`DeclaredTable::of_listener`]): what
-    /// the one declaration of every kind answers ([`SessionTables::declare_entity`]).
-    fn put_entity(self, callback: C) -> Result<DeclaredEntity, Refused<C>> {
-        let table = DeclaredTable::of_listener(self.facts.kind);
-        let declared = self.put(callback)?;
-        Ok(DeclaredEntity {
-            row: DeclaredRow {
-                table,
-                row: declared.handle.to_bits(),
-            },
-            id: declared.id,
-            key: declared.key,
-        })
-    }
-}
-
-/// A subscriber admitted to the relation of entities ([`SessionTables::admit_subscriber`]): its
-/// row is written, holding its callback, by [`Self::put`]. Dropped unput, nothing was declared.
-pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage>(ListenerPlace<'a, P, F::Subscriber>);
-
-impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
-    /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
-    /// from here on. What it is declared as; refused, with `callback` handed back, as
-    /// `EntityPlace::put` refuses.
-    pub fn put(
-        self,
-        callback: F::Subscriber,
-    ) -> Result<Declared<kind::Subscriber>, Refused<F::Subscriber>> {
-        self.0.put(callback)
     }
 }
 
@@ -3921,24 +3865,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.entities.held_of(kind.index()) < bound
     }
 
-    /// Undeclare the row `handle` names of the kind whose column `column` picks, its callback handed
-    /// back as `into` makes it, its retraction named by its key where `by_key` ([`undeclare_in`]):
-    /// the one undeclaration of every kind. `None` for a handle of a row of another kind.
-    fn undeclare_of<C: RowCallback, D, const S: u16, const M: usize>(
-        &mut self,
-        handle: SubscriberHandle,
-        by_key: bool,
-        column: ColumnOf<F, P, C, S, M>,
-        into: fn(C) -> D,
-    ) -> Option<RetractedUndeclared<D, P::Key>> {
-        let (slots, column) = column(&mut self.entities);
-        let undeclared = undeclare_in(slots, column, &mut self.keyexprs, handle, by_key, into);
-        if undeclared.is_some() {
-            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        }
-        undeclared
-    }
-
     /// Undeclare the row of the relation of entities `handle` names, of any kind, its callback
     /// handed back as a row of any kind holds it: what [`Self::undeclare_row`] answers. A
     /// liveliness subscriber's row reads no retraction of its key: its retraction is its Interest's
@@ -3947,20 +3873,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: SubscriberHandle,
     ) -> Option<RetractedUndeclared<SubscriberCallback<F>, P::Key>> {
-        match self.entities.kind_of(handle)? {
-            ListenerKind::Samples => {
-                self.undeclare_of(handle, true, Entities::samples_mut, Listener::Samples)
-            }
-            ListenerKind::Tokens => {
-                self.undeclare_of(handle, false, Entities::tokens_mut, Listener::Tokens)
-            }
-            ListenerKind::Token => {
-                self.undeclare_of(handle, true, Entities::token_mut, Listener::Token)
-            }
-            ListenerKind::Queries => {
-                self.undeclare_of(handle, true, Entities::queries_mut, Listener::Queries)
-            }
-        }
+        let kind = self.entities.kind_of(handle)?;
+        self.undeclare_entity(handle, kind)
     }
 
     /// Hold each table to the rows `rows` gives it, under the build's bound.
@@ -4268,55 +4182,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     // ---- entities --------------------------------------------------------------------------
 
-    /// Admit a subscriber on `key`, hearing what `origin` admits, as `form` asks: its slot taken,
-    /// its key kept and its id minted, or the first refusal met, with nothing kept and nothing of
-    /// the caller's moved. Its row is written by [`SubscriberPlace::put`], which takes its
-    /// callback, so a caller keeps the callback in its own place until the row is sure.
-    pub fn admit_subscriber(
-        &mut self,
-        key: &str,
-        origin: Locality,
-        form: KeyForm,
-    ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        self.admit_listener(
-            key,
-            form,
-            RowFacts::of_origin(ListenerKind::Samples, origin),
-            Entities::samples_mut,
-        )
-        .map(SubscriberPlace)
-    }
-
-    /// Admit an entity of the kind `facts` names on `key` to its column of the relation of
-    /// entities, the one `column` picks, as `form` asks, under its kind's own bound: the one
-    /// admission of every kind, its row then written by `ListenerPlace::put` with `facts`.
-    // Out of line: measured smaller apart from the engine's caller, as the declaration was.
-    #[inline(never)]
-    fn admit_listener<C, const S: u16, const M: usize>(
-        &mut self,
-        key: &str,
-        form: KeyForm,
-        facts: RowFacts,
-        column: ColumnOf<F, P, C, S, M>,
-    ) -> Result<ListenerPlace<'_, P, C>, RegisterError> {
-        let room = self.subscriber_kind_has_room(facts.kind);
-        let (slots, column) = column(&mut self.entities);
-        let place = Declaring {
-            keys: &self.keys,
-            keyexprs: &mut self.keyexprs,
-            next_entity: Some(&mut self.next_entity),
-        }
-        .admit_in(facts.kind, room, slots, column, key, form)?;
-        Ok(ListenerPlace {
-            place,
-            facts,
-            epoch: &mut self.subscriber_epoch,
-        })
-    }
-
     /// Declare the entity of the kind `facts` names on `key`, calling `callback`, in the column
-    /// `column` picks: [`Self::admit_listener`] and `ListenerPlace::put_entity`, the callback back
-    /// with a refusal.
+    /// `column` picks: a free place of the column found for its row, the one admission of every
+    /// kind ([`EntityAdmission::admit`]), then the row written at the place. The row's type
+    /// reaches the write of its callback beside what the admission made, and nothing else; a
+    /// refusal hands `callback` back, nothing taken.
+    // Out of line: one small body for each kind, called whole from the one declaration.
+    #[inline(never)]
     fn declare_in<C, const S: u16, const M: usize>(
         &mut self,
         key: &str,
@@ -4324,15 +4196,41 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         facts: RowFacts,
         callback: C,
         column: ColumnOf<F, P, C, S, M>,
-    ) -> Result<DeclaredEntity, Refused<C>> {
-        match self.admit_listener(key, form, facts, column) {
-            Ok(place) => place.put_entity(callback),
-            Err(why) => Err(Refused::new(why, callback)),
+    ) -> Result<Declared<kind::Subscriber>, Refused<C>> {
+        // A kind with no room takes no place: a column that grows on use takes no memory for it.
+        if !self.subscriber_kind_has_room(facts.kind) {
+            return Err(Refused::new(RegisterError::TableFull, callback));
+        }
+        let (slots, column) = column(&mut self.entities);
+        let Some((place, vacant)) = column.vacant() else {
+            return Err(Refused::new(RegisterError::TableFull, callback));
+        };
+        let admission = EntityAdmission {
+            slots,
+            keys: &self.keys,
+            keyexprs: &self.keyexprs,
+            ids: &mut self.next_entity,
+            epoch: &mut self.subscriber_epoch,
+        };
+        match admission.admit(place, key, form, facts) {
+            Ok((handle, head)) => {
+                let row = vacant.insert(SubscriberRow { head, callback });
+                Ok(Declared {
+                    handle,
+                    id: row.head.id,
+                    key: row.head.key.lent(),
+                })
+            }
+            Err((why, kept)) => Err(Refused {
+                why,
+                callback,
+                kept,
+            }),
         }
     }
 
-    /// Declare a subscriber on `key`, hearing what `origin` admits, its callback handed by value:
-    /// [`Self::admit_subscriber`] and [`SubscriberPlace::put`], the callback back with a refusal.
+    /// Declare a subscriber on `key`, hearing what `origin` admits, its callback handed by value,
+    /// handed back with a refusal.
     pub fn declare_subscriber(
         &mut self,
         key: &str,
@@ -4340,17 +4238,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         callback: F::Subscriber,
     ) -> Result<Declared<kind::Subscriber>, Refused<F::Subscriber>> {
-        match self.admit_subscriber(key, origin, form) {
-            Ok(place) => place.put(callback),
-            Err(why) => Err(Refused::new(why, callback)),
-        }
+        self.declare_in(
+            key,
+            form,
+            RowFacts::of_origin(ListenerKind::Samples, origin),
+            callback,
+            Entities::samples_mut,
+        )
     }
 
     /// Declare the entity `ask` names on `key`, of whichever kind it is: one answer for every
     /// kind, its row named by its table. Every kind of the one table of entities is the same
     /// declaration, its kind data: the ask read once into the row's facts and its callback, one
-    /// admission under the kind's bound (`admit_listener`) and one write of the row
-    /// (`ListenerPlace::put_entity`), where zenoh-pico repeats one flow per kind
+    /// admission under the kind's bound ([`EntityAdmission::admit`]) and the write of the row in
+    /// its kind's column (`declare_in`), where zenoh-pico repeats one flow per kind
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_register_subscriber` and its kin). A
     /// refusal hands back what the caller drops ([`TakenRow`]), the callback it was handed among
     /// it. A write filter is numbered by its Interest's id, or, when it asks nothing, by an id it
@@ -4386,6 +4287,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     Entities::samples_mut,
                 )
+                .map(Declared::entity)
                 .map_err(|refused| refused.taking(TakenRow::Subscriber)),
             EntityAsk::Queryable {
                 origin,
@@ -4405,6 +4307,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     Entities::queries_mut,
                 )
+                .map(|declared| declared.retag::<kind::Queryable>().entity())
                 .map_err(|refused| refused.taking(TakenRow::Queryable)),
             // Tables that keep no token have no room for one.
             EntityAsk::Token => match <F::LivelinessPresence as Presence>::uncalled() {
@@ -4416,6 +4319,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         uncalled,
                         Entities::token_mut,
                     )
+                    .map(|declared| declared.retag::<kind::Token>().entity())
                     .map_err(|refused| refused.taking(|_| TakenRow::Token)),
                 None => Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
@@ -4433,6 +4337,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     Entities::tokens_mut,
                 )
+                .map(|declared| declared.retag::<kind::LivelinessSubscriber>().entity())
                 .map_err(|refused| refused.taking(TakenRow::LivelinessSubscriber)),
             EntityAsk::WriteFilter {
                 plane,
@@ -4562,21 +4467,68 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         (!row.head.count.release_shared(handle)).then_some(handle)
     }
 
-    /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every
-    /// lookup now and no call of it begins. When a call of its callback runs
-    /// ([`Self::begin_subscriber`]) nothing is handed back here: the call that ends last lets the
-    /// row go ([`Self::release_subscriber`]), so the undeclaring caller returns only once
-    /// `subscribers().holds_slot(handle)` is false, after the last call has returned and the row,
-    /// with its callback, was dropped (P11). The same holds for every kind with a callback. What
-    /// its retraction names is read off the row it removes ([`Retracting`]), with the row's key,
-    /// which the retraction holds past the row whether the row left its slot or a call keeps it
-    /// there.
+    /// Undeclare the row of the relation of entities `handle` names, of `kind`, its callback handed
+    /// back as a row of any kind holds it. The row leaves every lookup now and no call of it
+    /// begins. When a call of its callback runs nothing is handed back here: the call that ends
+    /// last lets the row go (`release_*`), so the undeclaring caller returns only once the row's
+    /// slot is given back, after the last call has returned and the row, with its callback, was
+    /// dropped (P11). What its retraction names is read off the row it removes ([`Retracting`]),
+    /// with the row's key, which the retraction holds past the row whether the row left its slot
+    /// or a call keeps it there; a liveliness subscriber's retraction is its Interest's Final,
+    /// which names no key. `None`, nothing removed, for a handle of no live row of `kind` and
+    /// for a row a call of which runs whose pins are at their count's end.
+    // Of no row type: the one undeclaration of every kind, each kind's column reached by the kind
+    // as data.
+    #[inline(never)]
+    fn undeclare_entity(
+        &mut self,
+        handle: SubscriberHandle,
+        kind: ListenerKind,
+    ) -> Option<RetractedUndeclared<SubscriberCallback<F>, P::Key>> {
+        let entities = &mut self.entities;
+        let place = entities.slots.place_of(handle, kind.rows(), false)?;
+        let idle = entities.retire_at(kind, place)?;
+        let by_key = kind != ListenerKind::Tokens;
+        let read = read_head(&self.keyexprs, entities.head_at(kind, place)?, idle, by_key);
+        if !(read.idle || entities.slots.pin(handle).is_some()) {
+            return None;
+        }
+        let row = match entities.slots.retire(handle, kind.rows())? {
+            Some(place) => entities.take_at(kind, place),
+            None => None,
+        };
+        let (prefix, named) = read.holds;
+        let keyexprs = &mut self.keyexprs;
+        let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
+        let named = named.and_then(|named| release_keyexpr(keyexprs, named));
+        let (taken, key) = row.map(|row| (row.callback, row.head.key.key)).unzip();
+        let retraction = read.retraction.and_then(|(names, kept)| {
+            Some(Retracting {
+                names,
+                key: kept.or(key)?,
+            })
+        });
+        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        Some(Undeclared {
+            id: read.id,
+            taken,
+            keyexpr,
+            named,
+            retraction,
+        })
+    }
+
+    /// Undeclare the subscriber `handle` names, its callback handed back, as every kind is
+    /// ([`Self::undeclare_row`]): what its retraction names is read off the row it removes, with
+    /// the row's key. A handle of a row of another kind undeclares nothing here.
     pub fn undeclare_subscriber(
         &mut self,
         handle: SubscriberHandle,
     ) -> Option<RetractedUndeclared<F::Subscriber, P::Key>> {
-        // A handle of a row of another kind undeclares nothing here.
-        self.undeclare_of(handle, true, Entities::samples_mut, core::convert::identity)
+        Some(
+            self.undeclare_entity(handle, ListenerKind::Samples)?
+                .taking_some(Listener::into_samples),
+        )
     }
 
     /// Declare a queryable on `key`, answering what `origin` admits, `complete` or not.
@@ -4596,29 +4548,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             history: false,
             links: RowLinks::ANY,
         };
-        match self.admit_listener(key, form, facts, Entities::queries_mut) {
-            Ok(place) => place.put(callback).map(Declared::retag),
-            Err(why) => Err(Refused::new(why, callback)),
-        }
+        self.declare_in(key, form, facts, callback, Entities::queries_mut)
+            .map(Declared::retag)
     }
 
     /// Undeclare the queryable `handle` names, its callback handed back, as a subscriber is
-    /// ([`Self::undeclare_subscriber`]): what its retraction names is read off the row it removes,
-    /// with the row's key.
+    /// ([`Self::undeclare_subscriber`]).
     pub fn undeclare_queryable(
         &mut self,
         handle: QueryableHandle,
     ) -> Option<RetractedUndeclared<F::Queryable, P::Key>> {
-        // Tables that keep no queryable undeclare none; a handle of a row of another kind
-        // undeclares nothing here.
+        // Tables that keep no queryable undeclare none.
         if !Self::QUERYABLE_ROWS {
             return None;
         }
-        self.undeclare_of(
-            handle.tag(),
-            true,
-            Entities::queries_mut,
-            core::convert::identity,
+        Some(
+            self.undeclare_entity(handle.tag(), ListenerKind::Queries)?
+                .taking_some(Listener::into_queries),
         )
     }
 
@@ -4634,25 +4580,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Err(Refused::new(RegisterError::TableFull, ()));
         };
         let facts = RowFacts::of_origin(ListenerKind::Token, Locality::Any);
-        match self.admit_listener(key, form, facts, Entities::token_mut) {
-            Ok(place) => place
-                .put(uncalled)
-                .map(Declared::retag)
-                .map_err(|refused| refused.taking(|_| ())),
-            Err(why) => Err(Refused::new(why, ())),
-        }
+        self.declare_in(key, form, facts, uncalled, Entities::token_mut)
+            .map(Declared::retag)
+            .map_err(|refused| refused.taking(|_| ()))
     }
 
     /// Undeclare the liveliness token `handle` names, as a subscriber is
-    /// ([`Self::undeclare_subscriber`]): what its retraction names is read off the row it removes,
-    /// with the row's key. A token has no callback, so no call keeps its row, and nothing else of
-    /// the row is handed back.
+    /// ([`Self::undeclare_subscriber`]). A token has no callback, so no call keeps its row, and
+    /// nothing else of the row is handed back.
     pub fn undeclare_token(
         &mut self,
         handle: TokenHandle,
     ) -> Option<RetractedUndeclared<(), P::Key>> {
-        // A handle of a row of another kind undeclares nothing here.
-        self.undeclare_of(handle.tag(), true, Entities::token_mut, |_| ())
+        Some(
+            self.undeclare_entity(handle.tag(), ListenerKind::Token)?
+                .taking(|_| ()),
+        )
     }
 
     /// Declare a liveliness subscriber on `key`, asking for the tokens alive now with `history`.
@@ -4671,10 +4614,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             history,
             links: RowLinks::ANY,
         };
-        match self.admit_listener(key, form, facts, Entities::tokens_mut) {
-            Ok(place) => place.put(callback).map(Declared::retag),
-            Err(why) => Err(Refused::new(why, callback)),
-        }
+        self.declare_in(key, form, facts, callback, Entities::tokens_mut)
+            .map(Declared::retag)
     }
 
     /// Undeclare the liveliness subscriber `handle` names, its callback handed back: its id is its
@@ -4683,18 +4624,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: LivelinessSubscriberHandle,
     ) -> Option<Undeclared<F::LivelinessSubscriber>> {
-        // A handle of a row of another kind undeclares nothing here. Its retraction is its
-        // Interest's Final, which names no key: what its row's key would name is let go of here,
-        // with the key.
-        let undeclared = self.undeclare_of(
-            handle.tag(),
-            false,
-            Entities::tokens_mut,
-            core::convert::identity,
-        )?;
+        // Its retraction is its Interest's Final, which names no key: what its row's key would
+        // name is let go of here, with the key.
+        let undeclared = self.undeclare_entity(handle.tag(), ListenerKind::Tokens)?;
         Some(Undeclared {
             id: undeclared.id,
-            taken: undeclared.taken,
+            taken: undeclared.taken.and_then(Listener::into_tokens),
             keyexpr: undeclared.keyexpr,
             named: undeclared.named,
             retraction: (),
@@ -6019,12 +5954,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Let go of the subscriber `handle` named, undeclared while a call of it ran, once that call
     /// ended last: its row, to drop where no lock is held.
     pub fn release_subscriber(&mut self, handle: SubscriberHandle) -> Option<Subscriber<F, P>> {
-        let (slots, column) = self.entities.samples_mut();
-        Some(
-            slots
-                .release(column, handle)?
-                .map_callback(Listener::Samples),
-        )
+        self.entities.release(handle, ListenerKind::Samples)
     }
 
     /// The next row of the relation of entities, of any kind, at or after `cursor` that was
@@ -6052,12 +5982,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Let go of the queryable `handle` named, undeclared while a call of it ran, once that call
     /// ended last: its row, to drop where no lock is held.
     pub fn release_queryable(&mut self, handle: QueryableHandle) -> Option<Subscriber<F, P>> {
-        let (slots, column) = self.entities.queries_mut();
-        Some(
-            slots
-                .release(column, handle.tag())?
-                .map_callback(Listener::Queries),
-        )
+        self.entities.release(handle.tag(), ListenerKind::Queries)
     }
 
     /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
@@ -6130,12 +6055,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: LivelinessSubscriberHandle,
     ) -> Option<Subscriber<F, P>> {
-        let (slots, column) = self.entities.tokens_mut();
-        Some(
-            slots
-                .release(column, handle.tag())?
-                .map_callback(Listener::Tokens),
-        )
+        self.entities.release(handle.tag(), ListenerKind::Tokens)
     }
 
     /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and

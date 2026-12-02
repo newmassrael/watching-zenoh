@@ -59,8 +59,7 @@ fn put<T, const S: u16, const M: usize, P: Storage>(
     kind: u8,
     value: T,
 ) -> Option<Handle<Test>> {
-    let mut vacant = slots.vacant(column, kind)?;
-    Some(vacant.insert(value).0)
+    slots.insert(column, kind, value).ok()
 }
 
 fn value<T: core::ops::Deref<Target = Row>>(row: Option<T>) -> Option<u32> {
@@ -73,8 +72,8 @@ fn value<T: core::ops::Deref<Target = Row>>(row: Option<T>) -> Option<u32> {
 /// row retired until its last unpin; walks of some kinds handing those alone; a row found by an
 /// address inside it; and every row left in a column dropped with the table.
 ///
-/// Turned red by `KindSlots::vacant` taking a slot for a kind its column does not keep or past the
-/// table's kinds, or keeping the slot of a refused column; by `KindColumn::take` not taking a place
+/// Turned red by `KindSlots::insert` taking a slot for a kind its column does not keep or past the
+/// table's kinds, or keeping the slot of a refused column; by `KindColumn::vacant` not taking a place
 /// freed again; by `KindSlots::get` reading a row through another kind's column; by
 /// `KindSlots::remove` freeing a pinned row; by `KindSlots::unpin` not handing back a retired row at
 /// its last pin; by `KindSlots::handle_over` naming another row; or by a column that does not drop
@@ -168,7 +167,9 @@ fn keeps_the_columns_contract<P: Storage>(rel: &mut Rel<P>, drops: &Rc<Cell<u32>
     assert_eq!(value(slots.pinned(shared, &pin)), Some(20));
     let mut cursor = 0;
     assert_eq!(
-        slots.next_retired(&mut cursor, KindMask::of(1)),
+        slots
+            .next_retired(&mut cursor, KindMask::of(1))
+            .map(|(handle, kind, _)| (handle, kind)),
         Some((b, 1))
     );
     let freed = slots
@@ -179,14 +180,13 @@ fn keeps_the_columns_contract<P: Storage>(rel: &mut Rel<P>, drops: &Rc<Cell<u32>
     assert_eq!(slots.held_of(1), 0);
     assert!(!slots.holds_slot(b));
 
-    {
-        let vacant = slots.vacant(shared, 1).expect("room for kind 1");
-        assert_eq!(vacant.handle().place(), b.place());
-    }
+    let taken = slots.take_slot(1, 0).expect("room for kind 1");
+    assert_eq!(taken.place(), b.place());
+    slots.give_slot(taken);
     assert_eq!(
         slots.held_of(1),
         0,
-        "a slot dropped unwritten counts nothing"
+        "a slot given back unwritten counts nothing"
     );
     let f = put(slots, shared, 1, row(70, drops)).expect("the place dropped unwritten");
     assert_eq!(f.place(), b.place());
@@ -323,7 +323,7 @@ fn a_growable_table_keeps_the_columns_contract() {
 
 /// A column is refused before a slot is taken, and a place taken for a slot refused holds no row,
 /// so it is free: a table at its slots' bound keeps its columns' room, and a full column keeps the
-/// slots'. Turned red by `KindSlots::vacant` writing a place the slots refused, or taking a slot it
+/// slots'. Turned red by `KindSlots::insert` writing a place the slots refused, or taking a slot it
 /// does not free when the column refuses.
 #[test]
 fn a_refused_insert_takes_nothing_from_either_side() {

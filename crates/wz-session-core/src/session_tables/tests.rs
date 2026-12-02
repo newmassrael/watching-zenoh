@@ -1201,12 +1201,12 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
-/// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped
-/// unput declares nothing and gives its slot back; an admission refused hands nothing back, the
-/// callback never having left its caller. Turned red by a place dropped unput that leaves a row
-/// or its slot taken, or a put that does not move the subscribers' epoch.
+/// A subscriber declared moves the subscribers' epoch and keeps its callback; one refused, past
+/// the last id or at a full table, declares nothing, takes no slot, moves no epoch and hands its
+/// callback back. Turned red by a refusal that leaves a row or its slot taken, or a declaration
+/// that does not move the subscribers' epoch.
 #[test]
-fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
+fn a_refused_subscriber_declares_nothing_and_hands_its_callback_back() {
     let mut tables = Tables::new();
     tables.limit_to(&TableRows {
         subscribers: 1,
@@ -1214,17 +1214,21 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
     });
     let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
     let start = epoch(&tables);
-    let place = tables
-        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
-        .expect("a table of one has room");
-    drop(place);
+    let next = tables.next_entity_id();
+    tables.entity_ids_from(None);
+    let refused = tables
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 3)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::IdsExhausted, 3)
+    );
     assert_eq!(tables.subscribers().len(), 0);
     assert_eq!(epoch(&tables), start, "nothing was declared");
+    tables.entity_ids_from(next);
     let declared = tables
-        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
-        .expect("the slot is free again")
-        .put(4)
-        .expect("put");
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 4)
+        .expect("the slot is free");
     assert_eq!(epoch(&tables), start.wrapping_add(1));
     assert_eq!(
         tables
@@ -1234,12 +1238,14 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
         Some(4)
     );
     assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
+    let refused = tables
+        .declare_subscriber("c", Locality::Any, KeyForm::default(), 5)
+        .unwrap_err();
     assert_eq!(
-        tables
-            .admit_subscriber("c", Locality::Any, KeyForm::default())
-            .err(),
-        Some(RegisterError::TableFull)
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 5)
     );
+    assert_eq!(tables.subscribers().len(), 1);
 }
 
 #[cfg(feature = "keyexpr-wildcard-single")]
@@ -8082,18 +8088,20 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     assert_eq!(subscriber.id, 1, "no id spent");
 }
 
-/// An entity takes the hold of each declaration its key names once, at its put: an admitted place
-/// holds nothing, so dropped unput it leaves the count as it was; a row put keeps its hold; a
+/// An entity takes the hold of each declaration its key names once, as it is declared: one refused
+/// before its holds are taken leaves the count as it was; a row declared keeps its hold; a
 /// declaration that is both the key's prefix and its own is held once; and a refusal for one full
-/// count gives back the hold it took of the other, where it lies, keeping none.
+/// count gives back the hold it took of the other, where it lies, keeping none, with its id and
+/// its slot.
 ///
 /// # Control
 ///
-/// The first put, which holds the prefix once. A place that takes its holds at the admission and
-/// keeps them unput reds `nothing held unput`; one that holds a declaration twice reds
-/// `held once`; a refusal that keeps the prefix's hold reds `the prefix's hold given back`.
+/// The first declaration, which holds the prefix once. A refusal that keeps a hold it took reds
+/// `nothing held refused`; a declaration that holds a declaration twice reds `held once`; a
+/// refusal that keeps the prefix's hold reds `the prefix's hold given back`, and one that keeps
+/// the slot it took reds `and its slot`.
 #[test]
-fn an_entity_holds_each_declaration_once_from_its_put() {
+fn an_entity_holds_each_declaration_once_from_its_declaration() {
     let mut tables = Tables::new();
     let declared = tables.declare_keyexpr("demo/h").unwrap();
     let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
@@ -8102,20 +8110,20 @@ fn an_entity_holds_each_declaration_once_from_its_put() {
         own: None,
         retraction: Retraction::ById,
     };
-    let place = tables
-        .admit_subscriber("demo/h/x", Locality::Any, form)
-        .unwrap();
-    drop(place);
+    let first = tables.next_entity_id();
+    tables.entity_ids_from(None);
+    assert!(tables
+        .declare_subscriber("demo/h/x", Locality::Any, form, 0)
+        .is_err());
     assert_eq!(
         holds(&tables, declared.handle),
         Some(1),
-        "nothing held unput"
+        "nothing held refused"
     );
+    tables.entity_ids_from(first);
     tables
-        .admit_subscriber("demo/h/x", Locality::Any, form)
-        .unwrap()
-        .put(1)
-        .expect("put");
+        .declare_subscriber("demo/h/x", Locality::Any, form, 1)
+        .expect("declared");
     assert_eq!(
         holds(&tables, declared.handle),
         Some(2),
@@ -8131,6 +8139,7 @@ fn an_entity_holds_each_declaration_once_from_its_put() {
     let full = tables.declare_keyexpr("demo/h/f").unwrap();
     while tables.retain_keyexpr(full.handle) {}
     let next = tables.next_entity_id();
+    let rows = tables.subscribers().len();
     let refusing = KeyForm {
         own: Some(OwnDeclaration::held(full.handle)),
         ..form
@@ -8146,6 +8155,7 @@ fn an_entity_holds_each_declaration_once_from_its_put() {
         "the prefix's hold given back"
     );
     assert_eq!(tables.next_entity_id(), next, "and its id");
+    assert_eq!(tables.subscribers().len(), rows, "and its slot");
 }
 
 /// The declaration at `handle` as an entity's put finds it: its handle and its count.
