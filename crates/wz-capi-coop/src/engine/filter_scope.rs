@@ -129,6 +129,48 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach of a get made with `opts`: narrowed to the face of the node they address, and to
+    /// no group, as [`Self::of_publish`] narrows a write addressed to one; as it is otherwise, and
+    /// in a build that asks no addressed get, which refuses one before its reach is read
+    /// (`link_sets::refused_of_query`, which refuses a target that names no node as well).
+    #[cfg(feature = "query")]
+    pub(super) fn of_query(
+        self,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+    ) -> Self {
+        #[cfg(feature = "publish-target")]
+        {
+            Self {
+                node: opts
+                    .target_peer
+                    .as_deref()
+                    .and_then(|node| SessionZid::new(node).ok())
+                    .or(self.node),
+                ..self
+            }
+        }
+        #[cfg(not(feature = "publish-target"))]
+        {
+            let _ = opts;
+            self
+        }
+    }
+
+    /// Whether the call is addressed to one node: a get addressed to one asks none of the session's
+    /// own queryables, as it asks no face but that node's.
+    #[cfg(all(feature = "query", feature = "local-queryable"))]
+    pub(super) fn addressed(self) -> bool {
+        #[cfg(feature = "publish-target")]
+        {
+            self.node.is_some()
+        }
+        #[cfg(not(feature = "publish-target"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
     /// This reach of a write of an entity whose write filter's row is addressed to `node`
     /// (`SessionEngine::address_write_filter`): narrowed as [`Self::of_publish`] narrows a write
     /// addressed to it, unless the write names a node of its own, which it goes to instead. As it

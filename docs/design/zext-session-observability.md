@@ -451,11 +451,12 @@ profile names it with its size row.
   commit with its tests. Section 2's lost-frame count follows in a commit of its own, with the word
   of the link's transmit half it reads; section 5 lands without the report and with `fallback`
   taking 0 alone, as section 6 says.
-- Section 6's report is `zext_send_report_t` of the publication options' lane; it lands after that
-  lane, and the member is appended to `zext_get_options_t` past the others if the struct lands first.
-  Its destination on the cooperative engine and its group fallback need the engine's fan of legs to
-  honour a target, which it refuses today (`StatementNotHonoured::TargetPeer`); until then the door
-  answers `ZEXT_ERR_UNSUPPORTED` there for a destination, as `zext_get_to_peer` does.
+- Section 6's destination is honoured on the cooperative engine: a get addressed to one node is asked
+  of that node's face alone, of no group and of none of the session's own queryables, with the face
+  test an addressed write makes (`publish-target`, which `get-to-peer` selects), and a node no face
+  reaches is asked nothing; a target that names no node is refused by name. The group fallback and
+  the report (`zext_send_report_t` of the publication options' lane, appended to
+  `zext_get_options_t` past the others) are not landed: `fallback` still takes 0 alone.
 - Section 4 landed in its own commit: the key held by both engines, the phase carried from the
   catch-up and the live paths, the undeclaration's key handed to the observers by the peer tables.
 - Sections 7, 8 and 9 change what an engine carries; each is its own commit, and what is not

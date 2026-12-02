@@ -225,27 +225,30 @@ pub(super) fn refused_of_publish(
 }
 
 /// What this engine refuses of a query's statements, by name: a set of links where
-/// `refuses_links` says the session does not honour one, asked only of a query that states a set,
-/// and a target node always.
+/// `refuses_links` says the session does not honour one (every set in a build without
+/// `link-sets`), asked only of a query that states a set, and a target node in a build without
+/// `publish-target`, whose face test is the one an addressed write makes, or one that names no
+/// node: asking every face would widen it.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
     #[cfg(feature = "link-sets")]
-    {
-        if opts.links.is_restricted() && refuses_links() {
-            return Err(StatementNotHonoured::Links);
-        }
-        if opts.target_peer.is_some() {
-            return Err(StatementNotHonoured::TargetPeer);
-        }
-        Ok(())
-    }
+    let links_refused = opts.links.is_restricted() && refuses_links();
     #[cfg(not(feature = "link-sets"))]
-    {
+    let links_refused = {
         let _ = refuses_links;
-        StatementNotHonoured::of_query(opts)
+        opts.links.is_restricted()
+    };
+    if links_refused {
+        return Err(StatementNotHonoured::Links);
+    }
+    match opts.target_peer.as_deref() {
+        None => Ok(()),
+        #[cfg(feature = "publish-target")]
+        Some(node) if wz_session_core::session_zid::SessionZid::new(node).is_ok() => Ok(()),
+        Some(_) => Err(StatementNotHonoured::TargetPeer),
     }
 }
 
@@ -373,8 +376,9 @@ mod tests {
         );
     }
 
-    /// A query's set is refused only where the session does not honour one, and a target node
-    /// always. The CONTROL is the query that states nothing.
+    /// A query's set is refused only where the session does not honour one, a target node where
+    /// the build asks none alone, and a target that names no node in every build. The CONTROL is
+    /// the query that states nothing.
     #[cfg(feature = "query")]
     #[test]
     fn a_querys_set_is_refused_only_where_the_session_honours_none() {
@@ -390,12 +394,25 @@ mod tests {
             refused_of_query(&limited, || true),
             Err(StatementNotHonoured::Links)
         );
-        assert_eq!(
+        let addressed =
             refused_of_query(&QueryOptionsOf::default().with_target_peer([0xc3]), || {
                 false
-            }),
-            Err(StatementNotHonoured::TargetPeer)
-        );
+            });
+        if cfg!(feature = "publish-target") {
+            assert_eq!(addressed, Ok(()), "a node the build asks alone");
+        } else {
+            assert_eq!(addressed, Err(StatementNotHonoured::TargetPeer));
+        }
+        for names_none in [Vec::new(), vec![0xc3; 17]] {
+            assert_eq!(
+                refused_of_query(
+                    &QueryOptionsOf::default().with_target_peer(names_none),
+                    || false
+                ),
+                Err(StatementNotHonoured::TargetPeer),
+                "a target that names no node is refused in every build"
+            );
+        }
     }
 }
 

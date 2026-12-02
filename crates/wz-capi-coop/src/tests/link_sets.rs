@@ -705,8 +705,9 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     });
 }
 
-/// A get limited to a link on a session whose policy is off, or addressed to one node, is refused
-/// by that statement, and its callback is never called.
+/// A get limited to a link on a session whose policy is off, or addressed to one node where the
+/// build asks none alone (to none at all where it does), is refused by that statement, and its
+/// callback is never called.
 #[cfg(feature = "query")]
 #[test]
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
@@ -724,7 +725,11 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
             StatementNotHonoured::Links,
         ),
         (
-            QueryOptions::default().with_target_peer([0xc3]),
+            QueryOptions::default().with_target_peer(if cfg!(feature = "publish-target") {
+                Vec::new()
+            } else {
+                vec![0xc3]
+            }),
             StatementNotHonoured::TargetPeer,
         ),
     ] {

@@ -981,8 +981,10 @@ config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
 # `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
 # `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
-# target and the `targeted-query` policy still refuses one by name.
-get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
+# target and the `targeted-query` policy still refuses one by name. The cooperative engine asks
+# the node's face alone with the face test of an addressed write (its `publish-target`), selected
+# here where that engine is the build's.
+get-to-peer = ["query", "wz-capi-core?/get-to-peer", "wz-capi-coop?/publish-target"]
 # `get-options`: `zext_get` and `zext_liveliness_get`, a get whose program is told how it ended.
 get-options = ["unstable-api", "query", "wz-capi-core?/get-options"]
 # `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run

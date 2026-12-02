@@ -9275,7 +9275,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session
             .faces
             .placed()
-            .filter(|(_, place)| place.face.up(place.row).is_some() && reach.face(place.row))
+            .filter(|(_, place)| {
+                place.face.up(place.row).is_some()
+                    && reach.face(place.row)
+                    && reach.reaches_peer(|| {
+                        place
+                            .face
+                            .facts(place.row)
+                            .and_then(|facts| facts.peer.as_ref())
+                    })
+            })
             .filter_map(|(_, place)| place.face.id(place.row))
             .filter(|id| after.is_none_or(|after| *id > after))
             .min()
@@ -15476,19 +15485,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // destination admits neither or because no link is up, is over at once. Each leg is issued
         // under the session's lock and no lock is held between two of them.
         //
-        // A query addressed to one node is refused by that statement, and one limited to some
-        // links where the session honours no set: asking every link would widen it.
+        // A query limited to some links where the session honours no set is refused by that
+        // statement, and one addressed to a node where the build asks none alone: asking every
+        // link would widen it.
         if let Some(opts) = asked_for.opts {
             link_sets::refused_of_query(opts, || self.refuses_links())?;
         }
         // The faces and groups the get is asked of: those of its set, and of a querier's under
-        // `write-filter-scope = link` those whose peers declared what its filter counts.
+        // `write-filter-scope = link` those whose peers declared what its filter counts; of a
+        // query addressed to one node, that node's face alone and no group.
         let reach = Reach::new(
             asked_for.links,
             asked_for
                 .filtered
                 .map(|plane| FilterMatch::counting(plane, keyexpr)),
         );
+        let reach = match asked_for.opts {
+            Some(opts) => reach.of_query(opts),
+            None => reach,
+        };
         // A fan cancelled before a leg is issued issues none: the get reached nobody, and its
         // callback is told it was cancelled.
         if fan.is_some_and(CancellableFan::is_cancelled) {
@@ -15583,10 +15598,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         refused = true;
                         return LegTurn::Done;
                     }
+                    // A query addressed to one node asks none of the session's own queryables.
                     #[cfg(feature = "local-queryable")]
-                    if asked_for
-                        .opts
-                        .is_some_and(|opts| opts.allowed_destination.allows_local())
+                    if !reach.addressed()
+                        && asked_for
+                            .opts
+                            .is_some_and(|opts| opts.allowed_destination.allows_local())
                     {
                         // The session's own request ids are a space of their own: the leg is
                         // registered in the session's own pending gets (`Legs::local`) and

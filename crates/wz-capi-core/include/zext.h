@@ -1346,8 +1346,8 @@ z_result_t zext_decl_watch_declare_with_options(
  * returns. ZEXT_ERR_POLICY_OFF when the targeted-query policy is off;
  * Z_ERR_INVALID for an all-zero peer; Z_ERR_NULL for a NULL peer;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot address a get to
- * one node (the cooperative engine); each sends nothing. Otherwise what z_get
- * answers.
+ * one node; each sends nothing. Otherwise what z_get answers. Both engines
+ * address one.
  *
  * Declared where the drop-in header declares z_get: its types are the query
  * plane's, which a header without Z_FEATURE_QUERY does not have. */

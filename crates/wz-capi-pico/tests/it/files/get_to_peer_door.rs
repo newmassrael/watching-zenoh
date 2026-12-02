@@ -4,7 +4,7 @@
 //! A get addressed to one node through the C door (`zext_get_to_peer`): a session that listens,
 //! and two peers that dial it and each answer on the same key.
 //!
-//! What is held, in the build the test runs in: a plain `z_get` reaches both answering peers (the
+//! What is held, in the build the test runs in, on either engine: a plain `z_get` reaches both answering peers (the
 //! control, without which a silent queryable would pass every arm below); with the
 //! `targeted-query` policy on, a get addressed to one of them asks that one and not the other, and
 //! one addressed to a node with no link asks nobody and completes; with the policy off, the door
@@ -13,7 +13,6 @@
 
 #![cfg(all(
     feature = "get-to-peer",
-    feature = "engine-tokio",
     feature = "peer",
     feature = "query",
     feature = "queryable"

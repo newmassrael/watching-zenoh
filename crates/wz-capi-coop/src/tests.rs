@@ -4949,6 +4949,15 @@ mod link_facts;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A get addressed to one node, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "publish-target",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod get_target;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
