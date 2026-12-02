@@ -66,6 +66,11 @@ impl MulticastSocket for WindowsUdpSocket {
     }
 
     #[cfg(feature = "host-multicast")]
+    fn rest_input_wait(&self) {
+        WindowsUdpSocket::rest_input_wait(self);
+    }
+
+    #[cfg(feature = "host-multicast")]
     fn set_multicast_loopback(&self, on: bool) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::set_multicast_loopback(self, on)
     }

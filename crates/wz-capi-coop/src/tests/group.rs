@@ -2423,6 +2423,32 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
+    /// A read that waits over the session's links after a read waited in a group's receive names
+    /// the group's input to that wait again first, once, and the reads after it name nothing, as no
+    /// read waited in the receive since. CONTROL: the reads before any read waited in a receive
+    /// name nothing. Turned red by a wait over the links made with the input left out of it
+    /// (`CoopEngine::pump_wait` without its `rest_groups_on_their_input`), which on Winsock waits
+    /// on an event no datagram sets, or by one that names it again at every wait.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_wait_over_the_links_after_one_in_a_groups_receive_names_the_groups_input_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, _stack, _transport) = open_alone(PosixClock, 1);
+        let rested = || member.takes.group_inputs_rested.load(SeqCst);
+        for _ in 0..3 {
+            SessionDrive::read(&*member, false).expect("the session is open");
+        }
+        assert_eq!(rested(), 0, "CONTROL: no read waited in a receive");
+        member.owe_group_inputs();
+        SessionDrive::read(&*member, false).expect("the session is open");
+        assert_eq!(rested(), 1, "the one group's input named again");
+        for _ in 0..3 {
+            SessionDrive::read(&*member, false).expect("the session is open");
+        }
+        assert_eq!(rested(), 1, "named once, not at every wait");
+        SessionDrive::close(&*member);
+    }
+
     /// A read that waits in its group's receive asks after each datagram whether the session owes
     /// it a turn of its own, off the session's due word with no take of the session's lock, at any
     /// reading of the clock; a closed session owes the read its end, asked with no take either.

@@ -1915,6 +1915,11 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(all(not(wz_round), feature = "group"))]
     joins_groups: bool,
+    /// Whether a read waited in a group's receive since the groups' inputs were last named to a
+    /// wait over the session's links again (`CoopEngine::rest_groups_on_their_input`): what a
+    /// read that waits over those links owes first.
+    #[cfg(all(not(wz_round), feature = "group"))]
+    groups_rest_owed: AtomicBool,
     core: CoreLock<L, C>,
     /// The waits for room of the faces that are up, asked by a publish that may be dropped while
     /// another holds the session ([`Self::live_to_publish`]), how long it waits
@@ -2149,6 +2154,10 @@ pub(crate) struct Takes {
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_steps_own_clock: core::sync::atomic::AtomicUsize,
+    /// The groups' rows whose input a read named to its wait over the session's links again after
+    /// a read waited in a group's receive (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_inputs_rested: core::sync::atomic::AtomicUsize,
     /// The events of a group's step handed with the lock the step is made under let go of: those
     /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
     #[cfg(all(not(wz_round), feature = "group", feature = "threads"))]
@@ -6546,13 +6555,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, actions);
-            for (rid, qos) in
-                registry::take_pending_final_rids(&hand.state.matching, &mut hand.state.faces, face)
-            {
-                if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                    actions.send_response_final(rid, qos);
-                }
-            }
+            registry::drain_pending_finals(
+                &hand.state.matching,
+                &mut hand.state.faces,
+                face,
+                &mut |rid, qos| {
+                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
+                        actions.send_response_final(rid, qos);
+                    }
+                },
+            );
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
@@ -10967,6 +10979,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).groups_told).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
+            #[cfg(all(not(wz_round), feature = "group"))]
+            addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
@@ -11058,6 +11072,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     groups_told: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
                     joins_groups: _,
+                #[cfg(all(not(wz_round), feature = "group"))]
+                    groups_rest_owed: _,
                 core: _,
                 rooms: _,
                 wait_before_drop_us: _,

@@ -44,6 +44,16 @@
           "states": 30241
         },
         {
+          "config": "AppTransport_two_links.cfg",
+          "expect": "holds",
+          "states": 667097
+        },
+        {
+          "config": "AppTransport_two_links_live.cfg",
+          "expect": "holds",
+          "states": 667097
+        },
+        {
           "config": "AppTransport_without_see_writables.cfg",
           "expect": "violates",
           "invariant": "BlockedOwed",

@@ -233,15 +233,18 @@ unsafe impl<Pl> PlaceStore<Pl> for Allocated<Pl> {
 /// (the session's maker of each face's row), and `R`, the rows of the peers each face holds
 /// beside its own ([`PeerRows`], or [`NoPeers`] for a session whose faces hold none). See the
 /// module.
+// `repr(C)`, the kinds last: every field the table's code reads lies at the same offset for every
+// `N`, which only the kinds' storage is sized by (R4800: a capacity is data, not code).
+#[repr(C)]
 pub struct FaceTable<Pl, S: PlaceStore<Pl>, const N: usize, M = (), R: FacePeerRows = NoPeers> {
-    /// The kind of face each of the `N` places holds, `None` for a free one, walked through the
-    /// count the rows keep, so the table's code is the same whatever `N` is.
-    kinds: PlacedRows<Option<FaceKind>, N>,
     store: S,
     maker: M,
     peers: R,
     /// The table owns the value of each held place.
     _values: PhantomData<Pl>,
+    /// The kind of face each of the `N` places holds, `None` for a free one, walked through the
+    /// count the rows keep, so the table's code is the same whatever `N` is.
+    kinds: PlacedRows<Option<FaceKind>, N>,
 }
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
@@ -651,10 +654,13 @@ impl PeerChain {
 /// only as a peer first takes it, so the rows past the most peers held at once are never written
 /// and an arena's pages under them stay as the arena was handed. The chains are walked through
 /// the count they keep ([`PlacedRows`]), so their code is the same whatever `FN` is.
+// `repr(C)`, the chains last: the rows' handle and the count lie at the same offsets for every
+// `FN`, which only the chains' storage is sized by (R4800).
+#[repr(C)]
 pub struct PeerRows<const PN: usize, const FN: usize, P: Storage = Profile> {
     rows: BoundedVec<Option<PeerRow>, PN, P>,
-    chains: PlacedRows<PeerChain, FN>,
     arrivals: u64,
+    chains: PlacedRows<PeerChain, FN>,
 }
 
 impl<const PN: usize, const FN: usize, P: Storage> Default for PeerRows<PN, FN, P> {

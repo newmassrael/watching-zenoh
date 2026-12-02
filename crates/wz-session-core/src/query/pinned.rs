@@ -478,9 +478,8 @@ mod tests {
             !tables.pin_queryables(&mut again, &mut unwritten, |row| Some(row.0)),
             "room for two calls of four"
         );
-        unwritten.reverse();
         assert_eq!(
-            (unwritten.pop(), unwritten.pop(), unwritten.pop()),
+            (unwritten.take(), unwritten.take(), unwritten.take()),
             (Some(1), Some(3), None),
             "the first two rows on the key, in the table's order"
         );

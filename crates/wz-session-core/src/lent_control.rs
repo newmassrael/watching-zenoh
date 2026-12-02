@@ -61,7 +61,7 @@
 
 use sce_forge_runtime::codec::{Bounded, CodecError};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{SceBytes, SceSink, SliceSink};
+use sce_forge_runtime::codec::{SceSink, SliceSink};
 use sce_forge_runtime::heapless::Vec as HeaplessVec;
 use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::lent::{
@@ -116,20 +116,21 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 
 // ── Declare ──────────────────────────────────────────────────────────────────
 
-/// The body of an `ext_keyexpr` extension, made in an array on the caller's
-/// stack: `[inner header | VLE(mapping id) | suffix]`, the bytes
+/// The body of an `ext_keyexpr` extension, written where its caller keeps it:
+/// `[inner header | VLE(mapping id) | suffix]`, the bytes
 /// `crate::declare_ext_keyexpr::build_ext_wireexpr` makes in a `Vec`. A
 /// retraction that NAMES the key it retracts (`undeclare_*_naming`) borrows it.
 ///
-/// The body is written through the codec's own sink (`SliceSink`), so the VLE is
+/// The head is written through the codec's own sink (`SliceSink`), so the VLE is
 /// the one every generated codec writes and not a second implementation of it.
+/// The body is held in [`PlacedBytes`](crate::bounded::PlacedBytes), its length
+/// first and its room read as a value, and named in place ([`Self::name`]) rather
+/// than made and returned: no frame or copy of the body's room is on the way, so
+/// its code is one body for every `MAX_KEYEXPR_BYTES` (R4800).
 #[cfg(feature = "codec-declare")]
 #[derive(Clone)]
 pub struct NamedKeyexpr {
-    body: Bounded<
-        SceBytes<NAMED_KEYEXPR_BYTES, sce_forge_runtime::portable::Inline>,
-        NAMED_KEYEXPR_BYTES,
-    >,
+    body: crate::bounded::PlacedBytes<NAMED_KEYEXPR_BYTES>,
 }
 
 /// The longest `ext_keyexpr` body a [`NamedKeyexpr`] holds: the inner header, a
@@ -137,21 +138,36 @@ pub struct NamedKeyexpr {
 /// [`crate::caps::MAX_KEYEXPR_BYTES`], the longest keyexpr a session keeps text
 /// for.
 #[cfg(feature = "codec-declare")]
-pub const NAMED_KEYEXPR_BYTES: usize = 1 + 9 + crate::caps::MAX_KEYEXPR_BYTES;
+pub const NAMED_KEYEXPR_BYTES: usize = NAMED_KEYEXPR_HEAD + crate::caps::MAX_KEYEXPR_BYTES;
+
+/// The inner header and the longest VLE of a mapping id: the head of a [`NamedKeyexpr`]'s body.
+#[cfg(feature = "codec-declare")]
+const NAMED_KEYEXPR_HEAD: usize = 1 + 9;
 
 #[cfg(feature = "codec-declare")]
 impl NamedKeyexpr {
-    /// The body for the key `mapping_id` + `suffix` (`0` + the whole keyexpr names
-    /// a literal). `CodecError::BufferOverflow` when `suffix` is longer than `limit`,
-    /// the session's `MAX_KEYEXPR_BYTES`
+    /// A body that names nothing yet, nothing of it written: what [`Self::name`] names a key
+    /// in, where its caller keeps it.
+    pub const fn empty() -> Self {
+        Self {
+            body: crate::bounded::PlacedBytes::new(),
+        }
+    }
+
+    /// Name the key `mapping_id` + `suffix` (`0` + the whole keyexpr names a
+    /// literal), in place of what the body named. `CodecError::BufferOverflow` when
+    /// `suffix` is longer than `limit`, the session's `MAX_KEYEXPR_BYTES`
     /// ([`SessionLimits::max_keyexpr_bytes_held`](crate::limits::SessionLimits::max_keyexpr_bytes_held)):
-    /// the refusal of a key this session holds no text for, never a truncated one. The
-    /// limit's domain keeps it at most the capacity the body is sized by.
-    pub fn new(
+    /// the refusal of a key this session holds no text for, never a truncated one, with
+    /// the body naming nothing. The limit's domain keeps it at most the capacity the
+    /// body is sized by.
+    pub fn name(
+        &mut self,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
         limit: crate::limits::MaxKeyexprBytesHeld,
-    ) -> Result<Self, CodecError> {
+    ) -> Result<(), CodecError> {
+        self.body.clear();
         // The bound is on the suffix, whatever the id's VLE costs: a key is
         // refused by what it IS, not by how wide the id beside it happens to be.
         // The value is compared even where the build fixes it: the body is wider than the
@@ -159,8 +175,8 @@ impl NamedKeyexpr {
         if !limit.get().admits(suffix.len()) {
             return Err(CodecError::BufferOverflow);
         }
-        let mut body = [0u8; NAMED_KEYEXPR_BYTES];
-        let mut sink = SliceSink::new(&mut body);
+        let mut head = [0u8; NAMED_KEYEXPR_HEAD];
+        let mut sink = SliceSink::new(&mut head);
         let has_suffix = if suffix.is_empty() {
             0
         } else {
@@ -168,15 +184,35 @@ impl NamedKeyexpr {
         };
         sink.write_u8(crate::declare_ext_keyexpr::INNER_IS_LOCAL | has_suffix)?;
         sink.write_vle_u64(u64::from(mapping_id))?;
-        sink.write_bytes(suffix.as_bytes())?;
-        // Held within the bound its buffer is sized by, so the entry lends it
+        let head = sink.into_written();
+        // Held within the bound its storage is sized by, so the entry lends it
         // to the `ZBuf` with no check.
-        let body = Bounded::from_slice(sink.into_written())?;
-        Ok(Self { body })
+        let named = self
+            .body
+            .push(head)
+            .and_then(|()| self.body.push(suffix.as_bytes()));
+        if named.is_err() {
+            self.body.clear();
+            return Err(CodecError::BufferOverflow);
+        }
+        Ok(())
+    }
+
+    /// The body for the key `mapping_id` + `suffix`, made and returned whole: [`Self::name`]
+    /// on an empty body. A holder that keeps the body where it names it calls `name` there and
+    /// copies no body's room.
+    pub fn new(
+        mapping_id: crate::wire_id::ExprId,
+        suffix: &str,
+        limit: crate::limits::MaxKeyexprBytesHeld,
+    ) -> Result<Self, CodecError> {
+        let mut named = Self::empty();
+        named.name(mapping_id, suffix, limit)?;
+        Ok(named)
     }
 
     /// The body for a LITERAL keyexpr (mapping id `0`), the form a sourced
-    /// retraction carries.
+    /// retraction carries, as [`Self::new`] makes it.
     pub fn literal(
         keyexpr: &str,
         limit: crate::limits::MaxKeyexprBytesHeld,
@@ -192,7 +228,8 @@ impl NamedKeyexpr {
             header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
             body: ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
                 value_len: value.len() as u64,
-                value: Bounded::widened(value),
+                // A zbuf's bound is past any length a slice has, so every body is within it.
+                value: Bounded::new(value).unwrap_or_default(),
             }),
         }
     }

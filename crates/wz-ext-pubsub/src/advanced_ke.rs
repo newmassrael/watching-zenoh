@@ -233,13 +233,15 @@ pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
 pub type AdvKey = FixedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>;
 
 /// The key every publisher of `base` is detected on, `<base>/@adv/pub/**`
-/// ([`write_publisher_detection_ke`]), written where its caller keeps it: the one writer of it for
-/// the subscriber's heartbeat and late-publisher subscriptions and for the C ABIs' detection
-/// doors. `None` for a key longer than a session stores, which no session would declare.
-pub fn publisher_detection_key(base: &str) -> Option<AdvKey> {
-    let mut key = AdvKey::new();
-    write_publisher_detection_ke(&mut key, base);
-    (!key.overflowed()).then_some(key)
+/// ([`write_publisher_detection_ke`]), written in `key`, where its caller keeps it, and read from
+/// it: the one writer of it for the subscriber's heartbeat and late-publisher subscriptions and for
+/// the C ABIs' detection doors. `None` for a key longer than a session stores, which no session
+/// would declare. The key is written in place and not returned, so no copy of a key's room is
+/// made on the way (R4800).
+pub fn publisher_detection_key<'k>(base: &str, key: &'k mut AdvKey) -> Option<&'k str> {
+    key.clear();
+    write_publisher_detection_ke(key, base);
+    key.finish().ok()
 }
 
 /// `true` when a DERIVED `@adv` keyexpr may go on the wire.
@@ -359,15 +361,16 @@ mod tests {
             Ok(publisher_detection_ke("demo/**").as_str())
         );
 
+        let mut key = super::AdvKey::new();
         assert_eq!(
-            super::publisher_detection_key("demo/**")
-                .map(|key| key.prefix() == publisher_detection_ke("demo/**")),
+            super::publisher_detection_key("demo/**", &mut key)
+                .map(|key| key == publisher_detection_ke("demo/**")),
             Some(true),
             "the detection key is the grammar's, written in place"
         );
         let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
         assert!(
-            super::publisher_detection_key(&long).is_none(),
+            super::publisher_detection_key(&long, &mut key).is_none(),
             "a detection key longer than a session stores is none"
         );
 
