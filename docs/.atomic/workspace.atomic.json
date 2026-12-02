@@ -11311,6 +11311,27 @@
       "carry_forward_bullets": [
         "debt-coop-session-turns-size: 1,089 bytes of the turns left in the sessions area."
       ]
+    },
+    "Round 4830": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): listeners and the links the program accepts on them are in the program transport's promise and protocol, checked by TLC with a configuration failing without each of their three parts, and proved with TLAPS for every size, the proofs now one module per action; the writer remainder and the drive thread remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport.tla and AppTransportService.tla: listeners carry nothing; Accept (only on a listener that is up), TakeAccept, and a Release that lets the untaken accepted links of a listener go in the same step; parts AcceptOnlyOnUpListener, ReleaseAcceptedWithListener, ListenerCarriesNothing; IndInv L37 to L39; progress AcceptedLetGo; the promise's Accept, Take and pending.",
+        "Six configurations: accept, accept_datagram, accept_live hold; one per part fails as models.json declares. Apalache gains ConstInitAccept and IndInvRA (with RefInv).",
+        "docs/formal/app-transport/proof/: the TLAPS proofs, one module per action for IndInv and for the refinement, with a base and two modules that assemble them; README.md says how to run them; the debt keeps the writer remainder and the drive thread."
+      ],
+      "verification_bullets": [
+        "tlapm (1.6.0-pre at 8759f9cb) --method smt --stretch 5 on the 44 modules of proof/ with no cache: 9224 obligations, all proved (6674 for IndInv, 2550 for the refinement), 14 minutes.",
+        "TLC 1.7.4: all twenty configurations answer as models.json declares (accept 47938, accept_datagram 176166, accept_live 47938 distinct states; the earlier ones as before).",
+        "Apalache 0.63.0: base and step of IndInvRA and implies of Safety at ConstInit, ConstInitWide and ConstInitAccept, EXITCODE OK.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The writer remainder (the cooperative engine's lent run, one lender at a time, given back by what was taken) and the drive thread of the application-driven mode are the next items of the transport debt."
+      ]
     }
   },
   "inventory_entries": {
