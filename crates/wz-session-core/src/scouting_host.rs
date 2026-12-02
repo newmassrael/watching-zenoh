@@ -1184,7 +1184,7 @@ pub const SCOUT_TICK_MS: u64 = 50;
 
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
 /// writes it (`udp/[ff05::231]:7446`). The text is cut by the grammar's one reader of an endpoint
-/// ([`crate::locator_grammar::read_endpoint`]) and the address read by the image's one reader of
+/// ([`crate::endpoint::read_endpoint`]) and the address read by the image's one reader of
 /// address text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s
 /// `FromStr` reads, so a scout links no second reader of either.
 ///
@@ -1192,8 +1192,8 @@ pub const SCOUT_TICK_MS: u64 = 50;
 /// unsupported locator FAILS the scout rather than silently falling back to the default group: a
 /// scout that searches somewhere the caller did not ask about is worse than an error.
 pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
-    let parts = crate::locator_grammar::read_endpoint(locator);
-    if parts.scheme != "udp" || parts.tail {
+    let parts = crate::endpoint::read_endpoint(locator);
+    if parts.scheme != crate::endpoint::Scheme::Udp || parts.tail {
         return None;
     }
     let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())?;

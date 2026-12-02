@@ -24,21 +24,16 @@ pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 const PAIR_SEPARATOR: u8 = b';';
 const KEY_SEPARATOR: u8 = b'=';
 
-/// Where the first `byte`, an ASCII byte, lies in `text`. Out of line: the search is one body
-/// every cut of a locator's or a config's text calls, read when a session opens and never on a
-/// frame, where in line it was a copy of its own in each reader.
-#[inline(never)]
-fn find_byte(text: &str, byte: u8) -> Option<usize> {
-    text.bytes().position(|at| at == byte)
-}
-
 /// `text` before and after its first `byte`, an ASCII byte, which neither half keeps; `None`
 /// when it holds none. The one cut of every reader of a locator's text: the halves are taken
 /// without asking again whether the cut lies between two characters, since an ASCII byte is a
-/// whole character, and that question would be a copy of its own at each inlined cut.
+/// whole character. Out of line, the search with it: every cut of a locator's or a config's text
+/// calls it, read when a session opens and never on a frame, where in line the search and the
+/// halves were a copy of their own in each reader.
+#[inline(never)]
 pub fn split_once_byte(text: &str, byte: u8) -> Option<(&str, &str)> {
     debug_assert!(byte.is_ascii());
-    let at = find_byte(text, byte)?;
+    let at = text.bytes().position(|found| found == byte)?;
     // SAFETY: the byte at `at` is the ASCII `byte`, a whole character, so `at` lies on a character
     // boundary of `text`, and so does the end of that byte, the start of what follows it in
     // `rest`, at most at its end.
@@ -89,51 +84,11 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
-/// An endpoint's text cut into the parts of zenoh's grammar,
-/// `<scheme>/<address>[?<metadata>][#<config>]` (`commons/zenoh-protocol/src/core/endpoint.rs`
-/// @ `string is hence in the form of`), as
-/// views into the text. The one reader of an endpoint every reader of one goes through: the pico
-/// doors' reading of a link's config keys, the cooperative runtime's readers of a dial and of an
-/// address, and the scout's reading of its group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EndpointParts<'a> {
-    /// `<scheme>/<address>`, the text before its first `?` or `#`, as zenoh-pico's link names
-    /// the locator it opens.
-    pub locator: &'a str,
-    /// The locator before its first `/`; empty when it names none.
-    pub scheme: &'a str,
-    /// The locator after its first `/`; the whole locator when it names no scheme.
-    pub address: &'a str,
-    /// Between a `?` that comes before every `#` and the first `#` — zenoh `metadata()`
-    /// (endpoint.rs:39-47); empty without one.
-    pub metadata: &'a str,
-    /// Everything after the first `#` — zenoh `config()` (endpoint.rs:49-54); empty without one.
-    pub config: &'a str,
-    /// Whether the text goes on past its locator, a `?` or a `#` part, empty or not.
-    pub tail: bool,
-}
-
-/// `endpoint` cut into its parts ([`EndpointParts`]): the text is scanned once for the first
-/// separator, and only the metadata a `?` opens is scanned again for the `#` after it. Out of
-/// line: every reader of an endpoint calls it, and in line each would carry the scan of its own.
-#[inline(never)]
-pub fn read_endpoint(endpoint: &str) -> EndpointParts<'_> {
-    let (locator, metadata, config, tail) = split_tail(endpoint);
-    let (scheme, address) = split_once_byte(locator, b'/').unwrap_or(("", locator));
-    EndpointParts {
-        locator,
-        scheme,
-        address,
-        metadata,
-        config,
-        tail,
-    }
-}
-
 /// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
 /// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
-/// endpoint's tail, for an endpoint's text and a locator's body alike.
-fn split_tail(text: &str) -> (&str, &str, &str, bool) {
+/// endpoint's tail, for an endpoint's text ([`crate::endpoint::read_endpoint`]) and a locator's
+/// body alike.
+pub(crate) fn split_tail(text: &str) -> (&str, &str, &str, bool) {
     let Some(at) = text
         .bytes()
         .position(|byte| byte == LOCATOR_METADATA_SEPARATOR || byte == LOCATOR_CONFIG_SEPARATOR)
@@ -626,112 +581,6 @@ mod tests {
             assert_eq!(
                 super::split_once_byte(text, b';'),
                 text.split_once(';'),
-                "{text:?}"
-            );
-        }
-    }
-
-    /// An endpoint's locator ends at its first `?` or `#`, whichever comes first, and its config is
-    /// all after its first `#`: what cutting the text at its first `#` and then its head at its first
-    /// `?` reads. Turned red by a locator cut at a `?` past the first `#`, a `?` kept in the locator,
-    /// or a config read from a later `#` or from the metadata.
-    #[test]
-    fn an_endpoint_is_cut_into_its_locator_and_config_as_two_cuts_read_it() {
-        for text in [
-            "",
-            "#",
-            "?",
-            "?#",
-            "#?",
-            "tcp/127.0.0.1:7447",
-            "tcp/127.0.0.1:7447?rel=1",
-            "tcp/127.0.0.1:7447#tout=5",
-            "tcp/127.0.0.1:7447?rel=1#tout=5",
-            "tcp/127.0.0.1:7447#tout=5?x=1",
-            "udp/a?rel=0#iface=lo#x",
-            "serial/é?ü=1#baudrate=9600",
-        ] {
-            let (head, config) = text.split_once('#').unwrap_or((text, ""));
-            let locator = head.split_once('?').map_or(head, |(bare, _)| bare);
-            let read = super::read_endpoint(text);
-            assert_eq!((read.locator, read.config), (locator, config), "{text:?}");
-            assert_eq!(read.tail, locator.len() != text.len(), "{text:?}");
-        }
-    }
-
-    /// The parts of an endpoint every reader of one reads: the scheme before the locator's first
-    /// `/`, the address after it, the metadata a `?` before every `#` opens, the config after the
-    /// first `#`, and whether a tail, even an empty one, follows the locator; a locator's body is
-    /// cut by the same tail. Turned red by a scheme read past a separator, an address that keeps a
-    /// tail, metadata read out of the config, or an empty tail read as none.
-    #[test]
-    fn an_endpoint_is_read_into_the_parts_of_zenohs_grammar() {
-        use super::{read_endpoint, split_locator_parts, EndpointParts};
-        let parts = |locator, scheme, address, metadata, config, tail| EndpointParts {
-            locator,
-            scheme,
-            address,
-            metadata,
-            config,
-            tail,
-        };
-        for (text, expected) in [
-            (
-                "tcp/127.0.0.1:7447",
-                parts("tcp/127.0.0.1:7447", "tcp", "127.0.0.1:7447", "", "", false),
-            ),
-            (
-                "udp/[fe80::1%3]:7447?rel=1#iface=lo;tout=",
-                parts(
-                    "udp/[fe80::1%3]:7447",
-                    "udp",
-                    "[fe80::1%3]:7447",
-                    "rel=1",
-                    "iface=lo;tout=",
-                    true,
-                ),
-            ),
-            (
-                "tls/host.example:7447#",
-                parts(
-                    "tls/host.example:7447",
-                    "tls",
-                    "host.example:7447",
-                    "",
-                    "",
-                    true,
-                ),
-            ),
-            (
-                "ws/10.0.0.1#tout=5?x=1",
-                parts("ws/10.0.0.1", "ws", "10.0.0.1", "", "tout=5?x=1", true),
-            ),
-            (
-                "serial//dev/ttyS0#baudrate=9600",
-                parts(
-                    "serial//dev/ttyS0",
-                    "serial",
-                    "/dev/ttyS0",
-                    "",
-                    "baudrate=9600",
-                    true,
-                ),
-            ),
-            (
-                "unixpipe//tmp/p?",
-                parts("unixpipe//tmp/p", "unixpipe", "/tmp/p", "", "", true),
-            ),
-            (
-                "no-scheme",
-                parts("no-scheme", "", "no-scheme", "", "", false),
-            ),
-            ("", parts("", "", "", "", "", false)),
-        ] {
-            assert_eq!(read_endpoint(text), expected, "{text:?}");
-            let body = split_locator_parts(text);
-            assert_eq!(
-                (body.address, body.metadata, body.config),
-                (expected.locator, expected.metadata, expected.config),
                 "{text:?}"
             );
         }

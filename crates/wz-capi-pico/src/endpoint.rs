@@ -14,7 +14,8 @@
 
 // An endpoint's text is cut at an ASCII separator by the locator grammar's one cut, which reads it a
 // byte at a time and searches for no character's encoding.
-use wz_session_core::locator_grammar::{read_endpoint, split_byte, split_once_byte as cut};
+use wz_session_core::endpoint::read_endpoint;
+use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
 
 /// The most config keys a link pico declares reads: the raweth link's four ([`config_keys`]).
 const MAX_KEYS: usize = 4;
