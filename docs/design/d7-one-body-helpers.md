@@ -481,10 +481,10 @@ The writers and the kept extensions are where one message has two mechanisms:
 | step | change | expected, twin |
 |---|---|---|
 | G1 | declarations laid out from `DeclareEnvelopeParts` and each kind's `*Parts` over `Layout` through `store_tx`; `encoded_len` is the layout counted | the `TxSink` instances of W1 gone, the `?` moves gone |
-| G2 | Init and Open laid out over `Layout` | `ExtEntryWire::*<TxSink>` gone |
+| G2 | Init and Open laid out over `Layout` | `ExtEntryWire::*<TxSink>` gone (measured a rise; 12.7) |
 | G3 | the interest and the response final laid out from `*Parts`; one entry source form | three of the four remaining entry writer bodies gone |
 | R1 | the hook keeps entries in the reader's record in place | the take-and-move lines gone from each reader |
-| R2 | consumers read the entry the hook kept | `ExtEntryView::read_with::<()>` gone where its callers' entries are kept |
+| R2 | consumers read the entry the hook kept | `ExtEntryView::read_with::<()>` gone where its callers' entries are kept (waits on SCE; 12.7) |
 
 Each step is one commit. It is measured by a build of both presets before and after, and kept only
 when `.text` falls on both, or falls on one and does not rise on the other.
@@ -522,6 +522,9 @@ seam. The split, in the shape of the SR rows of `docs/design/codec-parity.md`:
   offset in the record it is kept at. The interpreter's one chain walk then fills the record, and
   `ext_admit`'s per-kind `take_*_exts` and the consumers' second reads have nothing left to do.
   Until then, R1 and R2 are wz's, and they lay the record out the way the row will name it.
+- **Not built in wz**: wz keeps no type-erased vector of its own. A growth site of the standard
+  `Vec` becomes a column placed when the session opens, a shell inlined at its callers becomes a
+  D9 acceptance row, and the codec bodies are the interpreter's.
 - **What wz still writes**:
   - the composition of each message's parts from a session's state (`lay_push`'s key, QoS and
     stamp choices, `RequestWriter`'s chain);
@@ -529,3 +532,46 @@ seam. The split, in the shape of the SR rows of `docs/design/codec-parity.md`:
   - the record walk (`walk_records`).
 
   The interpreter does not subsume these, and section 11's acceptance rows do not count them.
+
+### 12.7 Measured
+
+Each step was built on both presets at its commit; `.text` of the unstripped library:
+
+| step | commit | twin | client |
+|---|---|---:|---:|
+| merge of main (baseline) | `5a769a66fb` | 564,988 | 187,640 |
+| `lock_called` out of line under `threads` | `5831fd37c9` | 564,972 (-16) | 187,640 (0) |
+| G1a: declarations over the one layout | `39ce718ff3` | 564,472 (-500) | 187,192 (-448) |
+| G1c: laid out where composed | `cca17d6130` | 564,296 (-176) | 187,096 (-96) |
+| G1b: laid out from the codec's parts | `0c490b2fb2` | 563,196 (-1,100) | 186,216 (-880) |
+| R1: entries kept in the record in place | `c5dd1b35b4` | 561,692 (-1,504) | 186,104 (-112) |
+| total | | -3,296 | -1,536 |
+
+Dropped, not on the branch:
+
+- **G2, Init, Open, the held chain, the bound and Close over `Layout`**: twin 563,708 (+512). The
+  `TxSink` entry writer stayed, because a fragment's head writes its chain through it. With the
+  fragment head laid out as well, both `TxSink` entry writers went (-213, -146), but the twin was
+  still 563,276 (+80). The Init writer laid out in a closure (448) is larger than the Init written
+  in line over `TxSink` was (265 of `encode_init_into`), and the Open head, the held chain and
+  Close each gained a closure body of their own. W2 is left to SR8: under the interpreter there is
+  one writer body whatever the sink, so the second sink costs no instance.
+- **G3, the interest and the response final from `*Parts`**: not coded. Its ceiling is the one
+  `write_source_in<&ExtEntryIn<Lent>, Layout>` body (140, twin only), and removing it needs the
+  lent `Interest` composers, which the group's sender and the session's call, to become parts. That
+  is SR9's form, so the step is left to it.
+- **R2**: four of the nine calls of `ExtEntryView::read_with::<()>` are in the generated
+  `MsgPutView::read_with`, which reads the entries of a Put's chain after the shared-memory marker
+  with no hook. The body stays as long as that read does, so the row is SCE's (SR10): the walk after
+  the marker takes the message's hook.
+
+The acceptance rows of 12.5 at `c5dd1b35b4`:
+
+| row | twin | client |
+|---|---:|---:|
+| `.text` | 561,692 | 186,104 |
+| codec writer instances over `TxSink` | 359 (the two entry writers, W2) | 344 |
+| `LentDeclaration`'s writer | 1,966 (`lay`, over `Layout`) | 911 |
+| `ExtEntryWire` writer bodies | 5 / 832 | 4 / 677 |
+| `ExtEntryView::read_with::<()>` | 209 | 209 |
+| `read_request`, `read_response`, `read_push` | 1,163, 2,077, 960 | -, -, 927 |
