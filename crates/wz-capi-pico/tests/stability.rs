@@ -67,6 +67,7 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_session_core::caps;
 
 // ---------------------------------------------------------------------------------------------
 // The allocations this process holds.
@@ -1705,6 +1706,24 @@ impl OpCounts {
     }
 }
 
+/// The most a worker's put carries: its message within the largest one a session of the build
+/// rejoins (pico's `FRAG_MAX_SIZE`, `PICO_FRAG_MAX_BYTES`), which the receiver would drop past
+/// it as pico does, and so within the largest block of a build that keeps payloads in its pools
+/// (sized for that message, its key and its head), where a copy past every block is refused as
+/// out of memory. The headroom is the message's key and headers beside its payload.
+const LARGEST_PUT: usize = caps::PICO_FRAG_MAX_BYTES - 256;
+
+/// The least a large put carries: past one batch, so it leaves as fragments.
+const LEAST_LARGE_PUT: usize = caps::PICO_UNICAST_BATCH_BYTES + 1;
+
+/// The most a small put carries: within one batch with its headers, so it leaves whole.
+const LARGEST_SMALL_PUT: usize = 1_500;
+
+const _: () = assert!(
+    LARGEST_SMALL_PUT < caps::PICO_UNICAST_BATCH_BYTES && LEAST_LARGE_PUT <= LARGEST_PUT,
+    "the build's batch and largest message leave room for a put that fragments and is rejoined"
+);
+
 struct Storm {
     pipe: Arc<Pipe>,
     slots: Slots,
@@ -1720,7 +1739,7 @@ fn worker(storm: &Storm, index: usize, seed: u64, beat: &Beat) {
     let data_key = CString::new(format!("stress/data/w{index}")).unwrap();
     let ask_key = CString::new(format!("stress/ask/w{index}")).unwrap();
     let alive_key = CString::new(format!("stress/alive/w{index}")).unwrap();
-    let mut payload = vec![0u8; 140_000];
+    let mut payload = vec![0u8; LARGEST_PUT];
     for (n, byte) in payload.iter_mut().enumerate() {
         *byte = (n % 251) as u8;
     }
@@ -1742,9 +1761,9 @@ fn worker(storm: &Storm, index: usize, seed: u64, beat: &Beat) {
         };
         // One put in a hundred is past a batch, so it is cut into fragments on the way.
         let size = if rng.below(100) == 0 {
-            70_000 + rng.below(70_000) as usize
+            LEAST_LARGE_PUT + rng.below((LARGEST_PUT - LEAST_LARGE_PUT + 1) as u64) as usize
         } else {
-            1 + rng.below(1_500) as usize
+            1 + rng.below(LARGEST_SMALL_PUT as u64) as usize
         };
         beat.mark(mark);
         let rc = storm.slots.of(side).with(|session| unsafe {
