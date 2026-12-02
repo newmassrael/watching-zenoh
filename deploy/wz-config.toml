@@ -1342,9 +1342,9 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
-# wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member)
-# and whether both ends told each other their declarations, for one link a program was handed and
-# counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
+# wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member),
+# whether both ends told each other their declarations, and the frames the session handed it that it
+# did not write, for one link a program was handed and counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
 # pico ABI's doors are zext_* and part of its unstable surface.
 [[capability]]
 id = "link-facts"

@@ -393,7 +393,8 @@ impl SessionEngine for SharedSession {
     }
 
     // Each unicast face's facts are read off its session's actions as its row is: the role its
-    // establishment noted, and both sides of its declarations. A group's member is one by its row.
+    // establishment noted, both sides of its declarations, and what the link at the row's place
+    // among the session's links did not write. A group's member is one by its row.
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
         &self,
@@ -426,6 +427,7 @@ impl SessionEngine for SharedSession {
                             actions.meets_remote_as_peer_hat(),
                             actions.peer_declarations_settled(),
                         ),
+                        lost_frames: actions.link_lost_frames_at(at),
                     };
                     return Some((row, texts, facts));
                 }

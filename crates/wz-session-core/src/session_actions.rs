@@ -4441,6 +4441,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.link.tx.with_ends(&mut visit);
     }
 
+    /// The frames the session handed its link `at` that the link did not write
+    /// ([`crate::transport_tx::LinkTx::lost_frames`]), the links taken in the order
+    /// [`Self::visit_link_ends`] walks them; `None` past the last.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+        #[cfg(feature = "transport-multilink")]
+        {
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !links.is_empty() {
+                return links.get(at).map(|link| link.tx.lost_frames());
+            }
+        }
+        (at == 0).then(|| self.link.tx.lost_frames())
+    }
+
     /// `resource-snapshot` — what this session's receive path has counted: the
     /// messages and the spacing of the ones that made an interval. Cumulative, so
     /// a reader takes a window by subtracting two readings.

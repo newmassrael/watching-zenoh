@@ -56,7 +56,7 @@ use core::sync::atomic::AtomicBool;
 
 use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
-#[cfg(feature = "resource-snapshot")]
+#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(any(wz_face_places, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
@@ -2533,7 +2533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> WireParts for DirectParts<L, C> {
     type Wire = WireOf<C, L>;
 
-    #[cfg(feature = "resource-snapshot")]
+    #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
     type Count = KernelCount<C, SinkOf<L>>;
 
     fn wire(&self) -> Option<&WireOf<C, L>> {
@@ -2546,21 +2546,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> WireParts for DirectParts
     fn pay(&mut self, _owed: u32) {}
 }
 
-/// `resource-snapshot` — what the session's record of the one link keeps of what the link's
-/// receive path counts: a handle on the link's actions, whose kernel, beside them in their cell,
-/// holds the meter that path counts into, apart from the place of the link's parts, so the record
-/// reads and retires the link with no lend of that place.
+/// What the session's record of the one link keeps of what the link's session counts: a handle on
+/// the link's actions, whose kernel, beside them in their cell, holds the meter its receive path
+/// counts into (`resource-snapshot`), and whose link's transmit half counts the frames it did not
+/// write (`link-facts`), apart from the place of the link's parts, so the record reads and retires
+/// the link, and a program asks what it lost, with no lend of that place.
 /// Made with the link's wire, before the wire goes into its place, and dropped with the record's
 /// handle on the place, both under the session's lock; the record's life follows no rule of the
 /// read's slot, so the handle counts, and the actions' cell is given back once the parts' handles
 /// go too.
-#[cfg(feature = "resource-snapshot")]
+#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
 pub(super) struct KernelCount<C: ClockSource + 'static, D: ?Sized + DynSink>(LinkHandle<C, D>);
 
-#[cfg(feature = "resource-snapshot")]
+#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount<C, D> {
+    #[cfg(feature = "resource-snapshot")]
     fn reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.0.core.rx_intervals.reading()
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn lost_frames(&self) -> u64 {
+        self.0.link.tx.lost_frames()
     }
 }
 
@@ -6264,7 +6271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             slot.rx_mut().input_on = input;
         }
-        #[cfg(feature = "resource-snapshot")]
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
         let count = KernelCount(wire.actions.clone());
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was owed to
@@ -6286,7 +6293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // site only while the engine stands (its drop ends the links before the face goes), and
         // the handle does nothing in its own drop but let go of the count it keeps.
         let wire = unsafe { FaceAt::new(&face.site, face.end_handle(), input, room) };
-        #[cfg(feature = "resource-snapshot")]
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
         let wire = wire.counted_by(count);
         core.transport
             .links

@@ -105,17 +105,29 @@ pub trait FaceSession {
     /// session's reading by a provided zero.
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> BuildMessageReading;
+
+    /// `link-loss-count` — the frames the session handed the link that it did not write, `None`
+    /// where it could not be read: provided as that, for a session that keeps no such count.
+    #[cfg(feature = "link-loss-count")]
+    fn lost_frames(&self) -> Option<u64> {
+        None
+    }
 }
 
-/// `resource-snapshot` — a handle on what one link's receive path counts, which a handle on the
-/// place of the link's parts keeps apart from that place ([`FaceAt::counted_by`]): read with no
-/// lend of the place, so a place another holder has, or one already emptied, still reads what the
-/// link counted, and the session's reading neither falls for a moment nor loses a link it lets go
-/// of.
-#[cfg(feature = "resource-snapshot")]
+/// A handle on what one link's session counts (`resource-snapshot`: what its receive path
+/// counted; `link-loss-count`: the frames the link did not write), which a handle on the place of
+/// the link's parts keeps apart from that place ([`FaceAt::counted_by`]): read with no lend of
+/// the place, so a place another holder has, or one already emptied, still reads what the link
+/// counted, and the session's reading neither falls for a moment nor loses a link it lets go of.
+#[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
 pub trait MessageCount {
     /// What the link's receive path has counted, cumulative.
+    #[cfg(feature = "resource-snapshot")]
     fn reading(&self) -> BuildMessageReading;
+
+    /// The frames the session handed the link that it did not write, cumulative.
+    #[cfg(feature = "link-loss-count")]
+    fn lost_frames(&self) -> u64;
 }
 
 /// `resource-snapshot` — what the session of the link `link` holds has counted, while it holds
@@ -528,6 +540,11 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     fn message_reading(&self) -> BuildMessageReading {
         self.session.message_reading()
     }
+
+    #[cfg(feature = "link-loss-count")]
+    fn lost_frames(&self) -> Option<u64> {
+        self.session.lost_frames()
+    }
 }
 
 impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
@@ -606,9 +623,9 @@ pub trait WireParts: FaceParts {
     /// The parts' wire, while they hold one.
     fn wire(&self) -> Option<&Self::Wire>;
 
-    /// `resource-snapshot` — what a handle on the parts' place keeps of what their link counts
+    /// What a handle on the parts' place keeps of what their link counts
     /// ([`FaceAt::counted_by`]).
-    #[cfg(feature = "resource-snapshot")]
+    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     type Count: MessageCount;
 
     /// Pay `owed`, debts the parts define (bits within [`PARTS_DEBTS`], never none) that were
@@ -1326,14 +1343,14 @@ impl Drop for OneTeller<'_> {
 /// place's holder, which tells it before letting go. A wait on the link's input and room is read
 /// off the link once, when it is made, and how its session ends is read and asked through its end
 /// (`E`), with no lend of the place. What the link counted is read through the count the handle
-/// keeps (`resource-snapshot`), with no lend of the place either.
+/// keeps (`resource-snapshot`, `link-loss-count`), with no lend of the place either.
 pub struct FaceAt<K: LockKind, P: WireParts, E: LinkEnd> {
     site: core::ptr::NonNull<FaceSite<K, P>>,
     end: E,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
-    /// `resource-snapshot` — what the link counts, kept with the handle ([`Self::counted_by`]).
-    #[cfg(feature = "resource-snapshot")]
+    /// What the link counts, kept with the handle ([`Self::counted_by`]).
+    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     count: Option<P::Count>,
 }
 
@@ -1358,16 +1375,17 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceAt<K, P, E> {
             end,
             input,
             room,
-            #[cfg(feature = "resource-snapshot")]
+            #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
             count: None,
         }
     }
 
-    /// `resource-snapshot` — the handle, reading what its link counted through `count`, which it
-    /// keeps until it goes: the session retires a link it lets go of by this reading, which a
-    /// place held by another holder, or emptied before the handle goes, would read as nothing. A
-    /// handle made with no count reads nothing counted.
-    #[cfg(feature = "resource-snapshot")]
+    /// The handle, reading what its link counted through `count`, which it keeps until it goes:
+    /// the session retires a link it lets go of by this reading (`resource-snapshot`), which a
+    /// place held by another holder, or emptied before the handle goes, would read as nothing,
+    /// and a program asks the frames the link lost (`link-loss-count`) while another thread
+    /// steps it. A handle made with no count reads nothing counted.
+    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     #[must_use]
     pub fn counted_by(mut self, count: P::Count) -> Self {
         self.count = Some(count);
@@ -1501,6 +1519,13 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
         self.count
             .as_ref()
             .map_or_else(BuildMessageReading::empty, MessageCount::reading)
+    }
+
+    /// Read through the count the handle keeps, with no lend of the place; `None` for a handle
+    /// made with none.
+    #[cfg(feature = "link-loss-count")]
+    fn lost_frames(&self) -> Option<u64> {
+        self.count.as_ref().map(MessageCount::lost_frames)
     }
 }
 
@@ -4953,7 +4978,7 @@ mod tests {
     impl WireParts for ApartParts {
         type Wire = ApartWire;
 
-        #[cfg(feature = "resource-snapshot")]
+        #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
         fn wire(&self) -> Option<&ApartWire> {
@@ -4977,15 +5002,53 @@ mod tests {
     /// The count of the ends a test's link was told.
     type Ended = alloc::sync::Arc<core::sync::atomic::AtomicU32>;
 
-    /// A count a test bumps as a link's receive path would, read as the messages it counted.
-    #[cfg(feature = "resource-snapshot")]
+    /// A count a test bumps as a link's session would, read as the messages it counted and as
+    /// the frames its link lost.
+    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     impl MessageCount for Ended {
+        #[cfg(feature = "resource-snapshot")]
         fn reading(&self) -> BuildMessageReading {
             BuildMessageReading {
                 messages: u64::from(self.load(Ordering::SeqCst)),
                 ..BuildMessageReading::empty()
             }
         }
+
+        #[cfg(feature = "link-loss-count")]
+        fn lost_frames(&self) -> u64 {
+            u64::from(self.load(Ordering::SeqCst))
+        }
+    }
+
+    /// `link-loss-count` — a handle on a face's place reads the frames its link lost through the
+    /// count it keeps, with no lend of the place: while the reading's own thread holds the place,
+    /// and once the place was emptied, it reads the link's count; a handle made with no count
+    /// reads none. Turned red by a reading made through a lend of the place, which a program
+    /// asking while the face is stepped would find held.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn a_faces_lost_frames_are_read_with_no_lend_of_its_place() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        // SAFETY: the site outlives both handles, in this frame.
+        let bare = unsafe { FaceAt::new(&site, Rc::new(HeldEnd::default()), None, None) };
+        let counted = Ended::default();
+        // SAFETY: as above.
+        let at = unsafe { FaceAt::new(&site, Rc::new(HeldEnd::default()), None, None) }
+            .counted_by(Ended::clone(&counted));
+        counted.store(3, Ordering::SeqCst);
+        assert_eq!(bare.lost_frames(), None, "CONTROL: no count kept");
+        assert_eq!(at.lost_frames(), Some(3), "the place free");
+        let inside = site.lend(|_| at.lost_frames());
+        assert_eq!(
+            inside,
+            Some(Some(3)),
+            "the place held by the reading's own thread"
+        );
+        assert!(site.take().is_some());
+        counted.store(5, Ordering::SeqCst);
+        assert_eq!(at.lost_frames(), Some(5), "the place emptied");
     }
 
     /// `resource-snapshot` — a handle on a face's place reads what its link counted through the
@@ -5511,7 +5574,7 @@ mod tests {
     impl WireParts for NumberedParts {
         type Wire = ApartWire;
 
-        #[cfg(feature = "resource-snapshot")]
+        #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
         fn wire(&self) -> Option<&ApartWire> {
@@ -5599,7 +5662,7 @@ mod tests {
     impl WireParts for TryingParts {
         type Wire = ApartWire;
 
-        #[cfg(feature = "resource-snapshot")]
+        #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
         fn wire(&self) -> Option<&ApartWire> {

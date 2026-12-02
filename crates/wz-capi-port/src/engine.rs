@@ -265,7 +265,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     }
 
     /// [`Self::face_link_at`], with what the engine says of the link beside its row
-    /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states neither fact
+    /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states no fact
     /// ([`crate::LinkFacts::unstated`]), for an engine that keeps none.
     fn face_link_facts_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts, crate::LinkFacts)> {
         self.face_link_at(at).map(|(row, texts)| {

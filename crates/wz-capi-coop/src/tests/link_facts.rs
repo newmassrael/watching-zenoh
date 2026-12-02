@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session says of each of its links beside its row (`SessionEngine::face_link_facts_at`):
-//! the end that opened it, as its establishment said, and whether both ends told each other their
-//! declarations. The two ends are the engine itself over loopback, a listener and a session that
+//! the end that opened it, as its establishment said, whether both ends told each other their
+//! declarations, and the frames it did not write. The two ends are the engine itself over loopback, a listener and a session that
 //! dials it, each stepped by its read task; a wait is for what the step before brought about, and
 //! [`STALL`] only names one that never comes.
 
@@ -112,6 +112,29 @@ fn each_end_of_a_link_says_which_side_opened_it() {
         "the facts ride beside the row the walk reads"
     );
     assert!(listener.face_link_facts_at(1).is_none(), "one link");
+}
+
+/// Each end reads its link's lost frames at every ask while its read task steps the link, none
+/// lost over loopback: the count is read through what the face's wire keeps of its session, never
+/// through a lend of the place the read task may hold. Turned red by a count read through that lend
+/// (an ask that finds the place held reads none) or by a wire that keeps no count.
+#[test]
+fn each_end_reads_its_links_lost_frames_while_the_link_is_stepped() {
+    let (listener, endpoint) = listening(|_| {});
+    let client = dialling(&endpoint, 0xc3, |_| {});
+    until("both ends to read their link synced", || {
+        synced(&listener) && synced(&client)
+    });
+    for _ in 0..200 {
+        for side in [&listener, &client] {
+            assert_eq!(
+                facts(side).map(|facts| facts.lost_frames),
+                Some(Some(0)),
+                "read at every ask, none lost"
+            );
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
 }
 
 /// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads

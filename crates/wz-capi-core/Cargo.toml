@@ -621,8 +621,10 @@ connectivity = ["unstable-api"]
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
 # wz's facts of each link beside its row (`zext_link_facts`, `zext_session_links`): the end that
-# opened it and whether both ends told each other their declarations, read off its session.
-link-facts = ["connectivity"]
+# opened it, whether both ends told each other their declarations, read off its session, and the
+# frames the link did not write, which its transmit half counts (`wz-session-core`'s
+# `link-loss-count`).
+link-facts = ["connectivity", "wz-session-core/link-loss-count"]
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]

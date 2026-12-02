@@ -92,11 +92,14 @@ nor what the link failed to write. zenoh 1.10.2 is the same.
 #define ZEXT_LINK_ROLE_ACCEPTED 2 /* the peer opened it, on a port the session listens on */
 #define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session joined */
 
+#define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX /* the session keeps no count for the link */
+
 typedef struct zext_link_facts_t {
   size_t struct_size;
   uint8_t role;                /* ZEXT_LINK_ROLE_* */
   uint8_t declarations_synced; /* 1 once both ends told each other what they held */
   uint8_t reserved[6];         /* zero */
+  uint64_t lost_frames;        /* handed to the link and not written; past the base */
 } zext_link_facts_t;
 
 z_result_t zext_link_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,
@@ -108,6 +111,7 @@ typedef struct zext_session_links_t {
   size_t accepted;         /* unicast links up that it accepted */
   size_t dialled_synced;   /* of those, the ones whose declarations are synced */
   size_t accepted_synced;
+  uint64_t lost_frames;    /* summed over the counted links, saturating; past the base */
 } zext_session_links_t;
 
 z_result_t zext_session_links(const z_loaned_session_t *session, zext_session_links_t *out);
@@ -136,18 +140,33 @@ were taken out of the value).
   (`wz_capi_port::LinkFacts::synced`). A declaration made after does not withdraw it. It is read
   when it is asked; a link can change after. A group's member reads 0: no exchange of a group marks
   its declarations told.
-- **Lost frames.** Not in this change. A count of the frames the session handed a link that the link
-  did not write needs a word of the link's transmit half (`TransportTx::emit_on_link`, the one seam
-  every frame of a session leaves by) that the session core does not keep yet; it is appended to
-  both structs, past their base, when that word lands, and stays on the debt under this section
-  until then.
+- **Lost frames.** The frames the session handed the link that the link did not write, counted on
+  the link's transmit half (`LinkTx::lost_frames`, session core feature `link-loss-count`, which the
+  capability selects) where `TransportTx::emit_on_link`, the one seam every frame of a session
+  leaves by, learns it: each write the driver answered dropped, whatever the cause (its writer gone,
+  the frame past what one write holds, no buffer for it), and each frame a lend-only send gave up
+  after it was encoded for the link. A send the session refused before it handed a frame over is
+  its sender's error and the transport's refusal count, not the link's loss. Kept across a
+  reconnect's placement, as the link's place is. A group's member reads
+  `ZEXT_LINK_LOST_FRAMES_UNREAD`: the group's link sends its frames, not the member's. The session
+  count sums the counted links and stays at its ceiling. Both members lie past the struct's base,
+  which is the size of the struct before them (16 bytes for `zext_link_facts_t` and 40 for
+  `zext_session_links_t` on a 64-bit target), so a program compiled before them is still written,
+  to its size.
 
 **Engines.** The facts are read where each engine reads a link's row for `z_info_links`, beside it
-(`SessionEngine::face_link_facts_at`, whose provided answer states neither fact), so both engines
+(`SessionEngine::face_link_facts_at`, whose provided answer states no fact), so both engines
 answer them alike. The cooperative engine reads the role and the peer hat from what its face keeps of
 the link as it came up (`UpFacts`), its own side from the face's replay, and the peer's Final from the
 face's row of the session's tables; the tokio engine reads all three off the face's session
 (`declarations_synced`, `peer_declarations_settled`). A group's rows carry their role and no sync.
+The lost frames are read off the link's transmit half on both: the tokio engine through the face's
+session (`SessionLinkActions::link_lost_frames_at`, the link at the row's place among the session's
+links), the cooperative engine through what the face's wire keeps of its session
+(`FaceSession::lost_frames`): in a form whose read steps each face where its parts lie, the handle
+on the place of the parts keeps a handle on the link's actions (`FaceAt::counted_by`, as the
+resource snapshot's count is kept), so the count is read with no lend of that place, which another
+thread may hold while it steps the link, and a program never reads a count it could not take.
 
 **Why this shape.** zenoh-pico's link is a struct of upstream's layout, which cannot grow, so wz's
 facts of it ride beside it in a sized struct read through the session, and a fact added later is a
@@ -158,8 +177,12 @@ peers it waits for there and synced), so one door answers them without a callbac
 client dialling it reads dialled, both synced (turned red by a role read from the face's place); two
 peers where the listener sends no Final leave the dialler unsynced while the listener reads synced
 (turned red by a sync of the session's side alone). Through the pico doors in the simulated world:
-each end reads its role inside `z_info_links`, the counts agree, a link of no link of the session is
-unknown, and a closed session refuses both doors.
+each end reads its role inside `z_info_links` and no frame lost, the counts agree, a link of no link
+of the session is unknown, and a closed session refuses both doors. The session core counts a frame
+its driver dropped as past one write and one sent through a retired link, and none written (turned red
+by a cause the emit leaves uncounted); the cooperative runtime's handle reads the count with its place
+held and once emptied (turned red by a read through a lend of the place); a program sized before the
+lost frames is written to its size and no further (turned red by a base of the whole struct).
 
 ## 3. One entity's declarations told again
 
@@ -384,9 +407,9 @@ session as they are and answers `Z_ERR_GENERIC`, and the call can be made again.
 ## 10. Order and what needs a ruling
 
 - Sections 1, 2, 3 and 5 rest on facts each engine holds already; they land first, each in its own
-  commit with its tests. Section 2 lands without the lost-frame count, which needs a word the
-  session core's transmit half does not keep yet; section 5 lands without the report and with
-  `fallback` taking 0 alone, as section 6 says.
+  commit with its tests. Section 2's lost-frame count follows in a commit of its own, with the word
+  of the link's transmit half it reads; section 5 lands without the report and with `fallback`
+  taking 0 alone, as section 6 says.
 - Section 6's report is `zext_send_report_t` of the publication options' lane; it lands after that
   lane, and the member is appended to `zext_get_options_t` past the others if the struct lands first.
   Its destination on the cooperative engine and its group fallback need the engine's fan of legs to

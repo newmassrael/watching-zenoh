@@ -5439,6 +5439,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.actions.message_reading()
     }
+
+    // The face's one link: no build of this engine aggregates links.
+    #[cfg(feature = "link-facts")]
+    fn lost_frames(&self) -> Option<u64> {
+        self.actions.link_lost_frames_at(0)
+    }
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionLock, D>

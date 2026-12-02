@@ -16,14 +16,16 @@ use alloc::sync::Arc;
 use alloc::vec;
 use core::future::Future;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll};
 
 use wz_codecs::whatami::WhatAmI;
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 
 use super::SessionLinkActions;
-use crate::link::{BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues};
+use crate::link::{
+    BoxedLinkDriver, HeapRefused, LinkDropCause, LinkSendOutcome, SessionRuntime, ShareValues,
+};
 use crate::owned_row::OwnedRow;
 use crate::reliability::Reliability;
 use crate::row_link::RowHold;
@@ -276,10 +278,15 @@ struct CountingLink {
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
     writer_only: AtomicUsize,
+    /// Whether the link drops each write as past what one write holds, writing nothing.
+    oversize: AtomicBool,
 }
 
 impl BoxedLinkDriver for CountingLink {
     fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        if self.oversize.load(Ordering::SeqCst) {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        }
         self.written.fetch_add(1, Ordering::SeqCst);
         LinkSendOutcome::Sent
     }
@@ -475,6 +482,66 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
         actions.send_push_literal("a/b", b"x", true),
         Err(SendWireError::TransportUnavailable),
         "the next send is refused before it is written"
+    );
+}
+
+/// Each frame the session handed its link that the link did not write is counted on the link,
+/// and a written one is not: a frame the driver dropped as past what one write holds, which leaves
+/// the link open, and a frame handed over once the link was retired, whose writer reads as gone.
+/// Handed straight to the seam every frame leaves by, so no window or gate of a send stands
+/// between. Turned red by a cause the emit does not count, or by a written frame counted.
+#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
+#[test]
+fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
+    let (actions, link) = bundle();
+    let emit = || {
+        actions.tx.emit_on_link(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            Reliability::Reliable,
+            crate::qos::Priority::Data,
+            false,
+        );
+    };
+    emit();
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "CONTROL: written");
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(0),
+        "a written frame is not lost"
+    );
+    assert_eq!(
+        actions.link_lost_frames_at(1),
+        None,
+        "the session has one link"
+    );
+
+    actions.open_without_handshake();
+    link.oversize.store(true, Ordering::SeqCst);
+    emit();
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "nothing written");
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "the frame the driver dropped"
+    );
+    assert!(
+        actions.link.tx.transport_available.is_open(),
+        "a frame past one write leaves the link open"
+    );
+
+    link.oversize.store(false, Ordering::SeqCst);
+    assert!(actions.link.tx.place().retire(), "the live link retired");
+    emit();
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(2),
+        "the frame handed to a writer gone"
+    );
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the writer gone closed the send gate"
     );
 }
 

@@ -158,8 +158,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// [`Self::face_link_at`], with what the face keeps of its link beside the row
     /// (`SessionEngine::face_link_facts_at`): the end that opened it, as its establishment said,
-    /// and whether the two ends told each other their declarations, read as it is asked. A group's
-    /// member is a member by its row, and no exchange of the group's marks its declarations synced.
+    /// whether the two ends told each other their declarations, read as it is asked, and the frames
+    /// the link did not write. A group's member is a member by its row, no exchange of the group's
+    /// marks its declarations synced, and the group's link counts no member's frames.
     #[cfg(feature = "link-facts")]
     pub(super) fn face_link_facts_at(
         &self,
@@ -174,6 +175,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     facts.peer_hat,
                     row.peer.remote_subscribers.initial_declarations_final(),
                 ),
+                // Read through what the face's wire keeps of its session, with no lend of the
+                // place of its parts, which another thread may hold while it steps the link.
+                lost_frames: face.link.wire().and_then(FaceSession::lost_frames),
             },
             wz_capi_port::LinkFacts::unstated,
         )

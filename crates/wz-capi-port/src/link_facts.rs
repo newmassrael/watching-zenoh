@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What an engine says of each of its links beside the row a connectivity reader is handed
-//! ([`crate::SessionEngine::face_link_facts_at`]): which end opened it, and whether the two ends
-//! have told each other what they held when it came up. Neither upstream says either; a row is a
-//! value every face event copies, so these ride beside it, read only when asked.
+//! ([`crate::SessionEngine::face_link_facts_at`]): which end opened it, whether the two ends
+//! have told each other what they held when it came up, and how many frames it did not write.
+//! Neither upstream says any; a row is a value every face event copies, so these ride beside it,
+//! read only when asked.
 
 use wz_session_core::face::FaceLinkRow;
 
@@ -31,6 +32,11 @@ pub struct LinkFacts {
     /// replay of its declarations over it sent its last turn, and the peer's own initial
     /// declarations ended with their Final. A declaration made after does not withdraw it.
     pub declarations_synced: bool,
+    /// The frames the session handed the link that it did not write
+    /// (`wz_session_core::transport_tx::LinkTx::lost_frames`), `None` where the engine keeps no
+    /// count for the link: a group's member, whose frames the group's link sends, or an engine
+    /// that keeps none.
+    pub lost_frames: Option<u64>,
 }
 
 impl LinkFacts {
@@ -44,6 +50,7 @@ impl LinkFacts {
                 LinkRole::Unstated
             },
             declarations_synced: false,
+            lost_frames: None,
         }
     }
 
@@ -82,19 +89,21 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_keeping_no_fact_names_a_member_by_its_row_and_no_link_synced() {
+    fn an_engine_keeping_no_fact_names_a_member_by_its_row_and_no_link_synced_or_counted() {
         assert_eq!(
             LinkFacts::unstated(&row(true)),
             LinkFacts {
                 role: LinkRole::Group,
-                declarations_synced: false
+                declarations_synced: false,
+                lost_frames: None,
             }
         );
         assert_eq!(
             LinkFacts::unstated(&row(false)),
             LinkFacts {
                 role: LinkRole::Unstated,
-                declarations_synced: false
+                declarations_synced: false,
+                lost_frames: None,
             }
         );
     }

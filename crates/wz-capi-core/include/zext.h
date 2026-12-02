@@ -2395,12 +2395,18 @@ void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
                                      session listens on */
 #define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session
                                      joined */
+/* lost_frames of a link whose count the session could not read: a group's
+ * member, whose frames the group's link sends. */
+#define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
 
+/* Sized by the program: a program compiled before lost_frames sized it to
+ * end at reserved, and the door writes no further than its struct_size. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
   uint8_t role;                /* ZEXT_LINK_ROLE_* */
   uint8_t declarations_synced; /* 1 once both ends told each other */
   uint8_t reserved[6];         /* zero */
+  uint64_t lost_frames; /* frames handed to the link that it did not write */
 } zext_link_facts_t;
 
 /* What session says of link, a link z_info_links or a link event handed the
@@ -2413,12 +2419,14 @@ typedef struct zext_link_facts_t {
 z_result_t zext_link_facts(const z_loaned_session_t *session,
                            const z_loaned_link_t *link, zext_link_facts_t *out);
 
+/* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
 typedef struct zext_session_links_t {
   size_t struct_size;
   size_t dialled;         /* unicast links up that the session dialled */
   size_t accepted;        /* unicast links up that it accepted */
   size_t dialled_synced;  /* of dialled, those whose declarations are synced */
   size_t accepted_synced; /* of accepted, those whose declarations are synced */
+  uint64_t lost_frames;   /* summed over the counted links, saturating */
 } zext_session_links_t;
 
 /* The session's unicast links that are up, counted by the end that opened
