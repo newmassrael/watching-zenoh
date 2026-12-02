@@ -3725,8 +3725,14 @@ unsafe fn session_write(
             return Z_ERR_NULL;
         };
         // What the write states beside its options (`crate::publication`), admitted by the
-        // session it is made on and laid over what the options folded.
-        if let Err(code) = stated.admitted(Some(&opts), Some(&state.ext.policy)) {
+        // session it is made on and laid over what the options folded. Only a destination is
+        // admitted by the session's policies, and only a build with `publication-options` states
+        // one.
+        #[cfg(feature = "publication-options")]
+        let policy = Some(&state.ext.policy);
+        #[cfg(not(feature = "publication-options"))]
+        let policy = None;
+        if let Err(code) = stated.admitted(Some(&opts), policy) {
             return code;
         }
         stated.apply(&mut opts);
