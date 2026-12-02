@@ -50,9 +50,6 @@ use crate::arena::CacheSpan;
 use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
-// The place the arena lends the engine: none where the engine lies in an allocation of its own.
-#[cfg(not(wz_on_use))]
-use crate::arena::EnginePlace;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
     EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
@@ -1089,37 +1086,25 @@ impl Drop for AbiValue {
     }
 }
 
-/// What the open lent the engine apart from the session's state ([`CoopEngine::assemble`]): the
-/// place of the ABI's handle, the places of the publishes kept for the session's other faces,
-/// which a publish reaches with the session held by another, and the ring of the advanced
-/// publishers' caches, which the engine locks apart from the state. The faces' read slots, where
-/// their table is lent, are handed beside it ([`CoopEngine::engine_of`]): they are the only part
-/// of the type of the links, and a build whose table is its one row inline names none.
-struct LentApart {
+/// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
+/// links' tables, which the links are lent once nothing of the open refuses, the counts the faces'
+/// and the groups' rows and the link admission are made by, the places of the faces' rooms and of
+/// the runtime, and the Router of the dial role's link where its row lies inline in the engine's
+/// place. Everything else the lend made is written where the engine keeps it ([`OpenHold`]).
+struct LentBeside {
+    /// Where the links take their buffers (`SessionLinks::lend_buffers`).
+    links: <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Buffers,
+    /// Where the receive buffers of the groups the session may join come from
+    /// (`SessionLinks::lend_groups`).
+    #[cfg(feature = "group")]
+    groups: <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Groups,
+    /// The cells of the links' drivers, their gates and their actions, as the plan laid them out.
+    #[cfg(not(wz_on_use))]
+    cells:
+        LinkCells<Option<wz_session_core::byte_cells::LentByteCells<crate::arena::LinkCellFlag>>>,
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
-    /// lies inline in the engine's place; a table of the arena's rows makes each row's own.
+    /// lies inline in the engine's place.
     #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
-    router: SessionReassembly,
-    handle_place: Option<HandlePlace>,
-    abi_value: AbiValue,
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    handed: HandedTable,
-    #[cfg(feature = "advanced-cache")]
-    cache: CacheRing,
-    /// The buffer a read's waits are gathered in, reserved at the open: the reader's seat's.
-    room: WaitRoom,
-}
-
-/// What the arena of a session lends it at its open ([`lend_session`]), or, where the tables take
-/// their memory on use, what the open makes of the plan's counts with no arena. The arena is the
-/// last field, so a value of this let go of whole lets every table lent from it go first. `Rec` is
-/// the engine's record of each face, which the table of faces holds beside each face's row.
-struct SessionLent<Rec: 'static> {
-    /// The transport's tables, held as they were lent: taken apart here, they would be moved
-    /// once into the open's frame and once more into this value.
-    transport: TransportTables,
-    /// The Router of the round's links, or of the dial role's where its row lies inline.
-    #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
     router: SessionReassembly,
     /// The rows of the faces' read slots and send places the plan laid out, the dial role's
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
@@ -1130,71 +1115,17 @@ struct SessionLent<Rec: 'static> {
     /// is made with.
     #[cfg(all(feature = "group", not(wz_round)))]
     group_replies: (usize, usize),
-    keys: KeyStore,
-    /// The session's table of its faces: before the other parts, as the session's state lets them
-    /// go, as its rows read the keys the application's half holds.
-    faces: FaceTable<Rec>,
-    /// Before the other parts but the faces' table, as the session's state lets them go.
-    app: AppStore,
-    /// What the faces that went owe, which the session's state keeps beside the faces' records.
-    departed: registry::Departed,
-    /// The program's watches of what the peers declare, which the session's state keeps beside its
-    /// watchers.
-    decl_watches: DeclWatchesOf,
-    /// Where each dispatch hands what the application's rows match: handles of the plane and the
-    /// round, before both, so it goes before them.
-    delivery: RoundDelivery,
-    /// The session's gets' part, which its state holds by value: the read of its own queryables'
-    /// replies.
-    gets: GetsStore,
-    /// Reached by each dispatch through the delivery's handle, which counts nothing.
-    #[cfg(feature = "queryable")]
-    plane: Placed<QueryPlane>,
-    handle_place: Option<HandlePlace>,
-    /// The allocation of the handle's place where the tables take their memory on use, which the
-    /// session's state holds (`Core`).
-    #[cfg(wz_on_use)]
-    handle_block: Option<OwnHandle>,
-    places: EntityPlaces,
-    /// The place of the ABI's one value the engine keeps for its life, none until the ABI keeps
-    /// one ([`SessionEngine::keep_abi_value`]).
-    abi_value: AbiValue,
     /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
     /// of its gate table where the tables take their memory on use.
     #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
-    links: usize,
-    /// Whether the outbound slots the links share are fewer than the links.
-    #[cfg(feature = "listen")]
-    tx_pool_short: bool,
-    /// The ring the advanced publishers' caches keep their samples in: a span of the arena, none
-    /// for a plan of none, or the session's own where the tables take their memory on use.
-    #[cfg(feature = "advanced-cache")]
-    cache: CacheRing,
+    link_rows: usize,
     /// The places of the faces' rooms, a row for each set of face tables (`LinkRooms::init_at`).
     room_places: RoomPlaces,
-    /// The places the session lends its registry and its Router in for a step, in the arena.
-    steps: StepPlaces<Rec>,
-    /// The session's round of deliveries, which lies in the arena: after the delivery and the
-    /// declaration watches, which hold handles of it, and before the arena. A build that puts
-    /// nothing in the round (`wz_round`) places none.
-    #[cfg(wz_round)]
-    samples: Placed<Round>,
     /// The span the session's runtime is placed in, and the count of the arena it is kept by,
     /// where the arena holds it: a session whose tables take their memory on use makes its runtime
     /// of the allocator.
     #[cfg(not(wz_on_use))]
     runtime: RuntimePlace,
-    /// The place the session's engine is written at, and the count of the arena it is kept by;
-    /// none where the engine lies in an allocation of its own (`SharedClaim`).
-    #[cfg(not(wz_on_use))]
-    engine: EnginePlace,
-    /// The state the places of the session's own values and its keys lie in (`StateHold`): the
-    /// region, which holds the registry too, or the session's own state where the tables take
-    /// their memory on use. After the registry, which its handle drops in place where it lies in the
-    /// region, and every table that keeps a key there.
-    state: StateHold<Rec>,
-    #[cfg(not(wz_on_use))]
-    arena: SessionArena,
 }
 
 /// The rows and slots of the session's udp ports, which the lend hands back apart from the lend the
@@ -1203,55 +1134,158 @@ struct SessionLent<Rec: 'static> {
 #[cfg(feature = "udp-listen")]
 type PortsLent = <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Ports;
 
-/// The open's hold of its lend where [`lend_session`] wrote it, in the open's frame: the lend is
-/// read there, and let go of there, whole, by any refusal of the open after the lend. No part of it
-/// leaves it before the open's last refusal but the runtime's place, which has nothing to drop;
-/// then the hold is given up ([`Self::let_go`]) and each part is read out of where it lies into the
-/// part of the engine that keeps it, so the lend is never copied whole.
-struct LentHold<'f, Rec: 'static> {
-    at: NonNull<SessionLent<Rec>>,
-    _lent: core::marker::PhantomData<&'f mut SessionLent<Rec>>,
+/// The open's hold of what [`lend_session`] wrote where the engine is kept, and of what it lent
+/// beside it ([`LentBeside`]): the open's frame holds no table of the session, and each part is
+/// written once, where it stays. A refusal of the open after the lend lets go of each part the lend
+/// wrote, where it lies, and gives the engine's place back unwritten (`Drop`); once nothing of the
+/// open refuses, the hold is given up ([`Self::let_go`]) and the open writes the rest of the
+/// engine around the parts in place.
+struct OpenHold<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
+    /// Let go of first on a refusal, before the parts written in place: each is lent from the
+    /// arena the place holds last.
+    beside: core::mem::ManuallyDrop<LentBeside>,
+    /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
+    claim: SharedClaim<CoopEngine<L, C>>,
 }
 
-impl<'f, Rec: 'static> LentHold<'f, Rec> {
-    /// The hold of the lend in `lent`.
-    ///
-    /// # Safety
-    /// `lent` holds a whole lend, which nothing else drops.
-    unsafe fn written(lent: &'f mut core::mem::MaybeUninit<SessionLent<Rec>>) -> Self {
-        Self {
-            at: NonNull::from(lent).cast(),
-            _lent: core::marker::PhantomData,
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> OpenHold<L, C> {
+    /// The engine's place, which the claim holds.
+    fn engine_at(&self) -> *mut CoopEngine<L, C> {
+        self.claim.value().as_ptr()
+    }
+
+    /// The place of the engine's state, beside its lock, which is not made yet.
+    fn core_at(&self) -> *mut Core<L, C> {
+        // SAFETY: the claim's place is valid for writes of an engine, aligned for it, so the place
+        // of its lock lies inside it and is not null.
+        unsafe {
+            CoreLock::state_at(NonNull::new_unchecked(addr_of_mut!(
+                (*self.engine_at()).core
+            )))
+        }
+        .as_ptr()
+    }
+
+    /// The rows of the endpoints' texts, written where the transport keeps them.
+    fn endpoints(&mut self) -> &mut EndpointTexts<crate::StatePolicy> {
+        // SAFETY: the lend wrote the field whole (`lend_session`), and the hold, borrowed mutably,
+        // is the one way to it.
+        unsafe { &mut (*self.core_at()).engine.transport.endpoints }
+    }
+
+    /// The session's arena, written where the state keeps it, to lend from.
+    #[cfg(not(wz_on_use))]
+    fn arena(&mut self) -> &mut SessionArena {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { &mut (*self.core_at()).arena }
+    }
+
+    /// The arena and the table of chain buffers the faces' Routers stage their chains in, to lend
+    /// the faces' rows from and over.
+    #[cfg(all(
+        not(wz_round),
+        any(feature = "listen", feature = "group"),
+        not(wz_on_use)
+    ))]
+    fn arena_and_chains(&mut self) -> (&mut SessionArena, &ChainSource) {
+        let core = self.core_at();
+        // SAFETY: as `Self::endpoints`, for two fields apart.
+        unsafe { (&mut (*core).arena, &(*core).engine.face_chains) }
+    }
+
+    /// The table of chain buffers the faces' Routers stage their chains in.
+    #[cfg(all(not(wz_round), any(feature = "listen", feature = "group"), wz_on_use))]
+    fn chains(&self) -> &ChainSource {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { &(*self.core_at()).engine.face_chains }
+    }
+
+    /// The state the places of the session's own values lie in.
+    #[cfg(feature = "connectivity")]
+    fn state(&self) -> &StateHold<FaceRec<C, L>> {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { &(*self.core_at())._state }
+    }
+
+    /// What the lend lent beside the engine's place, read before the hold is given up where the
+    /// open makes a part of the engine of a count the lend handed back or of the runtime's place.
+    #[cfg(any(
+        not(wz_on_use),
+        wz_round,
+        feature = "listen",
+        feature = "group",
+        feature = "link-admission"
+    ))]
+    fn beside(&mut self) -> &mut LentBeside {
+        &mut self.beside
+    }
+
+    /// The hold given up, nothing of the open refusing from here: the engine's place, its parts the
+    /// lend wrote there now the open's to finish, and what was lent beside it.
+    fn let_go(self) -> (SharedClaim<CoopEngine<L, C>>, LentBeside) {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so each field is read out of it once, here.
+        unsafe {
+            (
+                core::ptr::read(&this.claim),
+                core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.beside)),
+            )
         }
     }
-
-    /// The lend, where it lies.
-    fn lend(&mut self) -> &mut SessionLent<Rec> {
-        // SAFETY: the hold holds a whole lend (`Self::written`), reached through it alone.
-        unsafe { self.at.as_mut() }
-    }
-
-    /// The lend, the hold given up: nothing drops it from here, and the caller reads each of its
-    /// parts out of it once, or lets go of the part where it lies.
-    fn let_go(self) -> &'f mut SessionLent<Rec> {
-        let at = core::mem::ManuallyDrop::new(self).at;
-        // SAFETY: as `Self::lend`; the hold is gone, so this is the one way to the lend.
-        unsafe { &mut *at.as_ptr() }
-    }
 }
 
-impl<Rec: 'static> Drop for LentHold<'_, Rec> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for OpenHold<L, C> {
     fn drop(&mut self) {
-        // SAFETY: the hold holds a whole lend that nothing else drops, let go of here once, where
-        // it lies: its fields in their order, the registry before the plane and the round, the
-        // arena last.
-        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) };
+        let engine = self.engine_at();
+        let core = self.core_at();
+        // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
+        // place (`lend_session`), each whole and dropped by nothing else; each is let go of once,
+        // here, where it lies: what was lent beside the place first, the transport's parts before
+        // the session's, the registry before the plane and the round, the region's state after
+        // every table that keeps a key there, the arena last. The claim, a field dropped after this
+        // body, gives the place back and drops nothing of it.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut self.beside);
+            let transport = addr_of_mut!((*core).engine.transport);
+            let session = addr_of_mut!((*core).session);
+            #[cfg(all(wz_round, not(wz_on_use)))]
+            core::ptr::drop_in_place(addr_of_mut!((*transport).row_gates));
+            #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+            core::ptr::drop_in_place(addr_of_mut!((*core).engine.face_chains));
+            core::ptr::drop_in_place(addr_of_mut!((*transport).endpoints));
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            core::ptr::drop_in_place(addr_of_mut!((*engine).handed));
+            #[cfg(wz_round)]
+            core::ptr::drop_in_place(addr_of_mut!((*transport).router));
+            core::ptr::drop_in_place(addr_of_mut!((*session).keys));
+            core::ptr::drop_in_place(addr_of_mut!((*session).faces));
+            core::ptr::drop_in_place(addr_of_mut!((*session).app));
+            core::ptr::drop_in_place(addr_of_mut!((*session).departed));
+            core::ptr::drop_in_place(addr_of_mut!((*session).decl_watches));
+            core::ptr::drop_in_place(addr_of_mut!((*session).delivery));
+            core::ptr::drop_in_place(addr_of_mut!((*session).gets));
+            #[cfg(feature = "queryable")]
+            core::ptr::drop_in_place(addr_of_mut!((*session).plane));
+            core::ptr::drop_in_place(addr_of_mut!((*engine).handle_place));
+            #[cfg(wz_on_use)]
+            core::ptr::drop_in_place(addr_of_mut!((*core)._handle));
+            core::ptr::drop_in_place(addr_of_mut!((*core).engine.places));
+            core::ptr::drop_in_place(addr_of_mut!((*engine).abi_value));
+            #[cfg(feature = "advanced-cache")]
+            core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
+            core::ptr::drop_in_place(addr_of_mut!((*core)._steps));
+            #[cfg(wz_round)]
+            core::ptr::drop_in_place(addr_of_mut!((*session).lane));
+            core::ptr::drop_in_place(addr_of_mut!((*core)._state));
+            #[cfg(not(wz_on_use))]
+            core::ptr::drop_in_place(addr_of_mut!((*core).arena));
+        }
     }
 }
 
 // The runtime's place is a span of the arena and the count the arena keeps for it, with nothing to
-// drop: read out of the lend before the open's last refusal (`CoopEngine::assemble`), it leaves
-// nothing a refusal's drop of the lend lets go of twice.
+// drop: read out of what was lent beside the engine before the open's last refusal
+// (`CoopEngine::assemble`), it leaves nothing a refusal's drop of the hold lets go of twice.
 #[cfg(not(wz_on_use))]
 const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 
@@ -1288,23 +1322,22 @@ impl SessionRows {
 /// lends each layer its plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
 /// endpoints, the state's lane, declarations, keys and legs, and the ABI's places; it gives the
 /// tables after a refusal no rows and is asked once, after them all. The round's tables and the application's, which their makers lend, ask their own. What
-/// was lent before a refusal goes back with the arena. Out of line and generic over the engine's
-/// record of a face `Rec` alone, which the table of faces and the region hold beside each face's
-/// row: one body for every source the open is made over. The plan is made and read here, so the
+/// was lent before a refusal goes back with the arena. Out of line, one body for every source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
-/// What was lent is written in `lent`, the place the open keeps it in, field by field from the
-/// local each part was made in, and the parts the arena lends their rows by their maker where the
-/// lend keeps them (`PartsAt::init`), the last of the lend's refusals: a refusal leaves nothing
-/// written there.
+/// What was lent is written where the engine keeps it, at the engine's place (`claim`, or the place
+/// the arena lends it), field by field from the local each part was made in, and the parts the arena
+/// lends their rows by their maker there (`PartsAt::init`), after the lend's last refusal: a refusal
+/// leaves nothing written there. What the engine does not keep as it was lent is handed back beside
+/// it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
 #[inline(never)]
-fn lend_session<Rec: 'static>(
-    lent: &mut core::mem::MaybeUninit<SessionLent<Rec>>,
+fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    #[cfg(wz_on_use)] claim: SharedClaim<CoopEngine<L, C>>,
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
     #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))] policy: &SessionPolicy,
-) -> Result<(), ArenaRefused> {
+) -> Result<OpenHold<L, C>, ArenaRefused> {
     // A region's plan is read where the region keeps it; only an open laid out from its config
     // makes a plan, here.
     #[cfg(any(feature = "runtime-plan", test))]
@@ -1336,18 +1369,19 @@ fn lend_session<Rec: 'static>(
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
     #[cfg(not(wz_on_use))]
-    let (mut arena, state) = SessionArena::reserve_after::<StateRegion<Rec>, _>(plan, memory)?;
+    let (mut arena, state) =
+        SessionArena::reserve_after::<StateRegion<FaceRec<C, L>>, _>(plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
-    // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose
-    // arena is their last field).
+    // wherever both are held (here, being made after it, then `Core`, whose arena is its last
+    // field).
     #[cfg(not(wz_on_use))]
-    let state = unsafe { RegionBlock::<StateRegion<Rec>>::within(state) };
+    let state = unsafe { RegionBlock::<StateRegion<FaceRec<C, L>>>::within(state) };
     // Where the tables take their memory on use, the places of the state's own values and the key
     // budget lie in a state of the session's own, a zeroed block of the open's memory, the one
     // block it reserves.
     #[cfg(wz_on_use)]
-    let state = OwnBlock::<OwnState<Rec>>::take(memory)?;
+    let state = OwnBlock::<OwnState<FaceRec<C, L>>>::take(memory)?;
     #[cfg(not(wz_on_use))]
     let mut lend = arena.lender();
     // Held whole to the end, as the value handed back holds it; the state's tables, which the
@@ -1401,8 +1435,7 @@ fn lend_session<Rec: 'static>(
     // reaches; where its tables take their memory on use, the same values lie in the session's own
     // state, and the plain tables and the round's take their rows at their first row instead.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
-    // which writes each once; the block is held after every owner written in it (`SessionLent`,
-    // then `Core`), and neither moves nor goes back before them.
+    // which writes each once; the block is held after every owner written in it (`Core`), and neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
@@ -1483,12 +1516,12 @@ fn lend_session<Rec: 'static>(
     let plane = unsafe { StatePlaces::queries(region_places, final_holds) };
     let delivery = RoundDelivery {
         // SAFETY: the delivery and the watches hold the handle, each dropped before the round's
-        // owner wherever both are held (`SessionLent`, and the session's state, whose round is its
+        // owner wherever both are held (the session's state, whose round is its
         // last field); the owner changes the round no more.
         #[cfg(wz_round)]
         round: unsafe { samples.share() },
         // SAFETY: the delivery is dropped before the plane wherever both are held: in
-        // `SessionLent` and in the session's state, which hold the plane in a field after it.
+        // the session's state, which holds the plane in a field after it.
         #[cfg(feature = "queryable")]
         plane: unsafe { plane.share() },
         #[cfg(all(feature = "advanced", wz_round))]
@@ -1535,11 +1568,27 @@ fn lend_session<Rec: 'static>(
     let engine = arena
         .engine_place(engine_bytes)
         .map_err(ArenaRefused::Lend)?;
+    // The engine's place, claimed: a refusal below gives it back unwritten, and the arena's count
+    // with it.
+    #[cfg(not(wz_on_use))]
+    let claim = {
+        // The place is a span of the arena, aligned as a span starts.
+        const {
+            assert!(
+                wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().align()
+                    <= wz_session_core::bounded::ARENA_ALIGN
+            )
+        };
+        // SAFETY: the place was lent to the engine alone, aligned as asserted above and as large
+        // as `Shared::layout`, in the arena its memory keeps; the engine is read through it only
+        // once it is written whole (`CoopEngine::engine_of`).
+        unsafe { SharedClaim::<CoopEngine<L, C>>::placed(engine.at, engine.memory) }
+    };
     // The session's table of its faces, with what makes each face's row: where the open lends the
     // tables, the parts' maker lends it below; an allocation of each place's own made at its first
     // face where the tables take their memory on use; or the region's places.
     #[cfg(wz_on_use)]
-    let face_places = registry::FacePlaceStore::<Rec>::counted(plan.peers().sets());
+    let face_places = registry::FacePlaceStore::<FaceRec<C, L>>::counted(plan.peers().sets());
     // The groups' members take their rows at the first member, as many as the plan counts.
     #[cfg(all(wz_on_use, feature = "group"))]
     let faces = FaceTable::made_with(
@@ -1565,7 +1614,7 @@ fn lend_session<Rec: 'static>(
             keys,
             &plan.peers(),
             *resolve_limits(config),
-            core::mem::size_of::<registry::FacePlace<Rec>>(),
+            core::mem::size_of::<registry::FacePlace<FaceRec<C, L>>>(),
         )
         .map_err(ArenaRefused::Lend)?
     };
@@ -1590,14 +1639,12 @@ fn lend_session<Rec: 'static>(
         )
     };
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
-    // reached by the table alone, and the block is held after the table (`SessionLent`, then
-    // `Core`).
+    // reached by the table alone, and the block is held after the table (`Core`).
     #[cfg(not(any(wz_on_use, wz_face_spans)))]
     let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr()), sets) };
-    let at = lent.as_mut_ptr();
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
-    // its application's half yet; the block is held after the handle (`SessionLent`, then `Core`).
+    // its application's half yet; the block is held after the handle (`Core`).
     #[cfg(not(wz_on_use))]
     let app = unsafe {
         RegistryRegion::bind(
@@ -1620,105 +1667,115 @@ fn lend_session<Rec: 'static>(
     #[cfg(wz_face_spans)]
     let departed = registry::Departed::lent(arena.arena_mut(), keys, plan.peers().owed_tokens())
         .map_err(ArenaRefused::Lend)?;
-    // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
-    // refuses from here, and each field but those the parts' maker wrote above where the lend
-    // lends them is written once, below, from the local it was made in.
+    let TransportTables {
+        links,
+        #[cfg(feature = "group")]
+        groups,
+        #[cfg(not(wz_on_use))]
+        cells,
+        // The faces' rows are lent their Routers over the session's chain buffers, which the
+        // engine keeps where those rows lie apart from its state (`face_chains`); elsewhere each
+        // Router made above holds a handle of its own, and the session's is let go of with the
+        // tables' rest at the end of this body.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+        reassembly,
+        #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
+            reassembly: _,
+        endpoints,
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        handed,
+        #[cfg(all(wz_round, not(wz_on_use)))]
+        row_gates,
+    } = transport;
+    let engine_at = claim.value().as_ptr();
+    // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
+    // of its lock lies inside it and is not null.
+    let core =
+        unsafe { CoreLock::state_at(NonNull::new_unchecked(addr_of_mut!((*engine_at).core))) }
+            .as_ptr();
+    // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that
+    // stays there, and `core` the place of its state beside its lock, inside it: nothing refuses
+    // from here, each field below is written once, from the local it was made in or by the parts'
+    // maker, and none is read before the open has written the engine whole. The hold handed back
+    // lets go of each where it lies on a refusal of the open after this (`OpenHold`).
     unsafe {
-        addr_of_mut!((*at).transport).write(transport);
-        #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
-        addr_of_mut!((*at).router).write(router);
-        #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
-        addr_of_mut!((*at).face_rows).write(plan.peers().sets());
-        #[cfg(all(feature = "group", not(wz_round)))]
-        addr_of_mut!((*at).group_replies).write(plan.group_replies());
-        addr_of_mut!((*at).keys).write(keys);
+        let transport = addr_of_mut!((*core).engine.transport);
+        let session = addr_of_mut!((*core).session);
+        #[cfg(all(wz_round, not(wz_on_use)))]
+        addr_of_mut!((*transport).row_gates).write(row_gates);
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+        addr_of_mut!((*core).engine.face_chains).write(reassembly);
+        addr_of_mut!((*transport).endpoints).write(endpoints);
+        // A lock that holds the table, made where it stays; dropped whole, with the table, by a
+        // refusal.
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        os::mutex_in(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
+            |table| table.write(handed),
+        );
+        #[cfg(wz_round)]
+        addr_of_mut!((*transport).router).write(router);
+        #[cfg(feature = "listen")]
+        addr_of_mut!((*transport).tx_pool_short).write(plan.tx_pool_short());
+        addr_of_mut!((*session).keys).write(keys);
         #[cfg(not(wz_face_spans))]
-        addr_of_mut!((*at).faces).write(faces);
-        // Where faces come and go the table is written where the lend keeps it, never in this
+        addr_of_mut!((*session).faces).write(faces);
+        // Where faces come and go the table is written where the session keeps it, never in this
         // frame.
         #[cfg(wz_face_spans)]
         sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*at).faces)),
+            NonNull::new_unchecked(addr_of_mut!((*session).faces)),
             #[cfg(feature = "group")]
             members,
         );
-        addr_of_mut!((*at).app).write(app);
-        addr_of_mut!((*at).departed).write(departed);
-        addr_of_mut!((*at).decl_watches).write(decl_watches);
-        addr_of_mut!((*at).delivery).write(delivery);
-        addr_of_mut!((*at).gets).write(GetsStore::default());
+        addr_of_mut!((*session).app).write(app);
+        addr_of_mut!((*session).departed).write(departed);
+        addr_of_mut!((*session).decl_watches).write(decl_watches);
+        addr_of_mut!((*session).delivery).write(delivery);
+        addr_of_mut!((*session).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
-        addr_of_mut!((*at).plane).write(plane);
-        addr_of_mut!((*at).handle_place).write(handle_place);
+        addr_of_mut!((*session).plane).write(plane);
+        addr_of_mut!((*engine_at).handle_place).write(handle_place);
         #[cfg(wz_on_use)]
-        addr_of_mut!((*at).handle_block).write(handle_block);
-        addr_of_mut!((*at).places).write(places);
-        addr_of_mut!((*at).abi_value).write(abi_value);
-        #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
-        addr_of_mut!((*at).links).write(plan.links());
-        #[cfg(feature = "listen")]
-        addr_of_mut!((*at).tx_pool_short).write(plan.tx_pool_short());
+        addr_of_mut!((*core)._handle).write(handle_block);
+        addr_of_mut!((*core).engine.places).write(places);
+        addr_of_mut!((*engine_at).abi_value).write(abi_value);
+        // As the handed table's: a lock made where it stays around the ring.
         #[cfg(feature = "advanced-cache")]
-        addr_of_mut!((*at).cache).write(cache);
-        addr_of_mut!((*at).room_places).write(room_places);
-        addr_of_mut!((*at).steps).write(steps);
+        os::mutex_in(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
+            |held| held.write(cache),
+        );
+        addr_of_mut!((*core)._steps).write(steps);
         #[cfg(wz_round)]
-        addr_of_mut!((*at).samples).write(samples);
+        addr_of_mut!((*session).lane).write(samples);
+        addr_of_mut!((*core)._state).write(state);
         #[cfg(not(wz_on_use))]
-        addr_of_mut!((*at).runtime).write(runtime);
-        #[cfg(not(wz_on_use))]
-        addr_of_mut!((*at).engine).write(engine);
-        addr_of_mut!((*at).state).write(state);
-        #[cfg(not(wz_on_use))]
-        addr_of_mut!((*at).arena).write(arena);
+        addr_of_mut!((*core).arena).write(arena);
     }
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
-    // Each field of the lend is written above, one statement each, or by the parts' maker: a
-    // field added and not there fails this pattern.
-    let _every_field_is_written = |lent: &SessionLent<Rec>| {
-        let SessionLent {
-            transport: _,
-            #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
-                router: _,
+    Ok(OpenHold {
+        beside: core::mem::ManuallyDrop::new(LentBeside {
+            links,
+            #[cfg(feature = "group")]
+            groups,
+            #[cfg(not(wz_on_use))]
+            cells,
+            #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+            router,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
-                face_rows: _,
+            face_rows: plan.peers().sets(),
             #[cfg(all(feature = "group", not(wz_round)))]
-                group_replies: _,
-            keys: _,
-            faces: _,
-            app: _,
-            departed: _,
-            decl_watches: _,
-            delivery: _,
-            gets: _,
-            #[cfg(feature = "queryable")]
-                plane: _,
-            handle_place: _,
-            #[cfg(wz_on_use)]
-                handle_block: _,
-            places: _,
-            abi_value: _,
+            group_replies: plan.group_replies(),
             #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
-                links: _,
-            #[cfg(feature = "listen")]
-                tx_pool_short: _,
-            #[cfg(feature = "advanced-cache")]
-                cache: _,
-            room_places: _,
-            steps: _,
-            #[cfg(wz_round)]
-                samples: _,
+            link_rows: plan.links(),
+            room_places,
             #[cfg(not(wz_on_use))]
-                runtime: _,
-            #[cfg(not(wz_on_use))]
-                engine: _,
-            state: _,
-            #[cfg(not(wz_on_use))]
-                arena: _,
-        } = lent;
-    };
-    Ok(())
+            runtime,
+        }),
+        claim,
+    })
 }
 
 /// The zid the session opened with `config` announces: the configured one, or one drawn from
@@ -10511,10 +10568,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// tables reserved, the dial role's face and every table in place. Never inlined, for the
     /// stack: the frame has returned before the first link is opened.
     ///
-    /// One frame from the config to the state: the links, the config, the entropy and what the
-    /// arena lent are each borrowed while the open decides, and a value borrowed once is copied
-    /// when it is handed on by value. Made here, each is moved only into the state, which is moved
-    /// once, into the engine's place (`Self::engine_of`).
+    /// One frame from the config to the state: the links, the config and the entropy are each
+    /// borrowed while the open decides, and a value borrowed once is copied when it is handed on by
+    /// value. What the arena lent is written where the engine keeps it by the lend
+    /// (`lend_session`) and read there; what is made here is moved once, into its field at the
+    /// engine's place, where the state is written whole and the lock made beside it.
     ///
     /// The input is a value of no type of the ABI's ([`OpenInput`]): its config is moved into
     /// the session and its texts read and written into the rows the arena lends for them by one
@@ -10587,11 +10645,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(not(wz_on_use))]
         let runtime_bytes = from.places().runtime;
-        let mut lent_at = core::mem::MaybeUninit::<SessionLent<FaceRec<C, L>>>::uninit();
         #[cfg(feature = "udp-listen")]
         let mut ports_at = core::mem::MaybeUninit::<PortsLent>::uninit();
-        lend_session(
-            &mut lent_at,
+        // What the arena lent, written where the engine keeps it, held there from here and let go
+        // of there by any refusal below (`OpenHold`); the hold is given up once nothing refuses.
+        let mut held = lend_session::<L, C>(
+            #[cfg(wz_on_use)]
+            claim,
             #[cfg(feature = "udp-listen")]
             &mut ports_at,
             &from,
@@ -10600,25 +10660,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
             &policy,
         )?;
-        // SAFETY: the lend answered Ok, so it wrote a whole lend in `lent_at`, which nothing else
-        // reaches or drops: held where it lies from here, read there, and let go of there by any
-        // refusal below; the hold is given up once nothing refuses (`LentHold::let_go`).
-        let mut held = unsafe { LentHold::written(&mut lent_at) };
         // SAFETY: the lend answered Ok, so it wrote the ports in `ports_at`, read out once, here: a
         // value the open holds until its links take them, let go of by a refusal before then, before
         // the lend, being made after the hold.
         #[cfg(feature = "udp-listen")]
         let ports = unsafe { ports_at.assume_init() };
-        let lent = held.lend();
         // The texts of the endpoints, each read and written once into the row the plan laid out
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.
-        let written = endpoints.write_into(&mut lent.transport.endpoints);
-        // Every step from here that can refuse reads what the arena lent where the lend lies, and
-        // the runtime takes of it only its span, which has nothing to drop: a refusal lets go of
-        // the lend whole, where it lies, by its hold (`LentHold`), after what the open made beside
-        // it since, and of the ports where the build has them, which the lend holds none of. The
-        // tables leave it once nothing after them refuses (below). One refusal for the
+        let written = endpoints.write_into(held.endpoints());
+        // Every step from here that can refuse reads what the arena lent where the lend wrote it,
+        // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
+        // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
+        // after what the open made beside it since, and of the ports where the build has them,
+        // which the hold holds none of. The links' tables leave it once nothing after them refuses
+        // (below). One refusal for the
         // three below; the rooms lie in the row the plan laid out for them, or in an allocation of
         // their own where the tables take their memory on use, reserved here and written once
         // nothing after them refuses, a handle at each place a face may hold, the dial role's and
@@ -10627,10 +10683,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A heap with no room for the source's cell is memory the open cannot be given.
             let mut entropy =
                 SessionEntropy::<SharedCount>::try_held(entropy).map_err(heap_refused)?;
-            let wire = session_zid(&config, &policy, &lent.transport.endpoints, &mut entropy)?;
+            let wire = session_zid(&config, &policy, held.endpoints(), &mut entropy)?;
             #[cfg(not(wz_on_use))]
-            let rooms_at = lent
-                .arena
+            let rooms_at = held
+                .arena()
                 .arena_mut()
                 .vacant::<LinkRooms<L::Waits>>()
                 .map_err(ArenaRefused::Lend)?;
@@ -10649,30 +10705,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             any(feature = "listen", feature = "group"),
             not(wz_on_use)
         ))]
-        let taken = direct::lend_face_rows::<L, C>(
-            lent.arena.arena_mut(),
-            lent.face_rows,
-            &policy,
-            &lent.transport.reassembly,
-        )
+        let taken = {
+            let face_rows = held.beside().face_rows;
+            let (arena, chains) = held.arena_and_chains();
+            direct::lend_face_rows::<L, C>(arena.arena_mut(), face_rows, &policy, chains)
+        }
         .map_err(ArenaRefused::Lend)?;
         // Where the tables take their memory on use, a row for each of those faces and the dial
         // role's alone made: each other face is made at its place's first face or its group's
         // join, its Router over the same chain buffers.
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group"), wz_on_use))]
         let taken =
-            direct::count_face_rows::<L, C>(lent.face_rows, &policy, &lent.transport.reassembly)?;
+            direct::count_face_rows::<L, C>(held.beside().face_rows, &policy, held.chains())?;
         // The rows of the groups the config states, up to the build's task cells, each made where
         // it lies and kept there for the session's life: the arena's, or, where the tables take
         // their memory on use, the allocator's, taken now; with them the replies each group's
         // session queues while another holder has its row's send place, where the read steps it.
         #[cfg(all(feature = "group", not(wz_round)))]
-        let reply_shape = lent.group_replies;
+        let reply_shape = held.beside().group_replies;
         #[cfg(all(feature = "group", wz_round))]
         let reply_shape = group::NO_REPLY_SLOTS;
         #[cfg(all(feature = "group", not(wz_on_use)))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::lent_in(
-            lent.arena.arena_mut(),
+            held.arena().arena_mut(),
             config.groups.len().min(caps::MAX_TASKS),
             reply_shape,
         )
@@ -10711,21 +10766,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // reached by this write alone; the block is held by `Core` after the session's state,
         // which holds the plane's owner, and neither moves nor goes back before it.
         #[cfg(feature = "connectivity")]
-        let watchers = unsafe { StatePlaces::faces(StateLayout::places_at(lent.state.as_ptr())) };
+        let watchers = unsafe { StatePlaces::faces(StateLayout::places_at(held.state().as_ptr())) };
         // A row for each link the plan holds buffers for, reserved here: a link the session takes
         // after its open is admitted in place. The admission lies in the row the plan laid out for
         // it (`ArenaPlan::lay_admission`); its rows are the heap's, and a heap that refuses them
         // refuses the open.
         #[cfg(feature = "link-admission")]
-        let admission = Admission::<C>::try_with_order(
-            &wire,
-            policy.link_tie_order(),
-            wz_session_core::limit_binding::Quota::at_most(lent.links),
-        )
-        .ok_or_else(|| heap_refused(lent.links.saturating_mul(LinkBook::row_bytes())))?;
+        let admission = {
+            let link_rows = held.beside().link_rows;
+            Admission::<C>::try_with_order(
+                &wire,
+                policy.link_tie_order(),
+                wz_session_core::limit_binding::Quota::at_most(link_rows),
+            )
+            .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
+        };
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
-        let admission = lent
-            .arena
+        let admission = held
+            .arena()
             .arena_mut()
             .place(admission)
             .map_err(ArenaRefused::Lend)?;
@@ -10757,9 +10815,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // (`open_links` seals them).
         #[cfg(not(wz_on_use))]
         let (runtime, local) = tables
-            // SAFETY: the lend is whole and its runtime's place, which has nothing to drop, is read
-            // out of it once, here.
-            .runtime(clock.clone(), unsafe { core::ptr::read(&lent.runtime) })
+            // SAFETY: the runtime's place, which has nothing to drop, is read out of what was lent
+            // beside the engine once, here, and read there no more.
+            .runtime(clock.clone(), unsafe {
+                core::ptr::read(&held.beside().runtime)
+            })
             .ok_or_else(|| lend_exhausted(runtime_bytes))?;
         #[cfg(wz_on_use)]
         let (runtime, local) = tables
@@ -10778,45 +10838,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The gates of the session's gate table where the tables take their memory on use, one
         // for each link the session may hold, taken now as the arena's are laid out at the open.
         #[cfg(all(wz_round, wz_on_use))]
-        let row_gates =
-            wz_session_core::row_link::HeapGates::try_new(lent.links).ok_or_else(|| {
+        let row_gates = {
+            let link_rows = held.beside().link_rows;
+            wz_session_core::row_link::HeapGates::try_new(link_rows).ok_or_else(|| {
                 heap_refused(
-                    lent.links
-                        .saturating_mul(core::mem::size_of::<crate::arena::RowGateOf>()),
+                    link_rows.saturating_mul(core::mem::size_of::<crate::arena::RowGateOf>()),
                 )
-            })?;
-        // Nothing of the open refuses from here. The lend's hold is given up: each part of it is
-        // read out of where it lies once, below, into the part of the engine that keeps it, the
-        // links' tables first, or let go of there.
-        let lent = held.let_go();
+            })?
+        };
+        // Nothing of the open refuses from here. The hold is given up: the parts the lend wrote stay
+        // where they lie, the engine's from here, and what was lent beside them is taken apart once,
+        // below, into the part of the engine that keeps it, the links' tables first. A part added to
+        // what is lent beside the engine and not taken here fails this pattern.
+        let (claim, beside) = held.let_go();
+        let LentBeside {
+            links: link_tables,
+            #[cfg(feature = "group")]
+            groups,
+            #[cfg(not(wz_on_use))]
+                cells: laid,
+            #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+            router,
+            #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+                face_rows: _,
+            #[cfg(all(feature = "group", not(wz_round)))]
+                group_replies: _,
+            #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
+                link_rows: _,
+            room_places,
+            // Read out above, before the runtime was made; it has nothing to drop.
+            #[cfg(not(wz_on_use))]
+                runtime: _,
+        } = beside;
         #[cfg(all(not(wz_round), not(wz_on_use)))]
         let rx_shares = {
             use wz_runtime_coop::link_storage::BufferSource;
-            lent.transport
-                .links
+            link_tables
                 .tables()
                 .map(wz_runtime_coop::link_storage::LinkTables::rx)
         };
-        // SAFETY: each table is read out of the lend once, here, and nothing drops the lend.
-        unsafe {
-            links.lend_buffers(core::ptr::read(&lent.transport.links));
-            #[cfg(feature = "group")]
-            links.lend_groups(core::ptr::read(&lent.transport.groups));
-        }
+        links.lend_buffers(link_tables);
+        #[cfg(feature = "group")]
+        links.lend_groups(groups);
         // Where the tables are lent at the open, every part of a link is made of a table the plan
         // laid out and of nothing else: a part of a kind the plan laid out no table for is refused,
         // never made on the heap (`OnLent`'s cells). Where the tables take their memory on use,
         // every part of a link is made on the heap as the link opens: the plan laid out no table of
         // cells, and the links' kind names none.
         #[cfg(not(wz_on_use))]
-        let cells: LinkCells<GateCells> = {
-            // SAFETY: as above, for the links' cells.
-            let laid = unsafe { core::ptr::read(&lent.transport.cells) };
-            LinkCells {
-                driver: laid.driver.into(),
-                gate: laid.gate.into(),
-                actions: laid.actions.into(),
-            }
+        let cells: LinkCells<GateCells> = LinkCells {
+            driver: laid.driver.into(),
+            gate: laid.gate.into(),
+            actions: laid.actions.into(),
         };
         #[cfg(wz_on_use)]
         let cells = LinkCells {
@@ -10825,42 +10898,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             actions: wz_runtime_coop::link_cells::HeapCells,
         };
         links.lend_cells(cells.driver);
-        // SAFETY: as above, for the places of the faces' rooms.
-        let room_places = unsafe { core::ptr::read(&lent.room_places) };
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for
         // the rooms alone, aligned for them and valid for writes of them, where they stay.
         let rooms = unsafe {
             rooms_at.fill(|at| LinkRooms::init_at(NonNull::new_unchecked(at), waits, room_places))
         };
+        // The engine's place, claimed by the lend, its state's parts the lend wrote there. The rest of
+        // the state is written below where it stays, each field from the local it was made in, so
+        // no part of it is moved whole on its way, and the lock is made beside it once it is whole:
+        // nothing takes the lock before the engine is handed out.
+        // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
+        // of its lock lies inside it and is not null.
+        let lock_at =
+            unsafe { NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)) };
+        // SAFETY: `lock_at` is the place of the engine's lock, aligned for it.
+        let core_at = unsafe { CoreLock::state_at(lock_at) };
+        let at = core_at.as_ptr();
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (
             link_times(&config),
             LinkRole::Dial,
-            lent.transport.endpoints.dials(),
+            // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them.
+            unsafe { (*at).engine.transport.endpoints.dials() },
         );
-        // Nothing of the open is refused from here. The engine's place is made now: the place the
-        // open lent it in the arena, or the allocation it claimed where the tables take their
-        // memory on use. Its state is written below where it stays, behind its lock, each field
-        // from the local it was made in, so no part of it is moved whole on its way.
-        #[cfg(not(wz_on_use))]
-        let claim = {
-            // The place is a span of the arena, aligned as a span starts.
-            const { assert!(Shared::<Self>::layout().align() <= wz_session_core::bounded::ARENA_ALIGN) };
-            // SAFETY: the place was lent to the engine alone, aligned as asserted above and as
-            // large as `Shared::<Self>::layout`, in the arena its memory keeps; the engine is read
-            // through it only once it is written whole (`Self::engine_of`).
-            unsafe { SharedClaim::<Self>::placed(lent.engine.at, lent.engine.memory) }
-        };
-        // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
-        // of its lock lies inside it and is not null.
-        let lock_at =
-            unsafe { NonNull::new_unchecked(addr_of_mut!((*claim.value().as_ptr()).core)) };
-        // The state is written at its place below, part by part, and the lock is made beside it
-        // once it is whole: nothing takes the lock before the engine is handed out.
-        // SAFETY: `lock_at` is the place of the engine's lock, aligned for it.
-        let core_at = unsafe { CoreLock::state_at(lock_at) };
-        let at = core_at.as_ptr();
         #[cfg(all(
             not(wz_round),
             feature = "threads",
@@ -10880,43 +10941,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             clock: clock.clone(),
             waits: rooms.waits().clone(),
         };
-        // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
+        // SAFETY: `at` is the place of the state beside the lock, valid for writes of a `Core`
         // that stays there, and so is each of its fields, its transport's and its session's: each
-        // is written once below, in the order its makers need (the config and the policy read before
+        // the lend did not write (`lend_session`) is written once below, in the order its makers need (the config and the policy read before
         // they are moved, the handles of the step places taken before the places are), and nothing
         // reads the state before it is whole. The handles: the Router's is held by the transport
         // and the links' tasks, the registry's by `registry_lend` and the dispatch of the links and
         // groups, in the transport and the tasks, all dropped before the places' owner,
-        // `Core::_steps`, which hands out no `&mut` of them. Each part of the lend written here is
-        // read out of the lend once, as its write's value, and nothing drops the lend.
+        // `Core::_steps`, which hands out no `&mut` of them. The parts the lend wrote are read where
+        // they lie: the table of faces, the step places.
         unsafe {
             addr_of_mut!((*at).engine.local).write(local);
             addr_of_mut!((*at).engine.clock).write(clock);
             addr_of_mut!((*at).engine.rooms).write(rooms);
             let transport = addr_of_mut!((*at).engine.transport);
-            #[cfg(feature = "listen")]
-            addr_of_mut!((*transport).tx_pool_short).write(lent.tx_pool_short);
             // The dial role's row at the first place of the session's table of faces, its set made
             // where it lies: lent its rows from the first place's span, counted, or placed over the
             // rows the region keeps for the place.
-            let made = lent.faces.take(0, FaceKind::Dial, |place, sets| {
-                registry::make_place(
-                    place,
-                    DIAL_FACE,
-                    dial_life,
-                    link_sets::dialled(),
-                    |row| sets.make_set(0, row),
-                    // The dial role's record, built where its place lies: no link yet.
-                    |record| {
-                        wz_runtime_coop::faces::TablePlace::write_holding(
-                            record.as_mut_ptr(),
-                            |dial| {
-                                Face::build_in(dial, Link::Idle);
-                            },
-                        );
-                    },
-                );
-            });
+            let made =
+                (*addr_of_mut!((*at).session.faces)).take(0, FaceKind::Dial, |place, sets| {
+                    registry::make_place(
+                        place,
+                        DIAL_FACE,
+                        dial_life,
+                        link_sets::dialled(),
+                        |row| sets.make_set(0, row),
+                        // The dial role's record, built where its place lies: no link yet.
+                        |record| {
+                            wz_runtime_coop::faces::TablePlace::write_holding(
+                                record.as_mut_ptr(),
+                                |dial| {
+                                    Face::build_in(dial, Link::Idle);
+                                },
+                            );
+                        },
+                    );
+                });
             debug_assert!(made.is_some(), "the dial role's place is free at the open");
             // The supervisor of the links, whose faces are the session's table's; the room
             // reserved above is the reader's seat's, where every read gathers its waits.
@@ -10925,7 +10985,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // in the order of the session's `link-tie-order`.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).tie_links_by(wire, policy.link_tie_order());
-            addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             #[cfg(feature = "link-admission")]
@@ -10936,33 +10995,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The session's gate table: the arena's, the heap's where the tables take their memory
             // on use (`Core::_row_gates`, which outlives the transport), none where no link runs as
             // a task.
-            #[cfg(all(wz_round, not(wz_on_use)))]
-            addr_of_mut!((*transport).row_gates).write(core::ptr::read(&lent.transport.row_gates));
             #[cfg(all(wz_round, wz_on_use))]
             addr_of_mut!((*transport).row_gates).write(row_gates.table());
             #[cfg(not(wz_round))]
             addr_of_mut!((*transport).row_gates).write(wz_session_core::row_link::GateTable::EMPTY);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
-            #[cfg(wz_round)]
-            addr_of_mut!((*transport).router).write(core::ptr::read(&lent.router));
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             #[cfg(not(wz_round))]
             addr_of_mut!((*transport).router).write(());
-            addr_of_mut!((*transport).lend).write(RouterLend::over(lent.steps.router.share()));
+            addr_of_mut!((*transport).lend).write(RouterLend::over((*at)._steps.router.share()));
             let session = addr_of_mut!((*at).session);
-            addr_of_mut!((*session).faces).write(core::ptr::read(&lent.faces));
-            addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
-            addr_of_mut!((*session).departed).write(core::ptr::read(&lent.departed));
-            addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
-            addr_of_mut!((*session).delivery).write(core::ptr::read(&lent.delivery));
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*session).watchers).write(watchers);
             #[cfg(not(feature = "connectivity"))]
             addr_of_mut!((*session).watchers).write(());
             addr_of_mut!((*session).entities).write(());
-            addr_of_mut!((*session).keys).write(core::ptr::read(&lent.keys));
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*session).key_ids).write(key_ids.at_open.ids);
             #[cfg(not(feature = "shared-key-ids"))]
@@ -10971,18 +11020,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*session).matching).write(MatchingRead::default());
             addr_of_mut!((*session).replay_pacing)
                 .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
-            #[cfg(feature = "queryable")]
-            addr_of_mut!((*session).plane).write(core::ptr::read(&lent.plane));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
-            addr_of_mut!((*session).gets).write(core::ptr::read(&lent.gets));
-            #[cfg(wz_round)]
-            addr_of_mut!((*session).lane).write(core::ptr::read(&lent.samples));
             #[cfg(not(wz_round))]
             addr_of_mut!((*session).lane).write(());
             #[cfg(wz_round)]
             addr_of_mut!((*at).registry_lend)
-                .write(RegistryLend::over(lent.steps.registry.share()));
+                .write(RegistryLend::over((*at)._steps.registry.share()));
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(all(not(wz_round), not(wz_on_use)))]
@@ -11043,20 +11087,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).engine.tickers).write(Tickers::reserved(caps::MAX_TICKERS));
             addr_of_mut!((*at).engine.session_time).write(session_time);
-            addr_of_mut!((*at).engine.places).write(core::ptr::read(&lent.places));
-            #[cfg(wz_on_use)]
-            addr_of_mut!((*at)._handle).write(core::ptr::read(&lent.handle_block));
-            addr_of_mut!((*at)._steps).write(core::ptr::read(&lent.steps));
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at)._admission).write(admission);
             #[cfg(all(wz_round, wz_on_use))]
             addr_of_mut!((*at)._row_gates).write(row_gates);
-            #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
-            addr_of_mut!((*at).engine.face_chains)
-                .write(core::ptr::read(&lent.transport.reassembly));
-            addr_of_mut!((*at)._state).write(core::ptr::read(&lent.state));
-            #[cfg(not(wz_on_use))]
-            addr_of_mut!((*at).arena).write(core::ptr::read(&lent.arena));
         }
         // SAFETY: the state is written whole at its place above and nothing else of the lock's place
         // is; the lock is made where it stays, in the engine's place.
@@ -11071,8 +11105,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 due,
             )
         };
-        // Each field of the state, of its transport and of its session is written above, one
-        // statement each: a field added to any of them and not there fails this pattern.
+        // Each field of the state, of its transport and of its session is written above or by the
+        // lend (`lend_session`), one statement each: a field added to any of them and not in one
+        // of the two fails this pattern.
         let _every_field_is_written = |core: &Core<L, C>| {
             let Core {
                 engine:
@@ -11194,90 +11229,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     arena: _,
             } = core;
         };
-        // SAFETY: as the lend's parts read into the state above: each is read out of the lend once,
-        // here, and nothing drops the lend.
-        let apart = unsafe {
-            LentApart {
-                #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
-                router: core::ptr::read(&lent.router),
-                handle_place: core::ptr::read(&lent.handle_place),
-                abi_value: core::ptr::read(&lent.abi_value),
-                #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                handed: core::ptr::read(&lent.transport.handed),
-                #[cfg(feature = "advanced-cache")]
-                cache: core::ptr::read(&lent.cache),
-                room,
-            }
-        };
-        // The handle of the reassembly table no part of the engine keeps, each Router holding one
-        // of its own, is let go of where it lies.
-        // SAFETY: the field is let go of once, here, and nothing reads it after.
-        #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
-        unsafe {
-            core::ptr::drop_in_place(&mut lent.transport.reassembly)
-        };
-        // Each part of the lend is read out of it above, once, or let go of there, the plain counts
-        // and the places of no drop read where they lie: a field added to the lend or to its
-        // transport's tables and not there fails this pattern.
-        let _every_part_is_taken = |lent: &SessionLent<FaceRec<C, L>>| {
-            let SessionLent {
-                transport:
-                    TransportTables {
-                        links: _,
-                        #[cfg(feature = "group")]
-                            groups: _,
-                        #[cfg(not(wz_on_use))]
-                            cells: _,
-                        #[cfg(all(wz_round, not(wz_on_use)))]
-                            row_gates: _,
-                        reassembly: _,
-                        endpoints: _,
-                        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                            handed: _,
-                    },
-                #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
-                    router: _,
-                #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
-                    face_rows: _,
-                #[cfg(all(feature = "group", not(wz_round)))]
-                    group_replies: _,
-                keys: _,
-                faces: _,
-                app: _,
-                departed: _,
-                decl_watches: _,
-                delivery: _,
-                gets: _,
-                #[cfg(feature = "queryable")]
-                    plane: _,
-                handle_place: _,
-                #[cfg(wz_on_use)]
-                    handle_block: _,
-                places: _,
-                abi_value: _,
-                #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
-                    links: _,
-                #[cfg(feature = "listen")]
-                    tx_pool_short: _,
-                #[cfg(feature = "advanced-cache")]
-                    cache: _,
-                room_places: _,
-                steps: _,
-                #[cfg(wz_round)]
-                    samples: _,
-                #[cfg(not(wz_on_use))]
-                    runtime: _,
-                #[cfg(not(wz_on_use))]
-                    engine: _,
-                state: _,
-                #[cfg(not(wz_on_use))]
-                    arena: _,
-            } = lent;
-        };
         Ok(Self::engine_of(
             claim,
             core_at,
-            apart,
+            room,
+            #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+            router,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
             taken,
             #[cfg(any(feature = "engine-rows", test))]
@@ -11287,31 +11244,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The engine at the place the open claimed for it (`claim`): the place it lent it in the
     /// session's arena, or the allocation of its own where the tables take their memory on use,
-    /// counted by its holders there, its state written by the open behind its lock at `core`
-    /// ([`CoreLock::init_lock_at`]); put in the row `row` the open claimed for it, which reaches
-    /// it without holding it (`EngineHandle`, in a build that keeps the table), with what the open
-    /// lent apart from the state (`apart`) and the rows of the faces' read slots where they are
-    /// lent (`taken`). Out of line, so the open's measure shows it apart.
+    /// counted by its holders there, its state written by the open beside its lock at `core`
+    /// ([`CoreLock::init_lock_at`]) and the parts of the engine the lend wrote there
+    /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
+    /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
+    /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
+    /// slots (`taken`) where they lie inline in the engine. Out of line, so the open's measure
+    /// shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
         core: NonNull<Core<L, C>>,
-        apart: LentApart,
+        room: WaitRoom,
+        #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+        router: SessionReassembly,
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
         taken: direct::FaceSlots<L, C>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
     ) -> EngineHold<Self> {
-        let LentApart {
-            #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
-            router,
-            handle_place,
-            abi_value,
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            handed,
-            #[cfg(feature = "advanced-cache")]
-            cache,
-            room,
-        } = apart;
         let this = claim.value();
         let at = this.as_ptr();
         // SAFETY: the open wrote the state whole at `core`, inside the lock at the engine's place,
@@ -11428,11 +11378,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            os::mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).handed)),
-                |table| table.write(handed),
-            );
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
@@ -11488,12 +11433,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
-            addr_of_mut!((*at).handle_place).write(handle_place);
-            addr_of_mut!((*at).abi_value).write(abi_value);
-            #[cfg(feature = "advanced-cache")]
-            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).cache)), |held| {
-                held.write(cache)
-            });
             #[cfg(feature = "advanced")]
             wz_capi_port::ext_listeners::ExtListenerRows::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
@@ -11504,8 +11443,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(any(feature = "engine-rows", test))]
             addr_of_mut!((*at).reach).write(reach);
         }
-        // Each field of the engine is written above, one statement each, and its state (`core`) by
-        // the open: a field added to the engine and not there fails this pattern.
+        // Each field of the engine is written above, one statement each, and its state (`core`), the
+        // handle's place, the ABI's value, the handed table and the caches' ring by the open
+        // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
                 #[cfg(not(wz_round))]
