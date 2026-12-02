@@ -92,7 +92,12 @@ workspace_dir = "crates"
 # lacks its program; run it as `bx --checks ci -- python3 scripts/lib/runci_plan.py --only Q` to
 # have it placed on a machine that has it.
 
-min_ram_gb = 16
+# NO REPOSITORY-WIDE RAM FLOOR (owner 2026-12-02). `min_ram_gb` is RAM every run of the repository
+# needs of a machine at all. No such figure exists here: a Python gate holds about 100 MB, one crate's
+# check a few GB, and the heaviest lane far more than any floor would say. Each run is admitted where its
+# own measured need fits (bx RFC 0065; a command with no history is given what its nearest commands
+# needed), so a floor only kept a 15 GB machine from the runs it holds. The 16 GB that stood here came
+# in on 2026-08-12 inside an unrelated commit, with no measurement behind it.
 
 # THE DISK A RUN OF THIS REPOSITORY TAKES, MEASURED. One full `bash scripts/run-ci.sh` on a build
 # machine took the disk from 295 GB free to 126 GB free, 169 GB, of which 151 GB was build output

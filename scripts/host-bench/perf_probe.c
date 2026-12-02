@@ -864,6 +864,7 @@ static int pt_attach(z_owned_config_t *config, const char *name) {
     pt.name = name;
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
+    calls.struct_size = sizeof calls;
     calls.open = pt_open;
     calls.send = pt_send;
     calls.close = pt_close;

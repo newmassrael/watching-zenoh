@@ -392,6 +392,8 @@ transport-link-ws,object-pool|--test-target=it"
     "wz-capi-pico|hook|e2e-supervision,object-pool|--test=stream_supervision_doors"
     "wz-capi-pico|hook|time-base,object-pool|--test=time_base_accept"
     "wz-capi-pico|hook|session-memory,object-pool|--test=session_memory_door"
+    # wz's link events listener, whose events tell why a link left: its delivery and its doors.
+    "wz-capi-pico|hook|link-event-cause,app-transport|cause_tests::"
     # The tests of the tokio engine alone beside a door the two whole-crate legs above do not
     # name. The crate's default build is the cooperative engine's (`os-host`), so a leg of the
     # door over the default features builds none of them: each is named here over the tokio

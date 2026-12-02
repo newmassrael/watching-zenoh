@@ -149,7 +149,8 @@ int main(void) {
     z_mutex_init(&program_time.lock);
     program_time.now_ns = 0;
     program_time.reads = 0;
-    zext_time_base_t calls = {.context = NULL, .now_ns = read_program_time, .drop = NULL};
+    zext_time_base_t calls = {
+        .struct_size = sizeof(zext_time_base_t), .context = NULL, .now_ns = read_program_time, .drop = NULL};
     z_result_t rc = zext_time_base_new(&time_base, &calls);
     CHECK(rc == Z_OK, "zext_time_base_new (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();

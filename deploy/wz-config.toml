@@ -357,6 +357,38 @@ os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethern
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
+# The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
+# tests the package; the entry does not package for it, so its lane is none and it is `built`).
+# `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
+# (wz-host-net multicast.rs), GetAdaptersAddresses (link_interfaces.rs), the system's random source,
+# files, the calendar clock and name resolution. `unix-sockets` is left out (the unixsock-stream
+# link is a Unix target's) and so is `raw-ethernet` (zenoh-pico's raweth transport is Linux
+# AF_PACKET). No `system_assumed`: the DLLs a package needs are read by the package script, not the
+# entry, so the entry's lanes do not list this row.
+[[platform]]
+id = "windows-x86_64-msvc"
+triple = "x86_64-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# the same host code and so the same facilities as the x86_64 row above.
+[[platform]]
+id = "windows-x86-msvc"
+triple = "i686-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
 # The packages of an executable whose code asks the operating system for something, each with what
@@ -1296,6 +1328,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "pico's connectivity plane: transport and link snapshots, and their event listeners."
 
+# wz's link events listener: each event pico's, with why its link left beside it (refused, reset,
+# timed out, unreachable, closed by the peer, with the stack's own number), as the session was
+# told. Off by default: zenoh-pico's link event has no room for a cause, and its listener is
+# handed pico's event as it is. The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "link-event-cause"
+kconfig = "WZ_CAP_LINK_EVENT_CAUSE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
+
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
 # `@/<zid>/pico/**` documents, and the open options' `auto_start_admin_space`. pico's CMake
@@ -1351,6 +1397,69 @@ upstream_on = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one."
+
+# A step of a session the program runs on its own cycle (zext_session_step, zext_session_step_report),
+# opened without its read task; the read task steps the session without it. On in a build that names
+# nothing, which has had the doors in every build of the multi-threaded arm, and off in the
+# zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps a session on the
+# program's thread, and the release's twin measures zenoh-pico's API alone.
+[[capability]]
+id = "session-step"
+kconfig = "WZ_CAP_SESSION_STEP"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step, zext_session_step_report, wz-own doors)."
+
+# How the session a config opens is driven (zext_config_drive): by the library's read task, or by
+# the application on the one thread that opened it. On in a build that names nothing and off in the
+# zenoh-pico preset, which has no such door.
+[[capability]]
+id = "config-drive"
+kconfig = "WZ_CAP_CONFIG_DRIVE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_drive, wz-own door)."
+
+# A session's declarations told to its peers again (zext_redeclare), for a program that holds that a
+# peer lost them. On in a build that names nothing and off in the zenoh-pico preset, which has no
+# such door.
+[[capability]]
+id = "redeclare"
+kconfig = "WZ_CAP_REDECLARE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A session's declarations told to its peers again (zext_redeclare, wz-own door)."
+
+# A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
+# targeted-query policy; without it no door names a target and the policy's refusal of one stays in
+# the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has
+# no such door.
+[[capability]]
+id = "get-to-peer"
+kconfig = "WZ_CAP_GET_TO_PEER"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["query"]
+help = "A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door)."
+
+# How many of the program's callbacks the library did not run because the threads inside callbacks
+# filled its table (zext_callbacks_refused). On in a build that names nothing and off in the
+# zenoh-pico preset, which has no such door.
+[[capability]]
+id = "callbacks-refused"
+kconfig = "WZ_CAP_CALLBACKS_REFUSED"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_refused, wz-own door)."
 
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
@@ -1572,7 +1681,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["unstable-api", "query", "queryable", "remote-declaration-watch", "e2e-receiver"]
+implies = ["unstable-api", "query", "queryable", "get-to-peer", "remote-declaration-watch", "e2e-receiver"]
 help = "Replay what each publisher last sent to a subscriber that arrives later: a ring of sent frames per instance, answered on a suffixed key, asked of each publisher as it appears and merged with live data in one stated order (zext_replay_*, wz-own doors)."
 
 # The message catalog: one JSON5 declaration of a deployment's messages (key expression, id, the

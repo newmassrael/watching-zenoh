@@ -1080,6 +1080,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// [`SessionLinkActions::note_declare_finals_in`], cleared by
     /// [`SessionLinkActions::reset_for_reopen`] with the gate itself.
     peer_declarations_final: core::sync::atomic::AtomicBool,
+    /// Why the session's link ended, the first cause told ([`SessionLinkActions::note_end_cause`]):
+    /// a word of [`crate::link::LinkCause::to_bits`], `0` while none was told. What a face's
+    /// departure tells a program of why its link went. Cleared by
+    /// [`SessionLinkActions::reset_for_reopen`].
+    end_cause: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
     /// and `u64::MAX` while no engine has noted the session's inbound events
@@ -3122,7 +3127,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
@@ -4065,6 +4073,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "session-extshm")]
                 shm_auth: R::new_mutex(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
+                end_cause: AtomicU64::new(0),
                 #[cfg(feature = "declaration-sync-watch")]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
@@ -10059,6 +10068,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .store(true, core::sync::atomic::Ordering::Release);
     }
 
+    /// Why the session's link ended is `cause`, unless a cause was told already: the first is
+    /// kept, so a teardown that follows a loss does not tell over it.
+    pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        let _ = self.end_cause.compare_exchange(
+            0,
+            cause.to_bits(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
+    pub fn end_cause(&self) -> crate::link::LinkCause {
+        crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
+            .unwrap_or(crate::link::LinkCause::UNSTATED)
+    }
+
     /// Whether the peer's initial declarations have all arrived on this session
     /// ([`Self::note_peer_declarations_final`]). `false` before, and again after
     /// a reopen.
@@ -12187,7 +12213,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
-    /// caller: a caller that held it would carry its size in its own frame.
+    /// caller: a caller that held it would carry its size in its own frame. Out of line for the
+    /// same reason: each caller is a call to the one dispatch, not a copy of it.
+    #[inline(never)]
     #[cfg(all(
         any(not(feature = "alloc"), feature = "tx-lend-only"),
         any(
@@ -15344,6 +15372,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
@@ -16120,6 +16150,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has sent none of its initial declarations yet.
             self.peer_declarations_final
                 .store(false, core::sync::atomic::Ordering::Release);
+            // Why the closed transport's link ended is the closed transport's: the replacement's
+            // next end is told anew.
+            self.end_cause.store(0, Ordering::Release);
             #[cfg(feature = "declaration-sync-watch")]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);
@@ -16811,6 +16844,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// acts on ([`SessionLinkActions::carry_link_intents`]).
     pub fn carry_link_intents(&self) {
         self.inner.carry_link_intents();
+    }
+
+    /// Tell the bundle this binding acts on why the session's link ended
+    /// ([`SessionLinkActions::note_end_cause`]).
+    pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        self.inner.note_end_cause(cause);
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's

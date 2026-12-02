@@ -142,6 +142,11 @@ default = [
     "face-send-places",
     "scout-group-socket",
     "scout-rx-verdicts",
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
 ]
 # The ENGINE that runs a session (`docs/capi-pico-on-coop-engine.md`, decisions D1 and D4).
 #
@@ -524,6 +529,7 @@ replay-cache = [
     "unstable-api",
     "query",
     "queryable",
+    "get-to-peer",
     "remote-declaration-watch",
     "e2e-receiver",
     "wz-app-frame/replay",
@@ -945,6 +951,27 @@ config-document = ["config-policy", "wz-capi-core?/config-document"]
 # engines report their faces through the port, so it selects neither. Its doors are `core` and
 # `alloc` over the port's lock, so it selects no `std`.
 connectivity = ["unstable-api", "wz-capi-core?/connectivity", "wz-capi-coop?/connectivity"]
+# `link-event-cause`: wz's link events listener (`zext_declare_link_events_listener`), handed wz's link
+# event, pico's event and why its link left beside it, with the doors that read, clone and drop it
+# (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
+# pico's event as it is.
+link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
+# wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
+# zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
+# build that names nothing, which has had each in every build, off in the zenoh-pico preset.
+# `session-step`: `zext_session_step` and `zext_session_step_report`, a step of a session the
+# program runs on its own cycle, which the read task does not need.
+session-step = ["multi-thread", "wz-capi-core?/session-step"]
+# `config-drive`: `zext_config_drive`, a session the application drives on one thread.
+config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
+# `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
+redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
+# `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
+# target and the `targeted-query` policy still refuses one by name.
+get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
+# `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
+# because the threads inside callbacks filled its table.
+callbacks-refused = ["wz-capi-core?/callbacks-refused"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).

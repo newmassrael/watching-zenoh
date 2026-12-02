@@ -620,6 +620,7 @@ impl E2e {
             ZEXT_E2E_KEYING_SENDERS_ARRIVAL,
         };
         let mut options: zext_e2e_receiver_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut options);
         options.keying = ZEXT_E2E_KEYING_SENDERS_ARRIVAL;
         options.streams = 1;
@@ -817,6 +818,7 @@ impl Keyed {
             now_ms: 0,
         };
         let mut sending: zext_e2e_sender_options_t = std::mem::zeroed();
+        sending.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut sending);
         sending.streams = INSTANCES;
         assert_eq!(
@@ -831,6 +833,7 @@ impl Keyed {
             "a sender of a stream per instance is made"
         );
         let mut receiving: zext_e2e_receiver_options_t = std::mem::zeroed();
+        receiving.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut receiving);
         receiving.streams = INSTANCES;
         assert_eq!(
@@ -1051,6 +1054,7 @@ impl MessagePayload {
             zext_payload_schema_loan,
         };
         let options = zext_message_payload_options_t {
+            struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
             storage: storage.as_mut_ptr(),
             storage_len: storage.len(),
             fields: PAYLOAD_FIELDS,
@@ -1241,6 +1245,7 @@ impl Replay {
             "the replay cache's publisher is declared"
         );
         let shape = zext_replay_shape_t {
+            struct_size: core::mem::size_of::<zext_replay_shape_t>(),
             frame_max: pipe_pair::PAYLOAD.len(),
             depth: 4,
             instances: 1,
@@ -2758,6 +2763,7 @@ impl TimeBasePair {
         };
         let mut time_base: Box<zext_owned_time_base_t> = Box::new(std::mem::zeroed());
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: std::ptr::null_mut(),
             now_ns: Some(program_now_ns),
             drop: None,

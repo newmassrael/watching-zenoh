@@ -119,6 +119,7 @@ impl PlaneCalls for CoopCalls {
     #[cfg(not(feature = "local-queryable"))]
     type LocalAnswers = wz_session_core::session_tables::Absent;
     type Queues = crate::engine::CoopLocks;
+    type Keeps = wz_session_core::query_plane::Kept<crate::StatePolicy>;
 }
 
 /// The port's lock, as the lock the round keeps what answers its queries under.

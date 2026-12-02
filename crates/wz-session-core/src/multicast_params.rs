@@ -398,7 +398,7 @@ mod rejoin_judgement_tests {
     #[test]
     fn only_a_lost_link_warrants_a_rejoin() {
         assert!(
-            MulticastOutcome::LinkLost(crate::link::LostCause::OsError).warrants_rejoin(),
+            MulticastOutcome::LinkLost(crate::link::LostCause::OsError(0)).warrants_rejoin(),
             "a dropped carrier is the outage this decision exists for"
         );
         assert!(

@@ -1924,7 +1924,7 @@ mod tests {
 
         std::assert_eq!(
             lost,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "a dropped carrier must end the loop as LinkLost, not by budget"
         );
         // R2560 — bind THIS loop's real terminal to the shared re-join
@@ -2015,7 +2015,7 @@ mod tests {
 
         std::assert_eq!(
             over_budget,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "the carrier is read before the budget, so a spent budget must not \
              disguise a dead link as the test guard"
         );
@@ -2069,7 +2069,7 @@ mod tests {
 
         std::assert_eq!(
             outcome,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "a link that could not be opened is a lost link, not a budget"
         );
         std::assert_eq!(

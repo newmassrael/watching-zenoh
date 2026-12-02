@@ -199,7 +199,7 @@ int main(void) {
     /* The keyer: the program's compiled schema (every file it imports is in the set too), the
      * description of the key, and the storage of the last values, VALUE_ROOM bytes for each
      * instance, which stays the program's memory. */
-    zext_instance_keyer_options_t options;
+    zext_instance_keyer_options_t options = {.struct_size = sizeof(zext_instance_keyer_options_t)};
     zext_instance_keyer_options_default(&options);
     options.storage = last_values;
     options.storage_len = sizeof last_values;

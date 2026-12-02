@@ -2855,6 +2855,11 @@ layer_c0_test_discipline() {
     # (`--hosted-last`, docs/agent-reference.md).
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
+    # Every hosted job that may run on Windows lets git write paths past 260 characters before it
+    # checks out: the SCE submodule holds such file names, and a job written without the step
+    # fails at its checkout on every run. A text read of the workflow files.
+    _runci_leg windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --selftest
+    _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
@@ -3615,6 +3620,15 @@ layer_c0_test_discipline() {
     # zenoh-pico's header through the drop-in gate's reader, three `cc -E` runs, no build.
     _runci_leg release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --selftest
     _runci_leg release_proof_ledger_gate --after release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --check
+    # The pico C ABI held to its committed baselines (docs/design/capi-abi-baseline.md): every
+    # prototype, layout and value a program compiled against zenoh-pico.h and zext.h depends on,
+    # read from DWARF of a probe the one pinned zig compiles for each target, and each difference
+    # judged an addition (the revision moves) or a break. The compiler is provisioned here
+    # (hash-pinned, idempotent); the arms are resolved by the pinned kconfiglib. Where either is
+    # absent the gate defers out loud, and fails under WZ_C0_REQUIRE.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg capi_abi_baseline_gate.selftest --after zig -- python3 scripts/lib/capi_abi_baseline_gate.py --selftest
+    _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
