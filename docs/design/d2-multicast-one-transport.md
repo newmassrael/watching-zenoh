@@ -1,10 +1,11 @@
 # Multicast as the session's one transport (design D2)
 
 Status: design, written 2026-12-02 on `origin/main` `0e84586930` and re-read 2026-12-03 on
-`origin/main` `18d8d16872` (merged into the lane). The readings of section 1 are main `7e1cd6bf3e`'s
+`origin/main` `ab0226c5d6` (merged into the lane). The readings of section 1 are main `7e1cd6bf3e`'s
 (the size justification reading of 2026-12-03, its `nm -S` and the size ledger's explain of the
-twin); between `7e1cd6bf3e` and `18d8d16872` the group's files changed by one line of a comment
-(`a98ee73b82`), so the readings stand for the tip. Scope: the multicast job of the twin
+twin); between `7e1cd6bf3e` and `ab0226c5d6` the group's files changed by one line of a comment
+(`a98ee73b82`) and `deploy/wz-config.toml` by rows of other capabilities, so the readings stand
+for the tip. Scope: the multicast job of the twin
 (`pico-api-coop-nostd`) and of `pico-client-coop-nostd`, and the multicast cells of the performance
 matrix. Nothing here was built or measured by this note: every figure is a reading named beside it
 or an estimate that states its basis. Acceptance criteria are fixed in section 7 before any code of
@@ -84,7 +85,7 @@ into seven classes. Two facts decide this design:
    table of kind `Group`. Every walk of the faces, every leg of an operation, the read's wait and
    the open ask which kind a row is and reach the group's state through the second table (class A,
    12,196 B at `def2719abe`; `group_turn`, `publish_to_groups`, `send_join_on_groups`,
-   `ask_groups_for_keyexprs`, `upkeep_group`, `lay_group_rows` on main `18d8d16872`).
+   `ask_groups_for_keyexprs`, `upkeep_group`, `lay_group_rows` on main `ab0226c5d6`).
 2. **That generality is not reached by the preset.** The pico door already opens a group as the
    session's one transport and nothing beside it: a connect locator beside a listened group opens
    nothing, and a session that joins a group dials and listens on no unicast endpoint
@@ -183,7 +184,7 @@ group's state made where it lies), as the prepare and commit phases of two-phase
 1978) order a fallible step before an irreversible one: a refused join leaves the carrier as it
 was. The form is written for the table of groups on lane `u5e-1201` (`8487fd2692`,
 `GroupRow::place` with `hold` then `make`; twin text -336 B, no added RAM). It is on no branch
-that lands before this lane: not on main `18d8d16872` and not in U1 (`orw-s3-1130`). D2-2's second
+that lands before this lane: not on main `ab0226c5d6` and not in U1 (`orw-s3-1130`). D2-2's second
 half takes it by `git cherry-pick` (its Change-Id kept) onto the carrier, unless `u5e-1201` lands
 first.
 
@@ -301,8 +302,8 @@ bodies of section 1 (all of them, not the job's share alone); Ir estimates are
 
 ### 8.1 What the lane holds (2026-12-03)
 
-None of the lane's commits is on main (Change-Id against `origin/main` `18d8d16872`). On the lane,
-merged with `18d8d16872`:
+None of the lane's commits is on main (Change-Id against `origin/main` `ab0226c5d6`). On the lane,
+merged with `ab0226c5d6`:
 
 | step | commits | state |
 |---|---|---|
