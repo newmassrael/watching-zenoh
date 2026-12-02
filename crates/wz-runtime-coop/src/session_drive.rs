@@ -169,6 +169,18 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Hands this link to `keep`, which keeps it where a set holds a link it did not open
+    /// (`HoldsLink::hold`). The provided form calls `keep`; a link type of which no value exists
+    /// answers with no body, so no image compiles the holding of one. That holding declares a
+    /// cell written with the link, and an unoptimised build keeps, for a type with no value, the
+    /// compiler's message naming the type by its crate's path.
+    fn kept_by<R>(self, keep: impl FnOnce(Self) -> R) -> R
+    where
+        Self: Sized,
+    {
+        keep(self)
+    }
+
     /// The next inbound datagram from the link's peer as a frame, or `None`
     /// when none is queued. A link has one peer, fixed once known
     /// (`wz_session_core::datagram_peer`): an initiator's from its dial, an

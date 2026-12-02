@@ -520,25 +520,27 @@ where
     K: AddedKinds,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
-        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
-            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `AddedLink`,
-            // `HELD` that of its variant whose field is an `X`, and the maker leaves a whole `X`
-            // at the place it is handed.
-            .made(|place| unsafe {
-                Self::write_variant::<AddedLink<X, K>>(place, ADDED, |added| {
-                    write_tagged(added, HELD, |field| field.write(link))
-                })
-            })?;
-        // SAFETY: the cell was made just now, and `whole` is its one handle.
-        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding the
-        // variant `HELD`, whose field is an `X`; the caller reads the reference only while the
-        // owner lives (this function's contract).
-        let held = unsafe {
-            Self::variant_ref::<AddedLink<X, K>>(owner.reference())
-                .part(|added| field_of::<AddedLink<X, K>, X>(added))
-        };
-        Some((owner, held))
+        X::kept_by(link, |link| {
+            let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+                // SAFETY: `ADDED` is the discriminant of the variant whose field is an
+                // `AddedLink`, `HELD` that of its variant whose field is an `X`, and the maker
+                // leaves a whole `X` at the place it is handed.
+                .made(|place| unsafe {
+                    Self::write_variant::<AddedLink<X, K>>(place, ADDED, |added| {
+                        write_tagged(added, HELD, |field| field.write(link))
+                    })
+                })?;
+            // SAFETY: the cell was made just now, and `whole` is its one handle.
+            let owner = unsafe { CellOwner::of_only_unchecked(whole) };
+            // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding
+            // the variant `HELD`, whose field is an `X`; the caller reads the reference only
+            // while the owner lives (this function's contract).
+            let held = unsafe {
+                Self::variant_ref::<AddedLink<X, K>>(owner.reference())
+                    .part(|added| field_of::<AddedLink<X, K>, X>(added))
+            };
+            Some((owner, held))
+        })
     }
 }
 
@@ -557,18 +559,20 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
-        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
-            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
-            // maker leaves a whole `X` at the place it is handed.
-            .made(|place| unsafe {
-                Self::write_variant::<X>(place, ADDED, |field| field.write(link))
-            })?;
-        // SAFETY: the cell was made just now, and `whole` is its one handle.
-        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`; the caller reads the
-        // reference only while the owner lives (this function's contract).
-        let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
-        Some((owner, added))
+        X::kept_by(link, |link| {
+            let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+                // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and
+                // the maker leaves a whole `X` at the place it is handed.
+                .made(|place| unsafe {
+                    Self::write_variant::<X>(place, ADDED, |field| field.write(link))
+                })?;
+            // SAFETY: the cell was made just now, and `whole` is its one handle.
+            let owner = unsafe { CellOwner::of_only_unchecked(whole) };
+            // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`; the caller reads
+            // the reference only while the owner lives (this function's contract).
+            let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
+            Some((owner, added))
+        })
     }
 }
 
@@ -579,6 +583,10 @@ where
 pub enum NoLink {}
 
 impl SessionDatagramLink for NoLink {
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
+    }
+
     fn service(&self) {
         match *self {}
     }

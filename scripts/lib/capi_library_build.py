@@ -35,7 +35,9 @@ The build command is `cargo_command`, which wz's own packages build their librar
 composition. It finds wz's checkout through `cargo metadata` of the repository (the directory of the package
 `wz-capi-pico`), so a git pin and a path pin are read alike, and refuses, by name: a crate that is no
 member, whose cdylib target is not the library, or that does not depend on `wz-capi-pico`; a
-toolchain other than wz's pin (`rust-toolchain.toml`); a package of the library's graph whose
+toolchain other than wz's pin (`rust-toolchain.toml`); a crate whose `wz-lock` does not name the
+ABI crate's `pinning-lock` (`LOCK_AGGREGATE`), or a `pinning-lock` that misses a feature of the ABI
+crate, since its lock would miss what that feature brings; a package of the library's graph whose
 version is not the one `crates/Cargo.lock` resolves, since the library is wz's only when its graph
 is; and a package wz patches (`[patch.crates-io]`) in the graph, which a dependency's patches do not
 reach. Exit 0 on success, 2 on a refusal.
@@ -57,6 +59,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule and the library's graph)
+import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -79,6 +82,10 @@ RENDERED_DIR = "wz-capi-build"
 #: packages a preset's features bring are missing from the lock and resolved at their newest
 #: versions on every build, which nothing writes down.
 LOCK_FEATURE = "wz-lock"
+#: The ABI crate's feature that turns on every other one of its features, never built, which
+#: `LOCK_FEATURE` names: the list of the ABI crate's features is the ABI crate's, so a pinning
+#: repository's lock follows the features of the wz it pins with no copy of them to fall behind.
+LOCK_AGGREGATE = "pinning-lock"
 
 
 class Refusal(Exception):
@@ -125,21 +132,41 @@ def dependency_key(pkg: Mapping) -> str:
     return keys[0]
 
 
-def lock_feature_findings(pkg: Mapping, key: str, abi_features: list[str]) -> list[str]:
+def aggregate_findings(table: Mapping[str, list[str]]) -> list[str]:
+    """What keeps the ABI crate's `LOCK_AGGREGATE`, in its features `table`, from turning on every
+    other feature of the crate but `default`: no such feature, a feature it misses, or an entry
+    that is no feature of the crate."""
+    reached = table.get(LOCK_AGGREGATE)
+    if reached is None:
+        return [f"{ABI_CRATE} has no feature {LOCK_AGGREGATE}, which a pinning repository's lock names"]
+    missing = sorted(f for f in table if f not in ("default", LOCK_AGGREGATE) and f not in reached)
+    foreign = sorted(set(reached) - set(table) | ({"default", LOCK_AGGREGATE} & set(reached)))
+    out = [f"{ABI_CRATE}'s {LOCK_AGGREGATE} misses {', '.join(missing)}, so a pinning repository's lock "
+           "misses what they bring"] if missing else []
+    out += [f"{ABI_CRATE}'s {LOCK_AGGREGATE} names {', '.join(foreign)}, which is no other feature of the "
+            "crate"] if foreign else []
+    return out
+
+
+def lock_feature_findings(pkg: Mapping, key: str, abi_table: Mapping[str, list[str]]) -> list[str]:
     """What keeps the crate's lockfile from holding every package a preset's build can bring: no
-    `LOCK_FEATURE`, or one that misses a feature of the ABI crate (each named through `key`)."""
+    `LOCK_FEATURE`, one that does not name the ABI crate's `LOCK_AGGREGATE` through `key`, or
+    that aggregate missing a feature of the ABI crate, whose features table is `abi_table`
+    (`aggregate_findings`)."""
     reached = pkg.get("features", {}).get(LOCK_FEATURE)
     if reached is None:
-        return [f"{pkg['name']} has no feature {LOCK_FEATURE} reaching every feature of {ABI_CRATE}, so its "
-                "lock cannot hold what a preset's build brings"]
-    missing = [f for f in abi_features if f"{key}/{f}" not in reached]
-    return [f"{pkg['name']}'s {LOCK_FEATURE} misses {', '.join(missing)}"] if missing else []
+        return [f"{pkg['name']} has no feature {LOCK_FEATURE} naming {key}/{LOCK_AGGREGATE}, so its lock "
+                "cannot hold what a preset's build brings"]
+    out = [] if f"{key}/{LOCK_AGGREGATE}" in reached else [
+        f"{pkg['name']}'s {LOCK_FEATURE} does not name {key}/{LOCK_AGGREGATE}, the feature of {ABI_CRATE} "
+        "that reaches every other one"]
+    return out + aggregate_findings(abi_table)
 
 
-def abi_features(metadata: Mapping) -> list[str]:
-    """The features of the ABI crate, `default` apart, in name order."""
+def abi_feature_table(metadata: Mapping) -> dict[str, list[str]]:
+    """The features table of the ABI crate: each feature and what it turns on."""
     found = [p for p in metadata.get("packages", []) if p["name"] == ABI_CRATE]
-    return sorted(f for f in (found[0].get("features", {}) if found else {}) if f != "default")
+    return dict(found[0].get("features", {})) if found else {}
 
 
 def wz_checkout(metadata: Mapping) -> pathlib.Path:
@@ -286,7 +313,8 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
     """The library crate `crate` of the workspace of `manifest` for `target`, held to what its build
     needs (module doc): a member whose cdylib is the library (`library` when it is named), which
     depends on `ABI_CRATE` from this checkout, built by wz's toolchain, and, outside wz's own
-    workspace, whose `LOCK_FEATURE` reaches every feature of the ABI crate."""
+    workspace, whose `LOCK_FEATURE` names the ABI crate's `LOCK_AGGREGATE`, which reaches every
+    feature of the ABI crate."""
     workspace = manifest.parent
     metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
                                "--filter-platform", target, "--manifest-path", str(manifest)], workspace))
@@ -305,7 +333,7 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
         raise Refusal(finding)
     # wz's own workspace has the ABI crate as a member, whose every feature its lock resolves.
     if workspace.resolve() != CRATES.resolve():
-        findings = lock_feature_findings(pkg, key, abi_features(metadata))
+        findings = lock_feature_findings(pkg, key, abi_feature_table(metadata))
         if findings:
             raise Refusal("; ".join(findings))
     return LibraryCrate(manifest, crate, name, key, metadata)
@@ -441,14 +469,28 @@ def selftest() -> int:
     argv = cargo_command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
                          [pathlib.Path("/w/a.toml"), pathlib.Path("/w/b.toml")],
                          ["--no-default-features", "--features", "abi/os-host"])
-    expect("a crate's lock feature reaches every feature of the ABI crate, or the build is refused",
-           lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", ["a", "b"])
-           == []
-           and "misses b" in lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a"]}},
-                                                   "abi", ["a", "b"])[0]
-           and "has no feature" in lock_feature_findings({"name": "p", "features": {}}, "abi", ["a"])[0]
-           and abi_features({"packages": [{"name": ABI_CRATE, "features": {"default": [], "b": [], "a": []}}]})
-           == ["a", "b"])
+    table = {"default": ["a"], "a": [], "b": ["a"], LOCK_AGGREGATE: ["a", "b"]}
+    names_it = {"name": "p", "features": {LOCK_FEATURE: [f"abi/{LOCK_AGGREGATE}"]}}
+    expect("a crate's lock feature names the ABI crate's aggregate, which reaches every other feature",
+           lock_feature_findings(names_it, "abi", table) == [] and aggregate_findings(table) == []
+           and abi_feature_table({"packages": [{"name": ABI_CRATE, "features": table}]}) == table)
+    expect("a lock feature that lists the ABI crate's features in place of the aggregate is refused",
+           len(lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", table))
+           == 1
+           and "does not name abi/" in lock_feature_findings(
+               {"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", table)[0]
+           and "has no feature" in lock_feature_findings({"name": "p", "features": {}}, "abi", table)[0])
+    expect("an aggregate that misses a feature, names one the crate lacks or names itself is refused",
+           "misses c" in aggregate_findings({**table, "c": []})[0]
+           and "names x" in aggregate_findings({**table, LOCK_AGGREGATE: ["a", "b", "x"]})[0]
+           and f"names default, {LOCK_AGGREGATE}" in aggregate_findings(
+               {**table, LOCK_AGGREGATE: ["a", "b", "default", LOCK_AGGREGATE]})[0]
+           and "has no feature" in aggregate_findings({"a": []})[0]
+           and len(lock_feature_findings(names_it, "abi", {**table, "c": []})) == 1)
+    abi_manifest = (CRATES / ABI_CRATE / "Cargo.toml").read_text("utf-8")
+    expect(f"{ABI_CRATE}'s own {LOCK_AGGREGATE} reaches every other feature of the crate "
+           f"({aggregate_findings(nondefault_feature_legs_gate.manifest_features(abi_manifest))})",
+           aggregate_findings(nondefault_feature_legs_gate.manifest_features(abi_manifest)) == [])
     expect("the command builds the crate's library by wz's profile and configurations, for the target",
            argv == ["cargo", "build", "--manifest-path", "/p/Cargo.toml", "-p", "pinned-lib", "--lib", "--locked",
                     "--profile", PROFILE, "--config", str(pathlib.Path("/w/a.toml")),

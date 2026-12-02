@@ -526,6 +526,13 @@ impl<B, X> StreamLink<NoStream, B, X> for NoStream {
         socket
     }
 
+    // Not the trait's body: that one writes the place, which declares a value of this type made,
+    // and an unoptimised build keeps the compiler's message for such a value of an uninhabited
+    // type, which names the type by its crate's path, in the shipped library.
+    fn over_in(_place: &mut MaybeUninit<Self>, socket: NoStream, _rx: B, _tx: X) -> &mut Self {
+        match socket {}
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
     where
@@ -603,6 +610,10 @@ impl BoxedLinkDriver for NoStream {
 }
 
 impl SessionDatagramLink for NoStream {
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
+    }
+
     fn service(&self) {
         match *self {}
     }

@@ -56,8 +56,16 @@ in `include/`. Their defaults are wz's own library (`wz_capi_pico`, `wz-capi-pic
 which record the target's name (a crate whose cdylib is not `NAME` is refused: a library is never
 renamed after its link), the usage notes, the release notes and notices, the examples' and the check
 program's `#include`, and the manifest (`libraries`, `headers`), from which `--test`, `--size-plan`
-and `--size-judge` read them. The split form is made under the default name alone, since the
+and `--size-judge` read them, and the package's own name, which begins with the library's
+(`package_stem`: `wz-capi-pico` for wz's own), so its directory, its zip and its symbols' zip
+follow it too. The split form is made under the default name alone, since the
 additional library imports the core by that name, and a preset's package is wz's own.
+The package is the product of the crate that builds it, so the version in its name and its
+manifest's `version` are that crate's (`wz-capi-pico-lib`'s for wz's own). The manifest states
+beside it the wz it was built over (`wz`: the ABI crate's revision, `WZ_CAPI_PICO_ABI_REVISION`,
+and the commit of this checkout) and the crate that built it (`crate`: its name and the path of
+its workspace's manifest from this checkout), whose graph `--test` reads the internal names no
+shipped file may hold from, so a pinning repository's package is judged by its own graph.
 
 `--form` names the form of the library, both when it names none: `single`, the one DLL
 `wz_capi_pico.dll` the default build makes, the core and the doors of the additional features in it;
@@ -124,8 +132,9 @@ switch of zenoh-pico's on), and the release's features that are not `LIKE_PROFIL
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
-finding. `--test` is the regression test of a zip on a Windows host: it extracts and verifies it,
-then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
+finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
+makes it (`name_findings`). `--test` is the regression test of a zip on a Windows host: it
+extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
 the library writes into each type a program allocates to what the package's headers give it), every
 example and `crates/wz-capi-pico/tests/c/package_check.c` against the package's own `include/` and
 import library with MSVC's `cl` of the package's width (its manifest's `target`), for the debug and
@@ -213,11 +222,14 @@ ARCHES = {
     "x64": ("x86_64-pc-windows-msvc", "x64"),
     "x86": ("i686-pc-windows-msvc", "x86"),
 }
-# The ABI crate, whose features a profile names and whose name and version a package carries, and
-# the C library's crate, whose DLL cargo builds, naming those features through its dependency on
-# the ABI crate (`abi/<feature>`).
+# The ABI crate, whose features a profile names and whose revision a package's manifest states, and
+# the C library's crate, whose DLL cargo builds and whose version a package of wz's own carries,
+# naming those features through its dependency on the ABI crate (`abi/<feature>`).
 CRATE = "wz-capi-pico"
 LIB_CRATE = "wz-capi-pico-lib"
+# Where the ABI crate states its revision (`WZ_CAPI_PICO_ABI_REVISION`), read by `abi_revision`.
+REVISION_RS = CRATES / "wz-capi-pico" / "src" / "revision.rs"
+REVISION_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_REVISION: u32 = ([0-9]+);$", re.MULTILINE)
 LIB_DEPENDENCY = "abi"
 LIBRARY = "wz_capi_pico"
 # The second form of the library: the core alone (`LIB_CRATE` with `APART_CFG` given to the ABI
@@ -385,7 +397,9 @@ FORMAT = "wz-pico-windows-package"
 # 4: `preset` joined it beside `profile`; a version-3 manifest cannot say whether its build is a
 # profile's or an original's own.
 # 5: the PDBs left the package for the symbols archive beside it; a version-4 package ships them.
-FORMAT_VERSION = 5
+# 6: `version` became the building crate's, and `crate` and `wz` joined the manifest; a version-5
+# manifest states the ABI crate's version and no crate whose graph `--test` reads.
+FORMAT_VERSION = 6
 # The symbols kept apart from a package, in a directory of the output of their own, so the
 # package's zip and its sums are the only zips beside it.
 SYMBOLS_DIR = "symbols"
@@ -460,12 +474,21 @@ def parse_env_lines(lines: list[str]) -> dict[str, str]:
     return out
 
 
-def package_name(version: str, build: str, arch: str, commit: str, form: str = "single") -> str:
-    """The package's name, `build` the word of its build (`build_word`): the one library's carries
-    no form, the split one's says `split`; every one says `nostd`, the standard library its DLL is
-    built without, as the manifest's `stdlib` does."""
+def package_stem(library: str) -> str:
+    """The first word of a package's name: its library's name (the first of its form's), with `-`
+    for `_` as a package's name is written, so wz's own is `wz-capi-pico`. A library's name is a C
+    identifier, which has no `-`, so two libraries never make one stem."""
+    return library.replace("_", "-")
+
+
+def package_name(version: str, build: str, arch: str, commit: str, form: str = "single",
+                 library: str = LIBRARY) -> str:
+    """The package's name, `build` the word of its build (`build_word`) and `library` the first
+    library of its form (`package_stem`): the one library's carries no form, the split one's says
+    `split`; every one says `nostd`, the standard library its DLL is built without, as the
+    manifest's `stdlib` does. The package's directory, its zip and its symbols' zip are this name."""
     shape = "" if form == "single" else f"-{form}"
-    return f"{CRATE}-{version}-{build}-windows-{arch}{shape}-{STDLIBS[0]}-{commit[:10]}"
+    return f"{package_stem(library)}-{version}-{build}-windows-{arch}{shape}-{STDLIBS[0]}-{commit[:10]}"
 
 
 def preset_word(original: str, with_features: tuple[str, ...] | list[str] = ()) -> str:
@@ -623,6 +646,69 @@ def manifest_libraries(manifest: dict) -> tuple[str, ...]:
         if not isinstance(library, str) or not LIBRARY_NAME_RE.match(library):
             raise Refusal(f"the manifest names the library {library!r}, which is no library name")
     return libraries
+
+
+def manifest_name(manifest: dict) -> str:
+    """The name a package's manifest makes it (`package_name`): of its version, build, width, form,
+    first library and the commit it was built from. A manifest that states no such package is
+    refused."""
+    built = manifest.get("built_from")
+    commit = built.get("commit") if isinstance(built, dict) else None
+    if not isinstance(commit, str) or not commit:
+        raise Refusal("the manifest states no commit the package was built from")
+    return package_name(str(manifest.get("version", "")), build_word(manifest),
+                        arch_of_target(str(manifest.get("target", ""))), commit, form_of(manifest),
+                        manifest_libraries(manifest)[0])
+
+
+def name_findings(manifest: dict, directory: str, archive: str | None = None) -> list[str]:
+    """What keeps a package from bearing, everywhere, the name its manifest makes it
+    (`manifest_name`): the manifest's own `name`, the package's directory (the zip's one top
+    directory), and the zip's file name when it came in one."""
+    try:
+        name = manifest_name(manifest)
+    except Refusal as err:
+        return [str(err)]
+    held = [("manifest's name", manifest.get("name")), ("directory", directory)]
+    if archive is not None:
+        held.append(("zip", archive))
+    want = {"manifest's name": name, "directory": name, "zip": f"{name}.zip"}
+    return [f"its manifest makes it {want[what]}, and its {what} is {have}"
+            for what, have in held if have != want[what]]
+
+
+def abi_revision(text: str) -> int:
+    """The revision of the ABI crate's contract its `revision.rs` (`text`) states. A text that
+    states it other than once, as the one constant, is refused."""
+    found = REVISION_RE.findall(text)
+    if len(found) != 1:
+        raise Refusal(f"the ABI crate states its revision {len(found)} time(s), not once")
+    return int(found[0])
+
+
+def building_manifest(manifest: pathlib.Path) -> str:
+    """The path of the cargo manifest a package's crate is built in, from this checkout, as its
+    manifest states it (`crate`): no machine's own path. One on another drive, which has none from
+    here, is refused."""
+    try:
+        rel = os.path.relpath(manifest.resolve(), ROOT.resolve())
+    except ValueError as err:
+        raise Refusal(f"{manifest} has no path from this checkout ({err})") from err
+    return pathlib.PurePath(rel).as_posix()
+
+
+def manifest_crate(manifest: dict) -> tuple[str, pathlib.Path]:
+    """The crate that built a package and the cargo manifest of its workspace, as the package's
+    manifest states them (`crate`), the path read from this checkout. A manifest that states no
+    crate, or a path that is absolute, is refused."""
+    stated = manifest.get("crate")
+    name = stated.get("name") if isinstance(stated, dict) else None
+    path = stated.get("manifest") if isinstance(stated, dict) else None
+    if not isinstance(name, str) or not name or not isinstance(path, str) or not path:
+        raise Refusal("the manifest states no crate the package was built by (`crate`: its name and manifest)")
+    if pathlib.PurePosixPath(path).is_absolute() or pathlib.PureWindowsPath(path).is_absolute():
+        raise Refusal(f"the manifest states the crate's manifest by the path {path!r}, not one from the checkout")
+    return name, ROOT / path
 
 
 def manifest_ext_header(manifest: dict) -> str:
@@ -1551,15 +1637,23 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     found = [p for p in metadata["packages"] if p["name"] == CRATE]
     if len(found) != 1:
         raise Refusal(f"{CRATE} is {len(found)} package(s) of the build's graph, not one")
-    crate = found[0]
     dependency = lib_crate.key
     libraries = (naming.library,) if form == "single" else FORMS[form]
     ext = next((p for p in metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in metadata["workspace_members"]), None)
     if form == "split" and ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace, and the split form is built with it")
+    # The package is the product of the crate that builds it: its version is the package's, and the
+    # wz it is built over is stated beside it.
+    try:
+        builder = capi_library_build.member(metadata, naming.crate)
+    except capi_library_build.Refusal as err:
+        raise Refusal(str(err)) from err
+    version = builder["version"]
+    built_by = {"name": naming.crate, "manifest": building_manifest(naming.manifest)}
+    revision = abi_revision(REVISION_RS.read_text(encoding="utf-8"))
     commit = git("rev-parse", "HEAD")
-    name = package_name(crate["version"], plan["word"], arch, commit, form)
+    name = package_name(version, plan["word"], arch, commit, form, libraries[0])
     stage = out / name
     if stage.exists():
         shutil.rmtree(stage)
@@ -1686,7 +1780,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
-    facts = {"name": name, "version": crate["version"], "commit": commit, "tree_clean": tree_clean,
+    facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
              "statement": plan["statement"], "form": form, "libraries": libraries}
@@ -1697,7 +1791,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "name": name,
-        "version": crate["version"],
+        "version": version,
+        "crate": built_by,
+        "wz": {"abi_revision": revision, "commit": commit},
         "profile": plan["profile"],
         "preset": plan["preset"],
         "target": target,
@@ -1715,6 +1811,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "files": file_rows(stage),
     }
     (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
+    # The name every reader derives from the manifest is the one the package was made under.
+    found = name_findings(manifest, stage.name, f"{name}.zip")
+    if found:
+        raise Refusal("the package is not named as its manifest makes it: " + "; ".join(found))
 
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD"))
     archive = out / f"{name}.zip"
@@ -2091,24 +2191,29 @@ def test(archive: pathlib.Path) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         package = extract_zip(archive, pathlib.Path(tmp) / "package")
         findings = verify_findings(package)
+        if not findings:
+            manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
+            findings = name_findings(manifest, package.name, archive.name)
         for finding in findings:
             say(f"pico-package-test: {finding}")
         if findings:
             say(f"pico-package-test on Windows: {archive.name} does not match its manifest: FAIL")
             return 1
-        manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
         arch = arch_of_target(manifest.get("target", ""))
         vcvars = ARCHES[arch][1]
         libraries = manifest_libraries(manifest)
         header = manifest_ext_header(manifest)
         preset = manifest_preset(manifest)
         failed = 0
-        # What every shipped file of the package must not hold, read from this checkout's graph of
-        # the package's libraries: no internal name, no path of a build (the build host's own
-        # paths are its build's to refuse, `build`).
+        # What every shipped file of the package must not hold, read from the graph of the crate
+        # that built the package's libraries, as its manifest names it (`crate`; a pinning
+        # repository's own): no internal name, no path of a build (the build host's own paths are
+        # its build's to refuse, `build`).
+        built_by, workspace_manifest = manifest_crate(manifest)
         metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                                   "--filter-platform", ARCHES[arch][0]], CRATES))
-        crates = (LIB_CRATE,) + ((EXT_CRATE,) if form_of(manifest) == "split" else ())
+                                   "--filter-platform", ARCHES[arch][0], "--manifest-path",
+                                   str(workspace_manifest)], workspace_manifest.parent))
+        crates = (built_by,) + ((EXT_CRATE,) if form_of(manifest) == "split" else ())
         check = shipped_names.Rule(
             internal=tuple(sorted({found for crate_name in crates
                                    for found in shipped_names.internal_names(metadata, crate_name)})),
@@ -2234,9 +2339,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str) -> tuple[li
             findings.append(f"{archive.name}: built from commit {built.get('commit')}, the release is of {commit}")
         if built.get("tree_clean") is not True:
             findings.append(f"{archive.name}: built from a tree with changes not committed")
-        name = package_name(version, build_word(manifest), arch, commit, form)
-        if archive.name != f"{name}.zip" or manifest.get("name") != name:
-            findings.append(f"{archive.name}: its manifest makes it {name}.zip")
+        findings += [f"{archive.name}: {finding}" for finding in name_findings(manifest, package.name, archive.name)]
         if (arch, form) in seen:
             findings.append(f"{archive.name}: a second package of {arch} {form}, beside {seen[(arch, form)]}")
         seen.setdefault((arch, form), archive.name)
@@ -2492,7 +2595,7 @@ def selftest() -> int:
                and not any(staged.rglob("*.pdb"))
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
-           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 5)
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 6)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     expect("the installed headers are the build script's out directory",
            pico_include(report) == pathlib.Path("/t/build/zenoh-pico-sys-1/out/include"))
@@ -2588,6 +2691,50 @@ def selftest() -> int:
     expect("the split package says so in its name, before the standard library",
            package_name("0.1.0", "p", "x86", "0123456789abc", "split")
            == "wz-capi-pico-0.1.0-p-windows-x86-split-nostd-0123456789")
+    expect("a package's name begins with its library's, so another library's package is named after it",
+           package_stem(LIBRARY) == CRATE
+           and package_name("0.1.0", "p", "x64", "0123456789abc", library="pinned_pico")
+           == "pinned-pico-0.1.0-p-windows-x64-nostd-0123456789")
+    named_manifest = {"version": "0.1.0", "profile": "p", "preset": None, "target": ARCHES["x64"][0],
+                      "form": "single", "libraries": ["pinned_pico"], "built_from": {"commit": "0123456789abc"},
+                      "name": "pinned-pico-0.1.0-p-windows-x64-nostd-0123456789"}
+    expect("a package of another library bearing its own name everywhere has no name finding",
+           manifest_name(named_manifest) == named_manifest["name"]
+           and name_findings(named_manifest, named_manifest["name"], named_manifest["name"] + ".zip") == [])
+    wz_named = "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789"
+    expect("a package of another library under wz's name, in its directory or its zip, is a finding",
+           name_findings(named_manifest, wz_named) == [
+               f"its manifest makes it {named_manifest['name']}, and its directory is {wz_named}"]
+           and name_findings(named_manifest, named_manifest["name"], wz_named + ".zip") == [
+               f"its manifest makes it {named_manifest['name']}.zip, and its zip is {wz_named}.zip"]
+           and len(name_findings({**named_manifest, "name": wz_named}, named_manifest["name"])) == 1)
+    expect("a manifest that names no library is named after its form's first, wz's own",
+           manifest_name({k: v for k, v in named_manifest.items() if k != "libraries"}) == wz_named)
+    expect("a manifest that states no commit makes no name",
+           name_findings({**named_manifest, "built_from": {}}, named_manifest["name"])
+           == ["the manifest states no commit the package was built from"])
+    expect("the ABI crate's revision is read from its one constant, which states it",
+           abi_revision("//! text\npub const WZ_CAPI_PICO_ABI_REVISION: u32 = 7;\n") == 7
+           and abi_revision(REVISION_RS.read_text(encoding="utf-8")) >= 1)
+    for text in ("// no revision\n", "pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 1;\n" * 2):
+        try:
+            abi_revision(text)
+            expect(f"a revision stated {text.count('u32')} time(s) is refused", False)
+        except Refusal:
+            pass
+    expect("the building crate's manifest is stated by its path from the checkout, and read back",
+           building_manifest(CRATES / "Cargo.toml") == "crates/Cargo.toml"
+           and manifest_crate({"crate": {"name": LIB_CRATE, "manifest": "crates/Cargo.toml"}})
+           == (LIB_CRATE, ROOT / "crates/Cargo.toml")
+           and building_manifest(ROOT.parent / "pin" / "Cargo.toml") == "../pin/Cargo.toml")
+    for stated in ({}, {"crate": {"name": LIB_CRATE}}, {"crate": {"name": "", "manifest": "crates/Cargo.toml"}},
+                   {"crate": {"name": LIB_CRATE, "manifest": "/abs/Cargo.toml"}},
+                   {"crate": {"name": LIB_CRATE, "manifest": "C:\\abs\\Cargo.toml"}}):
+        try:
+            manifest_crate(stated)
+            expect(f"a manifest stating the crate {stated.get('crate')!r} is refused", False)
+        except Refusal:
+            pass
     expect("a manifest's form is read", form_of({"form": "split"}) == "split")
     for manifest in ({}, {"form": "double"}):
         try:
@@ -3141,14 +3288,16 @@ def selftest() -> int:
                 stdlib = differs.get("stdlib", STDLIBS[0])
                 preset = differs.get("preset")
                 word = "p" if preset is None else preset_word(preset)
-                name = differs.get("name") or package_name(version, word, arch, built["commit"], form)
+                libraries = differs.get("libraries") or list(FORMS[form])
+                name = differs.get("name") or package_name(version, word, arch, built["commit"], form, libraries[0])
                 stage = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / name
                 stage.mkdir()
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "profile": "p" if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
-                            "built_from": built, "files": file_rows(stage)}
+                            "built_from": built, "files": file_rows(stage),
+                            **({"libraries": libraries} if "libraries" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
@@ -3166,6 +3315,18 @@ def selftest() -> int:
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
         expect("a tag with a suffix names the version", release_findings(good, commit, "v0.1.0-rc1")[0] == [])
+        renamed_release = release_dir([(arch, "single", {"libraries": ["pinned_pico"]}) for arch in ARCHES])
+        findings, _ = release_findings(renamed_release, commit, "v0.1.0")
+        expect(f"a release of another library, each package named after it, is a release ({findings})",
+               findings == [] and all(p.name.startswith("pinned-pico-0.1.0-p-windows-")
+                                      for p in renamed_release.glob("*.zip")))
+        findings, _ = release_findings(release_dir(
+            [(arch, "single", {"libraries": ["pinned_pico"], "name": package_name("0.1.0", "p", arch, commit)})
+             for arch in ARCHES]), commit, "v0.1.0")
+        expect("packages of another library under wz's name are each a finding, in their manifest's name, "
+               "their directory and their zip",
+               len(findings) == 3 * len(ARCHES)
+               and all(": its manifest makes it pinned-pico-0.1.0-p-windows-" in f for f in findings))
         expect("a tag of another version is a finding",
                release_findings(good, commit, "v0.2.0")[0]
                == ["the tag `v0.2.0` does not name version 0.1.0 (v0.1.0 or v0.1.0-<suffix>)"])
@@ -3297,6 +3458,9 @@ def main(argv: list[str]) -> int:
             with tempfile.TemporaryDirectory() as tmp:
                 directory = extract_zip(target, pathlib.Path(tmp)) if target.is_file() else target
                 findings = verify_findings(directory)
+                if not findings:
+                    manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
+                    findings = name_findings(manifest, directory.name, target.name if target.is_file() else None)
             for finding in findings:
                 print(f"  pico-package verify: {finding}", file=sys.stderr)
             print(f"  pico-package verify: {target.name}: {'FAIL' if findings else 'OK'}")

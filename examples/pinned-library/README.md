@@ -72,9 +72,11 @@ cargo metadata --format-version 1 > /dev/null
 
 cargo keeps the version the seeded lock gives every package the crate reaches and drops the rest.
 It resolves the lock with the crate's own features alone, which is why the manifest's `wz-lock`
-feature reaches every feature of `wz-capi-pico`: it is never built, and without it the packages a
-preset's features bring would be missing from the lock and resolved at their newest versions on
-every build, with nothing written down. The printed build is `--locked`, so a lock that has drifted
-fails the build; `capi_library_build.py` also refuses a crate whose `wz-lock` misses a feature, and
-a graph whose registry versions are not wz's. A package wz patches (`[patch.crates-io]`) cannot
+feature names `wz-capi-pico`'s `pinning-lock`, the feature of the ABI crate that reaches every
+other one: it is never built, and without it the packages a preset's features bring would be
+missing from the lock and resolved at their newest versions on every build, with nothing written
+down. The list of the ABI crate's features is wz's, so the line stays
+`wz-lock = ["abi/pinning-lock"]` across pin moves. The printed build is `--locked`, so a lock that
+has drifted fails the build; `capi_library_build.py` also refuses a crate whose `wz-lock` does not name
+`pinning-lock`, and a graph whose registry versions are not wz's. A package wz patches (`[patch.crates-io]`) cannot
 reach a pinning repository, and a build that needs one is refused.

@@ -49,8 +49,9 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # (`wz_os_*` of `deploy/zephyr-common/wz_os_zephyr.c`, `WZ_TICKS_PER_SEC`). `single-thread` is
 # refused beside `multi-thread` and the tokio engine, so the host's arm of one thread is a set of
 # its own, which gives up the tokio engine, the image and `multi-thread`, and every other set gives
-# it up.
+# it up. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
 [package.metadata.wz-docs]
+refused = ["pinning-lock"]
 feature-sets = [
     { name = "tokio", except = ["os-host", "os-zephyr", "single-thread"] },
     { name = "host", except = ["engine-tokio", "os-zephyr", "single-thread"] },
@@ -1056,6 +1057,106 @@ transport-link-ws = ["wz-capi-core?/transport-link-ws", "wz-runtime-posix?/ws"]
 # (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets (`src/coop_host.rs`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
 transport-link-serial = ["wz-capi-core?/transport-link-serial", "wz-runtime-posix?/serial"]
+# Never built: every other feature of this crate but `default`, for a repository that pins wz and
+# builds its own library over this crate (`examples/pinned-library`). Cargo resolves a lockfile
+# with the features of that repository's own crate, so its `wz-lock` names this one alone and its
+# lock holds every package a build can bring, with no copy of this list to fall behind it. A
+# feature added to this table is added here in the same commit: `capi_library_build.py` refuses
+# a list that misses one. It reaches both engines and both systems, so it is `refused` above.
+pinning-lock = [
+    "engine-tokio",
+    "os-zephyr",
+    "os-host",
+    "peer",
+    "multicast-transport",
+    "multicast-declarations",
+    "raweth-transport",
+    "link-udp",
+    "scout",
+    "scout-mcu",
+    "query",
+    "queryable",
+    "liveliness",
+    "liveliness-get",
+    "advanced",
+    "clock-source",
+    "event-ring",
+    "supervision",
+    "resource-snapshot",
+    "session-memory",
+    "segment-sender",
+    "shared-key-ids",
+    "switch-doors",
+    "e2e-supervision",
+    "e2e-sender",
+    "e2e-receiver",
+    "replay-cache",
+    "e2e-sender-demux",
+    "message-catalog",
+    "message-payload",
+    "instance-key",
+    "proto-text",
+    "app-transport",
+    "time-base",
+    "object-pool",
+    "object-pool-region",
+    "remote-declaration-watch",
+    "declarations-synced-event",
+    "admin-space",
+    "local-subscriber",
+    "local-queryable",
+    "unstable-api",
+    "config-policy",
+    "tables-on-use",
+    "conformance-digest",
+    "device-requires",
+    "tx-probe",
+    "tx-expiry-run",
+    "tx-fragment-credit",
+    "tx-held-wait",
+    "tx-stream-owed",
+    "dial-in-flight",
+    "dial-address-reader",
+    "handshake-regions",
+    "ext-body-rules",
+    "scouting-ext-read-past",
+    "outbound-key-canon",
+    "config-limits",
+    "multicast-locator-keys",
+    "query-replies-with-final",
+    "multicast-send-hold",
+    "advanced-source-retention",
+    "advanced-node-clock",
+    "advanced-time-grammar",
+    "advanced-miss-self-retract",
+    "scout-group-socket",
+    "scout-rx-verdicts",
+    "udp-listen",
+    "interest-answer",
+    "interest-future",
+    "link-admission",
+    "accept-cookie",
+    "face-send-places",
+    "config-document",
+    "connectivity",
+    "link-event-cause",
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
+    "gossip",
+    "multi-thread",
+    "single-thread",
+    "serial-drive-own-thread",
+    "rx-busy-poll",
+    "transport-link-unixpipe",
+    "transport-link-quic",
+    "transport-link-tls",
+    "tls-mbedtls",
+    "transport-link-ws",
+    "transport-link-serial",
+]
 
 [[test]]
 name = "supervision_doors"
