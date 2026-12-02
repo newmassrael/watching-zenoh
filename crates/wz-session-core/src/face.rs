@@ -667,7 +667,10 @@ impl LinkTexts {
         }
     }
 
-    /// `text`, held in entry `at`, by the handle that names it.
+    /// `text`, held in entry `at`, by the handle that names it. Out of line: each end and each
+    /// written locator a row is copied with holds its text through it, and the copy of a text into
+    /// its place is one body for them all.
+    #[inline(never)]
     fn hold(&mut self, at: u16, text: &str) -> TextId {
         if let Some(entry) = self.texts.get_mut(usize::from(at)) {
             *entry = Some(RowText::of(text));
