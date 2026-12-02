@@ -1098,6 +1098,13 @@ required-features = ["os-host", "peer", "multi-thread"]
 name = "region_pages"
 required-features = ["os-host", "peer", "multi-thread"]
 
+# A session that states no limit holds its build's bound of subscribers, and the one past it is
+# refused: a process of its own, as it fills the table the object pools would share with a
+# neighbour. A listening peer, so its session opens with no router to dial.
+[[test]]
+name = "subscriber_bound"
+required-features = ["peer"]
+
 # The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
 # the full build to talk to. It asks queries and answers them, so the build has both ends of one.
 [[example]]
