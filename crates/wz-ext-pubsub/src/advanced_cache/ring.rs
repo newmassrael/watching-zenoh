@@ -197,11 +197,15 @@ fn span_of(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 
 /// Copy `from` to `at` of `bytes` and answer the offset after it.
 fn put_bytes(bytes: &mut [u8], at: usize, from: &[u8]) -> usize {
-    let end = at.saturating_add(from.len());
-    if let Some(place) = bytes.get_mut(at..end) {
+    // The place is cut from what lies past `at` by `from`'s own length, so the copy's lengths
+    // are one by construction and it tests none.
+    if let Some(place) = bytes
+        .get_mut(at..)
+        .and_then(|rest| rest.get_mut(..from.len()))
+    {
         place.copy_from_slice(from);
     }
-    end
+    at.saturating_add(from.len())
 }
 
 /// A word as a `u32` the ring keeps, which a length the ring holds always is.
@@ -1092,6 +1096,26 @@ impl SampleView for RecordView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes are put whole where they lie whole in the place, and none where they would run past
+    /// it or start past it; the offset after them is answered either way. Turned red by a put that
+    /// writes the part that fits, or answers another offset.
+    #[test]
+    fn bytes_are_put_whole_or_not_at_all() {
+        let mut place = [0u8; 6];
+        assert_eq!(put_bytes(&mut place, 1, b"abc"), 4);
+        assert_eq!(&place, b"\0abc\0\0");
+        assert_eq!(put_bytes(&mut place, 4, b"xyz"), 7, "runs past the place");
+        assert_eq!(&place, b"\0abc\0\0", "nothing of it written");
+        assert_eq!(put_bytes(&mut place, 9, b"x"), 10, "starts past the place");
+        assert_eq!(put_bytes(&mut place, usize::MAX, b"x"), usize::MAX);
+        assert_eq!(&place, b"\0abc\0\0");
+        assert_eq!(
+            put_bytes(&mut place, 6, b""),
+            6,
+            "nothing to put at the end"
+        );
+    }
 
     /// A zeroed span of `len` bytes laid on a record's alignment: an empty ring's.
     fn words(len: usize) -> Vec<u64> {
