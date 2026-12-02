@@ -2763,7 +2763,7 @@ pub struct SendAs {
 }
 
 /// What a send that does not wait for a slot did
-/// ([`SessionLinkActions::try_send_push_qos`]).
+/// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
 #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probed {
@@ -12852,6 +12852,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             other => other,
         };
         probed.map(|sent| sent.map(Probed::of))
+    }
+
+    /// [`Self::send_push_qos`] offered to the link without waiting for room of any kind: a link
+    /// whose pool has no slot for it now, whose stack has no room for it now, or whose conduit
+    /// another sender holds leaves it unsent and the caller's ([`Probed::NoRoom`]), with nothing
+    /// counted as dropped and nothing closed, where [`Self::try_send_push_qos`] waits for a stack
+    /// as the caller's own send does. What a publish that states an admission retry offers each
+    /// link on each pass (`crate::admission_retry::RetryPasses`): a frame it would otherwise wait
+    /// for and drop is offered again on the next pass.
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn offer_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<Probed, SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Probe,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(Probed::of))
     }
 
     /// R311y215 — the express (priority-carrying) twin of

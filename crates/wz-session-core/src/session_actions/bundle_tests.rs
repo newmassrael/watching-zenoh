@@ -6443,3 +6443,88 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
         "the namespace survived the reopen: a declaration under it is kept"
     );
 }
+
+/// What a publish that states an admission retry offers each link
+/// ([`SessionLinkActions::offer_push_qos`]): sent where the link has room, and left the caller's,
+/// with nothing written, where it has none.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "tx-probe",
+    not(feature = "tx-lend-only")
+))]
+mod offered_push {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::session_actions::{Probed, PushParts, SendAs};
+
+    /// A link whose stack has no room: each ask for room is answered congested at once.
+    #[derive(Default)]
+    struct NoRoom {
+        written: AtomicUsize,
+    }
+
+    impl BoxedLinkDriver for NoRoom {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.written.fetch_add(1, Ordering::SeqCst);
+            LinkSendOutcome::Sent
+        }
+
+        fn wait_for_room(
+            &self,
+            _priority: Priority,
+            wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            crate::link::RoomAnswer {
+                room: crate::link::LinkRoom::Congested,
+                waited_us: wait.wait_us(),
+            }
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    /// Offer a best-effort put on `demo/offer` to the link of `actions`, made established.
+    fn offer(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> Option<Result<Probed, crate::send_wire_error::SendWireError>> {
+        actions.enter_established();
+        let none = crate::metadata::PushMetadata::default();
+        actions.offer_push_qos(
+            crate::named_key::NamedKey::literal("demo/offer").expect("a key"),
+            PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: b"v",
+                meta: &none,
+                head: None,
+            },
+            SendAs {
+                reliable: false,
+                express: true,
+                priority: Priority::DEFAULT,
+            },
+        )
+    }
+
+    /// Turned red by an offer that sends nothing on a link with room.
+    #[test]
+    fn an_offer_to_a_link_with_room_is_sent() {
+        let (actions, link) = bundle();
+        assert_eq!(offer(&actions), Some(Ok(Probed::Sent)));
+        assert_eq!(link.written.load(Ordering::SeqCst), 1, "the frame left");
+    }
+
+    /// Turned red by an offer that waits for the stack, writes the frame, or drops it as the
+    /// caller's own send would.
+    #[test]
+    fn an_offer_to_a_link_with_no_room_is_left_the_callers() {
+        let link = Arc::new(NoRoom::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert_eq!(offer(&actions), Some(Ok(Probed::NoRoom)));
+        assert_eq!(link.written.load(Ordering::SeqCst), 0, "nothing left");
+    }
+}

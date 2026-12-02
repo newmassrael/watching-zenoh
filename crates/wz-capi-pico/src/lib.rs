@@ -592,6 +592,10 @@ mod process_pool;
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod proto_file;
+// A put or a delete with a bounded retry for links with no room: wz doors (`zext.h`) of the
+// unstable surface, refused while the session's `publisher-admission-retry` policy is off.
+#[cfg(feature = "switch-doors")]
+pub mod publish_retry;
 pub mod pubsub;
 pub mod qos;
 #[cfg(feature = "query")]
@@ -675,6 +679,7 @@ mod sized;
     feature = "link-event-cause",
     feature = "time-base",
     feature = "segment-sender",
+    feature = "switch-doors",
     all(
         not(wz_additional_apart),
         any(

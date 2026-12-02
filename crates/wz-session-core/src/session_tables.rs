@@ -1553,6 +1553,17 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.own
     }
 
+    /// The id the filter of an entity spent, by which the session's groups are asked for their
+    /// members' declarations on its plane and key; `None` for a filter that spent none, and for
+    /// a matching listener's own filter, which asks no group.
+    pub fn group_ask_id(&self) -> Option<EntityId> {
+        match self.owner {
+            FilterOwner::Entity => self.named.spent(),
+            #[cfg(feature = "key-matching-listener")]
+            FilterOwner::KeyListener => None,
+        }
+    }
+
     /// The links a write of its entity that states no set of its own is sent on: every link for an
     /// entity its ABI limited to none.
     pub fn links(&self) -> RowLinks {
@@ -2948,12 +2959,21 @@ where
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
 fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>) -> WireForm<'k> {
-    let whole = text(&key.key);
+    wire_form_under(keyexprs, text(&key.key), key.prefix)
+}
+
+/// `whole` as the wire carries it, named by the declaration `prefix` of `keyexprs`, whose key
+/// starts `whole`, while that declaration stands, and whole otherwise.
+fn wire_form_under<'k, P: Storage>(
+    keyexprs: &Keyexprs<P>,
+    whole: &'k str,
+    prefix: Option<KeyexprHandle>,
+) -> WireForm<'k> {
     let literal = WireForm {
         mapping: 0,
         suffix: whole,
     };
-    let Some(row) = key.prefix.and_then(|prefix| keyexprs.get(prefix)) else {
+    let Some(row) = prefix.and_then(|prefix| keyexprs.get(prefix)) else {
         return literal;
     };
     match whole.get(text(&row.key).len()..) {
@@ -3781,6 +3801,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// whole otherwise.
     pub fn wire_of<'k>(&self, key: &'k EntityKey<P::Key>) -> WireForm<'k> {
         wire_form(&self.keyexprs, key)
+    }
+
+    /// The key the write filter `row` filters on as the wire carries it: named by the declaration
+    /// the row holds (`WriteFilterRow::own`) while that stands, and whole otherwise, as
+    /// [`Self::wire_of`] names an entity's key.
+    pub fn filter_wire_of<'k>(&self, row: &'k WriteFilterRow<P::Key>) -> WireForm<'k> {
+        wire_form_under(&self.keyexprs, text(&row.key), row.own)
     }
 
     /// What the retraction of the entity whose key is `key` names beside its id, read against

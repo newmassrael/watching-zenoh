@@ -4332,6 +4332,13 @@ mod tokio_engine {
                 publication.key
             )
             .into(),
+            FanoutError::RetriedChain => zerror!(
+                "the publication on {} states a retry, and on a link it is a chain of \
+                 fragments longer than that link's queue holds, which only a send that waits \
+                 begins: it was not sent on that link",
+                publication.key
+            )
+            .into(),
         }
     }
 

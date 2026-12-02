@@ -994,6 +994,13 @@ pub enum FanoutError {
     /// a face that is down: a publish answered as sent there would never reach its peer. Under
     /// upstream's behaviour the expiry closes the session and this is never answered.
     Expired,
+    /// The publish stated an admission retry, and on a link it is a chain of fragments longer
+    /// than that link's queue holds. A send that may not wait never begins such a chain, so the
+    /// retry could only reach that link by waiting for room, which is the wait the retry was
+    /// stated to replace: the link is refused the publish by this name. Nothing was sent on that
+    /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
+    /// have taken it.
+    RetriedChain,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

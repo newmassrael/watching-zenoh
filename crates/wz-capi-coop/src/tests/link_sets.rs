@@ -352,8 +352,8 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
 }
 
 /// A session opened with `entity-link-restriction` on carries a set where one with it off refuses
-/// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry
-/// and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
+/// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry,
+/// its `publisher-admission-retry` off, and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
 /// session's policy (`CoopEngine::refuses_links`).
 #[cfg(feature = "link-sets")]
 #[test]

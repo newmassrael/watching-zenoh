@@ -306,6 +306,13 @@ link-admission = ["listen", "wz-runtime-coop/link-admission"]
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# `admission-retry`: a publish that states a bounded retry for links with no room (policy
+# `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
+# frame without waiting, and when none took it the publisher waits with nothing of the session
+# held, has every link write what it owes, and offers it again to the faces that had no room.
+# Carried out where each face's legs are sent apart on a build that listens; every other arm, a
+# build without it and a session whose policy is off refuse a stated retry by name.
+admission-retry = ["wz-session-core/publish-statements", "tx-probe"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none

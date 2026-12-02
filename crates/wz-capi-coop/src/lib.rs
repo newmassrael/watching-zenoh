@@ -287,6 +287,16 @@ pub use wz_runtime_coop::raweth_group;
 #[cfg(all(test, feature = "std"))]
 mod tests;
 
+/// Whether this build carries out a publish's admission retry (policy
+/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
+/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
+/// name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
+    feature = "admission-retry",
+    wz_face_places,
+    feature = "listen"
+));
+
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
 pub use engine::{

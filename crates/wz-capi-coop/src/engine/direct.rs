@@ -6650,6 +6650,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         outcome
     }
 
+    /// One pass of the faces' legs of a publish that states an admission retry, whose take is
+    /// numbered `take` (`Self::retry_on_faces`): `offer` on each face that take found up and,
+    /// after the first pass, `again` names, its send place held or tried as
+    /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
+    /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
+    /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
+    /// stack, so two publishes never read each other's. What the last leg that failed came to,
+    /// else `Ok(0)`.
+    #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    pub(super) fn offer_face_legs(
+        &self,
+        droppable: bool,
+        take: u64,
+        again: Option<&DroppedOn>,
+        no_room: &mut DroppedOn,
+        passes: &mut RetryPasses,
+        offer: &mut impl FnMut(LinkTxOf<'_, C, L>) -> (Result<usize, FanoutError>, Option<Offered>),
+    ) -> Result<usize, FanoutError> {
+        let mut outcome = Ok(0);
+        for (at, face) in self.direct.walked_at() {
+            if !face.up_since(take) || again.is_some_and(|again| !again.contains(at)) {
+                continue;
+            }
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+            let mut offered = None;
+            let mut leg = |tx: LinkTxOf<'_, C, L>| {
+                let (sent, made) = offer(tx);
+                offered = made;
+                sent
+            };
+            // A place another thread holds is held only where there are other threads.
+            let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
+                self.try_leg(face, at, take, &mut leg)
+            } else {
+                Self::wait_leg(face, at, take, &mut leg)
+            };
+            if let Some(made) = offered {
+                passes.note(made);
+                if made == Offered::NoRoom {
+                    no_room.insert(at);
+                }
+            }
+            if let Some(Err(error)) = sent {
+                outcome = Err(error);
+            }
+        }
+        outcome
+    }
+
     /// `leg` on `face`, the face at place `at`, under a hold of its send place, which waits for
     /// whatever holds it now. `None`, with `leg` not run, while the place holds no parts, or
     /// holds a link the take numbered `take` did not find up.
