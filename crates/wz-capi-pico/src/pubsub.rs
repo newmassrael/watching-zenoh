@@ -31,7 +31,7 @@ use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -1461,8 +1461,9 @@ pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publish
 pub(crate) struct PlainPublisher {
     filter: WriteFilter,
     /// What it sends every write with ([`PublisherBits`]): beside the filter's id, the two the
-    /// 32 bits each of a handle's typed split.
-    bits: PublisherBits,
+    /// 32 bits each of a handle's typed split. One word, so a write reads it whole with no lock and
+    /// a change of the publisher's settings stores it whole.
+    bits: AtomicU32,
 }
 
 /// What a pico publisher is declared with, and sends with on every put and
@@ -1498,13 +1499,13 @@ pub(crate) struct PublisherQos {
 /// laid over a publish's options by one body ([`Self::apply`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QosLevels {
-    congestion_control: wz_session_core::qos::CongestionControl,
-    priority: wz_session_core::qos::Priority,
-    is_express: bool,
-    reliability: Reliability,
+    pub(crate) congestion_control: wz_session_core::qos::CongestionControl,
+    pub(crate) priority: wz_session_core::qos::Priority,
+    pub(crate) is_express: bool,
+    pub(crate) reliability: Reliability,
     /// Where the samples may go: `allowed_destination` with `local-subscriber`
     /// (`publisher->_allowed_destination` upstream), remote only without it.
-    destination: Locality,
+    pub(crate) destination: Locality,
 }
 
 impl QosLevels {
@@ -1641,8 +1642,8 @@ impl PublisherQos {
 
 /// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
-/// with an encoding (bit 9) and that encoding's packed id (bits 10 up). Immutable once the
-/// publisher is declared, and read with no lock: a put decides whether it may be dropped and
+/// with an encoding (bit 9) and that encoding's packed id (bits 10 up). Changed only whole, and read
+/// with no lock: a put decides whether it may be dropped and
 /// whether it leaves the session before it takes any, so the facts it decides by have no other
 /// home. The encoding's schema, which no word holds, lies in the filter's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1752,28 +1753,44 @@ impl PlainPublisher {
                 .flatten()
                 .map(|params| (params, wire.declared())),
         );
-        Ok(Self { filter, bits })
+        Ok(Self {
+            filter,
+            bits: AtomicU32::new(bits.0),
+        })
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
     /// carried, read off its own bits with no lock taken, and its encoding when the call carried
     /// none. The filter's row is read for the encoding's schema alone, when it has one.
     fn apply<'a>(&'a self, engine: &crate::session::EngineHold, opts: &mut PublishOptions<'a>) {
-        self.bits.levels().apply(opts);
+        // One read of the word, so the write is sent wholly with the settings before a change or
+        // wholly with those after it.
+        let bits = self.bits();
+        bits.levels().apply(opts);
         if opts.encoding.is_none() {
-            if let Some(packed_id) = self.bits.encoding() {
-                // The packed id's low bit says the encoding has a schema
-                // (`EncodingHint::packed_id`).
-                // SAFETY: the filter's row keeps the schema while the filter stands, which it does
-                // while the publisher does: its owner retracts it only as it lets the publisher go,
-                // after the send the options are made for.
-                let schema = (packed_id & 1 == 1)
-                    .then(|| self.filter.schema(engine))
-                    .flatten()
-                    .map(|view| unsafe { view.bytes::<'a>() });
-                opts.set_encoding_ref(EncodingRef { packed_id, schema });
+            if let Some(encoding) = self.encoding_of(bits, engine) {
+                opts.set_encoding_ref(encoding);
             }
         }
+    }
+
+    /// The encoding `bits` say the publisher was declared with, its schema where the filter's row
+    /// keeps it; `None` for a publisher declared with none.
+    fn encoding_of<'a>(
+        &'a self,
+        bits: PublisherBits,
+        engine: &crate::session::EngineHold,
+    ) -> Option<EncodingRef<'a>> {
+        let packed_id = bits.encoding()?;
+        // The packed id's low bit says the encoding has a schema (`EncodingHint::packed_id`).
+        // SAFETY: the filter's row keeps the schema while the filter stands, which it does while
+        // the publisher does: its owner retracts it only as it lets the publisher go, after
+        // whatever the encoding is lent for.
+        let schema = (packed_id & 1 == 1)
+            .then(|| self.filter.schema(engine))
+            .flatten()
+            .map(|view| unsafe { view.bytes::<'a>() });
+        Some(EncodingRef { packed_id, schema })
     }
 
     /// Publish on this publisher's key, in its declared wire form and with the
@@ -1924,6 +1941,61 @@ impl PlainPublisher {
     pub(crate) fn retract(&self, engine: &crate::session::EngineHold) {
         self.filter.retract(engine);
     }
+
+    /// What it sends every write with, read whole.
+    fn bits(&self) -> PublisherBits {
+        PublisherBits(self.bits.load(Ordering::Relaxed))
+    }
+
+    /// The QoS and the destination it sends with.
+    #[cfg(feature = "publisher-settings")]
+    fn levels(&self) -> QosLevels {
+        self.bits().levels()
+    }
+
+    /// Send every write from the next on with what `change` makes of the levels it sends with,
+    /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
+    /// its code is answered. Levels `change` leaves as they were change nothing. Otherwise the
+    /// plain form its filter's row keeps, worked out from the settings it was declared with, is
+    /// withdrawn before the word is stored, so a bare write made once this returns goes the
+    /// general way with the new levels, and one in flight is sent wholly with the levels it read.
+    /// Two changes on two threads are each laid over the other's, as the word is stored only over
+    /// the word `change` read.
+    #[cfg(feature = "publisher-settings")]
+    fn change_levels(
+        &self,
+        engine: &crate::session::EngineHold,
+        change: impl Fn(QosLevels) -> Result<QosLevels, ZResult>,
+    ) -> Result<(), ZResult> {
+        let mut seen = self.bits();
+        loop {
+            let levels = change(seen.levels())?;
+            if levels == seen.levels() {
+                return Ok(());
+            }
+            // The encoding's id fitted the word when the publisher was declared, and the levels
+            // fit their nine bits whatever they are, so the word always holds them.
+            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_ERR_INVALID)?;
+            self.filter.keep_plain(engine, None);
+            match self
+                .bits
+                .compare_exchange(seen.0, bits.0, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return Ok(()),
+                Err(now) => seen = PublisherBits(now),
+            }
+        }
+    }
+
+    /// The encoding it was declared with, its schema where the filter's row keeps it; `None` for a
+    /// publisher declared with none.
+    #[cfg(feature = "publisher-settings")]
+    fn declared_encoding<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+    ) -> Option<EncodingRef<'a>> {
+        self.encoding_of(self.bits(), engine)
+    }
 }
 
 /// What a publisher's owned C block holds: a count of its session's engine, first, so the block's
@@ -1964,6 +2036,28 @@ pub(crate) unsafe fn publisher_at<'a>(block: *const c_void) -> Option<&'a Publis
 }
 
 impl PublisherHandle {
+    /// The QoS and the destination the publisher sends with ([`PlainPublisher::levels`]).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn levels(&self) -> QosLevels {
+        self.publisher.levels()
+    }
+
+    /// Send the publisher's writes from the next on with what `change` makes of its levels
+    /// ([`PlainPublisher::change_levels`]).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn change_levels(
+        &self,
+        change: impl Fn(QosLevels) -> Result<QosLevels, ZResult>,
+    ) -> Result<(), ZResult> {
+        self.publisher.change_levels(&self.engine, change)
+    }
+
+    /// The encoding the publisher was declared with ([`PlainPublisher::declared_encoding`]).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn declared_encoding(&self) -> Option<EncodingRef<'_>> {
+        self.publisher.declared_encoding(&self.engine)
+    }
+
     /// The `eid` half of the global id `z_publisher_id` reports, with the session's id.
     #[cfg(feature = "unstable-api")]
     pub(crate) fn global_id(&self) -> ([u8; 16], wz_session_core::wire_id::EntityId) {

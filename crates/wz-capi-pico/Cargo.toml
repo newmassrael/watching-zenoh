@@ -1009,6 +1009,11 @@ publication-options = [
     "wz-capi-core?/publication-options",
     "wz-capi-coop?/publish-target",
 ]
+# `publisher-settings`: `zext_publisher_settings` and `zext_publisher_set_settings`, a live
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_encoding`, the
+# encoding it was declared with read as `encoding-parts` reads one. The settings are the
+# publisher's own word, which every engine's publish reads alike, so it selects no engine.
+publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).

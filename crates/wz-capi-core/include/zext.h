@@ -3419,6 +3419,55 @@ z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
                                  const zext_publication_options_t *publication);
 #endif
 
+/* ================================================ a live publisher's settings
+ *
+ * The QoS a publisher sends with, read back and changed for its next writes,
+ * and the encoding it was declared with, read as its parts. Part of the
+ * unstable surface; in a build with the publisher-settings capability, off by
+ * default. */
+
+/* The bit of zext_publisher_settings_t::stated naming allowed_destination;
+ * the others are the ZEXT_QOS_* bits above. */
+#define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
+
+/* A publisher's settings. A struct the library writes and reads, under the
+ * SIZED STRUCTS rule; its base is the whole struct as declared here. The
+ * members hold the values of zenoh-pico's enums in one byte each; reserved is
+ * zero. */
+typedef struct zext_publisher_settings_t {
+  size_t struct_size;            /* set by the program */
+  uint32_t stated;               /* ZEXT_QOS_* of the members it holds */
+  uint8_t congestion_control;    /* a z_congestion_control_t value */
+  uint8_t priority;              /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;           /* a z_reliability_t value */
+  bool is_express;
+  uint8_t allowed_destination;   /* a z_locality_t value */
+  uint8_t reserved[7];
+} zext_publisher_settings_t;
+
+#if defined(WZ_FEATURE_PUBLISHER_SETTINGS) && WZ_FEATURE_PUBLISHER_SETTINGS == 1
+/* Writes every member, stated naming them all. Z_OK; Z_ERR_NULL for a NULL
+ * publisher or out; Z_EINVAL for a struct_size short of the struct. */
+z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
+                                   zext_publisher_settings_t *out);
+/* Changes the members stated names, from the publisher's next write on; a
+ * write in flight on another thread is sent wholly with the settings before
+ * or wholly with those after. allowed_destination is taken only as the one
+ * the publisher has (ZEXT_ERR_UNSUPPORTED otherwise: its write filter and its
+ * matching listeners count the reach it was declared with), so the settings
+ * read back are taken whole. Refused, nothing changes: Z_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a short struct or a value the enum does not name;
+ * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
+ * struct this library does not have. */
+z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
+                                       const zext_publisher_settings_t *settings);
+/* Writes the encoding the publisher was declared with as zext_encoding_parts
+ * writes one, its schema valid while the publisher stands. Z_ERR_INVALID for
+ * a publisher declared with none, nothing written. */
+z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
+                                   zext_encoding_parts_t *out);
+#endif
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,
