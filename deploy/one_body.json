@@ -294,6 +294,16 @@
           "helper": "wz_session_core::face::inline_text",
           "count": 1,
           "why": "a face's inline text of every bound read in one body (8625e06f2b)"
+        },
+        {
+          "helper": "<wz_session_core::multicast_dispatch::MulticastDispatcher>::take_first_departed",
+          "count": 1,
+          "why": "a departed member's declarations taken out in one cold body, the empty check in line (6572e0b9c0)"
+        },
+        {
+          "helper": "wz_capi_coop::engine::replay::tell_group",
+          "count": 1,
+          "why": "a declaration told to a group in one body (c8a602109b)"
         }
       ]
     },
