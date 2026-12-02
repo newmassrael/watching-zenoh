@@ -8,7 +8,10 @@
 //! `strlen`, which `core` reads a C string with, the stack probe `__chkstk`, the `_fltused`
 //! marker an object that uses floating point names, the DLL's entry `_DllMainCRTStartup`, the
 //! language handler `__CxxFrameHandler3` the prebuilt `core`'s unwind tables name, and on x86 the
-//! 64-bit division helpers. The toolchain's `compiler_builtins` defines none of them for these
+//! 64-bit division helpers. The C code the library links (Mbed TLS, for the `tls/` link) calls two
+//! more of Visual Studio's runtime: its string searches `strchr` and `strstr` (`string`), and the
+//! buffer security check's runtime the compiler's `/GS` code calls (`gs`). What that C code calls
+//! of the system's own C runtime (the UCRT), it imports from the system by name. The toolchain's `compiler_builtins` defines none of them for these
 //! targets, where they are the C runtime's: the link of the pico C library with the toolchain's
 //! linker and no library of Visual Studio leaves these names unresolved and no other. This crate
 //! defines them, so that library links without Visual Studio and imports no C runtime DLL.
@@ -29,6 +32,12 @@ extern crate std;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod mem;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub mod string;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub mod gs;
 
 #[cfg(target_arch = "x86")]
 pub mod div64;

@@ -53,6 +53,10 @@ extern crate std;
 
 mod ffi;
 mod lock;
+// The system's C runtime the C side calls, imported by the pico C library without `std` on an
+// MSVC target (a build that does not unwind); every other build has it from its C library.
+#[cfg(all(windows, target_env = "msvc", panic = "abort", feature = "vendored"))]
+mod ucrt;
 mod wire;
 
 pub mod channel;

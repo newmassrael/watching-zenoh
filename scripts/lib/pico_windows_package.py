@@ -364,7 +364,8 @@ SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
-# runtime's heap by the API set the system exports it through, `advapi32` by the import library
+# runtime's heap, and the string and stream functions the TLS link's C code calls (wz-tls-mbedtls
+# `src/ucrt.rs`), by the API sets the system exports them through, `advapi32` by the import library
 # the library's build writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
 # process's generator's (`ProcessPrng` in `bcryptprimitives.dll`, which `RtlGenRandom` draws from
 # too), so `bcrypt.dll`, which a call of `getrandom`'s `BCryptGenRandom` would load into the
@@ -374,15 +375,17 @@ SCN_MEM_WRITE = 0x80000000
 # machine without its redistributable.
 SYSTEM_IMPORTS = frozenset({
     "kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll",
     "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
-# the heap, the stack probe, the floating-point marker, the entry, the frame handler and x86's
-# division helpers.
+# the heap, the string searches, the stack probe, the floating-point marker, the entry, the frame
+# handler, the buffer security check's runtime and x86's division helpers.
 RUNTIME_SYMBOLS = frozenset({
-    "memcpy", "memmove", "memset", "memcmp", "strlen", "malloc", "free", "realloc", "abort", "__chkstk",
-    "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3", "_alldiv", "_aulldiv", "_allrem",
-    "_aullrem",
+    "memcpy", "memmove", "memset", "memcmp", "strlen", "strchr", "strstr", "malloc", "free", "realloc",
+    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
+    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
+    "_alldiv", "_aulldiv", "_allrem", "_aullrem",
 })
 PROFILE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The originals a package is made as the own default build in wz of (`--preset`): those built
@@ -1206,7 +1209,8 @@ def library_findings(image: bytes) -> list[str]:
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
                 for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS]
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
-                 f"take in place of its own" for name in pe_exports(image) if name.split("@")[0] in RUNTIME_SYMBOLS]
+                 f"take in place of its own" for name in pe_exports(image)
+                 if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
     return findings
 
 

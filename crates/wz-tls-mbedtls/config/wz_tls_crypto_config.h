@@ -92,6 +92,20 @@ void wz_tls_no_free(void *ptr);
 #define MBEDTLS_PLATFORM_STD_CALLOC wz_tls_no_calloc
 #define MBEDTLS_PLATFORM_STD_FREE wz_tls_no_free
 
+/* An arena found corrupt ends the process (`memory_buffer_alloc.c`, its `mbedtls_exit(1)`), as every
+ * other fault the library cannot continue past ends it: not by the C runtime's `exit`, which would
+ * run the program's exit handlers from inside a library call, and which the pico C library without
+ * `std` on Windows does not have. With MSVC, the fast fail the library's own abort is
+ * (`FAST_FAIL_FATAL_APP_EXIT`, wz-capi-pico `src/os/no_std_host.rs`); elsewhere the C library's
+ * `abort`. */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define MBEDTLS_PLATFORM_EXIT_MACRO(status) __fastfail(7)
+#else
+#include <stdlib.h>
+#define MBEDTLS_PLATFORM_EXIT_MACRO(status) abort()
+#endif
+
 /* The NIST curve reduction, as the kit's build has it. */
 #define MBEDTLS_ECP_NIST_OPTIM
 
