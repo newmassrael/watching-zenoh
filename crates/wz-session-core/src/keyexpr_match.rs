@@ -216,6 +216,9 @@ pub struct KeyFacts {
 impl KeyFacts {
     /// The facts of `text`: the SCE `algorithm` document `sources/algorithms/key_facts.scxml`,
     /// whose record is `key_facts_schema.scxml`.
+    // Out of line: one scan of the text, which a call does not slow, read by every table that
+    // keeps a key and every key a frame decodes.
+    #[inline(never)]
     pub fn of(text: &str) -> Self {
         let facts = generated::key_facts::key_facts(
             text.as_bytes(),
