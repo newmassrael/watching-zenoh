@@ -8085,10 +8085,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity("t", KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(matches!(
-        refused.callback,
-        TakenRow::Listener(Listener::Token(_))
-    ));
+    assert!(matches!(refused.callback, TakenRow::Uncalled));
     let subscriber = tables
         .declare_entity(
             "s",
