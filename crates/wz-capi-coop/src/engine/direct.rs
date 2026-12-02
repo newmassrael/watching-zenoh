@@ -4325,6 +4325,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     continue;
                 };
                 if !self.group_turn(face, &mut held.0, read_us.get(), &mut awaited_us) {
+                    read = Err(SessionClosed);
                     break;
                 }
                 continue;
@@ -4911,6 +4912,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // whose time came made, whose session this turn builds in the row below.
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
+            // A first join the stack refused after the open returned is judged before its seat is
+            // taken: a refusal that ends the session ends it here, the group's row left as a
+            // closed session leaves it.
+            if !state.group_join_judged(place, redial_ms) {
+                drop(held);
+                drop(row);
+                self.end_with_links();
+                self.leave_group_row(face, slot);
+                return false;
+            }
             // A group keeps its place across its joins.
             let seated = state.transport.group_at_mut(place).and_then(|group| {
                 let seat = group.take_seat()?;
@@ -4932,6 +4943,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 slot.rx_mut()
                     .seat_group(face, state.local.runtime(), &state.session_time, seat);
                 joined = Some(tx);
+            }
+            // Whether a group is joined changes only with what this turn changes under the row's
+            // send place: kept where the session's transport is read with no take of its lock
+            // (`CoopEngine::has_transport`).
+            if took_row {
+                let joined = state.transport.groups().any(|group| group.joined());
+                self.groups_joined.store(joined, Ordering::Release);
             }
             // The deploy's domain of the bound starts at one.
             let most = core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())

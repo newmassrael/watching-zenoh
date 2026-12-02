@@ -2018,6 +2018,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
     #[cfg(all(not(wz_round), feature = "group"))]
     joins_groups: bool,
+    /// Whether a group of the session is joined (`GroupRecord::joined`), as the last turn of a
+    /// group's row that changed what the row reaches left it (`CoopEngine::group_turn`): what
+    /// the session's transport is read by with no take of its lock (`Self::has_transport`).
+    /// False until the open's first turn of the groups.
+    #[cfg(all(not(wz_round), feature = "group"))]
+    groups_joined: AtomicBool,
     /// Whether a read waited in a group's receive since the groups' inputs were last named to a
     /// wait over the session's links again (`CoopEngine::rest_groups_on_their_input`): what a
     /// read that waits over those links owes first.
@@ -10094,6 +10100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let outcome = group.take_outcome(&self.local);
         #[cfg(not(wz_round))]
         let outcome = group.take_outcome();
+        let rejoins = group.rejoins();
         if let Some(outcome) = outcome {
             // What the join received is retired as its end is read: a join of the group again
             // places its cells in the group's row, the ended join's own let go of.
@@ -10101,7 +10108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.retired_groups.retire(&group.ended_reading());
             self.lose_link(id);
             self.members_went(face.at());
-            if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
+            if let (true, Some(ms)) = (rejoins && outcome.warrants_rejoin(), redial_ms) {
                 self.rejoin_group_at(at, again_at(ms));
             }
             return;
@@ -10139,6 +10146,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         // member's peer row of the group's face; what the join received was
                         // retired as its end was read.
                         *ended = joined;
+                        #[cfg(not(wz_round))]
+                        ended.joined_again();
                     }
                 }
                 Err(_) => {
@@ -10372,11 +10381,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// walk ends the session again, and a face whose walk already ended at rest does not stand.
     #[cfg(feature = "listen")]
     fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if self.config.persistence.listen_required {
+        if self.config.persistence.listen_required || !self.holds_else(None) {
             return Err(refused);
         }
+        Ok(())
+    }
+
+    /// Whether the session holds something to go on with besides the group at place `besides`:
+    /// a port (one that listens, is under way or waits to be listened on again), an endpoint to
+    /// dial whose face still stands, or a group that stands (`GroupFace::stands`). The dial
+    /// role's face rested only while the session held a port (`Self::rest_or_require`), so with
+    /// none left an end of its walk ends the session again, and a face whose walk already ended
+    /// at rest does not stand.
+    #[cfg(any(feature = "listen", all(feature = "group", not(wz_round))))]
+    fn holds_else(&mut self, besides: Option<usize>) -> bool {
+        #[cfg(feature = "listen")]
         if self.transport.listens() {
-            return Ok(());
+            return true;
         }
         let dial_stands = self.transport.endpoints.dials() > 0
             && self
@@ -10384,10 +10405,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .faces
                 .get_mut(0)
                 .is_some_and(|place| place.row.life.end_when_unreached());
-        if dial_stands || !self.config.groups.is_empty() {
-            return Ok(());
+        if dial_stands {
+            return true;
         }
-        Err(refused)
+        #[cfg(feature = "group")]
+        {
+            self.transport
+                .placed_groups()
+                .any(|(at, group)| Some(at) != besides && group.stands())
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            let _ = besides;
+            false
+        }
+    }
+
+    /// Judge the group at place `at` whose first join the stack refused after the open returned,
+    /// before its seat is taken, as zenoh-pico's open judges a listen locator it could not open,
+    /// a multicast group among them (`vendor/zenoh-pico/src/net/session.c` @
+    /// `if (listen_exit_on_failure) {`): where the open's persistence tries a port again
+    /// (`OpenPersistence::listen`) and the session joins a lost group again (`redial_ms`), the
+    /// group is joined again as a lost group is; otherwise the refusal is judged at once, as a
+    /// refusal at the open is: a group the open requires (`OpenPersistence::listen_required`),
+    /// or one whose loss leaves the session nothing to go on with (`Self::holds_else`), ends the
+    /// session (`false`), and any other is passed over (`GroupFace::pass_over`). Any other group
+    /// at `at` is let be.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn group_join_judged(&mut self, at: usize, redial_ms: Option<u64>) -> bool {
+        if !self
+            .transport
+            .group_at(at)
+            .is_some_and(|group| group.first_join_refused())
+        {
+            return true;
+        }
+        let persistence = self.config.persistence;
+        if !matches!(persistence.listen, OpenRetry::Once) && redial_ms.is_some() {
+            return true;
+        }
+        if persistence.listen_required || !self.holds_else(Some(at)) {
+            return false;
+        }
+        if let Some(group) = self.transport.group_at_mut(at) {
+            group.pass_over();
+        }
+        true
     }
 
     /// Take the face at `at` out of the session, with its tables. The dial role's face is never
@@ -12258,6 +12321,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(all(not(wz_round), feature = "group"))]
+            addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
+            #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
@@ -12358,6 +12423,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     groups_told: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
                     joins_groups: _,
+                #[cfg(all(not(wz_round), feature = "group"))]
+                    groups_joined: _,
                 #[cfg(all(not(wz_round), feature = "group"))]
                     groups_rest_owed: _,
                 core: _,
@@ -18639,11 +18706,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     fn has_transport(&self) -> bool {
-        // A session that joined a group holds it, in its row, from the open to the close, so it
+        // A session that joined a group holds it, in its row, from its join to the close, so it
         // holds a transport for as long as it is open, read with no take of its lock: the batch
-        // doors ask before each step, on the thread of a put that waits for its send.
+        // doors ask before each step, on the thread of a put that waits for its send. A group
+        // whose join is under way holds none yet, which the session's state says.
         #[cfg(all(not(wz_round), feature = "group"))]
-        if self.joins_groups {
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
         self.live()

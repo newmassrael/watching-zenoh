@@ -226,10 +226,23 @@ this mode no call of the library waits for a program event, on any thread:
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
   receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the group's face seats
   no session on it (`GroupFace::take_seat`), is due at no time and changes no send place, so
-  nothing is sent to the group, until the program reports it. After `CONNECTED` the next step
-  seats the session, which sends its first JOIN. A join reported `CLOSED` is seated all the same:
-  its session ends at its open as a group whose link was lost, and the session joins the group
-  again after `redial_ms`, as it does a group lost later.
+  nothing is sent to the group, and it is no transport (`GroupRecord::joined`,
+  `CoopEngine::has_transport`), until the program reports it. After `CONNECTED` the next step
+  seats the session, which sends its first JOIN.
+- **A listener and a group refused late are judged by one rule: the open's persistence.** zenoh-pico
+  opens a multicast group as a listen locator, under the same `Z_CONFIG_LISTEN_TIMEOUT_KEY` and
+  `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY` (`vendor/zenoh-pico/src/net/session.c` @
+  `if (listen_exit_on_failure) {`), so a listener or a group's first join that the program reports
+  `CLOSED` after the open returned is treated as the open treats one it could not open. Where
+  `OpenPersistence::listen` tries again, it is tried again: a listener at that pace (above), a
+  group as a lost group is, its session seated and ended at its open, the group joined again after
+  `redial_ms` (a session with no `redial_ms` joins nothing again, so its group is judged at once
+  instead). Where it does not (`Once`, the default), the refusal is judged at once: one the open
+  requires (`listen_required`, on by default), or one whose loss leaves no port, no dial that still
+  stands and no group that stands (`Core::holds_else`), ends the session, and that step and every
+  later one answer `Z_ERR_SESSION_CLOSED`; any other is passed over, a group never joined again
+  (`Core::group_join_judged`, `Core::judge_ports`). A group lost after it joined is joined again
+  after `redial_ms` whatever the persistence, as before.
 - **A put never waits for room.** On a bound transport every wait of the cooperative app link for
   a program event is a look of no time (`Held::wait_readable`, `Held::wait_writable`,
   `Held::wait_room`, `until_writable`, `AppWaits::wait`'s entries on the transport's links,
@@ -408,7 +421,8 @@ they did is read, no sleep decides an outcome.
 | `a_port_reported_up_after_the_open_listens_and_takes_a_connection`, `a_required_port_the_program_fails_after_the_open_ends_the_session`, `a_port_not_required_that_fails_after_the_open_is_passed_over_while_another_stands` (coop) | the same at the engine's `SessionDrive::step_once`; a listener not required is passed over while another stands, and with none left the session ends; a listener under way is not listed as listening | as above; a requirement read without what else the session opens; a port under way counted as listening |
 | `a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace` (coop) | with `OpenRetry::For`, a listener reported `CLOSED` is opened again after 100 ms and not before, listens once reported up; with a bound of 150 ms the third refusal ends the session that required it | a late refusal judged at once; a pace counted anew at each refusal; a port listened on again before its time or never |
 | `a_dial_rests_on_a_port_under_way_until_the_port_is_refused` (coop) | a dial no one answers rests on a listener under way; `CLOSED` ends the session, `CONNECTED` keeps it listening; told to reach its endpoints, the open fails as unreachable with the listener under way and as partial connectivity with one up | a rest only for a port that listens; partial connectivity read off a port under way; a rested dial counted as standing |
-| `a_group_reported_joined_after_the_open_is_sent_its_join_then`, `a_group_join_refused_after_the_open_is_joined_again_at_the_redial` (coop, `group`) | nothing is sent to a group under way, its first JOIN at the step after `CONNECTED`; after `CLOSED` the session goes on and joins again at `redial_ms`, not before, nothing sent on the refused join | a session seated on a join under way; a refused join that ends the session or is never joined again |
+| `a_group_reported_joined_after_the_open_is_sent_its_join_then`, `a_group_join_refused_after_the_open_is_joined_again_at_the_redial` (coop, `group`) | nothing is sent to a group under way and it is no transport, its first JOIN at the step after `CONNECTED` and a transport from then; with a listen retry, after `CLOSED` the session goes on and joins again at `redial_ms`, not before, nothing sent on the refused join | a session seated on a join under way; a group under way counted as a transport; a refused join judged at once whatever the persistence, or never joined again |
+| `a_group_join_refused_after_the_open_with_nothing_to_retry_is_judged_at_once` (coop, `group`) | with `Once`, `CLOSED` on a required group ends the session, and so on one not required with nothing else; one not required beside a listening port is passed over and not joined again at `redial_ms` | a refused join read as a lost group whatever the persistence; a requirement read without what else the session holds; a group passed over joined again |
 | `a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it` (runtime-coop app link) | a join of a bound transport answers `UnderWay` and is not open until reported; `Joined` and open after `CONNECTED`, `Refused` after `CLOSED`; CONTROL: an unbound join is `Joined` | a join waited for as `open_link` waits; an `opening` that answers joined whatever the program said |
 | session core unit tests | `perform` off the drive thread performs wakes only and keeps closes in order; `settle` on it performs them; `begin_open` off it calls nothing; a second bind from another thread is refused, a release of the last binder unbinds; `in_program_call` is true inside each program call and false after it | the gate's branches |
 | cooperative app link unit tests | `send_once` off the drive thread takes no ticket and leaves the link writable; the bytes are held and `ready` answers the link ready; on a bound transport `wait_room`, `wait_writable` and `wait_readable` return at once | a blocked mark that strands the bytes; a wait on a bound transport |

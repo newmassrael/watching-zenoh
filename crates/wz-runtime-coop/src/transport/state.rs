@@ -921,10 +921,12 @@ impl<T: TransportFaces> TransportState<T> {
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
     /// peer comes; a port whose open is still under way does not listen yet), or a group it
-    /// joined. A client whose router went away holds none until a dial of it succeeds again.
+    /// joined (a group whose join is still under way is not joined yet,
+    /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
+    /// succeeds again.
     pub fn holds_transport(&self, rows: &FaceRowsOf<T>) -> bool {
         #[cfg(feature = "group")]
-        if self.joins_groups() {
+        if self.groups().any(GroupRecord::joined) {
             return true;
         }
         #[cfg(feature = "listen")]

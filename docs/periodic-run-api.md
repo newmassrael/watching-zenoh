@@ -99,9 +99,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
   event. Its open only begins the dial, the listeners and the group joins whose open the program
-  reports later (a listener it reports failed is opened again at the open's listen pace and
-  judged once that is over; a join it reports failed is joined again after the redial time), a
-  write made before the
+  reports later (a listener or a group join it reports failed is judged by the open's listen
+  persistence: tried again while that says so, a group after the redial time, and otherwise
+  judged at once as the open judges one it could not open), a write made before the
   link is up is refused
   (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.

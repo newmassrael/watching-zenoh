@@ -1420,6 +1420,14 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     end_read: bool,
     /// When the group, whose session ended on its own, is joined again.
     rejoin_at_us: Option<u64>,
+    /// Whether this is the group's first join, made by the open, and not a join of it again
+    /// (`Core::upkeep_group`): a first join the stack refuses after the open returned is judged
+    /// as the open judges a group (`Core::group_join_judged`).
+    #[cfg(not(wz_round))]
+    first_join: bool,
+    /// Whether the session passed the group over, its first join refused with nothing to try
+    /// again: it is joined again no more, and holds no transport.
+    passed_over: bool,
     /// The group's stage, which the session's messages and the group's replies are sent through,
     /// framed and numbered, on the thread that sends them, where each face's session is a task.
     #[cfg(wz_round)]
@@ -1724,6 +1732,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             #[cfg(not(wz_round))]
             end_read: false,
             rejoin_at_us: None,
+            #[cfg(not(wz_round))]
+            first_join: true,
+            passed_over: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(wz_round)]
@@ -2100,12 +2111,64 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// the call that asked for it returned. No session is seated on the group until it says, so
     /// none sends the group a JOIN it never joined; one it refused is seated all the same, and its
     /// session ends at its open as a group whose link was lost (`GroupStep::opened`), so a join
-    /// refused late is read as one that failed to open after the session's open returned.
+    /// refused late is read as one that failed to open after the session's open returned, once
+    /// the session judged it (`Core::group_join_judged`).
     #[cfg(not(wz_round))]
     fn join_under_way(&self) -> bool {
+        self.seat_opening() == GroupOpen::UnderWay
+    }
+
+    /// Where the join this face owes the group's read slot stands, as its receive says; joined
+    /// once its seat was taken.
+    #[cfg(not(wz_round))]
+    fn seat_opening(&self) -> GroupOpen {
         self.seat
             .as_ref()
-            .is_some_and(|seat| seat.seed.transport.rx.opening() == GroupOpen::UnderWay)
+            .map_or(GroupOpen::Joined, |seat| seat.seed.transport.rx.opening())
+    }
+
+    /// Whether this is the group's first join and the stack refused it after the open returned,
+    /// its seat not taken yet: what the session judges before the seat is taken.
+    #[cfg(not(wz_round))]
+    pub(super) fn first_join_refused(&self) -> bool {
+        self.first_join && self.seat_opening() == GroupOpen::Refused
+    }
+
+    /// Mark this join as one of the group again, not the open's.
+    #[cfg(not(wz_round))]
+    pub(super) fn joined_again(&mut self) {
+        self.first_join = false;
+    }
+
+    /// Pass the group over: its join, refused, is not made again, and the group holds no
+    /// transport. Its session, seated all the same, ends at its open.
+    #[cfg(not(wz_round))]
+    pub(super) fn pass_over(&mut self) {
+        self.passed_over = true;
+    }
+
+    /// Whether the group is joined again once its session ended on its own: not once the session
+    /// passed it over.
+    pub(super) fn rejoins(&self) -> bool {
+        !self.passed_over
+    }
+
+    /// Whether the group is joined (`GroupRecord::joined`): its stack said it joined, and the
+    /// session did not pass it over. A group whose session ended on its own counts until it is
+    /// joined again, as the open holds its row from the open to the close.
+    pub(super) fn joined(&self) -> bool {
+        #[cfg(not(wz_round))]
+        if self.seat_opening() != GroupOpen::Joined {
+            return false;
+        }
+        !self.passed_over
+    }
+
+    /// Whether the group still stands for the session: joined, under way, or to be joined again;
+    /// not once its session ended for good or the session passed it over.
+    #[cfg(any(feature = "listen", not(wz_round)))]
+    pub(super) fn stands(&self) -> bool {
+        !self.passed_over && (!self.has_ended() || self.rejoin_at_us.is_some())
     }
 
     /// Whether the group waits to be joined again and its time has come.
@@ -3622,6 +3685,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     fn stop(&self) {
         GroupFace::stop(self);
+    }
+
+    fn joined(&self) -> bool {
+        GroupFace::joined(self)
     }
 
     #[cfg(feature = "query")]

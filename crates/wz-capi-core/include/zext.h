@@ -2241,11 +2241,15 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                the listener is passed over.
  *   a group      whose join (ZEXT_LINK_GROUP) the program answers
  *                WOULD_BLOCK is under way too: the open returns Z_OK, and
- *                nothing is sent to the group before the program reports it
- *                CONNECTED; the step after that sends its first JOIN. A join
- *                reported CLOSED is a group whose link was lost: the session
- *                goes on and joins it again after the redial time, as it
- *                joins a group lost later.
+ *                nothing is sent to the group, nor is it a transport, before
+ *                the program reports it CONNECTED; the step after that sends
+ *                its first JOIN. A first join reported CLOSED is judged as a
+ *                listener is, the group being a listen locator to pico: where
+ *                Z_CONFIG_LISTEN_TIMEOUT_KEY tries again it is a group whose
+ *                link was lost, joined again after the redial time; else the
+ *                step that hears it ends the session when the open required
+ *                its listeners or nothing else is left, and otherwise passes
+ *                the group over.
  *   the thread   that called z_open is the session's drive thread. Every call
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the
