@@ -126,6 +126,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "declaration-refusal-excludes",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
@@ -786,6 +787,15 @@ outbound-key-canon = [
     "wz-capi-core?/outbound-key-canon",
     "wz-capi-coop?/outbound-key-canon",
 ]
+# `declaration-refusal-excludes`: a peer whose link refuses a change of the session's
+# declarations leaves the view: its link is ended, no later change reaches it, and its return is a
+# join whose transfer repairs what it missed. On in a build that names nothing and off in the
+# zenoh-pico preset, whose peer sends a declaration to each of its peers and reads no peer's
+# refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`): off, the refusing peer misses
+# the change and keeps a stale or missing row until its link ends. In neither form is a change
+# taken back from the peers that took it. The cooperative engine's feature of the same name.
+declaration-refusal-excludes = ["wz-capi-coop?/declaration-refusal-excludes"]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract

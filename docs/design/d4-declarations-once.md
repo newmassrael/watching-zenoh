@@ -234,9 +234,8 @@ expression a peer refused is not taken back from the peers that took it, as zeno
 takes nothing back (it unregisters a key expression only when its one send fails whole,
 `primitives.c:107-108`). The caller is refused only when the declaration fails as a whole: local
 admission, or a client whose one destination refused, which takes zenoh-pico's form in that
-preset: the error, and the row removed. Today a client's refused key expression is refused so
-and a refused declaration of an entity is kept and reported made, so the client's contract for an
-entity changes to zenoh-pico's with D4.4.
+preset: the error, and the row removed. A client's refused key expression is refused so from
+D4.1, and a client's refused entity from D4.4, which ends the entity kept and reported made.
 
 The switch is recorded as wz's switches are (`docs/c-abi-migration/contract-switches.md`,
 section 1), and lands with D4.4:
@@ -383,7 +382,9 @@ Kept passing at every step, in `crates/wz-capi-coop/src/tests/`:
   `engine/replay.rs` `a_refusal_fails_a_declaration_whole_in_a_clients_session_alone`); a
   member's CURRENT Interest answered with the matching rows and Final(id) (D4.3); a client's
   refused entity returned as an error with its row gone, and a refusing destination excluded only
-  under the capability (D4.4).
+  under the capability (D4.4: `entity_tables.rs`
+  `a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`,
+  `engine/replay.rs` `a_refusal_excludes_a_destination_until_its_link_is_gone`).
 
 ### 8.4 The gate rows
 

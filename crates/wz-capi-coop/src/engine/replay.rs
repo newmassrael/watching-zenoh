@@ -57,6 +57,8 @@ use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::FacePlaces;
+#[cfg(feature = "declaration-refusal-excludes")]
+use wz_runtime_coop::faces::FaceWire;
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::LendsSession;
 use wz_runtime_coop::ClockSource;
@@ -173,6 +175,11 @@ pub(super) struct Replay {
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     initial_final: bool,
+    /// Whether the destination refused a change and left the view: no later change reaches it, and
+    /// its link is ended, so its return is a join whose transfer repairs what it missed. Set only
+    /// where a refusal excludes (`declaration-refusal-excludes`); gone with the link.
+    #[cfg(feature = "declaration-refusal-excludes")]
+    excluded: bool,
 }
 
 impl Replay {
@@ -185,6 +192,22 @@ impl Replay {
             lap_owed: false,
             #[cfg(any(wz_interest_answer, feature = "listen"))]
             initial_final: false,
+            #[cfg(feature = "declaration-refusal-excludes")]
+            excluded: false,
+        }
+    }
+
+    /// Whether a change reaches the destination: not once it refused one, where a refusal excludes
+    /// (`declaration-refusal-excludes`), until its link is gone; always where a refusal is the
+    /// refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
+    pub(super) fn admits_changes(&self) -> bool {
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            !self.excluded
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        {
+            true
         }
     }
 
@@ -265,6 +288,10 @@ impl Replay {
     pub(super) fn discard(&mut self) {
         self.cursor = ReplayCursor::idle();
         self.lap_owed = false;
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            self.excluded = false;
+        }
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         {
             self.initial_final = false;
@@ -956,7 +983,9 @@ enum Place {
 /// it retracts; in a build that reaches no pace, the replay is the one lap its link came up with,
 /// past everything once it ran. A face the declaration's links do not admit is told nothing of it,
 /// now or in its replay. A refusal is the refusing face's: every other face is told all the same,
-/// and nothing is taken back from a face that took it.
+/// and nothing is taken back from a face that took it. Where a refusal excludes
+/// (`declaration-refusal-excludes`) the refusing face leaves the view ([`exclude_refusing`]),
+/// and no later change is sent it.
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
@@ -984,13 +1013,30 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
         } else {
             !face.replay.lap_owed
         };
-        let admitted = links.admits(link_sets::face_link(&*held.row));
+        let admitted =
+            face.replay.admits_changes() && links.admits(link_sets::face_link(&*held.row));
         if let Some(&delta) = delta.filter(|_| synced && admitted) {
             let send = |actions: &LinkActions<C, SinkOf<L>>| delta.tell(actions);
-            refused |= super::send_through(wire, tx, &send) == Some(false);
+            if super::send_through(wire, tx, &send) == Some(false) {
+                refused = true;
+                #[cfg(feature = "declaration-refusal-excludes")]
+                exclude_refusing(&mut face.replay, wire);
+            }
         }
     }
     refused
+}
+
+/// The destination whose link refused a change leaves the view (fail-stop exclusion: F. B.
+/// Schneider, "Byzantine Generals in Action: Implementing Fail-Stop Processors", ACM TOCS 2(2),
+/// 1984): no later change reaches it, and its link is ended, after the session's lock as every
+/// end of a link is, so its return is a join whose transfer repairs what it missed.
+// Out of line: the one place a refusal excludes, named by the capability-cost gate.
+#[cfg(feature = "declaration-refusal-excludes")]
+#[inline(never)]
+fn exclude_refusing<W: FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
+    replay.excluded = true;
+    wire.abort();
 }
 
 #[cfg(test)]
@@ -1049,6 +1095,32 @@ mod tests {
             Some(Delta::InterestEnds(9))
         ));
         assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
+    }
+
+    /// A destination that refused a change admits none after it, where a refusal excludes, until
+    /// its link is gone, and every change before; where a refusal is the refusing destination's
+    /// miss alone, it admits every change. The CONTROL is a replay of a face that refused nothing.
+    /// Turned red by an exclusion that the end of the link does not clear (`Replay::discard`), or
+    /// by an admission that does not read the flag (`Replay::admits_changes`).
+    #[test]
+    fn a_refusal_excludes_a_destination_until_its_link_is_gone() {
+        let mut replay = Replay::idle();
+        assert!(replay.admits_changes(), "CONTROL: nothing refused");
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            replay.excluded = true;
+            assert!(
+                !replay.admits_changes(),
+                "the refusing destination left the view"
+            );
+            replay.discard();
+            assert!(replay.admits_changes(), "its return is a join");
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        {
+            replay.discard();
+            assert!(replay.admits_changes(), "a refusal excludes nothing");
+        }
     }
 
     /// A destination's refusal fails a declaration whole only in a client's session, whose one

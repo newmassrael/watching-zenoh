@@ -9283,6 +9283,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Some(self.place_of(DeclaredRow::of(prefix)))
     }
 
+    /// Take back the entity `row` names, just declared, whose declaration failed whole: its row
+    /// goes from the tables as an undeclaration's does, every face's replay is moved past its
+    /// place with nothing told, the key expression declarations it held last are retracted, and
+    /// the row is handed back, with the program's callback, to be let go of after the lock. Nothing
+    /// for a row that stands in no slot.
+    fn take_back_row(
+        &mut self,
+        row: DeclaredRow,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> Option<wz_session_core::session_tables::TakenRow<CoopRows>> {
+        let (_, (prefix, named)) = tables(&self.session.app).entity_of(row)?;
+        let place = self.place_of(row);
+        let keyexpr_place = self.prefix_retraction(prefix);
+        let named_place = self.prefix_retraction(named);
+        let links = tables(&self.session.app).links_of(row);
+        let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
+        self.retract(place, None, links, tx);
+        self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
+        self.retract_keyexpr(named_place, undeclared.named, tx);
+        undeclared.taken
+    }
+
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
     /// while it stands, then its row let go of, then the links told. The one body of a key's
     /// release, for a holder the program keeps and for a write filter's row alike.
@@ -14845,6 +14867,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What a refused declaration hands back, the program's callback among it, let go of after
         // the lock.
         let mut refused = None;
+        // The row of a declaration that failed whole once made, with the program's callback, let go
+        // of after the lock.
+        let mut taken_back = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -14971,8 +14996,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // so is each group the session joined. A token is held before it is announced (its
             // row, which a peer's and a group member's Interest are answered from), so a member
             // that asks right after it hears the announcement finds it held.
-            if !interest {
-                core.announce(row, tx);
+            if !interest && core.announce(row, tx) {
+                // A client's one link refused it: the declaration fails whole, as zenoh-pico's
+                // client takes back a subscription its one transport refused and answers the
+                // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
+                // Its row goes as an undeclaration's does, nothing of the entity told, and the
+                // program's callback is let go of after the lock.
+                taken_back = core.take_back_row(row, tx);
+                return Err(Declined::ExceedsCapacity);
             }
             // Each group a write filter asks (`asks_for_filters`) is asked for its members'
             // declarations by the id the filter spent, as the tokio engine's group is.
@@ -15017,6 +15049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         drop(unmade);
         drop(refused);
+        drop(taken_back);
         let declared = match declared {
             Some(Ok(declared)) => declared,
             Some(Err(why)) => return Err(why),

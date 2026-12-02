@@ -1280,6 +1280,75 @@ fn a_key_expression_no_link_could_carry_is_not_declared() {
     });
 }
 
+/// A declaration a link refuses fails whole in a client's session, whose one link is every
+/// destination it has, and stands in a peer's, nothing taken back from a destination that took
+/// it. The link's writer is lost (`Sim::lose_writes_to`): the first declaration's write is
+/// dropped, which closes the session's gate, and the second declaration is refused at it. In the
+/// client's session the refusal is the caller's (`Refusal::ExceedsCapacity`, the failed send
+/// zenoh-pico's client answers), the callback is let go of, and the row goes back, so a third
+/// declaration is refused by the link again and not as one past a table of two. In the peer's the
+/// declaration is made and its callback held; where a refusal excludes
+/// (`declaration-refusal-excludes`) the refusing link is ended. The CONTROL is the first
+/// declaration, made in both. Turned red by a client's refused declaration kept and reported made
+/// (`Core::take_back_row` not reached), by a row not given back (the third refused as
+/// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), or by an
+/// excluding build that keeps the refusing link (`exclude_refusing`).
+#[cfg(feature = "query")]
+#[test]
+fn a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers() {
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            refused_by_the_link(seed, whatami);
+        }
+    });
+}
+
+/// [`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`] for a session
+/// that is `whatami`.
+#[cfg(feature = "query")]
+fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
+    use super::sim::STAND_IN_AT;
+    let sim = Sim::new(seed);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let engine = sim.open(CoopConfig {
+        whatami,
+        limits,
+        ..sim.config()
+    });
+    sim.lose_writes_to(STAND_IN_AT);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    assert!(
+        declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
+        "{whatami:?}: CONTROL: the first declaration is made"
+    );
+    let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
+    if whatami == WhatAmI::Client {
+        assert_eq!(
+            refused,
+            Err(Refusal::ExceedsCapacity),
+            "the client's one link refused it"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "its callback is let go of"
+        );
+        assert_eq!(
+            declare_subscriber(&engine, "demo/r/c", &dropped),
+            Err(Refusal::ExceedsCapacity),
+            "its row went back: the third is refused by the link, not past a full table"
+        );
+        return;
+    }
+    assert!(refused.is_ok(), "{whatami:?}: the declaration stands");
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "its callback is held");
+    #[cfg(feature = "declaration-refusal-excludes")]
+    sim.reads_until(&engine, "the refusing link to end", || {
+        engine.peer_identities().is_empty()
+    });
+}
+
 /// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`.
 fn refuses_a_key_no_link_could_carry(seed: u64, whatami: WhatAmI) {
     let sim = Sim::new(seed);
