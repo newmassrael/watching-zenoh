@@ -2509,7 +2509,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 #[inline(never)]
 fn read_keep_alive<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
 ) -> Result<(), InboundParseError> {
     let mut view = TransportKeepAliveView::default();
     TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;

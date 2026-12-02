@@ -106,9 +106,8 @@ pub(super) fn read_response_view<'f>(
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
     {
-        let mut hook = ChainAdmission::response();
+        let mut hook = ChainAdmission::response(&mut out.exts);
         ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
-        out.exts = hook.take_response_exts();
         Ok(hook.verdict())
     }
     #[cfg(not(feature = "storage-profile"))]
@@ -296,7 +295,8 @@ mod tests {
     /// view's chains find after the reading, each the last of its identity, whichever order the
     /// chain holds them in, and a chain the rule refuses included; a binding that held another
     /// Response's entries keeps this one's alone. Turned red by an entry kept from another chain
-    /// (the Reply's own, an Err's) or kept first rather than last (`ResponseExts::keep_own_entry`).
+    /// (the Reply's own, an Err's), kept first rather than last (`ResponseExts::keep_own_entry`),
+    /// or kept into a record not emptied first (`ChainAdmission::response`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find() {

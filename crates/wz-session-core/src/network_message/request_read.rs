@@ -79,14 +79,10 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
-    let mut hook = ChainAdmission::request();
+    let mut hook = ChainAdmission::request(&mut out.exts);
     #[cfg(not(feature = "storage-profile"))]
     let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
     RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
-    #[cfg(feature = "storage-profile")]
-    {
-        out.exts = hook.take_request_exts();
-    }
     // A Put or a Del, named by what it is not: the codec names those arms only where some crate
     // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
     #[cfg(not(feature = "request-put-del"))]
@@ -240,7 +236,8 @@ mod tests {
     /// view's chains find after the reading, each the last of its identity, whichever order the
     /// chain holds them in, and a chain the rule refuses included; a binding that held another
     /// Request's entries keeps this one's alone. Turned red by an entry kept from another chain (a
-    /// Put's or a Del's) or kept first rather than last (`RequestExts::keep_query_entry`).
+    /// Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`), or kept
+    /// into a record not emptied first (`ChainAdmission::request`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
