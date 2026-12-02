@@ -11596,6 +11596,23 @@
       "carry_forward_bullets": [
         "the main stack's RAM drop of 1344 bytes is not held by any RAM or bss row of the admin image; none exists to move"
       ]
+    },
+    "Round 4845": {
+      "decision_summary": "Record in the open-debt register what this session leaves in flight when it hands its lanes over, so the next owner reads the state from the store. debt-coop-session-turns-size names branch turns-size2-1202 (the turns counted in the lock word, tests and clippy passing, gate size readings not read yet); debt-pico-rss-above-zenoh-pico names branch rss-text-1202 (the cause of the resident library text: a run-text list made from another build's v0 names, and what is left to measure). A new entry, debt-windows-package-build-needs-libclang-path, records that the Windows pico package build fails on a clean target on the Windows verification host unless LIBCLANG_PATH is set by hand.",
+      "changes_bullets": [
+        "inventory debt-coop-session-turns-size: the branch in flight and what is left to read",
+        "inventory debt-pico-rss-above-zenoh-pico: the branch in flight, the cause read and the steps left",
+        "inventory debt-windows-package-build-needs-libclang-path: new, OPEN"
+      ],
+      "verification_bullets": [
+        "mnemosyne-cli validate-workspace before and after: T1 orphans 14 (delta 0), T3 warn 4, entries 4836, sections 266"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the two branches are handed to another session with their remaining steps"
+      ]
     }
   },
   "inventory_entries": {
