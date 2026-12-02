@@ -277,7 +277,9 @@ enum State {
 #[derive(Clone, Copy, Debug)]
 struct Meta {
     generation: u16,
-    /// The link of the next free slot ([`link`]), or [`NIL`], while the slot is free.
+    /// The link of the next free slot ([`link`]), or [`NIL`], while the slot is free; in a table
+    /// whose rows lie in a column of their kind's ([`KindSlots`]), the place of the slot's row
+    /// there while the slot holds it, live or retired.
     next: u16,
     pins: u16,
     state: State,
@@ -323,6 +325,12 @@ impl KindMask {
     /// The kinds of this set and of `other`.
     pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// The set's bits, a bit a kind: what a column of the kinds of this set is typed by
+    /// ([`KindColumn`]).
+    pub const fn bits(self) -> u16 {
+        self.0
     }
 
     /// Whether `kind` is in the set.
@@ -2123,19 +2131,6 @@ impl<K, T, const N: usize, P: Storage, const KINDS: usize> SlotMap<K, T, N, P, K
         found.map(|(handle, row)| (handle.tag(), row))
     }
 
-    /// The live row at `place`, whatever its generation, with its handle, to change: what a
-    /// reader that keeps places rather than handles reads, one that is valid only while the table
-    /// does not change (a match cache kept against a count that moves with every insert and
-    /// removal), and that hands each row on under the handle the table gave it.
-    pub(crate) fn live_handle_at_mut(&mut self, place: usize) -> Option<(Handle<K>, &mut T)> {
-        let slot = self.meta.get(place)?;
-        if slot.state != State::Live {
-            return None;
-        }
-        let handle = Handle::at(place, slot.generation)?;
-        Some((handle, self.rows.get_mut(place)?.as_mut()?))
-    }
-
     /// The live row whose place in the table's column lies over the address `at` (an address
     /// inside the row, such as one of its columns lent out by its address), named by its handle:
     /// what a holder that kept only that address finds the row by. `None` for an address no live
@@ -2145,8 +2140,9 @@ impl<K, T, const N: usize, P: Storage, const KINDS: usize> SlotMap<K, T, N, P, K
         self.live_handle_at(place).map(|(handle, _)| handle)
     }
 
-    /// The live row at `place`, whatever its generation, with its handle, to read:
-    /// [`Self::live_handle_at_mut`] for a reader that must not change the row.
+    /// The live row at `place`, whatever its generation, with its handle, to read: what a reader
+    /// that keeps places rather than handles reads, one that is valid only while the table does
+    /// not change.
     pub(crate) fn live_handle_at(&self, place: usize) -> Option<(Handle<K>, &T)> {
         let slot = self.meta.get(place)?;
         if slot.state != State::Live {
@@ -2154,26 +2150,6 @@ impl<K, T, const N: usize, P: Storage, const KINDS: usize> SlotMap<K, T, N, P, K
         }
         let handle = Handle::at(place, slot.generation)?;
         Some((handle, self.rows.get(place)?.as_ref()?))
-    }
-
-    /// Every live row of the kinds in `kinds` with its place and its handle, in slot order, to
-    /// read.
-    pub(crate) fn live_handles(
-        &self,
-        kinds: KindMask,
-    ) -> impl Iterator<Item = (usize, Handle<K>, &T)> + '_ {
-        self.iter_in(kinds)
-            .map(|(handle, row)| (handle.place(), handle, row))
-    }
-
-    /// Every live row of the kinds in `kinds` with its place and its handle, in slot order, to
-    /// change.
-    pub(crate) fn live_handles_mut(
-        &mut self,
-        kinds: KindMask,
-    ) -> impl Iterator<Item = (usize, Handle<K>, &mut T)> + '_ {
-        self.iter_mut_in(kinds)
-            .map(|(handle, row)| (handle.place(), handle, row))
     }
 
     /// Every live row, in slot order: the walk every table shares, a call for each row
@@ -2385,6 +2361,9 @@ fn lend_columns(
         core: Core::new(room as usize),
     }
 }
+
+mod kinds;
+pub use kinds::{ColumnRows, KindColumn, KindSlots, KindVacant, SlotMetaRows};
 
 #[cfg(test)]
 mod tests;

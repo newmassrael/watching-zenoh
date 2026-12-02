@@ -272,7 +272,7 @@ fn iter_mut_changes_the_live_rows_only() {
 }
 
 /// A lent table's walks are the one walk every table shares, a call for each row: `iter`,
-/// `iter_mut` and the walks of places hand each live row once, in slot order, and pass a retired
+/// `iter_mut` and the walk of some kinds hand each live row once, in slot order, and pass a retired
 /// row. Turned red by a walk that hands out a retired row, skips a live one, or hands one twice.
 #[test]
 fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
@@ -294,8 +294,8 @@ fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
         [(a, 11), (c, 13)]
     );
     assert_eq!(
-        map.live_handles_mut(KindMask::ALL)
-            .map(|(place, handle, _)| (place, handle))
+        map.iter_mut_in(KindMask::ALL)
+            .map(|(handle, _)| (handle.place(), handle))
             .collect::<std::vec::Vec<_>>(),
         [(a.place(), a), (c.place(), c)]
     );

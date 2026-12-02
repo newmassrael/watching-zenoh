@@ -162,9 +162,35 @@ the walk of today's one table does; what it no longer has is a count by walking.
 | payload | its kind's | the rest of the kind's row |
 
 What a row of a kind holds is what today's row holds; the columns move fields between structs, not
-facts. How a kind's payload is laid out is read at D9.2 with `size_of` (6.2, M1): one column of the
-largest payload, as today's one table is, or a dense ordinal per kind that indexes a payload column as
-long as the kind's bound. D9.1 keeps today's rows and adds the kind byte beside them.
+facts. How a kind's payload is laid out was read at D9.2 with `size_of` (6.2, M1), the two forms
+being one column of the largest payload, as today's one table is, and a dense ordinal per kind that
+indexes a payload column as long as the kind's bound.
+
+**The payload layout, as `size_of` read it.** Bytes of `Option<row>`, in the api form
+(`queryable`, `liveliness`, `liveliness-get`, `query`) and the client form (default features).
+Every entity row keeps a head of 120 B: the id, the `EntityKey` (56), the facts, the origin, the
+flags and the `KeyLoan` (48). The callbacks are a subscriber's 56, a queryable's 88, a liveliness
+subscriber's 56 and a token's 0. Today's one row holds any of them as a `Listener` of 88 B (api) or
+56 B (client), so it is 208 or 176 B. A write filter's row is 168 B, a matching listener's 56 B, a
+slot's `Meta` 8 B. Over the D9.2 scope (entities, filters, matching listeners), rows and meta at the
+default limits (216 entity slots in the api form, 100 in the client form):
+
+| layout | api | client |
+|---|---:|---:|
+| today's tables | 70,912 | 42,656 |
+| one column of the largest row over every slot | 78,624 (+7,712) | 45,632 (+2,976) |
+| a meta column over every slot, a payload column a kind as long as its bound | 66,752 (-4,160) | 42,656 (equal) |
+
+The first form fails M1 and is not taken; the second is the layout. The -4,160 B is all in kinds 1
+to 4: the queryable's 88 B callback no longer sizes the other kinds' rows. A row's place in its
+kind's column is its ordinal, kept in its slot's `Meta.next` while the slot holds a row, so it costs
+a slot no byte. A place is an `Option<row>` whose `None`, a free place, fills the row's niche, so a
+column is its rows alone and needs no unsafe; the tests
+`each_kinds_column_keeps_its_rows_at_their_own_size` and `a_place_is_as_large_as_its_row` hold
+it. A kind's free place is the first `None` of its column, found by a walk of that column. Kinds 5
+to 7 share one filter column. Each row keeps its head (the id, key, links and loan columns of the
+table above) in its kind's column, beside its payload: a row's fields lie in one line, read
+together.
 
 ### 2.3 Operations
 
@@ -316,7 +342,7 @@ explain under the 12-02 ruler (sessions area, and the modules of 1.1), `nm -S` f
 |---|---|---|---|---:|---:|
 | **D9.0** | measurement only: the bytes of `session_tables.rs` and `slot_map.rs` by function and by row type (`objdump -d -l` of both images, the 12-02 ruler); `size_of` of every row type and of the planned columns, held by a test | nothing | the row sizes' test | 0 | 0 |
 | **D9.1** | `insert` and `undo` (2.3) for every kind of today's one table, called whole by the cooperative engine (`SessionEngine::declare_entity`, `declare_row`); the kind byte in `slot_map::Meta`, the kind directory's counts kept by `slot_map::Core` (`take_free`, `free`, the last unpin) for every storage policy, admission by `SlotMap::vacant_of(kind)`, walks by `KindMask`; the bounds stay `SubscriberBounds`, the kind directory's bound column | `subscriber_kind_has_room`'s counting walk; the matches of a row's variant in `pin_queryables`, `pin_subscribers`, `fan_reaches`, `each_token`, `entity_row` and the views `OwnTokens`, `OwnQueryables`, `LivelinessSubscribers` (each now a walk by its mask); the engine's per-kind retraction mapping and its two calls for a key and an entity | `keeps_the_kinds_contract` on each storage policy (`a_fixed_table_keeps_the_kinds_contract` and its lent, region, on-use and growable twins); `a_table_of_one_kind_counts_none_and_refuses_another_kind`; `a_kind_at_its_bound_is_refused_while_another_kind_admits`; `a_pinned_row_retired_is_freed_by_its_last_unpin`; `an_insert_reads_the_retraction_by_its_kinds_rule`; the undo's of I2 | -1,500 to -2,500 / -1,000 | -400 to -800 / -250 |
-| **D9.2** | write filters (kinds 5 to 7, one filter payload) and matching listeners (kind 10, the filter's handle in its payload); the payload layout read by `size_of` (2.2); the filters' declaration through `insert` | `WriteFilters`, `MatchingListeners` and their typed halves; `PlaneBounds`, `plane_has_room`'s walk; `WriteFiltersKept`, `MatchingListenersKept`; `filter_of_key_loan`'s own lookup | `a_publishers_filter_at_its_bound_leaves_room_for_a_queriers`; `undeclaring_a_filter_undeclares_its_listeners` restated on kind 10 | -2,500 to -4,000 / -1,700 | -1,800 to -3,000 / -1,200 |
+| **D9.2** | write filters (kinds 5 to 7, one filter payload) and matching listeners (kind 10, the filter's handle in its payload); the payload layout read by `size_of` (2.2): a column a kind, kinds 1 to 4 in their own commit first (api -4,160 B, client equal in rows and meta); the filters' declaration through `insert` | `WriteFilters`, `MatchingListeners` and their typed halves; `PlaneBounds`, `plane_has_room`'s walk; `WriteFiltersKept`, `MatchingListenersKept`; `filter_of_key_loan`'s own lookup | `a_publishers_filter_at_its_bound_leaves_room_for_a_queriers`; `undeclaring_a_filter_undeclares_its_listeners` restated on kind 10; `each_kinds_column_keeps_its_rows_at_their_own_size` | -2,500 to -4,000 / -1,700 | -1,800 to -3,000 / -1,200 |
 | **D9.3** | gets (kinds 8 and 9, one get payload); `get_due`, `ended_gets` and the held replies stay the relation's | `PendingGets` and its typed halves; `GetBounds`, `kind_has_room`'s walk; `PendingGetsKept` | `a_liveliness_get_at_its_bound_leaves_room_for_a_query`; `a_get_is_found_by_its_request_id` | -1,500 to -2,500 / -1,000 | 0 (no gets) |
 | **D9.4** | key expressions as kind 0 | `Keyexprs` and its typed halves; `keyexpr_row_at`, `keyexpr_row_by_id` as a find of their own | `a_key_expression_is_found_by_its_id`; `the_replay_walks_key_expressions_first_then_the_entities` | -1,200 to -2,000 / -800 | -900 to -1,500 / -600 |
 | **D9.5** | one word and one walk: `DeclaredRow` is `RawHandle`; one `begin` and one `release` for every kind; `pin_fan` for every fan; the replay one walk (after D1.2) | the table half of the door word and `DeclaredTable::of_code`; the `begin_*` and `release_*` pairs; the matches in `undeclare_row` and `release_drained_row`; `pin_subscribers`, `pin_queryables`; `slots_of` per table | `a_handle_of_one_kind_names_no_row_of_another` (a word of each kind handed to every other kind's door); `compile_fail`: a `Handle<Subscriber>` where a `Handle<Queryable>` is asked | -2,000 to -3,500 / -1,300 | -800 to -1,500 / -500 |
@@ -331,7 +357,7 @@ the reading of the bytes the step's deletes hold, and the floors move with it, b
 
 | row | ruler | holds |
 |---|---|---|
-| M1 memory | `size_of` of the relation against the tables it replaces, in a test; the region's bytes in the ledger | not larger |
+| M1 memory | `size_of` of the relation against the tables it replaces, in a test; the region's bytes in the ledger | not larger; read at D9.2 as -4,160 B (api) and equal (client), 2.2 |
 | M2 receive | Ir of the subscriber cells lane D8 read (eight subscribers over TCP; 4,000 B samples), one host | not higher: a fan walks by its mask, with no match of a row's variant |
 | M3 the modules of 1.1 | explain | each only falls |
 | I the insert | `nm -S` and `objdump -d -l` of both images, the gate's form | `insert` and `undo` are one body each; no line of the key step, `take_holds` or the slot's take lies inside `declare_row`, `declare_filtered` or `get_on`; `KeyStep` and `take_keyexpr` are not in the cooperative engine; `.text` and the declaration's path (`declare_row` with every body it calls) only fall against the base, in both images. An insert that reads as D3-2 did (a rise from spills across an inlined call) is not kept |

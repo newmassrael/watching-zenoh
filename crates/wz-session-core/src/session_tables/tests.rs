@@ -136,7 +136,7 @@ fn subscribe(
 fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
     tables
         .subscribers_for(key, local)
-        .map(|(_, row)| *row.callback().samples().unwrap())
+        .map(|(_, row)| *row.callback())
         .collect()
 }
 
@@ -280,15 +280,7 @@ fn every_kind_of_entity_takes_its_id_from_one_space() {
         .declare_liveliness_subscriber("d", true, KeyForm::default(), 3)
         .unwrap();
     assert_eq!([sub.id, qbl.id, token.id, live.id], [1, 2, 3, 4]);
-    assert_eq!(
-        tables
-            .subscribers()
-            .get(sub.handle)
-            .unwrap()
-            .callback()
-            .samples(),
-        Some(&1)
-    );
+    assert_eq!(tables.subscribers().get(sub.handle).unwrap().callback(), &1);
     assert_eq!(
         tables.subscribers().get(sub.handle).unwrap().key().as_str(),
         "a"
@@ -1238,7 +1230,7 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
         tables
             .subscribers()
             .get(declared.handle)
-            .and_then(|row| row.callback().samples().copied()),
+            .map(|row| *row.callback()),
         Some(4)
     );
     assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
@@ -1271,7 +1263,7 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
     let token = tables.declare_token("t", KeyForm::default()).unwrap();
     let qbls: Vec<u32> = tables
         .queryables_for("q", false)
-        .filter_map(|(_, row)| row.callback().queries().copied())
+        .map(|(_, row)| *row.callback())
         .collect();
     assert_eq!(qbls, std::vec![1]);
     assert_eq!(tables.queryables_for("q", true).count(), 0);
@@ -2696,7 +2688,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.entities)
             .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
@@ -2861,14 +2853,14 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.entities)
             .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.entities)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -3394,7 +3386,8 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     let rows = small_rows();
     let none = SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap();
     let kept_alone = <Keyexprs<Lent>>::arena_bytes(rows.keyexprs).unwrap()
-        + <Subscribers<Calls, Lent>>::arena_bytes(rows.subscribers).unwrap()
+        + EntitySlots::<Lent>::arena_bytes(rows.subscribers).unwrap()
+        + SamplesColumn::<NoneKept, Lent>::arena_bytes(rows.subscribers).unwrap()
         + held_arena_bytes(rows.held_replies);
     assert_eq!(none, kept_alone, "the optional kinds take no byte");
     let mut lent = arena(none);
@@ -4662,15 +4655,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
 
 /// How many samples the subscriber `handle` names was handed.
 fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
-    tables
-        .subscribers()
-        .get(handle)
-        .unwrap()
-        .callback()
-        .samples()
-        .unwrap()
-        .0
-        .get()
+    tables.subscribers().get(handle).unwrap().callback().0.get()
 }
 
 /// A pair reads each half under the storage policy that keeps it: the peer's aliases of the
@@ -4787,8 +4772,6 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
             .get(second.handle)
             .unwrap()
             .callback()
-            .samples()
-            .unwrap()
             .0
             .get(),
         1
@@ -4882,8 +4865,6 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(peers.handle)
             .unwrap()
             .callback()
-            .samples()
-            .unwrap()
             .0
             .get(),
         4
@@ -4894,8 +4875,6 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
             .get(own.handle)
             .unwrap()
             .callback()
-            .samples()
-            .unwrap()
             .0
             .get(),
         0,
@@ -4953,25 +4932,11 @@ fn every_subscriber_is_told_a_plain_frame_ended() {
         .unwrap();
     tables.end_plain_frame(&mut ());
     assert_eq!(
-        tables
-            .subscribers()
-            .get(any.handle)
-            .unwrap()
-            .callback()
-            .samples()
-            .unwrap()
-            .0,
+        tables.subscribers().get(any.handle).unwrap().callback().0,
         1
     );
     assert_eq!(
-        tables
-            .subscribers()
-            .get(own.handle)
-            .unwrap()
-            .callback()
-            .samples()
-            .unwrap()
-            .0,
+        tables.subscribers().get(own.handle).unwrap().callback().0,
         1
     );
 }
@@ -5133,7 +5098,7 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     }
     let fire = |tables: &mut Tables, remote: bool, target: Option<QueryTarget>| {
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.subscribers)
+        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.entities)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -5179,15 +5144,14 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
-            &mut tables.subscribers,
-        )
-        .fire_matching(
-            "l/a",
-            historical,
-            |_| true,
-            |_, row: RowAccess<'_, u32>| told.push(*row.row()),
-        );
+        let fired =
+            LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
+                .fire_matching(
+                    "l/a",
+                    historical,
+                    |_| true,
+                    |_, row: RowAccess<'_, u32>| told.push(*row.row()),
+                );
         assert_eq!(fired, told.len());
         told
     };
@@ -5202,7 +5166,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     );
     assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
+        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -5215,7 +5179,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
+    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.entities)
         .mark_history_complete(id);
     assert!(complete(&tables));
 }
@@ -8432,3 +8396,52 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
 
 // The declaration of an entity whole, and the one table of entities by kind.
 mod insert;
+
+/// Whether a free place of a column of `T` rows costs no byte beside its row: the row has a niche
+/// that `None` fills.
+fn place_is_its_row<T>() -> bool {
+    core::mem::size_of::<Option<T>>() == core::mem::size_of::<T>()
+}
+
+/// That each kind's column of the relation of `F`'s callbacks in `P` keeps its rows at their own
+/// kind's size.
+fn keeps_each_kind_at_its_own_size<F: RowCallbacks, P: Storage>() {
+    use core::mem::size_of;
+    assert!(
+        place_is_its_row::<SamplesRow<F, P>>(),
+        "a subscriber's place"
+    );
+    assert!(
+        place_is_its_row::<TokensRow<F, P>>(),
+        "a liveliness subscriber's place"
+    );
+    assert!(place_is_its_row::<TokenRow<F, P>>(), "a token's place");
+    assert!(
+        place_is_its_row::<QueriesRow<F, P>>(),
+        "a queryable's place"
+    );
+    let any = size_of::<Subscriber<F, P>>();
+    for (kind, bytes) in [
+        ("subscriber", size_of::<SamplesRow<F, P>>()),
+        ("liveliness subscriber", size_of::<TokensRow<F, P>>()),
+        ("queryable", size_of::<QueriesRow<F, P>>()),
+    ] {
+        assert!(bytes <= any, "a {kind}'s row: {bytes} B against {any} B");
+    }
+    assert!(
+        size_of::<TokenRow<F, P>>() < any,
+        "a token's row holds no callback"
+    );
+}
+
+/// Each kind's column of the relation of entities keeps its rows at their own kind's size, in
+/// every policy: a free place is its row's niche, and no kind's row is larger than a row that
+/// holds a callback of any kind, which a token's row, holding none, is smaller than. Turned red
+/// by a column whose places keep a state beside the row, and by a column whose rows hold a
+/// callback of any kind.
+#[test]
+fn each_kinds_column_keeps_its_rows_at_their_own_size() {
+    keeps_each_kind_at_its_own_size::<Calls, Static>();
+    keeps_each_kind_at_its_own_size::<Latched, Lent>();
+    keeps_each_kind_at_its_own_size::<Calls, Region>();
+}

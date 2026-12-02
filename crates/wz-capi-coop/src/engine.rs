@@ -9638,9 +9638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let round = self.session.delivery.round;
         let mut owed = false;
         for (_, entity) in tables(&self.session.app).subscribers().iter() {
-            let Some(row) = entity.callback().samples() else {
-                continue;
-            };
+            let row = entity.callback();
             let Some(machine) = row.column() else {
                 continue;
             };
@@ -15951,7 +15949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     tables(&hand.state.app)
                         .subscribers()
                         .iter()
-                        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+                        .find_map(|(_, entity)| entity.callback().hold_owned_by(owner))
                 }));
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
@@ -16957,7 +16955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
             tables(&core.0.session.app)
                 .subscribers()
                 .iter()
-                .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+                .find_map(|(_, entity)| entity.callback().hold_owned_by(owner))
         });
         #[cfg(not(feature = "advanced"))]
         let hold = ticker::JobHold;
@@ -17917,7 +17915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let subscriber = tables(&guard.0.session.app)
             .subscribers()
             .get(handle)
-            .and_then(|entity| entity.callback().samples())
+            .map(|entity| entity.callback())
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
         // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
@@ -17951,14 +17949,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let hold = tables
             .subscribers()
             .get(column)
-            .and_then(|entity| entity.callback().samples())
+            .map(|entity| entity.callback())
             .and_then(SubscriberRow::another_hold)
             .ok_or(Declined::NotBuilt)?;
         if let Some(handle) = side.handle::<kind::Subscriber>() {
             let tied = tables
                 .subscribers()
                 .get(handle)
-                .and_then(|entity| entity.callback().samples())
+                .map(|entity| entity.callback())
                 .filter(|subscriber| subscriber.column().is_none())
                 .ok_or(Declined::NotBuilt)?;
             // SAFETY: the session's lock is held, and a side row holds no column.
@@ -17996,7 +17994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             let Some(subscriber) = tables(&session.app)
                 .subscribers()
                 .get(handle)
-                .and_then(|entity| entity.callback().samples())
+                .map(|entity| entity.callback())
             else {
                 return;
             };
@@ -18032,7 +18030,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             tables(&core.0.session.app)
                 .subscribers()
                 .get(handle)
-                .and_then(|entity| entity.callback().samples())
+                .map(|entity| entity.callback())
                 .and_then(RowCallback::begin)
                 .map(SubscriberCall::new)
         };
