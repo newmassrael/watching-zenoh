@@ -12528,8 +12528,11 @@ layer_c1f_cargo_test_reply() {
 # other `wz-session-core` lib lanes and none has the pair), so a future gate that
 # elided the whole module would be reported here as a silent success.
 layer_c1g_cargo_test_observer() {
+    # Every observer leg below names `session-unicast`: the observer reads a Frame's records only
+    # through a link's receive that lends them (`driver_loop::lend_batch`), so without one its
+    # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete --quiet || return 1
+        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -12540,17 +12543,17 @@ layer_c1g_cargo_test_observer() {
     # isolation test beside it: alias, remote subscriber, remote queryable, peer
     # token and inbound interest. 16 = what that command PRINTED.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     wz_test_args wz-session-core bounded_heapless_backing
     _runci_guarded_test C1g 16 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, row R4 -- replies are fallible: the reply past the table or the payload
     # bound is an Err and costs the heap nothing, the request whose Final cannot
     # be owed never reaches a queryable, and a second session is untouched. 4 =
     # what that command PRINTED.
     wz_test_args wz-session-core reply_budget_refusal
     _runci_guarded_test C1g 4 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, decision Q7 end to end -- one application observer serving two
     # sessions, each with its own peer tables: the same alias id from two peers
     # names two keyexprs (the second reason of the decision, inferred when it was
@@ -12558,7 +12561,7 @@ layer_c1g_cargo_test_observer() {
     # pushes and no one else's. 2 = what that command PRINTED.
     wz_test_args wz-session-core slot_observer_sessions
     _runci_guarded_test C1g 2 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # The same observer in a HEAP build, which a node that listens needs: its peer tables are
     # the build's own, the heap's, so one registration serves several sessions with a table
     # of each peer's own. The same alias id from two peers names two keyexprs, two peers that
@@ -12570,7 +12573,7 @@ layer_c1g_cargo_test_observer() {
     # drain in place (6dbd65eae); PRINTED by hosted run 45486715960, whose red printed 7.
     wz_test_args wz-session-core slot_observer_heap
     _runci_guarded_test C1g 7 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # R3315 -- the observer's place. The observer is 16 KB and the Zephyr node's stack is
     # 32 KB: a value of it passed through an install cost the node's main function 69 KB of
     # frame on the kit. The cell is built in place, once, lent one holder at a time and
@@ -12579,7 +12582,7 @@ layer_c1g_cargo_test_observer() {
     # tests pinned are read through `try_borrow_mut` by two.
     wz_test_args wz-session-core slot_observer_cell
     _runci_guarded_test C1g 7 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9b, row R7 -- the admin space with no allocator. The crate's lib suite on the
     # fixed backing WITH the admin surface and the Err reply (`+`, for the reason the
     # legs above give: the writers, the bounded answerer, the staged-reply arena and
@@ -12592,7 +12595,7 @@ layer_c1g_cargo_test_observer() {
     # wz-admin crate's, run over the same core build (the core's features named through the
     # admin crate); the core's own lib keeps the fixed backing with the Err reply.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,query-reply-err --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless,query-reply-err --quiet || return 1
     _runci_guarded_test C1g + \
         cargo test -p wz-admin --lib --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet || return 1
     _runci_guarded_test C1g 3 \
