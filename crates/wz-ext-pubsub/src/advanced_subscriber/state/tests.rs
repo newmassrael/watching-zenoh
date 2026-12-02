@@ -1380,6 +1380,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         d.lock().unwrap().push(s.view().payload()[0]);
     }));
     let mut miss_handlers = MissHandlers::default();
+    #[cfg(feature = "advanced-history")]
+    let mut lost = 0;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
         // SAFETY: the test's span, over which no other ring stands while the outlet does.
@@ -1391,6 +1393,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
             stage: None,
+            #[cfg(feature = "advanced-history")]
+            lost: &mut lost,
         };
         let (mut drained, mut other) = (Chain::default(), Chain::default());
         for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
@@ -1585,7 +1589,10 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
         let carved = carve(span);
         let records = most_records(carved.ring.len());
         assert_eq!(carved.handing.1, records);
-        assert_eq!(carved.kept.1, records + 2 * caps::MAX_ADVANCED_SOURCES + 1);
+        assert_eq!(
+            carved.kept.1,
+            2 * records + 2 * caps::MAX_ADVANCED_SOURCES + 4
+        );
         let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
         let kept_at = carved.kept.0.as_ptr() as usize;
         let handing_at = carved.handing.0.as_ptr() as usize;
@@ -1614,4 +1621,64 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
             "the ring of {samples} samples of {sample_bytes} bytes"
         );
     }
+}
+
+/// A hole the staging keeps joins the last hole of its source while no sample of that source was
+/// kept after it, so a source's holes stay in their order with its samples; another source's
+/// sample between them does not part them. Holes of distinct sources past `holes_bound` are
+/// counted on the subscriber, and what was kept goes out in the order kept. Turned red by a hole
+/// joined across a sample of its source (`Staging::keep_hole`), one kept past the bound, or one
+/// past it neither kept nor counted.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted() {
+    let bytes = hold_back_bytes(1, 0).expect("a span of one record");
+    let mut words = vec![0u64; bytes.div_ceil(8)];
+    let carved = carve(span_of(&mut words, bytes));
+    let records = carved.handing.1;
+    // SAFETY: the test's words, which nothing else reaches while the staging stands.
+    let mut staging = unsafe { Staging::over(&carved) };
+    let source = |n: u8| EntityGlobalId::new(&[n], 7).expect("a one-byte zid");
+    let (a, b) = (source(1), source(2));
+
+    staging.keep_hole(a, 1);
+    staging.keep_hole(b, 2);
+    staging.keep_hole(a, 3);
+    assert_eq!(staging.holes, 2, "a's second hole joins its first");
+    assert!(staging.keep(KeptOut::Held {
+        at: 0,
+        source: Some(a),
+    }));
+    staging.keep_hole(a, 1);
+    staging.keep_hole(b, 1);
+    assert_eq!(
+        staging.holes, 3,
+        "a's held sample parts its holes, b's do not"
+    );
+
+    let bound = holes_bound(records).expect("a bound");
+    let mut n = 3;
+    while staging.holes < bound {
+        staging.keep_hole(source(n), 1);
+        n += 1;
+    }
+    assert_eq!(staging.lost, 0, "nothing past the bound yet");
+    staging.keep_hole(source(n), 5);
+    assert_eq!(staging.holes, bound, "a hole past the bound is not kept");
+    assert_eq!(staging.lost, 5, "it is counted");
+
+    let mut out = Vec::new();
+    while let Some(kept) = staging.pop() {
+        out.push(kept);
+    }
+    assert!(matches!(out[0], KeptOut::Miss { source, nb: 4 } if source == a));
+    assert!(matches!(out[1], KeptOut::Miss { source, nb: 3 } if source == b));
+    assert!(matches!(out[2], KeptOut::Held { at: 0, .. }));
+    assert!(matches!(out[3], KeptOut::Miss { source, nb: 1 } if source == a));
+    assert_eq!(out.len(), 1 + bound);
+    assert_eq!(
+        (staging.holes, staging.entry),
+        (0, false),
+        "the counts go with the pops"
+    );
 }

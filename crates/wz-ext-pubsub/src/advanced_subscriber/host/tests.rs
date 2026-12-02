@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::CancellableFan;
-use wz_capi_port::column::{Ask, Column, Entry, Handed, Staged};
+use wz_capi_port::column::{Ask, Column, ColumnOut, Entry, Handed, Staged};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -2701,6 +2701,68 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
+/// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
+/// for a ring of `samples` records whose key and payload take `sample_bytes`, which does
+/// `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
+fn lent_core_over(
+    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
+    words: &mut Vec<u64>,
+    samples: usize,
+    sample_bytes: usize,
+    overflow: crate::advanced_cache::Overflow,
+    given: &AtomicU64,
+) -> LentCore<Arc<dyn SessionEngine>> {
+    let bytes =
+        super::super::state::hold_back_bytes(samples, sample_bytes).expect("a span of room");
+    words.resize(bytes.div_ceil(8), u64::MAX);
+    let span = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        bytes,
+    );
+    // SAFETY: the caller's: the words are reached by nothing but the subscriber until its core
+    // goes back.
+    let hold_back =
+        unsafe { super::HoldBack::lent(span, overflow) }.expect("an aligned span of room");
+    // SAFETY: the caller's: `lent_core` is free and outlives the subscriber and every holder of its
+    // part; `given` outlives the give-back.
+    unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(lent_core),
+            count_given_back,
+            given_back_into(given),
+        )
+    }
+    .holding_back_in(hold_back)
+}
+
+/// A recovering subscriber of the script's on `demo/data`, declared in `lent`, handing its samples
+/// to `on_sample` and its holes to `on_miss`.
+fn declared_in_lent(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<dyn SessionEngine>>,
+    on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
+    on_miss: impl FnMut(Miss) + Send + 'static,
+) -> EngineSubscriber {
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(on_sample)),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
+    subscriber.sample_miss_listener(on_miss).background();
+    subscriber
+}
+
 /// A subscriber of the script's on `demo/data`, declared in `lent_core`, whose host lends it
 /// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
 /// recording what it delivers and the sizes of the holes it reports. The caller keeps
@@ -2714,50 +2776,16 @@ fn lent_recording(
     given: &AtomicU64,
 ) -> Recorded {
     // Each record is `demo/data` and one byte of payload.
-    let bytes = super::super::state::hold_back_bytes(samples, 10).expect("a span of room");
-    words.resize(bytes.div_ceil(8), u64::MAX);
-    let span = core::ptr::NonNull::slice_from_raw_parts(
-        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
-        bytes,
-    );
-    // SAFETY: the caller's: the words are reached by nothing but the subscriber until its core
-    // goes back.
-    let hold_back =
-        unsafe { super::HoldBack::lent(span, overflow) }.expect("an aligned span of room");
-    // SAFETY: the caller's: `lent_core` is free and outlives the subscriber and every holder of its
-    // part; `given` outlives the give-back.
-    let lent = unsafe {
-        LentCore::new(
-            core::ptr::NonNull::from(lent_core),
-            count_given_back,
-            given_back_into(given),
-        )
-    }
-    .holding_back_in(hold_back);
+    let lent = lent_core_over(lent_core, words, samples, 10, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let misses = Arc::new(Mutex::new(Vec::new()));
     let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
-    let mut place = core::mem::MaybeUninit::uninit();
-    let _ = EngineSubscriber::declare_in(
-        &mut place,
-        &engine(script),
-        "demo/data",
-        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
-        &Literal,
-        Callbacks {
-            on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                d.lock().unwrap().push(s.view().payload()[0])
-            })),
-            misses: MissHandlers::default(),
-        },
+    let subscriber = declared_in_lent(
+        script,
         lent,
-    )
-    .expect("the subscriber declares in the lent core");
-    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
-    let subscriber = unsafe { place.assume_init_read() };
-    subscriber
-        .sample_miss_listener(move |miss| m.lock().unwrap().push(miss.nb()))
-        .background();
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |miss: Miss| m.lock().unwrap().push(miss.nb()),
+    );
     (subscriber, delivered, misses)
 }
 
@@ -2956,6 +2984,397 @@ fn a_sample_a_round_owes_with_the_lent_ring_full_is_staged_again_as_a_hole() {
     drop(subscriber);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A sample of no source on `demo/data` with `payload`.
+fn unsourced(payload: Vec<u8>) -> Sample {
+    Sample::new_put("demo/data", payload)
+}
+
+/// On an engine whose round owes, a sample of no source whose walk finds the lent ring full is
+/// gone by the time the round has room, and no listener can be told of a hole of no source: it is
+/// counted in the count its host lent. Turned red by a restage that lets its place go uncounted
+/// (`State::restage`), or a walk that does not move the count to its host (`walk_machine`).
+#[test]
+fn a_sample_of_no_source_a_round_owes_with_the_lent_ring_full_is_counted_lost() {
+    let given = AtomicU64::new(0);
+    let losses = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let lent = lent_core_over(
+        &mut core,
+        &mut words,
+        2,
+        10,
+        crate::advanced_cache::Overflow::RefuseNew,
+        &given,
+    );
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let subscriber = declared_in_lent(&script, lent, |_: Delivery<'_>| {}, |_: Miss| {});
+    let column = script.columns.lock().unwrap()[0].1.column;
+
+    for v in 0..3 {
+        let live = unsourced(vec![v]);
+        // SAFETY: the test's thread alone walks the column, which stands while its row does.
+        unsafe { column.walk(Entry::Sample(&SampleRef::of(&live)), 0, &mut Owing) };
+    }
+    assert_eq!(
+        losses.load(Ordering::SeqCst),
+        0,
+        "the third is kept in its place"
+    );
+    let mut taking = Taking::default();
+    // SAFETY: as above.
+    unsafe { column.walk(Entry::Owed, 0, &mut taking) };
+    assert_eq!(taking.0, ["held", "held"], "the first two were copied");
+    assert_eq!(losses.load(Ordering::SeqCst), 1, "the third is counted");
+
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A deterministic stream of numbers (xorshift64*), so a failing seed replays.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D) % n
+    }
+}
+
+/// What a round's engine took of one walk, to hand on after it.
+enum Taken {
+    Entry,
+    Out(ColumnOut),
+}
+
+/// A round's engine with room for `room` things in one walk: past them it takes nothing more.
+/// What it takes is noted for the hand-out after the walk; the gets it takes, by tag, for the
+/// test to end with a walk.
+struct Round {
+    room: usize,
+    taken: Vec<Taken>,
+    asked: Vec<u64>,
+}
+
+impl Round {
+    fn take(&mut self, taken: Taken) -> bool {
+        if self.room == 0 {
+            return false;
+        }
+        self.room -= 1;
+        self.taken.push(taken);
+        true
+    }
+}
+
+impl Staged for Round {
+    fn hand_entry(&mut self) -> bool {
+        self.take(Taken::Entry)
+    }
+    fn hand_held(&mut self, at: usize) -> bool {
+        self.take(Taken::Out(ColumnOut::Held(at)))
+    }
+    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool {
+        self.take(Taken::Out(ColumnOut::Miss { source, nb }))
+    }
+    fn ask(&mut self, ask: Ask) -> bool {
+        // A get is the engine's to ask; the test ends it with a walk instead.
+        let tag = ask.tag;
+        let took = self.room != 0;
+        if took {
+            self.room -= 1;
+            self.asked.push(tag);
+        }
+        took
+    }
+}
+
+/// The sources of the property runs: as many as the subscriber's table has rows for, so each
+/// keeps its row and its order for the run.
+const RUN_SOURCES: u8 = {
+    assert!(wz_session_core::caps::MAX_ADVANCED_SOURCES < 0x80);
+    wz_session_core::caps::MAX_ADVANCED_SOURCES as u8
+};
+
+/// The source `n` of the property runs.
+fn run_source(n: u8) -> EntityGlobalId {
+    EntityGlobalId::new(&[0x80 + n], 7).expect("a one-byte zid")
+}
+
+/// One walk of `column` with `entry` and its hand-out: on a round's engine (`round`) with room for
+/// `room` things, the gets it took noted in `asked`; on one with no round, everything handed after
+/// the walk, its gets asked of the script.
+fn walk_once(
+    column: Column,
+    round: bool,
+    entry: Entry<'_>,
+    lent: Option<&SampleRef<'_>>,
+    room: usize,
+    asked: &mut Vec<u64>,
+) {
+    if round {
+        let mut staged = Round {
+            room,
+            taken: Vec::new(),
+            asked: Vec::new(),
+        };
+        // SAFETY: the test's thread alone walks and hands on the column, which stands while its
+        // row does; what is handed is what this walk staged, handed once.
+        unsafe {
+            column.walk(entry, 0, &mut staged);
+            for taken in &staged.taken {
+                match taken {
+                    Taken::Entry => column.hand_out(Handed::Entry(lent.expect("an entry"))),
+                    Taken::Out(out) => column.hand_out(Handed::Out(out)),
+                }
+            }
+        }
+        asked.extend(staged.asked);
+    } else {
+        // SAFETY: as above.
+        unsafe {
+            column.walk(entry, 0, &mut KeepAll);
+            column.hand_out(Handed::Kept(lent));
+        }
+    }
+}
+
+/// Walk the sample `sn` of run source `n`, or of no source for `n` past the run's sources, its
+/// payload `n` and `sn`, as [`walk_once`] does.
+fn send_once(column: Column, round: bool, n: u8, sn: u16, room: usize, asked: &mut Vec<u64>) {
+    let [lo, hi] = sn.to_le_bytes();
+    let mut live = Sample::new_put("demo/data", vec![n, lo, hi]);
+    if n < RUN_SOURCES {
+        live.source_info = Some(SourceInfo::new(&[0x80 + n], 7, u32::from(sn)));
+    }
+    let lent = SampleRef::of(&live);
+    walk_once(
+        column,
+        round,
+        Entry::Sample(&lent),
+        Some(&lent),
+        room,
+        asked,
+    );
+}
+
+/// The room of a walk on a round's engine: none as often as some.
+fn room_of(rng: &mut Rng) -> usize {
+    if rng.below(2) == 0 {
+        0
+    } else {
+        usize::try_from(rng.below(4)).expect("a small room")
+    }
+}
+
+/// Take everything a round owes and end every get, until nothing is left of either.
+fn settle(column: Column, round: bool, script: &Script, asked: &mut Vec<u64>) {
+    for _ in 0..10_000 {
+        if round {
+            walk_once(column, round, Entry::Owed, None, usize::MAX, asked);
+            if asked.is_empty() {
+                return;
+            }
+            for tag in core::mem::take(asked) {
+                walk_once(
+                    column,
+                    round,
+                    Entry::GetEnd { tag },
+                    None,
+                    usize::MAX,
+                    asked,
+                );
+            }
+        } else {
+            let Some(get) = (0..script.get_count()).find(|&get| !script.get_over(get)) else {
+                return;
+            };
+            script.end_leg(get, 0);
+        }
+    }
+}
+
+/// One property run: 400 random samples of the run's sources and of none, with gaps and
+/// reorders, walked into a subscriber of a lent ring of `samples` records; on a round's engine
+/// (`round`) walked with random room, owed walks and get ends between them, on an engine with no
+/// round handed after each walk and its gets ended at random; then everything settled, and each
+/// source closed with one more sample. Each source's samples sent or skipped are delivered in
+/// order or told as its holes, and each sample of no source is delivered or counted lost.
+fn property_run(seed: u64, round: bool, samples: usize, overflow: crate::advanced_cache::Overflow) {
+    let given = AtomicU64::new(0);
+    let losses = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    // Each record is `demo/data` and three bytes of payload.
+    let lent = lent_core_over(&mut core, &mut words, samples, 12, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let delivered: Arc<Mutex<Vec<(u8, u16)>>> = Arc::default();
+    let missed: Arc<Mutex<Vec<(EntityGlobalId, u32)>>> = Arc::default();
+    let (d, m) = (Arc::clone(&delivered), Arc::clone(&missed));
+    let subscriber = declared_in_lent(
+        &script,
+        lent,
+        move |s: Delivery<'_>| {
+            let payload = s.view().payload();
+            let sn = u16::from_le_bytes([payload[1], payload[2]]);
+            d.lock().unwrap().push((payload[0], sn));
+        },
+        move |miss: Miss| m.lock().unwrap().push((miss.source(), miss.nb())),
+    );
+    let column = script.columns.lock().unwrap()[0].1.column;
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut asked: Vec<u64> = Vec::new();
+    let sources = usize::from(RUN_SOURCES);
+    let mut next = vec![0u16; sources];
+    let mut first: Vec<Option<u16>> = vec![None; sources];
+    let mut late: Vec<(u8, u16)> = Vec::new();
+    let mut unsourced_sent = 0u64;
+
+    for _ in 0..400 {
+        let pick = rng.below(100);
+        if pick < 8 {
+            unsourced_sent += 1;
+            let room = room_of(&mut rng);
+            send_once(column, round, u8::MAX, 0, room, &mut asked);
+        } else if pick < 70 {
+            let n = u8::try_from(rng.below(u64::from(RUN_SOURCES))).expect("a source");
+            let at = usize::from(n);
+            let gap = if rng.below(4) == 0 {
+                u16::try_from(rng.below(3)).expect("a small gap") + 1
+            } else {
+                0
+            };
+            let sn = next[at] + gap;
+            next[at] = sn + 1;
+            // A source's first sample is never late: what comes before it is no hole of it.
+            if first[at].is_none() {
+                first[at] = Some(sn);
+            } else if rng.below(4) == 0 {
+                late.push((n, sn));
+                continue;
+            }
+            let room = room_of(&mut rng);
+            send_once(column, round, n, sn, room, &mut asked);
+        } else if pick < 80 {
+            if !late.is_empty() {
+                let at = usize::try_from(rng.below(late.len() as u64)).expect("an index");
+                let (n, sn) = late.swap_remove(at);
+                let room = room_of(&mut rng);
+                send_once(column, round, n, sn, room, &mut asked);
+            }
+        } else if pick < 90 {
+            if round {
+                let room = room_of(&mut rng);
+                walk_once(column, round, Entry::Owed, None, room, &mut asked);
+            }
+        } else if round {
+            if !asked.is_empty() {
+                let at = usize::try_from(rng.below(asked.len() as u64)).expect("an index");
+                let tag = asked.swap_remove(at);
+                let room = room_of(&mut rng);
+                walk_once(column, round, Entry::GetEnd { tag }, None, room, &mut asked);
+            }
+        } else if let Some(get) = (0..script.get_count()).find(|&get| !script.get_over(get)) {
+            script.end_leg(get, 0);
+        }
+    }
+    for (n, sn) in core::mem::take(&mut late) {
+        let room = room_of(&mut rng);
+        send_once(column, round, n, sn, room, &mut asked);
+    }
+    settle(column, round, &script, &mut asked);
+    // A sample lost after a source's last is no hole until a later one shows it, as on the wire:
+    // each source closes with one more, settled alone, so its ring has room for it.
+    for n in 0..RUN_SOURCES {
+        let at = usize::from(n);
+        if first[at].is_some() {
+            send_once(column, round, n, next[at], usize::MAX, &mut asked);
+            next[at] += 1;
+            settle(column, round, &script, &mut asked);
+        }
+    }
+    assert!(
+        asked.is_empty(),
+        "seed {seed}: every get the round took ended"
+    );
+    assert!(
+        script.gets_over(),
+        "seed {seed}: every get the script was asked ended"
+    );
+
+    let delivered = delivered.lock().unwrap().clone();
+    let missed = missed.lock().unwrap().clone();
+    for n in 0..RUN_SOURCES {
+        let at = usize::from(n);
+        let Some(first) = first[at] else { continue };
+        let mine: Vec<u16> = delivered
+            .iter()
+            .filter(|(of, _)| *of == n)
+            .map(|(_, sn)| *sn)
+            .collect();
+        let holes: u64 = missed
+            .iter()
+            .filter(|(of, _)| *of == run_source(n))
+            .map(|(_, nb)| u64::from(*nb))
+            .sum();
+        assert!(
+            mine.windows(2).all(|w| w[0] < w[1]),
+            "seed {seed}: source {n} delivers in order: {mine:?}"
+        );
+        assert_eq!(
+            mine.len() as u64 + holes,
+            u64::from(next[at] - first),
+            "seed {seed}: source {n}'s samples are each delivered or told as a hole"
+        );
+    }
+    let unsourced_got = delivered.iter().filter(|(of, _)| *of == u8::MAX).count() as u64;
+    assert_eq!(
+        unsourced_got + losses.load(Ordering::SeqCst),
+        unsourced_sent,
+        "seed {seed}: each sample of no source is delivered or counted"
+    );
+
+    drop(subscriber);
+    drop(script);
+    assert_eq!(
+        given.load(Ordering::SeqCst),
+        1,
+        "seed {seed}: the core goes back once"
+    );
+}
+
+/// Random holes and samples of every source the table has rows for and of none, in random order,
+/// walked by a round's engine that owes for many walks and by one with no round, into lent rings
+/// of one to four records of each overflow: the staging's queue never fills (its pushes assert so
+/// in a test build), each source's samples are delivered in order or told as its holes, and each
+/// sample of no source is delivered or counted. Turned red by a bound below what the staging keeps
+/// (`kept_outs`), a hole neither joined, kept nor counted (`Staging::keep_hole`), or a loss that
+/// goes untold and uncounted.
+#[test]
+fn random_holes_and_samples_over_many_walks_never_fill_the_staging_and_lose_nothing_untold() {
+    use crate::advanced_cache::Overflow;
+    for seed in 1..=12u64 {
+        for round in [true, false] {
+            let samples = usize::try_from(seed % 4).expect("a small ring") + 1;
+            let overflow = if seed % 2 == 0 {
+                Overflow::EvictOldest
+            } else {
+                Overflow::RefuseNew
+            };
+            property_run(seed, round, samples, overflow);
+        }
+    }
 }
 
 /// A value lodged in a place its maker lends takes no memory, nor do its counts: the last count

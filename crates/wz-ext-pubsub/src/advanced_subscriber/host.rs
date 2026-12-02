@@ -85,7 +85,7 @@ use super::plans::{
     GetParameters, RecoveredView,
 };
 use super::state::{
-    Delivery, HoldBack, KeptOut, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest,
+    Delivery, HoldBack, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest,
     SampleMissListener, SourceTag, State,
 };
 use crate::prelude::*;
@@ -192,7 +192,21 @@ struct Shared<E: EngineHolder> {
     /// The bytes the machine holds samples back in when its host lends none, which it names by
     /// their address ([`State::write_in`]).
     span: UnsafeCell<PendingSpan>,
+    /// Where the samples the subscriber loses that no miss listener is told of are counted, when
+    /// its host lent a count ([`LentCore::counting_losses_in`]).
+    losses: LossesAt,
 }
+
+/// The count a subscriber's host lent it for the samples it loses that no miss listener is told
+/// of ([`State::unattributed_losses`]), by its address.
+#[derive(Clone, Copy)]
+struct LossesAt(Option<NonNull<AtomicU64>>);
+
+// SAFETY: the address of an atomic its host keeps until the part is dropped (`LentCore::new`),
+// only ever added to.
+unsafe impl Send for LossesAt {}
+// SAFETY: as `Send`.
+unsafe impl Sync for LossesAt {}
 
 /// The address of the ring a subscriber's machine holds samples back in, read by its hand-outs
 /// apart from its walks.
@@ -267,7 +281,24 @@ impl<E: EngineHolder> Shared<E> {
                 at.cast::<c_void>(),
             )));
             addr_of_mut!((*at).place_back).write(place_back);
+            addr_of_mut!((*at).losses).write(LossesAt(None));
         }
+    }
+
+    /// Add `lost` to the count of the samples lost that no miss listener is told of, where the
+    /// host lent one; it stops at its greatest value.
+    fn count_losses(&self, lost: u64) {
+        let Some(at) = self.losses.0 else {
+            return;
+        };
+        if lost == 0 {
+            return;
+        }
+        // SAFETY: the host keeps the count until the part is dropped (`LentCore::new`).
+        let count = unsafe { at.as_ref() };
+        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            Some(n.saturating_add(lost))
+        });
     }
 
     /// The key expression this subscriber subscribes to.
@@ -636,6 +667,9 @@ pub struct LentCore<E: EngineHolder> {
     context: *mut c_void,
     /// The span the host lends the subscriber to hold samples back in, when it lends one.
     hold_back: Option<HoldBack>,
+    /// The count the host lends the subscriber for the samples it loses that no miss listener is
+    /// told of, when it lends one.
+    losses: Option<NonNull<AtomicU64>>,
 }
 
 impl<E: EngineHolder> LentCore<E> {
@@ -658,6 +692,7 @@ impl<E: EngineHolder> LentCore<E> {
             give_back,
             context,
             hold_back: None,
+            losses: None,
         }
     }
 
@@ -667,6 +702,20 @@ impl<E: EngineHolder> LentCore<E> {
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
             hold_back: Some(hold_back),
+            ..self
+        }
+    }
+
+    /// The core, its subscriber adding to `count` each sample it loses that no miss listener is
+    /// told of ([`State::unattributed_losses`]): a sample of no source it had no room to hold back
+    /// or to hand on, and a hole its staging had no room to tell.
+    ///
+    /// # Safety
+    /// `count` stands until the core is given back, as the core does, and nothing but adds to it
+    /// and reads it.
+    pub unsafe fn counting_losses_in(self, count: NonNull<AtomicU64>) -> Self {
+        Self {
+            losses: Some(count),
             ..self
         }
     }
@@ -882,6 +931,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 },
                 core.hold_back,
             );
+            // The host keeps the count until the core is given back (`LentCore::counting_losses_in`).
+            addr_of_mut!((*at.as_ptr()).losses).write(LossesAt(core.losses));
         };
         // SAFETY: the part was made just above, and nothing reaches it but this declaration.
         unsafe { Self::declare_over(place, engine, at, options, declarer) }
@@ -1451,11 +1502,14 @@ fn walk_late_publisher(state: &mut State, token: &LivelinessSample<'_>, now: u64
         _ => state.keep_key(token.keyexpr).map(AskOn::Key),
     };
     match on {
-        Some(on) => state.stage_ask(Ask {
-            tag: finish.tag(),
-            on,
-            range: None,
-        }),
+        Some(on) => stage_or_end(
+            state,
+            Ask {
+                tag: finish.tag(),
+                on,
+                range: None,
+            },
+        ),
         // A get no key could be kept for is over before it starts.
         None => finish.run(state),
     }
@@ -1472,11 +1526,26 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 
 /// Stage the recovery get `request` asks for.
 fn stage_recovery(state: &mut State, request: RecoveryRequest) {
-    state.stage_ask(Ask {
-        tag: Finish::Sequenced(request.tag).tag(),
-        on: AskOn::Source(request.source),
-        range: Some((request.from_sn, request.to_sn)),
-    });
+    stage_or_end(
+        state,
+        Ask {
+            tag: Finish::Sequenced(request.tag).tag(),
+            on: AskOn::Source(request.source),
+            range: Some((request.from_sn, request.to_sn)),
+        },
+    );
+}
+
+/// Stage `ask` for the walk under way; past the gets the machine keeps for an engine that owes
+/// them, end it unasked, as a get the engine refuses ends: its key let go of and its finish run.
+fn stage_or_end(state: &mut State, ask: Ask) {
+    if state.stage_ask(ask) {
+        return;
+    }
+    if let AskOn::Key(at) = ask.on {
+        state.let_go_record(at);
+    }
+    Finish::of_tag(ask.tag).run(state);
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
@@ -1554,6 +1623,7 @@ unsafe fn walk_machine<E: EngineHolder>(
         Entry::Tick(Job::Retention) => {}
         Entry::Owed => state.restage(),
     });
+    shared.count_losses(state.take_unattributed_losses());
 }
 
 /// Hand on `out`, one thing the machine staged: a held record to the application where it lies in
@@ -1645,17 +1715,23 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
         Handed::Kept(lent) => {
             // SAFETY: as above.
             while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
-                let out = match (kept, lent) {
-                    (KeptOut::Out(out), _) => out,
+                let out = match (kept.out(), lent) {
+                    (Some(out), _) => out,
                     // The walk's own sample, still lent, handed where the walk staged it.
-                    (KeptOut::Entry(_), Some(sample)) => {
+                    (None, Some(sample)) => {
                         // SAFETY: the caller's.
                         unsafe { shared.hand_sample(Delivery::Lent(sample)) };
                         continue;
                     }
-                    (KeptOut::Entry(source), None) => match source {
-                        Some(source) => ColumnOut::Miss { source, nb: 1 },
-                        None => continue,
+                    // A walk's own sample's place with no sample lent to its hand-out is lost.
+                    (None, None) => match kept {
+                        super::state::KeptOut::Entry(Some(source)) => {
+                            ColumnOut::Miss { source, nb: 1 }
+                        }
+                        _ => {
+                            shared.count_losses(1);
+                            continue;
+                        }
                     },
                 };
                 // SAFETY: the caller's.
