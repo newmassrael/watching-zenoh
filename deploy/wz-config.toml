@@ -6330,11 +6330,17 @@ link queued it and at least one had no room, the call waits the delay and
 offers the frame again to those links only, up to the stated number of passes.
 A publish that still found no room ends having delivered to no link: it does
 not close the session, and it waits no longer than the passes and delays it
-stated. A payload too long to be offered without waiting is sent as a
-publish that states no retry sends it, and a publish from shared memory, which
-is never offered without waiting, is refused when it states a retry. The number
-of passes and the delay are never zero. Only the tokio engine reads this
-policy; the others refuse a publish that states a retry.
+stated. The number of passes and the delay are never zero. The passes are the
+faces': a multicast group is sent the publish once, as a publish that states no
+retry sends it. The tokio engine reads this policy in every build; there a
+payload too long to be offered without waiting is sent as a publish that states
+no retry sends it, and a publish from shared memory, which is never offered
+without waiting, is refused when it states a retry. The cooperative engine
+reads it in a build with its admission-retry, which the switch-doors
+capability selects, that takes faces on its ports and sends each face's leg
+apart; there a chain of fragments longer than a link's queue is refused on that
+link, since only a send that waits for room can begin it. Every other
+cooperative build refuses a publish that states a retry, whatever the policy.
 '''
 
 [[policy]]
