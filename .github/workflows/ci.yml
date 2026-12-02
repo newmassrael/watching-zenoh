@@ -2451,6 +2451,50 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
+  # Layer C1pl, in a job of its own: a repository that pins wz builds the pico C library under its
+  # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-shipping.md
+  # section 5.6). Three release builds of the library (wz's own, the fixture's from a path pin and from
+  # a git source), which the capability-cost shards, each near its budget, have no room for. The
+  # fixture's text is read by Layer 0 (`pinned_library_gate.py --lint`).
+  #
+  # NO apt step: the builds compile no C, and the comparison reads the libraries with binutils' `nm`
+  # and `size`, which the runner image carries.
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
+  # measurement, and `timeout-minutes` is a ceiling until then. MEASURED on the build fleet
+  # (2026-12-01, tip b0567d353c, before the git-source leg ran the pinned checkout's own script):
+  # the lane took 90 minutes, three cold fat-LTO release builds of the whole library graph (wz's
+  # own, the fixture's from a path pin, the fixture's from a git source, each with a ship rule of its
+  # own and so nothing shared) and the git source's checkout of this repository with its
+  # submodules. A hosted runner has fewer cores than the fleet's grant, so the ceiling is 150 minutes,
+  # to be set from the first hosted reading.
+  pinned-library:
+    name: a pinning repository's C library, built by reference (Layer C1pl)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Layer C1pl — a pinning repository's C library, built by reference
+        run: bash scripts/run-ci.sh --layer C1pl
+
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
   # five builds of `wz-capi-pico` (the example, and the client test with and without the
@@ -4201,7 +4245,11 @@ jobs:
         # upstream's crate and wz's with equal outputs, a graph in which an UPSTREAM crate
         # and this one meet one type once patched, and that graph without the patch,
         # where they do not. HERE with E16 and E17, the other layers that link upstream's
-        # crates; the layer needs the registry and nothing built.
+        # crates; the layer needs the registry and nothing built. The runner delivers a
+        # multicast group to its own members, so a probe that finds it does not is a red
+        # here, where elsewhere it leaves the group cells NOT-MEASURED.
+        env:
+          WZ_E18_MULTICAST_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer E18
 
       - name: Layer C1bp — §5.22 dynamic plugin loading, end to end

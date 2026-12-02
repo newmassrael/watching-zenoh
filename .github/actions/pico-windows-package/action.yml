@@ -6,7 +6,8 @@
 # workflow's `package-windows` job and the release workflow's `windows-packages` job both run it, so
 # a package a release attaches is made and tested by the steps the Platform lane reads every push.
 # The caller checks the repository out first, with its submodules (a local action is read from the
-# checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`.
+# checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`, and
+# `outputs.symbols`, the symbols of the package's DLLs kept apart from it.
 #
 # The profile is fixed here, not an input: the package a release ships is the one the Platform lane
 # tests. `preset` builds an original's own default build in wz in its place (`--preset`), the
@@ -20,8 +21,8 @@
 # calls (`os-host`), the only form it has and the one a release ships (owner, 2026-11-23,
 # docs/c-abi-engine-and-memory.md E7). The sizes the Platform lane reads from a package (the size
 # gate's client, and the release DLL under zenoh-pico built as the same build) are its job's own
-# steps after the upload, so a package that passed its test is uploaded with its symbols even when a
-# size reading of it fails.
+# steps after the upload, so a package that passed its test is uploaded, and its symbols beside it,
+# even when a size reading of it fails.
 name: pico library Windows package
 description: Build the pico C ABI library's Windows package of one width and form, then test its zip
 inputs:
@@ -39,10 +40,17 @@ inputs:
     description: Empty for the preset alone; features of wz-capi-pico added to the preset, comma separated, as `pico_windows_package.py --with` takes them (a preset only)
     required: false
     default: ""
+  library:
+    description: Empty for wz's own library; else the library name, the crate whose cdylib it is and that crate's manifest, comma separated (`NAME,CRATE,CARGO_TOML`), as `pico_windows_package.py --library --crate --manifest-path` take them
+    required: false
+    default: ""
 outputs:
   directory:
     description: The directory holding the package's zip and its `.zip.sha256`
     value: ${{ steps.where.outputs.directory }}
+  symbols:
+    description: The directory holding the symbols of the package's DLLs, kept apart from it, as a zip and its `.zip.sha256`
+    value: ${{ steps.where.outputs.directory }}/symbols
 runs:
   using: composite
   steps:
@@ -86,7 +94,13 @@ runs:
         WZ_PACKAGE_OUT: ${{ steps.where.outputs.directory }}
         WZ_PACKAGE_PRESET: ${{ inputs.preset }}
         WZ_PACKAGE_WITH: ${{ inputs.with }}
+        WZ_PACKAGE_LIBRARY: ${{ inputs.library }}
       run: |
+        named=()
+        if [ -n "$WZ_PACKAGE_LIBRARY" ]; then
+          IFS=, read -r lib_name lib_crate lib_manifest <<< "$WZ_PACKAGE_LIBRARY"
+          named=(--library "$lib_name" --crate "$lib_crate" --manifest-path "$lib_manifest")
+        fi
         if [ -n "$WZ_PACKAGE_PRESET" ]; then
           built_as=(--preset "$WZ_PACKAGE_PRESET")
           if [ -n "$WZ_PACKAGE_WITH" ]; then
@@ -98,7 +112,7 @@ runs:
         else
           built_as=(--profile host-peer-ext)
         fi
-        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM"
+        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}"
 
     - name: the package's regression test (its zip, extracted, verified, compiled against and run)
       shell: bash

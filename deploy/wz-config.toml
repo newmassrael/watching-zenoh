@@ -4616,12 +4616,15 @@ wire = "none"
 help = '''
 How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 share to rejoin fragmented messages in when its engine lends them from the
-session's memory at open. A chain holds one from its first fragment until it
-ends, and the message it rejoined keeps it until its records are handed out.
-A first fragment that finds none free is refused and counted, and its message
-is dropped, as zenoh-pico drops one whose buffer it cannot allocate. The
-default holds a chain of each reliability and the message the last of them
-rejoined; 0 rejoins no fragmented message.
+session's memory at open: one pool for the session, whatever its faces. A
+chain holds one from its first fragment until it ends, and the message it
+rejoined keeps it until its records are handed out. A reliable first
+fragment that finds none free is left unread on its link until a buffer is
+given back; a best-effort one is refused and counted, and its message is
+dropped. The link stays up either way, where zenoh-pico, which cannot
+allocate such a buffer, ends the link. The default holds a chain of each
+reliability and the message the last of them rejoined; 0 rejoins no
+fragmented message.
 '''
 
 [limit.upstream]

@@ -396,22 +396,22 @@ mod tests {
             .expect("open");
 
         std::assert!(
-            frame_bytes(accepting.pump.try_recv()).is_none(),
+            frame_bytes(accepting.pump().try_recv()).is_none(),
             "CONTROL: quiet"
         );
         std::assert!(
-            accepting.sink.link_endpoints().is_none(),
+            accepting.sink().link_endpoints().is_none(),
             "an acceptor has no link until a peer speaks"
         );
 
         std::assert!(wz_session_core::datagram_peer::is_init_syn(SYN));
         std::assert!(matches!(
-            dialling.sink.send_blocking(SYN, Reliability::Reliable),
+            dialling.sink().send_blocking(SYN, Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump.try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
         let link = accepting
-            .sink
+            .sink()
             .link_endpoints()
             .expect("the InitSyn bound it");
         std::assert_eq!(link.src, "udp/10.0.0.1:7447");
@@ -419,12 +419,12 @@ mod tests {
 
         std::assert!(matches!(
             accepting
-                .sink
+                .sink()
                 .send_blocking(b"world", Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
         std::assert_eq!(
-            frame_bytes(dialling.pump.try_recv()),
+            frame_bytes(dialling.pump().try_recv()),
             Some(b"world".to_vec())
         );
     }
@@ -462,16 +462,16 @@ mod tests {
             .expect("open");
 
         let grant = dialling
-            .sink
+            .sink()
             .tx_slot_acquire(SYN.len(), Priority::Data)
             .expect("an end lends a slot");
         std::assert_eq!(grant.headroom, 0, "a datagram has no framing of its own");
-        let (base, len) = dialling.sink.tx_slot_storage(grant.slot);
+        let (base, len) = dialling.sink().tx_slot_storage(grant.slot);
         std::assert_eq!(len, DEFAULT_LINK_MTU);
         // SAFETY: the slot was granted to this test alone and is `len` bytes long, past `SYN`.
         unsafe { core::ptr::copy_nonoverlapping(SYN.as_ptr(), base, SYN.len()) };
         std::assert!(matches!(
-            dialling.sink.tx_slot_send(
+            dialling.sink().tx_slot_send(
                 grant.slot,
                 0,
                 SYN.len(),
@@ -480,22 +480,22 @@ mod tests {
             ),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump.try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
 
-        let first = dialling.sink.tx_slot_acquire(1, Priority::Data);
-        let second = dialling.sink.tx_slot_acquire(1, Priority::Data);
+        let first = dialling.sink().tx_slot_acquire(1, Priority::Data);
+        let second = dialling.sink().tx_slot_acquire(1, Priority::Data);
         std::assert!(first.is_some() && second.is_some(), "two slots are lent");
         std::assert!(
-            dialling.sink.tx_slot_acquire(1, Priority::Data).is_none(),
+            dialling.sink().tx_slot_acquire(1, Priority::Data).is_none(),
             "with every slot out none is lent"
         );
-        dialling.sink.tx_slot_abort(first.expect("lent").slot);
+        dialling.sink().tx_slot_abort(first.expect("lent").slot);
         std::assert!(
-            dialling.sink.tx_slot_acquire(1, Priority::Data).is_some(),
+            dialling.sink().tx_slot_acquire(1, Priority::Data).is_some(),
             "a slot given back is lent again"
         );
         std::assert!(matches!(
-            dialling.sink.tx_slot_send(
+            dialling.sink().tx_slot_send(
                 second.expect("lent").slot,
                 DEFAULT_LINK_MTU,
                 1,
@@ -525,23 +525,23 @@ mod tests {
 
         let send = |from: &OpenedLink<OwnedLink<MemoryEnd, OneTask>>, bytes: &[u8]| {
             std::assert!(matches!(
-                from.sink.send_blocking(bytes, Reliability::Reliable),
+                from.sink().send_blocking(bytes, Reliability::Reliable),
                 LinkSendOutcome::Sent
             ));
         };
         send(&stranger, b"early");
         send(&peer, SYN);
-        std::assert_eq!(frame_bytes(accepting.pump.try_recv()), Some(SYN.to_vec()));
-        std::assert_eq!(accepting.sink.peer(), Some(peer.sink.local()));
+        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(accepting.sink().peer(), Some(peer.sink().local()));
 
         send(&stranger, b"stray");
         send(&stranger, SYN);
-        std::assert!(frame_bytes(accepting.pump.try_recv()).is_none());
+        std::assert!(frame_bytes(accepting.pump().try_recv()).is_none());
         send(&accepting, b"reply");
-        std::assert_eq!(frame_bytes(peer.pump.try_recv()), Some(b"reply".to_vec()));
-        std::assert!(frame_bytes(stranger.pump.try_recv()).is_none());
+        std::assert_eq!(frame_bytes(peer.pump().try_recv()), Some(b"reply".to_vec()));
+        std::assert!(frame_bytes(stranger.pump().try_recv()).is_none());
         std::assert_eq!(
-            accepting.sink.foreign(),
+            accepting.sink().foreign(),
             ForeignCounts {
                 strays: 2,
                 refused: 1
@@ -563,7 +563,7 @@ mod tests {
         let discard = SocketAddr::from((HOST_B, 9));
         let out = links.open_initiator(Locator::udp(discard)).expect("open");
         std::assert!(matches!(
-            out.sink.send_blocking(b"x", Reliability::Reliable),
+            out.sink().send_blocking(b"x", Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
         std::assert_eq!(net.waiting_at(discard), 0, "nobody bound there");
@@ -576,7 +576,7 @@ mod tests {
             ),
             "a network of datagrams has no stream to give"
         );
-        std::assert_ne!(out.sink.local().port(), second.sink.local().port());
+        std::assert_ne!(out.sink().local().port(), second.sink().local().port());
     }
 
     /// The network names an IPv6 end in zenoh's bracketed text and carries its datagrams as
@@ -592,12 +592,12 @@ mod tests {
             .open_initiator(Locator::udp(SocketAddr::from((Ipv6Addr::LOCALHOST, 7447))))
             .expect("open");
         std::assert!(matches!(
-            dialling.sink.send_blocking(SYN, Reliability::Reliable),
+            dialling.sink().send_blocking(SYN, Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump.try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
         let link = accepting
-            .sink
+            .sink()
             .link_endpoints()
             .expect("the InitSyn bound it");
         std::assert_eq!(link.src, "udp/[::1]:7447");
@@ -618,18 +618,18 @@ mod tests {
             .expect("bind inside the range");
         let first = links.open_initiator(peer).expect("open");
         std::assert_eq!(
-            first.sink.local().port(),
+            first.sink().local().port(),
             FIRST_EPHEMERAL_PORT + 1,
             "steps over the taken port"
         );
 
         net.next_ephemeral.set(u16::MAX);
         let last = links.open_initiator(peer).expect("open");
-        std::assert_eq!(last.sink.local().port(), u16::MAX);
+        std::assert_eq!(last.sink().local().port(), u16::MAX);
         drop(first);
         let wrapped = links.open_initiator(peer).expect("open");
         std::assert_eq!(
-            wrapped.sink.local().port(),
+            wrapped.sink().local().port(),
             FIRST_EPHEMERAL_PORT + 1,
             "back to the start of the range, past the port still taken there"
         );
@@ -648,15 +648,17 @@ mod tests {
             matches!(links.open_acceptor(7449), Err(LinkOpenError::Exhausted)),
             "CONTROL: a second bind of the same port"
         );
+        // SAFETY: the copy is read while `held`, which holds its sink, lives.
+        let pumped = unsafe { held.pump().reference() };
         std::assert!(
             core::ptr::eq(
-                wz_runtime_coop::link_cells::CellRef::as_ptr(&held.pump.reference()),
-                core::ptr::from_ref(&*held.sink)
+                wz_runtime_coop::link_cells::CellRef::as_ptr(&pumped),
+                core::ptr::from_ref(&**held.sink())
             ),
             "the pump reads the end the sink owns"
         );
         // The pump, a reference, goes with the rest of the opened link here; the sink is kept.
-        let OpenedLink { sink, .. } = held;
+        let sink = held.into_sink();
         std::assert!(
             matches!(links.open_acceptor(7449), Err(LinkOpenError::Exhausted)),
             "the pump's reference let nothing go"

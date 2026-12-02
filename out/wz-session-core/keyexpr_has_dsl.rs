@@ -11,6 +11,11 @@
 // function, no instance state. `#![no_std]`-clean when no `bytes`
 // parameter (this fixture: no_std_clean = false).
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x473894f67fb739cd;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_has_dsl(k: &[u8], s: u32, e: u32) -> bool {

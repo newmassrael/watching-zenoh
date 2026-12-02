@@ -138,12 +138,16 @@ run_unit() {
 
 # Every unit of unit_lines under COMMAND..., past a failure: test_lane LANE COMMAND...
 test_lane() {
-    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args
+    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env
+    local -a ue=()
     shift
     mkdir -p "$out_home/$lane"
     for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args <<<"$line"
-        if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" "$@"; then
+        IFS='|' read -r id crate cargo_args test_args unit_env <<<"$line"
+        # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
+        read -r -a ue <<<"$unit_env"
+        if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
+            env "${ue[@]}" "$@"; then
             ran=$((ran + 1))
         else
             fail=1
@@ -172,7 +176,8 @@ coverage() {
     local fail=0 line id crate cargo_args test_args report listed
     local -a ca=() objects=() profiles=() object_args=()
     for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args <<<"$line"
+        # The coverage units are built with no environment of their own (`Unit.env`).
+        IFS='|' read -r id crate cargo_args test_args _ <<<"$line"
         read -r -a ca <<<"$cargo_args"
         report="$home/build-$id-$crate.json"
         # The unit's test executables, from cargo's own report of the build the run below reuses.

@@ -17,6 +17,21 @@ ConstInitWide ==
     /\ SeeWritables = TRUE /\ ResumeAtOffset = TRUE /\ OneCallPerLink = TRUE
     /\ RefuseTakesNothing = TRUE /\ DrainedAtHalf = TRUE /\ NoCloseOnGone = TRUE
     /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
+    /\ Listeners = {} /\ Accepts = {} /\ AcceptedOn = [a \in {} |-> "nolink"]
+    /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
+    /\ ListenerCarriesNothing = TRUE
+
+\* A stream listener and a link accepted on it.
+ConstInitAccept ==
+    /\ Links = {"s1", "a1"} /\ Datagram = {} /\ MaxOut = 2 /\ MaxIn = 2 /\ Queue = 1
+    /\ Writers = {"w1"} /\ MaxBlocks = 1 /\ MaxSpurious = 1
+    /\ WritableMark = "flag" /\ WrapAt = 4 /\ NoLink = "nolink"
+    /\ SeeWritables = TRUE /\ ResumeAtOffset = TRUE /\ OneCallPerLink = TRUE
+    /\ RefuseTakesNothing = TRUE /\ DrainedAtHalf = TRUE /\ NoCloseOnGone = TRUE
+    /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
+    /\ Listeners = {"s1"} /\ Accepts = {"a1"} /\ AcceptedOn = [a \in {"a1"} |-> "s1"]
+    /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
+    /\ ListenerCarriesNothing = TRUE
 
 ConstInit ==
     /\ Links = {"l1"} /\ Datagram = {} /\ MaxOut = 3 /\ MaxIn = 3 /\ Queue = 2
@@ -25,6 +40,9 @@ ConstInit ==
     /\ SeeWritables = TRUE /\ ResumeAtOffset = TRUE /\ OneCallPerLink = TRUE
     /\ RefuseTakesNothing = TRUE /\ DrainedAtHalf = TRUE /\ NoCloseOnGone = TRUE
     /\ FreeWhenNoCallOut = TRUE /\ ReleaseOwesNoDrained = TRUE
+    /\ Listeners = {} /\ Accepts = {} /\ AcceptedOn = [a \in {} |-> "nolink"]
+    /\ AcceptOnlyOnUpListener = TRUE /\ ReleaseAcceptedWithListener = TRUE
+    /\ ListenerCarriesNothing = TRUE
 
 \* TypeOK with every count bounded, which the solver needs in place of Nat.
 TypeOKA ==
@@ -50,8 +68,12 @@ TypeOKA ==
     /\ handed \in [Links -> 0..MaxIn] /\ read \in [Links -> 0..MaxIn]
     /\ refusedFull \in [Links -> BOOLEAN] /\ waitsDrained \in [Links -> BOOLEAN]
     /\ given \in [Links -> 0..MaxIn]
+    /\ waiting \in [Links -> BOOLEAN]
 
 IndInvA == TypeOKA /\ IndRest
+
+\* With RefInv, which AppTransportRefinement.tla proves inductive given IndInv.
+IndInvRA == IndInvA /\ RefInv
 
 Safety == OffsetIsTaken /\ HandedIsGiven /\ OneCall /\ BlockedOwed /\ CloseOnce /\ NothingOnFreed
 ====

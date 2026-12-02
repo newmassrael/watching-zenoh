@@ -574,11 +574,41 @@ pub struct SessionFsmUnicastPolicy<A: SessionFsmUnicastActions + 'static> {
 }
 
 impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
+
     const fn build(session_id: &'static str, actions: A) -> Self {
         Self {
-            actions,
-            session_id,
+            actions: actions,
+
+            session_id: session_id,
+
+
         }
+    }
+
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> &'s mut Self {
+        let sce_policy = sce_slot.as_mut_ptr();
+        // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
+        // policy and aligned for it; each field is written exactly once, through
+        // its own address, so no reference to memory not yet written is formed.
+        unsafe {
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).actions), || actions);
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || session_id);
+
+
+        }
+        let _every_field_is_listed = |sce_policy: &Self| {
+            let Self {
+                actions: _,
+
+                session_id: _,
+
+
+            } = sce_policy;
+        };
+        // SAFETY: every field was written above, and the check beside the writes
+        // makes that a property of the source.
+        unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -611,8 +641,21 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
     pub fn new_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_session_id`](Self::new_with_session_id), built in `slot` with
+    /// no copy of it on any stack (docs/adr/0175): the policy an engine is built
+    /// around in its own slot (`Engine::new_in_place_with`,
+    /// `Engine::new_boxed_with`).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) with a host that only
@@ -623,7 +666,17 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     ///
     /// As [`new_with_session_id`](Self::new_with_session_id).
     pub fn new_simulated_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_simulated_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_session_id`](Self::new_simulated_with_session_id),
+    /// built in `slot`.
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id).
+    pub fn new_simulated_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
@@ -632,15 +685,27 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     /// compile error and the program carries no run-time check of it.
     /// A host whose `REALIZATION` is `Simulates` does not compile here.
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
+    /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Self::build(session_id.as_str(), actions)
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// [`new_with_checked_session_id`](Self::new_with_checked_session_id) with a
     /// host that only simulates its duties — a recorder, a test double — as the
     /// caller's statement that it means to.
     pub fn new_simulated_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
-        Self::build(session_id.as_str(), actions)
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_simulated_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_checked_session_id`](Self::new_simulated_with_checked_session_id),
+    /// built in `slot`.
+    pub fn new_simulated_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id), in a constant
@@ -1036,99 +1101,13 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 // SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
-            SessionFsmUnicastState::ID_Closed => {
-                // SCE-MAP: session_fsm_unicast.scxml:262 :: Closed :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="release_link">
-            self.actions.release_link();
-
-
-            // W3C SCXML G.7: <sce:action name="free_pool_slots">
-            self.actions.free_pool_slots();
-
-                }
-            },
-            SessionFsmUnicastState::ID_Closing => {
-                // SCE-MAP: session_fsm_unicast.scxml:254 :: Closing :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
-            self.actions.send_close_frame_with_reason();
-
-                }
-            },
-            SessionFsmUnicastState::ID_Established => {
-                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
-            self.actions.enable_rx_tx_regions();
-
-
-            // W3C SCXML G.7: <sce:action name="record_established_at">
-            self.actions.record_established_at();
-
-
-            // W3C SCXML G.7: <sce:action name="start_lease_monitor">
-            self.actions.start_lease_monitor();
-
-
-            // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
-            self.actions.start_keepalive_worker();
-
-                }
-            },
-            SessionFsmUnicastState::ID_GotInitAck => {
-                // SCE-MAP: session_fsm_unicast.scxml:164 :: GotInitAck :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="send_open_syn">
-            self.actions.send_open_syn();
-
-                }
-            },
-            SessionFsmUnicastState::ID_LinkOpening => {
-                // SCE-MAP: session_fsm_unicast.scxml:136 :: LinkOpening :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="link_driver_open">
-            self.actions.link_driver_open();
-
-                }
-            },
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastState::ID_SentInitAck => {
-                // SCE-MAP: session_fsm_unicast.scxml:204 :: SentInitAck :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="send_init_ack_with_cookie">
-            self.actions.send_init_ack_with_cookie();
-
-                }
-            },
-            SessionFsmUnicastState::ID_SentInitSyn => {
-                // SCE-MAP: session_fsm_unicast.scxml:155 :: SentInitSyn :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="send_init_syn">
-            self.actions.send_init_syn();
-
-                }
-            },
+            SessionFsmUnicastState::ID_Closed => self.sce_on_entry_Closed(sce_event_data, engine, is_default_entry),
+            SessionFsmUnicastState::ID_Closing => self.sce_on_entry_Closing(sce_event_data, engine, is_default_entry),
+            SessionFsmUnicastState::ID_Established => self.sce_on_entry_Established(sce_event_data, engine, is_default_entry),
+            SessionFsmUnicastState::ID_GotInitAck => self.sce_on_entry_GotInitAck(sce_event_data, engine, is_default_entry),
+            SessionFsmUnicastState::ID_LinkOpening => self.sce_on_entry_LinkOpening(sce_event_data, engine, is_default_entry),
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastState::ID_SentInitAck => self.sce_on_entry_SentInitAck(sce_event_data, engine, is_default_entry),
+            SessionFsmUnicastState::ID_SentInitSyn => self.sce_on_entry_SentInitSyn(sce_event_data, engine, is_default_entry),
             _ => {},
         }
     }
@@ -1154,21 +1133,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
         // set records before its first exit (W3C SCXML 3.10), and removes
         // `state` from the configuration after this returns.
         match state {
-            SessionFsmUnicastState::ID_Established => {
-                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
-                // W3C SCXML 3.9: onexit block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
-            self.actions.stop_keepalive_worker();
-
-
-            // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
-            self.actions.stop_lease_monitor();
-
-                }
-            }
+            SessionFsmUnicastState::ID_Established => self.sce_on_exit_Established(sce_event_data, engine),
             _ => {}
         }
     }
@@ -1189,7 +1154,196 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     ) {
         match transition.0 {
             // Established, transition 0
-            #[cfg(not(feature = "session-unicast-accept"))] 12 => {
+            #[cfg(not(feature = "session-unicast-accept"))] 12 => self.sce_transition_content_12(sce_event_data, engine),
+            // Established, transition 1
+            #[cfg(not(feature = "session-unicast-accept"))] 13 => self.sce_transition_content_13(sce_event_data, engine),
+            // Established, transition 2
+            14 => self.sce_transition_content_14(sce_event_data, engine),
+            // GotInitAck, transition 1
+            #[cfg(not(feature = "session-unicast-accept"))] 11 => self.sce_transition_content_11(sce_event_data, engine),
+            // LinkOpening, transition 1
+            #[cfg(not(feature = "session-unicast-accept"))] 2 => self.sce_transition_content_2(sce_event_data, engine),
+            // Opening, transition 0
+            #[cfg(not(feature = "session-unicast-accept"))] 4 => self.sce_transition_content_4(sce_event_data, engine),
+            // Accepting, transition 2
+            #[cfg(feature = "session-unicast-accept")] 15 => self.sce_transition_content_15(sce_event_data, engine),
+            // Established, transition 0
+            #[cfg(feature = "session-unicast-accept")] 20 => self.sce_transition_content_20(sce_event_data, engine),
+            // Established, transition 1
+            #[cfg(feature = "session-unicast-accept")] 21 => self.sce_transition_content_21(sce_event_data, engine),
+            // Established, transition 2
+            #[cfg(feature = "session-unicast-accept")] 22 => self.sce_transition_content_22(sce_event_data, engine),
+            // GotInitAck, transition 1
+            #[cfg(feature = "session-unicast-accept")] 12 => self.sce_transition_content_12(sce_event_data, engine),
+            // LinkOpening, transition 1
+            #[cfg(feature = "session-unicast-accept")] 3 => self.sce_transition_content_3(sce_event_data, engine),
+            // Opening, transition 0
+            5 => self.sce_transition_content_5(sce_event_data, engine),
+            // SentInitSyn, transition 1
+            #[cfg(not(feature = "session-unicast-accept"))] 9 => self.sce_transition_content_9(sce_event_data, engine),
+            // Opening, transition 1
+            #[cfg(feature = "session-unicast-accept")] 6 => self.sce_transition_content_6(sce_event_data, engine),
+            // SentInitAck, transition 0
+            #[cfg(feature = "session-unicast-accept")] 19 => self.sce_transition_content_19(sce_event_data, engine),
+            // SentInitSyn, transition 1
+            #[cfg(feature = "session-unicast-accept")] 10 => self.sce_transition_content_10(sce_event_data, engine),
+            _ => {},
+        }
+    }
+
+
+
+    // docs/adr/0045: this session's own id, the one its host gave.
+    fn own_session_id(&self) -> &str {
+        self.session_id
+    }
+}
+
+// docs/adr/0175, D8: what entering and exiting each state runs and each
+// transition's content, a function each, which the hooks above call by the
+// state's or the transition's number. A hook holds no content of its own, so
+// the stack a step needs is the content it runs.
+impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
+
+
+    // W3C SCXML 3.7: what entering `Closed` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Closed(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:262 :: Closed :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="release_link">
+            self.actions.release_link();
+
+
+            // W3C SCXML G.7: <sce:action name="free_pool_slots">
+            self.actions.free_pool_slots();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `Closing` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Closing(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:254 :: Closing :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
+            self.actions.send_close_frame_with_reason();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `Established` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Established(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
+            self.actions.enable_rx_tx_regions();
+
+
+            // W3C SCXML G.7: <sce:action name="record_established_at">
+            self.actions.record_established_at();
+
+
+            // W3C SCXML G.7: <sce:action name="start_lease_monitor">
+            self.actions.start_lease_monitor();
+
+
+            // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
+            self.actions.start_keepalive_worker();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `GotInitAck` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_GotInitAck(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:164 :: GotInitAck :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_open_syn">
+            self.actions.send_open_syn();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `LinkOpening` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_LinkOpening(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:136 :: LinkOpening :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="link_driver_open">
+            self.actions.link_driver_open();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `SentInitAck` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_SentInitAck(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:204 :: SentInitAck :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_init_ack_with_cookie">
+            self.actions.send_init_ack_with_cookie();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `SentInitSyn` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_SentInitSyn(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: session_fsm_unicast.scxml:155 :: SentInitSyn :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_init_syn">
+            self.actions.send_init_syn();
+
+                }
+    }
+
+    // W3C SCXML 3.8: the <onexit> blocks of `Established`, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_exit_Established(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
+                // W3C SCXML 3.9: onexit block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
+            self.actions.stop_keepalive_worker();
+
+
+            // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
+            self.actions.stop_lease_monitor();
+
+                }
+    }
+
+
+
+    // Established, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1199,9 +1353,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Established, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 13 => {
+    }
+
+    // Established, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_13(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:237 :: Established :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1211,9 +1368,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_expired();
 
                 }
-            },
-            // Established, transition 2
-            14 => {
+    }
+
+    // Established, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:240 :: Established :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1223,9 +1383,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_invalid();
 
                 }
-            },
-            // GotInitAck, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 11 => {
+    }
+
+    // GotInitAck, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_11(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1235,9 +1398,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // LinkOpening, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 2 => {
+    }
+
+    // LinkOpening, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:141 :: LinkOpening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1247,9 +1413,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Opening, transition 0
-            #[cfg(not(feature = "session-unicast-accept"))] 4 => {
+    }
+
+    // Opening, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:173 :: Opening :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1259,9 +1428,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_invalid();
 
                 }
-            },
-            // Accepting, transition 2
-            #[cfg(feature = "session-unicast-accept")] 15 => {
+    }
+
+    // Accepting, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:216 :: Accepting :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1271,9 +1443,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Established, transition 0
-            #[cfg(feature = "session-unicast-accept")] 20 => {
+    }
+
+    // Established, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1283,9 +1458,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Established, transition 1
-            #[cfg(feature = "session-unicast-accept")] 21 => {
+    }
+
+    // Established, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:237 :: Established :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1295,9 +1473,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_expired();
 
                 }
-            },
-            // Established, transition 2
-            #[cfg(feature = "session-unicast-accept")] 22 => {
+    }
+
+    // Established, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_22(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:240 :: Established :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1307,9 +1488,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_invalid();
 
                 }
-            },
-            // GotInitAck, transition 1
-            #[cfg(feature = "session-unicast-accept")] 12 => {
+    }
+
+    // GotInitAck, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1319,9 +1503,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // LinkOpening, transition 1
-            #[cfg(feature = "session-unicast-accept")] 3 => {
+    }
+
+    // LinkOpening, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:141 :: LinkOpening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1331,9 +1518,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Opening, transition 0
-            5 => {
+    }
+
+    // Opening, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:173 :: Opening :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1346,9 +1536,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_invalid();
 
                 }
-            },
-            // SentInitSyn, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 9 => {
+    }
+
+    // SentInitSyn, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_9(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:160 :: SentInitSyn :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1358,9 +1551,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // Opening, transition 1
-            #[cfg(feature = "session-unicast-accept")] 6 => {
+    }
+
+    // Opening, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:176 :: Opening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1370,9 +1566,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            // SentInitAck, transition 0
-            #[cfg(feature = "session-unicast-accept")] 19 => {
+    }
+
+    // SentInitAck, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_19(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:208 :: SentInitAck :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1382,9 +1581,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.send_open_ack();
 
                 }
-            },
-            // SentInitSyn, transition 1
-            #[cfg(feature = "session-unicast-accept")] 10 => {
+    }
+
+    // SentInitSyn, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_10(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:160 :: SentInitSyn :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1394,16 +1596,8 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             self.actions.set_close_reason_generic();
 
                 }
-            },
-            _ => {},
-        }
     }
 
-
-    // docs/adr/0045: this session's own id, the one its host gave.
-    fn own_session_id(&self) -> &str {
-        self.session_id
-    }
 }
 
 
@@ -1423,204 +1617,299 @@ pub type SessionFsmUnicastMachine<A> = SessionFsmUnicastCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     fn sce_enter_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="link_driver_open">
             self.actions.link_driver_open();
+
+        }
     }
 
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_init_syn">
             self.actions.send_init_syn();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_open_syn">
             self.actions.send_open_syn();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_enter_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
             self.actions.enable_rx_tx_regions();
 
+
             // W3C SCXML G.7: <sce:action name="record_established_at">
             self.actions.record_established_at();
+
 
             // W3C SCXML G.7: <sce:action name="start_lease_monitor">
             self.actions.start_lease_monitor();
 
+
             // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
             self.actions.start_keepalive_worker();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_enter_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
             self.actions.send_close_frame_with_reason();
+
+        }
     }
 
     fn sce_enter_7(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="release_link">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.release_link();
+
 
             // W3C SCXML G.7: <sce:action name="free_pool_slots">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.free_pool_slots();
 
             // W3C SCXML G.7: <sce:action name="send_init_ack_with_cookie">
             #[cfg(feature = "session-unicast-accept")] self.actions.send_init_ack_with_cookie();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_exit_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
             self.actions.stop_keepalive_worker();
 
+
             // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
             self.actions.stop_lease_monitor();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
             self.actions.enable_rx_tx_regions();
 
+
             // W3C SCXML G.7: <sce:action name="record_established_at">
             self.actions.record_established_at();
+
 
             // W3C SCXML G.7: <sce:action name="start_lease_monitor">
             self.actions.start_lease_monitor();
 
+
             // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
             self.actions.start_keepalive_worker();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_9(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
             self.actions.send_close_frame_with_reason();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="release_link">
             self.actions.release_link();
 
+
             // W3C SCXML G.7: <sce:action name="free_pool_slots">
             self.actions.free_pool_slots();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_exit_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
             self.actions.stop_keepalive_worker();
 
+
             // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
             self.actions.stop_lease_monitor();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     fn sce_content_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_generic();
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_9(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_11(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     fn sce_content_12(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_13(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
+        }
     }
 
     fn sce_content_14(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_15(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_19(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_open_ack">
             self.actions.send_open_ack();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_20(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_21(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_22(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
 }

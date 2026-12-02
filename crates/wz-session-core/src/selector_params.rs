@@ -159,6 +159,17 @@ fn split_kv(kv: &str) -> (&str, &str) {
     }
 }
 
+/// Whether `key` stands alone as one whole parameter of `params`, with no value: zenoh-pico's
+/// reading of a flag (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`),
+/// over the list's bytes, each parameter bounded by the list's ends or [`PARAM_LIST_SEPARATOR`].
+/// A parameter that gives the key a value, or merely contains it, is not the flag, and the bytes
+/// need not be text.
+pub fn has_bare_flag(params: &[u8], key: &str) -> bool {
+    params
+        .split(|byte| char::from(*byte) == PARAM_LIST_SEPARATOR)
+        .any(|parameter| parameter == key.as_bytes())
+}
+
 /// [`param_value`] over the RAW bytes a [`QueryView`](crate::query_sink::QueryView)
 /// carries, which is the shape every wire-side caller actually holds.
 ///
@@ -323,6 +334,32 @@ mod tests {
             anyke_params(&["_max=5".to_string(), "_time=[now(-3s)..]".to_string()]),
             "_max=5;_time=[now(-3s)..];_anyke"
         );
+    }
+
+    /// A bare flag is one whole parameter between the list's ends or separators, in any bytes:
+    /// a value, a longer name or a name inside another parameter is not it. Turned red by a
+    /// reading that searches for the token as a substring or takes a valued one.
+    #[test]
+    fn a_bare_flag_is_one_whole_parameter() {
+        for list in [
+            &b"_anyke"[..],
+            b"a=1;_anyke",
+            b"_anyke;a=1",
+            b"\xff;_anyke",
+            b"_anykey=1;_anyke",
+        ] {
+            assert!(has_bare_flag(list, ANYKE_PARAM), "{list:?}");
+        }
+        for list in [
+            &b""[..],
+            b"_anyke=1",
+            b"no_anyke",
+            b"_anykey=1",
+            b"a=1;xx_anyke_yy",
+            b"x=_anyke",
+        ] {
+            assert!(!has_bare_flag(list, ANYKE_PARAM), "{list:?}");
+        }
     }
 
     /// The flag appended after a list is the separator and the flag, and after an empty one the

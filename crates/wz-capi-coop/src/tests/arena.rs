@@ -800,8 +800,8 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     for config in configs {
         let plan = ArenaPlan::of(&config, &limits).expect("lays an arena out");
         let links = links_of(&config).expect("within the address space");
-        let buffers = link_buffers(links, config.max_faces, config.batch_size, &limits)
-            .expect("the plan's batch and pools");
+        let buffers =
+            link_buffers(links, config.batch_size, &limits).expect("the plan's batch and pools");
         let receive = row(&plan, "link receive buffers");
         let transmit = row(&plan, "link transmit slots");
         assert_eq!(
@@ -822,27 +822,18 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     }
 }
 
-/// A report's table of chains is the session's share for each face read where it lies, the dial
-/// role's place and one for each face besides it where the session listens and reads each face
-/// where it lies, and the share alone otherwise; a count past the address space is refused as the
-/// plan is. Turned red by a report that reads the share alone where the plan multiplies it.
+/// A report's pool of chains is the session's `REASSEMBLY_CHAINS` however many links the session
+/// holds: one link, a few, and a listener's at the build's `MAX_FACES`. Turned red by a report
+/// that multiplies the pool by the links or the faces.
 #[test]
-fn a_reports_table_of_chains_is_a_share_for_each_face_read_where_it_lies() {
+fn a_reports_pool_of_chains_is_the_sessions_whatever_its_links() {
     let limits = SessionLimits::defaults();
     let batch = client_config().batch_size;
-    let report = |beside: usize| {
-        crate::arena::link_buffers(1, beside, batch, &limits).map(|buffers| buffers.chains)
+    let report = |links: usize| {
+        crate::arena::link_buffers(links, batch, &limits).map(|buffers| buffers.chains)
     };
-    let apart = cfg!(feature = "listen") && !cfg!(wz_round);
-    let places = |beside: usize| if apart { beside + 1 } else { 1 };
-    assert_eq!(report(0), Ok(caps::REASSEMBLY_CHAINS));
-    assert_eq!(report(3), Ok(caps::REASSEMBLY_CHAINS * places(3)));
-    if apart && caps::REASSEMBLY_CHAINS > 1 {
-        assert_eq!(
-            report(usize::MAX),
-            Err(ArenaRefused::TooLarge),
-            "a table past the address space"
-        );
+    for links in [1, 4, caps::MAX_FACES.saturating_add(1)] {
+        assert_eq!(report(links), Ok(caps::REASSEMBLY_CHAINS), "{links} links");
     }
 }
 
@@ -1852,26 +1843,14 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
     }
 }
 
-/// The faces whose reads stage their chains apart, a share of the reassembly table each: each set
-/// of face tables of a session that listens and reads each face where it lies, and one otherwise
-/// (`crate::arena::ArenaPlan::lay_out`).
-#[cfg(not(wz_on_use))]
-fn chain_shares(plan: &ArenaPlan) -> usize {
-    if cfg!(wz_round) || !cfg!(feature = "listen") {
-        1
-    } else {
-        plan.peers().sets()
-    }
-}
-
-/// The session is lent one table of reassembly buffers its links share, as many as its
-/// `REASSEMBLY_CHAINS` however many links the session may hold, each as long as the session's
-/// `PICO_FRAG_MAX_BYTES`: the build's count and length for a session that states neither, the
-/// count and the length a session lowers them to, no buffer for a session that states none, and a
-/// value over the build's refuses the plan under its own name. A report reads the same count
-/// (`link_buffers`). Turned red by a table laid out at the build's count whatever the session
-/// states, or one that grows with the links. A session whose tables take their memory on use is
-/// lent no table, each chain taking a buffer of its own (`tests::on_use`).
+/// The session is lent one pool of reassembly buffers its faces share, as many as its
+/// `REASSEMBLY_CHAINS` however many links and faces the session may hold, each as long as the
+/// session's `PICO_FRAG_MAX_BYTES`: the build's count and length for a session that states
+/// neither, the count and the length a session lowers them to, no buffer for a session that states
+/// none, and a value over the build's refuses the plan under its own name. A report reads the same
+/// count (`link_buffers`). Turned red by a table laid out at the build's count whatever the
+/// session states, or one that grows with the links or the faces. A session whose tables take
+/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`).
 #[cfg(not(wz_on_use))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
@@ -1880,12 +1859,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         ..client_config()
     };
     let built = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    // Where the links are tasks they share the one table's chains; where each face's read stages
-    // its chains in a Router of its own (`direct`), the table holds the session's count for each
-    // face read where it lies, so the chains of one face never take another's buffers: each set
-    // of tables where the session listens, and the dial role's alone otherwise, a group's session
-    // staging its chains itself.
-    let chains = caps::REASSEMBLY_CHAINS * chain_shares(&built);
+    let chains = caps::REASSEMBLY_CHAINS;
     assert_eq!(row(&built, "reassembly buffers").count, chains);
     assert_eq!(
         row(&built, "reassembly buffers").entry_bytes,
@@ -1902,28 +1876,24 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     .expect("lays an arena out");
     assert_eq!(
         one_link.reassembly(),
-        (
-            caps::PICO_FRAG_MAX_BYTES,
-            caps::REASSEMBLY_CHAINS * chain_shares(&one_link)
-        ),
-        "the table grows with the sets of the faces read where they lie alone"
+        built.reassembly(),
+        "the pool is the same whatever the faces"
     );
     let lowered_bytes = lowered(|l| l.select_pico_frag_max_bytes(Quota::at_most(1024)));
     let plan = ArenaPlan::of(&config, &lowered_bytes).expect("lays an arena out");
     assert_eq!(row(&plan, "reassembly buffers").entry_bytes, 1024);
     let one = lowered(|l| l.select_reassembly_chains(Quota::at_most(1)));
     let plan = ArenaPlan::of(&config, &one).expect("lays an arena out");
-    let stated = chain_shares(&plan);
+    let stated = 1;
     assert_eq!(
         plan.reassembly(),
         (caps::PICO_FRAG_MAX_BYTES, stated),
-        "the count the session states, for each face read where it lies"
+        "the count the session states"
     );
     assert_eq!(row(&plan, "reassembly buffers").count, stated);
     assert_eq!(row(&plan, "reassembly flags").count, stated);
     assert_eq!(
-        crate::arena::link_buffers(1, config.max_faces, config.batch_size, &one)
-            .map(|buffers| buffers.chains),
+        crate::arena::link_buffers(1, config.batch_size, &one).map(|buffers| buffers.chains),
         Ok(stated),
         "a report reads the plan's count"
     );
@@ -1966,11 +1936,41 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         };
         assert_eq!(ArenaPlan::of(&config, &raised), Err(refused));
         assert_eq!(
-            crate::arena::link_buffers(1, 0, config.batch_size, &raised)
-                .map(|buffers| buffers.chains),
+            crate::arena::link_buffers(1, config.batch_size, &raised).map(|buffers| buffers.chains),
             Err(refused),
             "a report is refused as the plan is"
         );
+    }
+}
+
+/// The arena's reassembly buffers are the pool's count times a buffer's bytes, and the pool's rows
+/// take the same span, for a session of no face beside its dial role's, of a few and of the
+/// build's `MAX_FACES`. Turned red by a pool laid out for each face (`ArenaPlan::lay_out`).
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() {
+    let spans = |max_faces: usize| {
+        let config = CoopConfig {
+            max_faces,
+            ..client_config()
+        };
+        let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+        let buffers = row(&plan, "reassembly buffers");
+        assert_eq!(
+            buffers.bytes(),
+            caps::REASSEMBLY_CHAINS.checked_mul(caps::PICO_FRAG_MAX_BYTES),
+            "{max_faces} faces"
+        );
+        (buffers.span(), row(&plan, "reassembly flags").span())
+    };
+    let alone = spans(0);
+    let most = if crate::arena::TAKES_FACES {
+        caps::MAX_FACES
+    } else {
+        0
+    };
+    for max_faces in [BESIDE_DIAL, most] {
+        assert_eq!(spans(max_faces), alone, "{max_faces} faces");
     }
 }
 
@@ -3128,12 +3128,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)
-        } else if !cfg!(wz_round)
-            && ["reassembly flags", "reassembly buffers"].contains(&theirs.part())
-        {
-            // Each face's read stages its chains in a Router of its own (`direct`): the table
-            // holds a share for each set of tables.
-            ours.count / client.peers().sets() * peer.peers().sets()
         } else {
             ours.count
         };
@@ -4461,23 +4455,20 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
     });
 }
 
-/// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains
-/// apart: the reassembly table holds one face's share for each face read where it lies, and the
-/// faces are laid out a row each, of one face's read slot and send place, the dial role's among
-/// them. Only a session that listens reads a face past the dial role's where it lies: a build
-/// without `listen` has one share whatever its face table's places. The table of read slots is
-/// lent wherever the face table has places past the dial role's (`TAKES_FACES`), a group's
-/// among them, whose row holds the group's session; a build of the dial role's face alone keeps
-/// its one row inline in the engine's place. Turned red by a table of one share whatever the faces
-/// of a build that listens (`ArenaPlan::lay_out`), by a share for each place of a build that does
-/// not (`read_faces`), by a build with groups and no `listen` that lends no table, or, where the
-/// table is lent, by a table without a row for each place (`ArenaPlan::lay_direct_faces`).
-/// A session whose tables take their memory on use lays out no such row, each face being made at
-/// its place's first face, but keeps the shares: turned red there by a row laid out for them
-/// (`DIRECT_FACE_ROWS`).
+/// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains in
+/// the session's one pool, which holds the session's `REASSEMBLY_CHAINS` however many faces are
+/// read where they lie, and the faces are laid out a row each, of one face's read slot and send
+/// place, the dial role's among them. The table of read slots is lent wherever the face table has
+/// places past the dial role's (`TAKES_FACES`), a group's among them, whose row holds the group's
+/// session; a build of the dial role's face alone keeps its one row inline in the engine's place.
+/// Turned red by a pool that grows with the faces (`ArenaPlan::lay_out`), by a build with groups
+/// and no `listen` that lends no table, or, where the table is lent, by a table without a row for
+/// each place (`ArenaPlan::lay_direct_faces`). A session whose tables take their memory on use
+/// lays out no such row, each face being made at its place's first face, and no pool: turned red
+/// there by a row laid out for them (`DIRECT_FACE_ROWS`).
 #[cfg(not(wz_round))]
 #[test]
-fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
+fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
     let config = CoopConfig {
         max_faces: BESIDE_DIAL,
         ..client_config()
@@ -4490,13 +4481,12 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
             "CONTROL: the face table has places past the dial role's"
         );
     }
-    let read = if cfg!(feature = "listen") { sets } else { 1 };
-    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS * read);
+    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS);
     // On use each chain takes a buffer of its own, so no table of them is laid out.
     #[cfg(not(wz_on_use))]
     assert_eq!(
         row(&plan, "reassembly buffers").count,
-        caps::REASSEMBLY_CHAINS * read
+        caps::REASSEMBLY_CHAINS
     );
     #[cfg(wz_on_use)]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));

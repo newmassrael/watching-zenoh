@@ -11267,6 +11267,133 @@
         "Windows multicast rtt with the zenoh-pico preset package beside the release one, transports multicast, workload rtt.",
         "Count the SO_RCVTIMEO re-arms per round trip on the pong side (step W2 of docs/design/multicast-rtt-windows.md)."
       ]
+    },
+    "Round 4828": {
+      "decision_summary": "Wave int-1202 lands the main reds of 12-01 and the lanes that repay them: a session-wide reassembly pool sized by REASSEMBLY_CHAINS that holds a reliable start unread when no buffer is free (a reliable message is never dropped with no sequence gap), the second-link rule a listening build applies to two links to one node, gate tables owned per session, the established/handshake-completed reads split off one EstablishPhase, the SCE pin 11214628035 with per-document digest checks, and the nondefault gate built once per resolved feature key. Size: no case gains a new size-ledger failure and the codec row of pico-api-coop-nostd returns under its ratchet; the growth that rides on the correctness fixes in already-red sessions rows is recorded as debt with its cuts assigned (coordinator's delegated ruling: correctness ranks above size; a ratchet is never relaxed).",
+      "changes_bullets": [
+        "wz-session-core: session-wide chain staging and the reliable-start hold before the SN gate (reassembly_dispatch, chain_staging, drive); EstablishPhase as two bits with is_established and handshake_completed; the one-hook chain read and reply keys judged in the session in the dialect of the API asked.",
+        "wz-capi-coop, wz-runtime-coop: OpenedLink and the gate table owned per session; the second-link judgement by one scan; the face Router lent one step at a time (Stacked Borrows); the codec and wake fixes from main merged.",
+        "scripts: nondefault-tests-gate builds once per resolved feature key with dependency features kept; verify-codegen checks each side's SCE document digest and follows the pin's lowering; pinned-library gate fetches with the git CLI."
+      ],
+      "verification_bullets": [
+        "Nondefault tests, 4 shards, cargo driver: green on the wave; Vmiri, C1pl, slot check, wz_config --check, Layer B, reason-citation and reason-review-pin and store-reason-citation gates: pass.",
+        "size_ledger_gate --check across the four pico cases: no new failure against main; pico-api-coop-nostd codec 1.7500 (limit 1.752); pico-client-coop-nostd transport 20,664 (limit 20,797) and sessions 60,957 (main 60,958).",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-12-codec",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "Size debt riding on correctness fixes, cuts assigned: pico-api-coop-nostd sessions +1,396 and transport +1,409 (gate table join_group, second-link scan, reasm census walked twice); the reasm hold decision moves onto the census the ingest already takes; read_node compares zids in place.",
+        "Two tests failed only under the exec driver (wz-ap-demo group rejoin, zenoh get timeout); their 20-run verdict is open with the nondefault gate lane.",
+        "Main's sessions rows over the 11-30 ratchets stay debt, repaid by the structural lanes' deletions (R1b, U6-3)."
+      ]
+    },
+    "Round 4829": {
+      "decision_summary": "Pay back what Round 4811's session lock taken in turns cost in size. The turns are correct and stay: they let a reader take the lock past a publisher that releases and takes it again at once. But each site that takes the session lock got the turn's fast path and its guard inlined, so the sessions area of the pico-api-coop-nostd case, already over its ratchet, grew by 1,918 bytes, spread over close, group_turn, pump_turn, let_go_of_drained, pump and a dozen other methods. The guard came back from an out-of-line call, so each site held its pointer apart and carried a join and a move for it. A host mutex now rebuilds the guard where the lock is held (lock_by, checked in debug builds against the guard it was handed); the turn logic lives in one out-of-line body behind InTurns; and thirteen sites off the message path take the lock as one call. On the same base the area reads 243,216 bytes against 244,045, 829 back; a put still costs 2,335 Ir. The 1,089 bytes left are filed as a debt of their own.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/in_place.rs, std_lock.rs and crates/wz-capi-port/src/os.rs: Mutex::lock_by, the guard rebuilt where the lock is held, with a test that the rebuilt guard holds the lock until it drops.",
+        "crates/wz-capi-coop/src/engine.rs and engine/direct.rs: InTurns with take, try_take and a cold take_in_turn; CoreLock::lock_called at thirteen sites off the message path; a test that a take as one call waits its turn as a take in line does.",
+        "Inventory: debt-coop-session-turns-size."
+      ],
+      "verification_bullets": [
+        "C1cs and size_ledger_gate.py --measure on feb11aee31 and on this branch: pico-api-coop-nostd sessions 244,045 to 243,216, total 595,416 to 594,345; the client, on-use and peer cases unchanged.",
+        "opprofile with PICO_CMP_TRANSPORT=tcp: put 2,335.2 Ir against 2,381.5 (before 2,332.6 to 2,333.7).",
+        "wz-host-sync 49 and 57 (std) passed, wz-capi-port 119, wz-capi-coop 388 by default and 670 with group-host and app-transport, wz-capi-pico 627; clippy -D warnings on each; group-host all-targets check; listen_host 10 of 10 runs."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "debt-coop-session-turns-size: 1,089 bytes of the turns left in the sessions area."
+      ]
+    },
+    "Round 4830": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): listeners and the links the program accepts on them are in the program transport's promise and protocol, checked by TLC with a configuration failing without each of their three parts, and proved with TLAPS for every size, the proofs now one module per action; the writer remainder and the drive thread remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport.tla and AppTransportService.tla: listeners carry nothing; Accept (only on a listener that is up), TakeAccept, and a Release that lets the untaken accepted links of a listener go in the same step; parts AcceptOnlyOnUpListener, ReleaseAcceptedWithListener, ListenerCarriesNothing; IndInv L37 to L39; progress AcceptedLetGo; the promise's Accept, Take and pending.",
+        "Six configurations: accept, accept_datagram, accept_live hold; one per part fails as models.json declares. Apalache gains ConstInitAccept and IndInvRA (with RefInv).",
+        "docs/formal/app-transport/proof/: the TLAPS proofs, one module per action for IndInv and for the refinement, with a base and two modules that assemble them; README.md says how to run them; the debt keeps the writer remainder and the drive thread."
+      ],
+      "verification_bullets": [
+        "tlapm (1.6.0-pre at 8759f9cb) --method smt --stretch 5 on the 44 modules of proof/ with no cache: 9224 obligations, all proved (6674 for IndInv, 2550 for the refinement), 14 minutes.",
+        "TLC 1.7.4: all twenty configurations answer as models.json declares (accept 47938, accept_datagram 176166, accept_live 47938 distinct states; the earlier ones as before).",
+        "Apalache 0.63.0: base and step of IndInvRA and implies of Safety at ConstInit, ConstInitWide and ConstInitAccept, EXITCODE OK.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The writer remainder (the cooperative engine's lent run, one lender at a time, given back by what was taken) and the drive thread of the application-driven mode are the next items of the transport debt."
+      ]
+    },
+    "Round 4831": {
+      "decision_summary": "Owner 2026-12-02 (the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): two release-blocking debts are registered, the freeze of the shipped C surface with the debts it waits on and a baseline gate, and the size bar of the pico api build per job.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-capi-surface-not-frozen (no baseline of exports, layouts and header text, and the eleven release-blocking debts that change the surface or its behaviour), debt-pico-api-size-bar-per-job-parity (582,686 B against 280,287 B on 2026-11-30, per job the bar is parity with zenoh-pico)."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The freeze gate itself (the ABI baseline and the check that only additions covered by a size pass) is built after the debts it names are paid."
+      ]
+    },
+    "Round 4832": {
+      "decision_summary": "Let the zenoh-pico preset package of the pico ABI build on Windows again: the check every shipped file is held to refused it three ways, each a false finding. It found internal names as substrings, so a name inside a longer word counted; it listed ring as internal because third-party/ carries a copy of the published crate for QNX, and a patched copy of a published crate keeps the crate's public name (THIRD_PARTY.md, the WZ-PATCH.md beside each); and it read the crates directory inside the toolchain's own library sources (core's stdarch, in a debug DLL) as a directory of the repository, though that path is exempt as a source file name already. Names are now found standing as names (no letter or digit on either side), a path package with a WZ-PATCH.md beside its manifest is public, and a toolchain library path is exempt from the repository rule too.",
+      "changes_bullets": [
+        "scripts/lib/shipped_names.py: internal names matched with letter-and-digit boundaries; patched_copy exempts a path package with a WZ-PATCH.md beside its manifest from internal_names; a run under the toolchain's library root is exempt from the repository-directory rule; three selftest arms."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/shipped_names.py --selftest: 23 arms pass; pico_windows_package.py --selftest OK.",
+        "Windows x64 host: pico_windows_package.py --build OUT --preset zenoh-pico --arch x64 --form single was refused at main 54737847c1 (every header: an internal name ring; then the debug DLL: stdarch crates path) and builds with these changes (wz_capi_pico.dll text 563,065)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4833": {
+      "decision_summary": "A release DLL of the pico ABI's host-peer-ext package was refused by the shipped-file check for a drive path that was five bytes of its data, A:\\$4: the rule took a drive letter, a colon, a separator and one name character for a path. A build's paths always name a directory under the drive, so the rule now asks for a drive, a separator, a name and another separator; the selftest holds both the bytes that read like a drive and a real drive path.",
+      "changes_bullets": [
+        "scripts/lib/shipped_names.py: the drive-path rule asks for a directory under the drive; a selftest arm."
+      ],
+      "verification_bullets": [
+        "shipped_names.py --selftest 24 arms pass; on the Windows x64 host the host-peer-ext package no longer stops at the drive path (it stops next at a debug-DLL string handed to the capi-ship lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The debug DLL of the host-peer-ext package carries the type path of wz_runtime_coop::stream_link::NoStream in an assert_inhabited message: handed to the capi-ship lane."
+      ]
+    },
+    "Round 4834": {
+      "decision_summary": "Read the Windows multicast round trip on the zenoh-pico preset package beside the release one, to tell whether the 59 features the release package carries beyond zenoh-pico's build cost the small p50 loss Round 4816's lane left on Windows. They do not: on the preset package (main 3517e6a31b, x64, 3 repetitions) the p50 loses in four rows by 0.5 to 1.0 percent as on the release package, pong cpu ties in every row and rss wins at 0.78. The loss is a wake-up delay of about 1 to 2 us per hop, and the lane goes on in the group receive's wait (re-arming the receive timeout, the read task's wake path against zenoh-pico's).",
+      "changes_bullets": [
+        "Inventory: debt-pico-multicast-round-trip-and-receive-cost carries the preset package reading."
+      ],
+      "verification_bullets": [
+        "Windows x64: pico_windows_package.py --build OUT --preset zenoh-pico and --preset zenoh-pico --with udp-listen at 3517e6a31b, perf_matrix.py windows-plan from a checkout of that commit, perf_matrix.ps1 -Mode all -Reps 3 -Transports multicast -Workloads rtt: 36 measured, 0 lost; p50 off 8 B 1.005, on 8 B 1.010, on 64 B 1.006, on 1024 B 1.006, the others tie."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Lane: the Windows group receive's wake-up path (step W2 of docs/design/multicast-rtt-windows.md and the comparison with zenoh-pico's read task)."
+      ]
     }
   },
   "inventory_entries": {
@@ -11541,7 +11668,7 @@
     "debt-app-transport-formal-proof-incomplete": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: the program transport is proved for every combination with TLA+): docs/formal/app-transport holds the promise (AppTransportService) and the protocol (AppTransport) that TLC checks at five sizes, one with a stream and a datagram link at once, with nine configurations failing without each part, the inductive invariant IndInv that Apalache checks at one and two links, AppTransportProof.tla, in which TLAPS proves for every number of links, writers and bytes that IndInv holds initially, is kept by every step and implies the safety invariants (Spec => []IndInv), and AppTransportRefinement.tla, in which TLAPS proves for every size that the protocol refines the promise (Spec => Refines). What is not yet there is the parts the model leaves out: listeners and the links accepted on them, groups and their sources, the remainder of a writer that cannot wait, and the drive thread of the application-driven mode. Paid when they are in the directory and checked as models.json and README.md declare."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: the program transport is proved for every combination with TLA+): docs/formal/app-transport holds the promise (AppTransportService) and the protocol (AppTransport) with listeners and the links accepted on them, which TLC checks at eight sizes with twelve configurations failing without each part, the inductive invariant IndInv with RefInv that Apalache checks at three sizes, and the TLAPS proofs of proof/, which show for every number of links, listeners, accepted links, writers and bytes that IndInv holds initially, is kept by every step and implies the safety invariants (Spec => []IndInv), and that the protocol refines the promise (Spec => Refines). Groups are datagram links whose source locators the counted model does not carry. What is not yet there is the remainder of a writer that cannot wait (the cooperative engine's lent run) and the drive thread of the application-driven mode. Paid when both are in the directory and checked as models.json and README.md declare."
     },
     "debt-atomic-tx-multicast-group-unreserved": {
       "status": "deprecated",
@@ -11604,6 +11731,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
+    },
+    "debt-capi-surface-not-frozen": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02: the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): nothing yet declares the shipped C surface (zenoh-pico.h as zenoh-pico states it, zext.h) frozen, and no gate holds a frozen surface: no baseline of exported symbols, struct layouts and header text that a later commit is compared against. It may be frozen only after the release-blocking debts that change the surface or its behaviour are paid: debt-zext-callback-tables-not-extensible (a size in every callback table), debt-pico-stability-put-refused-out-of-memory, debt-coop-bare-drop-put-waits-other-builds, debt-coop-reads-no-retry-or-gap-reconnect, debt-tx-expiry-loses-answered-samples, debt-pico-connect-keeps-one-endpoint, debt-pico-rss-above-zenoh-pico, debt-pico-api-size-bar-per-job-parity, and the three that keep a pinning repository from building the library (debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths). Paid when those are paid, the ABI baseline is committed and a gate fails any change to it that is not an addition the size field covers."
     },
     "debt-capic-default-acl-verdict-door-cost": {
       "status": "active",
@@ -12024,6 +12156,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (fixed): the round reads a sample's parts only where they lie in the datagram a link lends until its next receive (wz-session-core round.rs Table::place keeps no area to copy into), and the serial link answered the trait's provided false, so every sample with a payload was refused as unplaced. SerialDriver (wz-runtime-coop serial_link/links.rs) now answers true: its destuffing buffer is written by a receive alone, never by a service. Unit test a_lent_batch_lies_where_it_was_lent_until_the_next_receive (red with false) and files::serial_link_roundtrip 2/2 on wz-capi-pico."
     },
+    "debt-coop-session-turns-size": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session lock taken in turns (Round 4811, the fix for reliable puts lost on a busy host) grew the size ledger's sessions area of the pico-api-coop-nostd case by 1,918 bytes (C1cs and scripts/lib/size_ledger_gate.py --measure, f0c4f4d77f against fa699854a4; client +172, peer +142), an area already over its ratchet (4.0833). The next round keeps each lock site's wait for its turn to one call (Mutex::lock_by rebuilds the guard where the lock is held, InTurns holds the turn logic in one out-of-line body, CoreLock::lock_called serves thirteen sites off the message path): 829 bytes back on the same base (feb11aee31: 244,045 to 243,216), a put unchanged at 2,335 Ir. 1,089 bytes of the turns stay. Paid when the sessions area of that case carries no byte of the turns beyond the one out-of-line body, measured on one base before and after."
+    },
     "debt-d-m5": {
       "status": "active",
       "source": "open-debt register",
@@ -12146,6 +12283,11 @@
       "source": "open-debt register",
       "reason": "CLOSED 2026-12-01 by refutation with witnesses, not by a fix to this item: its premise (no e2e format; the AUTOSAR CRC polynomial absent from the sources) no longer holds. The format is a caller-supplied profile description (crates/wz-app-schema/src/e2e_profile.rs: mechanism here, constants with the caller, nothing invented, as the item required), and the CRC engine carries the published definitions with their check values as tests, CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ among them (crates/wz-app-frame/src/e2e_crc.rs published()). Protected frames are built and judged by wz_app_frame e2e_frame and e2e_judge, exported through zext_e2e_sender_* and zext_e2e_receiver_* (crates/wz-capi-core/include/zext.h), exercised by crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs and crates/wz-app-frame/src/e2e_rules_tests.rs. No deployment's fixed constants in this tree is the intended state, not a regression."
     },
+    "debt-pico-api-size-bar-per-job-parity": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). Also open: whether no-heap cells count when zenoh-pico's libc malloc does not (16-31K on the api). Paid when both builds measure at or under their bars on main with the counting rule decided, each job budgeted top-down from its zenoh-pico counterpart."
+    },
     "debt-pico-config-file-e2e-member": {
       "status": "active",
       "source": "open-debt register",
@@ -12178,7 +12320,7 @@
     "debt-pico-multicast-round-trip-and-receive-cost": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's. PARTLY PAID by the lane that lands in the round after Round 4811 (a group read waits in its receive beside the session wake, a waiting read asks its turn off the due word unlocked, a group step keeps its hold across events no plane reads and across a member Push, a frame owing no drain ends under the hold, pinned delivery calls left unwritten): a received message costs 3,372 Ir against 3,527 (0.96) with one recvfrom a message, and on the Linux matrix of that tree (host alone, 255 of 288 cells before its time ran out) no multicast rtt row reads LOSS (points 0.78 to 1.19, every interval across 1). Paid in full when the Windows x64 and x86 matrices of a package built after that landing read no multicast rtt LOSS. Windows release DLL at 6c7c1fb1e1 (host-peer-ext, 3 repetitions): multicast rtt p50 still loses by 0.4 to 1.1 percent (x64 off 1024 B 1.007, on 8 B 1.008, on 64 B 1.011, on 1024 B 1.005 with pong cpu 1.052; x86 off 64 B 1.004, on 64 B 1.007, on 1024 B 1.004), both arms near 265 us; the system calls a datagram costs are the same as zenoh-pico's, and the package carries 59 features the zenoh-pico build does not, so the next reading is the zenoh-pico preset package beside it."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's. PARTLY PAID by the lane that lands in the round after Round 4811 (a group read waits in its receive beside the session wake, a waiting read asks its turn off the due word unlocked, a group step keeps its hold across events no plane reads and across a member Push, a frame owing no drain ends under the hold, pinned delivery calls left unwritten): a received message costs 3,372 Ir against 3,527 (0.96) with one recvfrom a message, and on the Linux matrix of that tree (host alone, 255 of 288 cells before its time ran out) no multicast rtt row reads LOSS (points 0.78 to 1.19, every interval across 1). Paid in full when the Windows x64 and x86 matrices of a package built after that landing read no multicast rtt LOSS. Windows release DLL at 6c7c1fb1e1 (host-peer-ext, 3 repetitions): multicast rtt p50 still loses by 0.4 to 1.1 percent (x64 off 1024 B 1.007, on 8 B 1.008, on 64 B 1.011, on 1024 B 1.005 with pong cpu 1.052; x86 off 64 B 1.004, on 64 B 1.007, on 1024 B 1.004), both arms near 265 us; the system calls a datagram costs are the same as zenoh-pico's, and the package carries 59 features the zenoh-pico build does not, so the next reading is the zenoh-pico preset package beside it. Read beside it 2026-12-02 (main 3517e6a31b, the zenoh-pico preset package with udp-listen, x64, 3 repetitions): the p50 still loses in four rows by 0.5 to 1.0 percent while pong cpu ties in every row and rss wins (0.78), so the release package's extra features are not the cause; what is left is a wake-up delay of about 1 to 2 us, not CPU."
     },
     "debt-pico-open-zeroes-unused-storage": {
       "status": "active",

@@ -8,7 +8,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 ## What this release carries
 
 - The pico C ABI library for one width of Windows, in a debug and a release build, each with its
-  import library and its symbols (`.pdb`): `x86_64-pc-windows-msvc` in the x64 package,
+  import library (the symbols, `.pdb`, are kept apart): `x86_64-pc-windows-msvc` in the x64 package,
   `i686-pc-windows-msvc` in the x86 one. "This build" below names the target of this package.
 - zenoh-pico's API as zenoh-pico's own headers declare it, for this library's build: the
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,

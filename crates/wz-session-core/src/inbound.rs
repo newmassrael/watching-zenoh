@@ -2319,11 +2319,20 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     #[cfg(any(
         feature = "codec-init-body",
         feature = "codec-open-body",
-        feature = "codec-close"
+        feature = "codec-close",
+        feature = "codec-keep-alive"
     ))]
     use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
     let header = *bytes.first().ok_or(InboundParseError::Empty)?;
     let mut cursor = SceCursor::new(bytes);
+    // The one hook the read of whichever message the header names shows its chain to.
+    #[cfg(any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    ))]
+    let mut hook = ChainAdmission::new(Transport(header & 0x1F));
     // Each arm names the message's facts, the chain the judgement reads beside them and the
     // admission of the chain the message carried: the message's one read shows each entry of that
     // chain to the crate's chain hook, which answers its refusals, its admission and what the
@@ -2333,7 +2342,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
         match header & 0x1F {
             #[cfg(feature = "codec-init-body")]
             wire_const::T_MID_INIT => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_INIT));
                 let mut view = TransportInitView::default();
                 TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 // The fixed profile refuses a body its storage cannot hold, the cookie past its
@@ -2369,7 +2377,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-open-body")]
             wire_const::T_MID_OPEN => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_OPEN));
                 let mut view = TransportOpenView::default();
                 TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 #[cfg(feature = "session-slot")]
@@ -2400,7 +2407,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             // reader.
             #[cfg(feature = "codec-close")]
             wire_const::T_MID_CLOSE => {
-                let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_CLOSE));
                 let mut view = TransportCloseView::default();
                 TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
                 let (admission, _) = hook.finish()?;
@@ -2415,7 +2421,9 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             }
             #[cfg(feature = "codec-keep-alive")]
             wire_const::T_MID_KEEP_ALIVE => {
-                (ControlFacts::KeepAlive, none, read_keep_alive(&mut cursor)?)
+                read_keep_alive(&mut cursor, &mut hook)?;
+                let (admission, _) = hook.finish()?;
+                (ControlFacts::KeepAlive, none, admission)
             }
             // A JOIN is refused whatever it says, but it is read to its end with the decoder's
             // refusals, in the decoder's order (the message, its chain, its zid), so the walk of
@@ -2453,8 +2461,9 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     ))
 }
 
-/// Read the KeepAlive at `cursor` to its end where it lies, its chain judged by the crate's chain
-/// hook and nothing of it kept: the admission of the chain is all [`read_control`] answers of it.
+/// Read the KeepAlive at `cursor` to its end where it lies, its chain shown to `hook`, the one
+/// [`read_control`] builds for the message, and nothing of it kept: the admission `hook` then
+/// answers of the chain is all [`read_control`] answers of it.
 ///
 /// Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place: the
 /// message has no body, and inlined into `read_control` its read leaves no name that exists with
@@ -2468,15 +2477,13 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
     feature = "codec-keep-alive"
 ))]
 #[inline(never)]
-fn read_keep_alive(
-    cursor: &mut SceCursor<'_>,
-) -> Result<crate::ext_admit::ExtAdmission, InboundParseError> {
-    use crate::ext_admit::{ChainAdmission, ExtCarrier::Transport};
-    let mut hook = ChainAdmission::new(Transport(wire_const::T_MID_KEEP_ALIVE));
+fn read_keep_alive<'a>(
+    cursor: &mut SceCursor<'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+) -> Result<(), InboundParseError> {
     let mut view = TransportKeepAliveView::default();
-    TransportKeepAliveView::decode_with(cursor, &mut view, &mut hook)?;
-    let (admission, _) = hook.finish()?;
-    Ok(admission)
+    TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;
+    Ok(())
 }
 
 /// Read the JOIN at `cursor` to its end with the refusals its decode answers, in the decode's
@@ -2486,7 +2493,10 @@ fn read_keep_alive(
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
-    let view = wz_codecs::transport_join::TransportJoinView::decode(cursor)?;
+    use wz_codecs::transport_join::TransportJoinView;
+    let mut view = TransportJoinView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_JOIN);
+    TransportJoinView::decode_with(cursor, &mut view, hook)?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
@@ -2499,7 +2509,9 @@ fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
 #[cfg(feature = "alloc")]
 fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
-    let view = TransportOamView::decode(cursor)?;
+    let mut view = TransportOamView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_OAM);
+    TransportOamView::decode_with(cursor, &mut view, hook)?;
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }

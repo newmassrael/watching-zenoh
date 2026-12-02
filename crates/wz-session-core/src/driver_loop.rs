@@ -1026,8 +1026,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// and `priority` band: the one constructor, whatever the kind. Built by the unicast receive
     /// path (`lent_in_place`), the group's lent retractions, and the tests that stand in for them.
     // The record's own condition, and then its callers', each written as the caller's own gate:
-    // the walk's `WalkedRecord::Lent` arm, the group's member scope and retractions, and the test
-    // modules (and tests) that make a record.
+    // the walk's `WalkedRecord::Lent` arm and the group's member scope and retractions; and any
+    // test build.
     #[cfg(all(
         any(
             feature = "codec-push",
@@ -1069,45 +1069,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-join",
                 feature = "codec-close"
             ),
-            all(
-                test,
-                any(
-                    all(
-                        feature = "alloc",
-                        feature = "query-queryable",
-                        feature = "declare-queryable",
-                        any(feature = "liveliness-token", feature = "declare-subscriber"),
-                        feature = "interest-answer",
-                        feature = "rx-control"
-                    ),
-                    all(feature = "codec-response", feature = "query-reply"),
-                    all(feature = "alloc", feature = "pubsub-put"),
-                    all(
-                        feature = "codec-request",
-                        feature = "alloc",
-                        feature = "query-queryable"
-                    ),
-                    all(
-                        feature = "codec-push",
-                        feature = "codec-declare",
-                        feature = "pubsub-put",
-                        feature = "declare-subscriber",
-                        feature = "rx-control"
-                    ),
-                    all(
-                        feature = "codec-declare",
-                        feature = "codec-response-final",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "liveliness-token",
-                        feature = "liveliness-subscriber",
-                        feature = "liveliness-get",
-                        feature = "keyexpr-includes"
-                    )
-                )
-            )
+            test
         )
     ))]
+    // The tests that stand in for the receive each make a record under a gate of their own, which
+    // no one union here holds to: a test build that makes none has it unused.
+    #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn of_frame(
         record: RecordView<'a, 'f>,
         reliable: bool,

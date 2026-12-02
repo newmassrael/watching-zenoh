@@ -184,6 +184,7 @@ fn config() -> CoopConfig {
         clock_moves: None,
         limits: SessionLimits::defaults(),
         initial_interest: false,
+        reply_keys: Default::default(),
     }
 }
 

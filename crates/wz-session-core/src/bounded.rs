@@ -2189,6 +2189,8 @@ impl SeqPlace {
 /// For each place: a [`LentSeq`] of a table of rows of some `T` lies at `seq` in the region and
 /// holds no value; the `room` rows of `T` from `rows` lie in the region, are aligned for `T`, and
 /// are reached by nothing but that table for as long as it lives; no two places name the same rows.
+/// No reference into the region is held across the call: the tables are written through
+/// `region`, so a reference made before it is not one to use after it.
 pub unsafe fn place_seqs(region: NonNull<u8>, places: &[SeqPlace]) {
     for place in places {
         // SAFETY: the caller's contract: a sequence lies at `seq` in the region and its `room`

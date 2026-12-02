@@ -528,6 +528,15 @@ impl<C: ClockSource> CoopRuntime<C> {
         let state = claim.value().as_ptr();
         // SAFETY: the claim's place holds no state yet, and each field is written once through a
         // pointer to it, where it stays, so no frame moves the state there.
+        // A field added to the state and not written below would be read uninitialised. This names
+        // every field with no `..`, so adding one without naming it here does not compile.
+        let _every_field_is_written = |inner: &RuntimeInner<C>| {
+            let RuntimeInner {
+                executor: _,
+                timers: _,
+                clock: _,
+            } = inner;
+        };
         let inner = unsafe {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);

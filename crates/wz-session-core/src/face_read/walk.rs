@@ -107,8 +107,8 @@ pub trait FaceRx {
     /// Whether the link holds input it already took from its stack.
     fn holds_input(&self) -> bool;
 
-    /// Whether the link's session is established: a unit of a link in its handshake is the last
-    /// of its walk, the face's life bringing the link up at its next look.
+    /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
+    /// its walk, the face's life bringing the link up at its next look.
     fn established(&self) -> bool;
 }
 

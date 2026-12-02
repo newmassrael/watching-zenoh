@@ -718,15 +718,19 @@ type PlacedGroup<K, C, G> = (
     GroupDriverHold<K, G>,
 );
 
-/// `held`, a group's driver the session's links hold, placed in a row of its own: the place the
-/// group's walk sends through and the typed hold on the driver. `None` when the heap has no room
-/// for the row's gate.
+/// `held`, a group's driver the session's links hold, placed on a gate of `gates`, the runtime's
+/// table: the place the group's walk sends through and the typed hold on the driver. `None` when
+/// the heap has no room for another chunk of the table.
 ///
 /// # Safety
 ///
 /// As for `place_held`: every copy of the place is let go of, or never read again, before the
-/// typed hold is dropped, as the group's transmit state does with the pair (`GroupTxCore::placed`).
-unsafe fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
+/// last count on the table goes, the typed hold's among them, as the group's transmit state does
+/// with the pair (`GroupTxCore::placed`).
+unsafe fn place_group<K, C, G>(
+    held: HeldGroup<K, G>,
+    gates: &wz_runtime_coop::gates::GatesRef,
+) -> Option<PlacedGroup<K, C, G>>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,
@@ -734,12 +738,16 @@ where
 {
     // SAFETY: this function's contract is `place_held`'s.
     unsafe {
-        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(held)
+        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(
+            held, gates,
+        )
     }
 }
 
 /// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
-pub(super) type HoldGroup<K, G> = fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
+///
+/// Unsafe to call: the driver's reference is read only while its owner lives (`HoldsLink::hold`).
+pub(super) type HoldGroup<K, G> = unsafe fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
 
 /// A group's transmit state, in the runtime the engine's links run on, over its typed driver, its
 /// sink the type the links' sessions send through (`K`, `SinkOf`): the driver is held as a link of
@@ -1244,6 +1252,9 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The session limits the session's open resolved: the group's replies are held to them.
     pub(super) limits: SessionLimits,
     pub(super) pace: Rc<dyn Pace>,
+    /// A count on the runtime's gate table the group's driver is placed on a gate of
+    /// (`wz_runtime_coop::gates`), which its typed hold keeps.
+    pub(super) gates: wz_runtime_coop::gates::GatesRef,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -1531,6 +1542,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             policy,
             limits,
             pace,
+            gates,
             #[cfg(feature = "queryable")]
             generation,
         } = joining;
@@ -1573,7 +1585,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                         room,
                         link: sender,
                     },
-                    |driver| place_group::<K, C, G>(hold(driver)?),
+                    |driver| place_group::<K, C, G>(hold(driver)?, &gates),
                 )
             })
         }?;
@@ -3809,6 +3821,7 @@ pub(super) fn read_awaited(
 /// thread asks, a stop of the read task, the session's close) is served no later, as zenoh-pico's
 /// read task serves it once its socket's default timeout ends a receive
 /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_CONFIG_SOCKET_TIMEOUT 100`).
+#[cfg(not(wz_round))]
 pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
 
 /// How long a read's wait `on`, bounded at `ms` milliseconds, waits in a group's receive
@@ -5207,6 +5220,7 @@ mod place_tests {
     /// What makes a transmit state over a row's transport, its driver waiting with `pace`.
     fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowCore> {
         move |link| {
+            let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
             let hold: HoldGroup<dyn wz_session_core::link::BoxedLinkDriver, Noted> =
                 <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
                     FaceDriver<Noted>,
@@ -5230,7 +5244,7 @@ mod place_tests {
                             dyn wz_session_core::link::BoxedLinkDriver,
                             Frozen,
                             Noted,
-                        >(hold(driver)?)
+                        >(hold(driver)?, &gates)
                     },
                 )
             }

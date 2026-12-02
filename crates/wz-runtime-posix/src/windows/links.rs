@@ -51,7 +51,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection")
-            .sink;
+            .into_sink();
         assert!(tcp.batch_length_prefixed());
         let ends = tcp.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), std::format!("tcp/127.0.0.1:{port}"));
@@ -59,7 +59,7 @@ mod tests {
         let udp = links
             .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
             .expect("a datagram socket")
-            .sink;
+            .into_sink();
         assert!(!udp.batch_length_prefixed());
     }
 
@@ -76,7 +76,7 @@ mod tests {
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection");
         let on = tcp
-            .pump
+            .pump()
             .input_wait()
             .expect("a stream gives its owner a wait");
         assert!(
@@ -94,7 +94,7 @@ mod tests {
             .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
             .expect("a datagram socket");
         assert!(
-            udp.pump.input_wait().is_some(),
+            udp.pump().input_wait().is_some(),
             "a datagram socket gives one too"
         );
     }

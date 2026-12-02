@@ -595,13 +595,8 @@ pub(crate) unsafe fn ask_snapshot(
     let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
 
     // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
-    // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
-    // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
-    // the session keeps its keys, and judges by the rule a query's door gate judges by.
-    let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
-        Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
-        Err(code) => return code,
-    };
+    // construction from a peer that keeps the protocol; zenoh-pico judges each token all the
+    // same, and so do the snapshot's rows, in the dialect the pico ABI opens its sessions in.
 
     // The place, the cancellation, the callback's ownership and the order they drop in are the
     // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
@@ -613,7 +608,6 @@ pub(crate) unsafe fn ask_snapshot(
         crate::object_slot::Kind::LivelinessGet,
         closure,
         ke,
-        Some(gate),
         token.map(wz_capi_port::cancellation::TokenRef::shared),
         &mut |asked, fan, callback| {
             let ask = wz_capi_port::GetAsk {

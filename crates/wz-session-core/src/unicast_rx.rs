@@ -160,6 +160,12 @@ impl<D, H: core::ops::Deref<Target = crate::step_lend::LendCell<D>>> RouterLend<
         self.0.lend_for(router, f)
     }
 
+    /// [`Self::lend_for`] where one owner lends the place one step at a time
+    /// ([`StepLend::lend_alone_for`](crate::step_lend::StepLend::lend_alone_for)).
+    pub fn lend_alone_for<T>(&self, router: &mut D, f: impl FnOnce() -> T) -> T {
+        self.0.lend_alone_for(router, f)
+    }
+
     /// Whether the Router is lent here now, and not taken out by a call.
     pub fn is_lent(&self) -> bool {
         self.0.is_lent()
@@ -252,6 +258,12 @@ pub struct RxPathCounts {
     /// Units not read at all, the Router the session's links share being held by another receive
     /// (`DatagramPath::RouterHeld`), which a session's one task never makes.
     pub router_held: u32,
+    /// Reliable `Fragment`s left unread until the session's pool has a chain buffer for them
+    /// (`DatagramPath::FragmentHeld`), each counted every time it is found waiting.
+    pub fragment_held: u32,
+    /// Reliable `Fragment`s the pool had no buffer for on a link that keeps no datagram, whose
+    /// session was closed rather than the message lost (`DatagramPath::FragmentClosed`).
+    pub fragment_closed: u32,
 }
 
 #[cfg(feature = "rx-in-place")]
@@ -274,6 +286,8 @@ impl RxPathCounts {
                 &mut self.frame_head_undecodable
             }
             DatagramPath::RouterHeld => &mut self.router_held,
+            DatagramPath::FragmentHeld => &mut self.fragment_held,
+            DatagramPath::FragmentClosed => &mut self.fragment_closed,
         };
         *slot = slot.saturating_add(1);
     }
@@ -368,6 +382,14 @@ impl<Router> UnicastRx<Router> {
     #[cfg(feature = "rx-in-place")]
     pub fn resumes_datagram(&self) -> bool {
         self.reader.resumes()
+    }
+
+    /// Whether that stop was at a reliable fragment that waits for a chain buffer
+    /// ([`DatagramReader::waits_for_buffer`]): the datagram is kept, and is input to read again
+    /// once the Router's staging has a buffer to give, not at once.
+    #[cfg(feature = "rx-in-place")]
+    pub fn waits_for_chain_buffer(&self) -> bool {
+        self.reader.waits_for_buffer()
     }
 }
 

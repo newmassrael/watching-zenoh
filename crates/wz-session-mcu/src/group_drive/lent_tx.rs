@@ -136,13 +136,15 @@ pub type LentCore<C> = GroupTxCore<LentRuntime<C>, LentSink<C>>;
 impl<C: ClockSource> GroupTransmit<C> {
     /// The transmit state of the group `params` describes, framed by the transport's datagram
     /// `budget` (`GroupTransport::frame_budget`) while its JOIN states the group's batch, its
-    /// replies held to `limits`, its driver in a cell of the heap. `None` where the heap refused
-    /// the driver's buffers or its cell.
+    /// replies held to `limits`, its driver in a cell of the heap placed on a gate of `gates`, the
+    /// runtime's table. `None` where the heap refused the driver's buffers, its cell or a chunk of
+    /// the table.
     #[cfg(not(feature = "session-slot"))]
     pub fn new(
         params: &MulticastParams,
         budget: Option<u16>,
         limits: &SessionLimits,
+        gates: &wz_runtime_coop::gates::GatesRef,
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
@@ -150,12 +152,17 @@ impl<C: ClockSource> GroupTransmit<C> {
         // Made just now, the cell has the one handle: the state's typed hold owns it, and its walk
         // sends through the row the hold keeps the driver in.
         let owner = CellOwner::of_only(whole).ok()?;
-        let typed = owner.reference();
+        // SAFETY: the reference goes to the typed hold beside its owner, which reads it while the
+        // owner lives (`TypedHold`).
+        let typed = unsafe { owner.reference() };
         // SAFETY: the place goes whole to the transmit state beside its typed hold, and the state
         // lets its transmit half, the place's one reader, go before the hold
         // (`GroupTxCore::placed`).
         let (place, driver) = unsafe {
-            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>((owner, typed))
+            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>(
+                (owner, typed),
+                gates,
+            )
         }?;
         Some(Self {
             // SAFETY: `driver` is the typed hold `place_held` answered beside `place`, which keeps
@@ -377,7 +384,8 @@ mod tests {
     /// 0), one that leaves ahead of the group's first JOIN, or a beacon that is not a JOIN.
     #[test]
     fn a_transmit_state_kept_by_value_sends_through_its_group_tx() {
-        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD)
+        let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
+        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD, &gates)
             .expect("the heap takes the driver");
         let mut wire = Wire::default();
         assert_eq!(advertised(&transmit, &mut wire), 0, "nothing sent yet");

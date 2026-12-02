@@ -91,6 +91,60 @@ impl ReplyKeyExpr {
             .and_then(|bytes| core::str::from_utf8(bytes).ok())
             .map_or(Self::MatchingQuery, Self::from_parameters)
     }
+
+    /// The mode an inbound query's raw selector parameters express in `dialect`: zenoh's reading
+    /// ([`Self::from_parameter_bytes`]) or zenoh-pico's, which takes only the bare token, bounded
+    /// by the list's ends or its separator, in the list's bytes
+    /// ([`crate::selector_params::has_bare_flag`]).
+    pub fn from_parameter_bytes_in(dialect: ReplyKeyDialect, parameters: Option<&[u8]>) -> Self {
+        match dialect {
+            ReplyKeyDialect::Zenoh => Self::from_parameter_bytes(parameters),
+            ReplyKeyDialect::Pico => {
+                if parameters.is_some_and(|bytes| {
+                    crate::selector_params::has_bare_flag(
+                        bytes,
+                        crate::selector_params::ANYKE_PARAM,
+                    )
+                }) {
+                    Self::Any
+                } else {
+                    Self::MatchingQuery
+                }
+            }
+        }
+    }
+}
+
+/// How a session reads which reply keys a query accepts: a fact of the API a program asks
+/// through, stated by that API's open and moved by no configuration, so the session's own gates
+/// judge as the API promises and no door judges again.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[repr(u8)]
+pub enum ReplyKeyDialect {
+    /// zenoh's, the zenoh-c ABI's and the Rust API's: `_anyke` present in a list that is text,
+    /// with or without a value (`zenoh/src/api/selector.rs` @
+    /// `self.contains_key(REPLY_KEY_EXPR_ANY_SEL_PARAM)`), and a liveliness get's replies handed
+    /// on with no key judged (`zenoh/src/api/session.rs` @
+    /// `if let Some(query) = state.liveliness_queries.get(&interest_id) {`).
+    #[default]
+    Zenoh = 0,
+    /// zenoh-pico's, the pico ABI's: the bare token alone in the list's bytes
+    /// (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`), and each
+    /// token a liveliness get receives judged against the get's key
+    /// (`vendor/zenoh-pico/src/session/liveliness.c` @
+    /// `if (!_z_keyexpr_intersects(&pq->_key, &ke)) {`).
+    Pico,
+}
+
+impl ReplyKeyDialect {
+    /// The replies a liveliness get accepts: every token, where zenoh hands each on unjudged, and
+    /// only those under the asked key, where zenoh-pico judges each one.
+    pub const fn snapshot_accepts(self) -> ReplyKeyExpr {
+        match self {
+            Self::Zenoh => ReplyKeyExpr::Any,
+            Self::Pico => ReplyKeyExpr::MatchingQuery,
+        }
+    }
 }
 
 /// What a pending registration is told about the query it belongs to, borrowed
@@ -194,7 +248,7 @@ impl<P: Storage> ReplyAcceptanceStored<P> {
 
 /// Whether a get whose replies must intersect `gate` admits `reply`, `None` being pico's
 /// `_anyke`: the rule of [`ReplyAcceptanceStored::admits`], over a key however the get keeps it.
-pub(crate) fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
+pub fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
     let Some(keyexpr) = gate else {
         return true;
     };
@@ -338,6 +392,32 @@ mod tests {
             ReplyKeyExpr::from_parameter_bytes(Some(b"\xff;_anyke".as_slice())),
             ReplyKeyExpr::MatchingQuery
         );
+    }
+
+    /// Each dialect reads the token as its API does: zenoh's takes `_anyke` with a value and
+    /// refuses a list that is not text; zenoh-pico's takes only the bare token, in any bytes. Turned
+    /// red by `from_parameter_bytes_in` reading one dialect for the other.
+    #[test]
+    fn each_dialect_reads_the_token_as_its_api_does() {
+        use ReplyKeyDialect::{Pico, Zenoh};
+        let read =
+            |dialect, bytes: &[u8]| ReplyKeyExpr::from_parameter_bytes_in(dialect, Some(bytes));
+        assert_eq!(read(Zenoh, b"_anyke=1"), ReplyKeyExpr::Any);
+        assert_eq!(read(Pico, b"_anyke=1"), ReplyKeyExpr::MatchingQuery);
+        assert_eq!(read(Zenoh, b"\xff;_anyke"), ReplyKeyExpr::MatchingQuery);
+        assert_eq!(read(Pico, b"\xff;_anyke"), ReplyKeyExpr::Any);
+        for dialect in [Zenoh, Pico] {
+            assert_eq!(read(dialect, b"_max=5;_anyke"), ReplyKeyExpr::Any);
+            assert_eq!(read(dialect, b"no_anyke"), ReplyKeyExpr::MatchingQuery);
+            assert_eq!(read(dialect, b"_anykey=1"), ReplyKeyExpr::MatchingQuery);
+            assert_eq!(
+                ReplyKeyExpr::from_parameter_bytes_in(dialect, None),
+                ReplyKeyExpr::MatchingQuery
+            );
+        }
+        assert_eq!(ReplyKeyDialect::default(), Zenoh);
+        assert_eq!(Pico.snapshot_accepts(), ReplyKeyExpr::MatchingQuery);
+        assert_eq!(Zenoh.snapshot_accepts(), ReplyKeyExpr::Any);
     }
 
     #[test]

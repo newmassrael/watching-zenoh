@@ -354,11 +354,41 @@ pub struct ReplayRoundPolicy<A: ReplayRoundActions + 'static> {
 }
 
 impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
+
     const fn build(session_id: &'static str, actions: A) -> Self {
         Self {
-            actions,
-            session_id,
+            actions: actions,
+
+            session_id: session_id,
+
+
         }
+    }
+
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> &'s mut Self {
+        let sce_policy = sce_slot.as_mut_ptr();
+        // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
+        // policy and aligned for it; each field is written exactly once, through
+        // its own address, so no reference to memory not yet written is formed.
+        unsafe {
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).actions), || actions);
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || session_id);
+
+
+        }
+        let _every_field_is_listed = |sce_policy: &Self| {
+            let Self {
+                actions: _,
+
+                session_id: _,
+
+
+            } = sce_policy;
+        };
+        // SAFETY: every field was written above, and the check beside the writes
+        // makes that a property of the source.
+        unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -391,8 +421,21 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
     pub fn new_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_session_id`](Self::new_with_session_id), built in `slot` with
+    /// no copy of it on any stack (docs/adr/0175): the policy an engine is built
+    /// around in its own slot (`Engine::new_in_place_with`,
+    /// `Engine::new_boxed_with`).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) with a host that only
@@ -403,7 +446,17 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     ///
     /// As [`new_with_session_id`](Self::new_with_session_id).
     pub fn new_simulated_with_session_id(session_id: &'static str, actions: A) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_simulated_with_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_session_id`](Self::new_simulated_with_session_id),
+    /// built in `slot`.
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id).
+    pub fn new_simulated_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str, actions: A) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?, actions))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
@@ -412,15 +465,27 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     /// compile error and the program carries no run-time check of it.
     /// A host whose `REALIZATION` is `Simulates` does not compile here.
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
+    /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
         let () = Self::HOST_PERFORMS_DUTIES;
-        Self::build(session_id.as_str(), actions)
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// [`new_with_checked_session_id`](Self::new_with_checked_session_id) with a
     /// host that only simulates its duties — a recorder, a test double — as the
     /// caller's statement that it means to.
     pub fn new_simulated_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> Self {
-        Self::build(session_id.as_str(), actions)
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_simulated_with_checked_session_id_in_place(slot, session_id, actions))
+    }
+
+    /// [`new_simulated_with_checked_session_id`](Self::new_simulated_with_checked_session_id),
+    /// built in `slot`.
+    pub fn new_simulated_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId, actions: A) -> &'s mut Self {
+        Self::build_in_place(slot, session_id.as_str(), actions)
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id), in a constant
@@ -716,50 +781,10 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 // SCE-MAP: replay_round.scxml:61 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
-            ReplayRoundState::ID_Abandoned => {
-                // SCE-MAP: replay_round.scxml:97 :: Abandoned :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="abandon">
-            self.actions.abandon();
-
-                }
-            }
-            ReplayRoundState::ID_Answering => {
-                // SCE-MAP: replay_round.scxml:87 :: Answering :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="progress">
-            self.actions.progress();
-
-                }
-            }
-            ReplayRoundState::ID_Asking => {
-                // SCE-MAP: replay_round.scxml:76 :: Asking :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="begin_round">
-            self.actions.begin_round();
-
-                }
-            }
-            ReplayRoundState::ID_Live => {
-                // SCE-MAP: replay_round.scxml:104 :: Live :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="go_live">
-            self.actions.go_live();
-
-                }
-            }
+            ReplayRoundState::ID_Abandoned => self.sce_on_entry_Abandoned(sce_event_data, engine, is_default_entry),
+            ReplayRoundState::ID_Answering => self.sce_on_entry_Answering(sce_event_data, engine, is_default_entry),
+            ReplayRoundState::ID_Asking => self.sce_on_entry_Asking(sce_event_data, engine, is_default_entry),
+            ReplayRoundState::ID_Live => self.sce_on_entry_Live(sce_event_data, engine, is_default_entry),
             _ => {}
         }
     }
@@ -805,10 +830,78 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     }
 
 
+
     // docs/adr/0045: this session's own id, the one its host gave.
     fn own_session_id(&self) -> &str {
         self.session_id
     }
+}
+
+// docs/adr/0175, D8: what entering and exiting each state runs and each
+// transition's content, a function each, which the hooks above call by the
+// state's or the transition's number. A hook holds no content of its own, so
+// the stack a step needs is the content it runs.
+impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
+
+
+    // W3C SCXML 3.7: what entering `Abandoned` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Abandoned(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: replay_round.scxml:97 :: Abandoned :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="abandon">
+            self.actions.abandon();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `Answering` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Answering(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: replay_round.scxml:87 :: Answering :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="progress">
+            self.actions.progress();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `Asking` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Asking(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: replay_round.scxml:76 :: Asking :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="begin_round">
+            self.actions.begin_round();
+
+                }
+    }
+
+    // W3C SCXML 3.7: what entering `Live` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Live(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+                // SCE-MAP: replay_round.scxml:104 :: Live :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="go_live">
+            self.actions.go_live();
+
+                }
+    }
+
+
+
 }
 
 
@@ -828,30 +921,46 @@ pub type ReplayRoundMachine<A> = ReplayRoundCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     fn sce_enter_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="begin_round">
             self.actions.begin_round();
+
+        }
     }
 
     fn sce_enter_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="progress">
             self.actions.progress();
+
+        }
     }
 
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abandon">
             self.actions.abandon();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="go_live">
             self.actions.go_live();
+
+        }
     }
 
 }

@@ -59,21 +59,26 @@
 //!   binds no port and holds none. Where the tables take their memory on use none of them is laid
 //!   out: the ports take rows and buffers of the heap counted to the same (`HeapPorts`);
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
-//!   table for the session, as many as its `REASSEMBLY_CHAINS` for each face read where it lies
-//!   (under the build's; by default one for each reliability a peer has a chain open in and one for
-//!   the rejoined message the round reads where its chain lay, `SESSION_CHAIN_BUFFERS` of
-//!   `wz_runtime_coop::reassembly_rx`), a face's chains open at once held to that share, a
-//!   first fragment that finds none free refused and counted (`LentStaging::refused` of
-//!   `wz_session_core::chain_staging`), each buffer claimed when a chain's first fragment arrives and
-//!   given back when the chain ends or the round lets its message go, each as long as the largest message the session
-//!   rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a chain past it is ended at, as pico
-//!   ends one), with the flags that say which are lent (`TransportRows::lent_from`), lent
-//!   with the links' tables. Where the tables take their memory on use none is laid out: each
-//!   chain takes a buffer of its own of that length at its first fragment, counted against a
-//!   table of the same count, which a kept message holds its buffer out of as it holds a lent
-//!   cell, a face's chains open at once held to the same share, and a buffer the allocator
-//!   refuses is refused and counted as one the table had none free for (`OwnStaging` of
-//!   `wz_session_core::chain_staging`);
+//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
+//!   chains are as many as the messages rejoined at once, which the face bound does not set. By
+//!   default one for each reliability a peer has a chain open in and one for the rejoined
+//!   message the round reads where its chain lay (`SESSION_CHAIN_BUFFERS` of
+//!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
+//!   `face_chains` open at once, so one face never takes the whole of it. A reliable first
+//!   fragment that finds none free is left unread where its link keeps it until a buffer is
+//!   given back (`wz_session_core::drive`, `DatagramPath::FragmentHeld`); a best-effort one is
+//!   refused and counted (`LentStaging::refused` of `wz_session_core::chain_staging`) and its
+//!   message dropped, the link kept either way. Each buffer is claimed when a chain's first
+//!   fragment arrives and given back when the chain ends, times out or the round lets its message
+//!   go, and when its face's link is lost; each as long as the
+//!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
+//!   chain past it is ended at, as pico ends one), with the flags that say which are lent
+//!   (`TransportRows::lent_from`), lent with the links' tables. Where the tables take their
+//!   memory on use none is laid out: each chain takes a buffer of its own of that length at its
+//!   first fragment, counted against a table of the same count, which a kept message holds its
+//!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
+//!   `face_chains`, and a buffer the allocator refuses is refused and counted as one the table had
+//!   none free for (`OwnStaging` of `wz_session_core::chain_staging`);
 //! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
 //!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
 //!   each a link's batch long, with their flags and a row beside each for the rest of the
@@ -315,6 +320,7 @@ pub enum ArenaPart {
     LinkGates,
     LinkActionsFlags,
     LinkActions,
+    LinkRowGates,
     SessionHandleFlag,
     SessionHandle,
     QuerierPlaceFlags,
@@ -414,6 +420,7 @@ impl ArenaPart {
             Self::LinkGates => ("link gates", LINK_BASIS),
             Self::LinkActionsFlags => ("link actions flags", LINK_BASIS),
             Self::LinkActions => ("link actions", LINK_BASIS),
+            Self::LinkRowGates => ("link row gates", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
@@ -566,7 +573,10 @@ const OWED_ROWS: usize = (cfg!(all(
 const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
-const CELL_ROWS: usize = 6;
+const CELL_ROWS: usize = 6 + ROW_GATE_ROWS;
+/// The gates of the links that run as tasks, one for each link, in the session's gate table
+/// (`TransportState::row_gates`): only where links run as tasks and the arena lends them.
+const ROW_GATE_ROWS: usize = (cfg!(wz_round) && !cfg!(wz_on_use)) as usize;
 /// The ABI's handle's flag and place ([`ArenaPlan::holding`]): none where the tables take their
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
@@ -1621,7 +1631,7 @@ pub struct TransportRows {
     link_bytes: usize,
     /// The length of each buffer a link stages a fragmented message's chain in.
     reassembly_bytes: usize,
-    /// How many such buffers, in the one table the session's links share (`REASSEMBLY_CHAINS`).
+    /// How many such buffers, in the one pool the session's faces share (`REASSEMBLY_CHAINS`).
     reassembly_chains: usize,
     /// The most chains one face's Router holds open at once (`face_chains`).
     face_chains: usize,
@@ -1656,6 +1666,13 @@ pub struct TransportRows {
 /// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
 #[cfg(not(wz_on_use))]
 pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+
+/// A gate of the session's gate table: a word of the session's lock kind
+/// (`wz_runtime_coop::sync::LockKind::Word`).
+#[cfg(wz_round)]
+pub(crate) type RowGateOf = wz_session_core::row_link::RowGate<
+    <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+>;
 
 /// The flag of the count of the outbound slots a listening session's links share where the tables
 /// take their memory on use: the links' kind's (`TransportRows::bound_links`).
@@ -1697,6 +1714,12 @@ pub(crate) struct TransportTables {
     /// tables take their memory on use, its own, counted to the plan's.
     #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
     pub(crate) handed: HandedTable,
+    /// The session's gate table, one gate for each link that runs as a task: lent after the links'
+    /// cells where the plan laid out the table of their actions, empty otherwise.
+    #[cfg(all(wz_round, not(wz_on_use)))]
+    pub(crate) row_gates: wz_session_core::row_link::GateTable<
+        <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+    >,
 }
 
 impl TransportRows {
@@ -1736,6 +1759,8 @@ impl TransportRows {
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
             cells: self.cells_from(lend),
+            #[cfg(wz_round)]
+            row_gates: self.row_gates_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
             reassembly: LentChainTable::over(
@@ -1821,6 +1846,27 @@ impl TransportRows {
             }
         }
         LinkCells::from_array(cells)
+    }
+
+    /// The session's gate table, lent by `lend` after the links' cells: a gate for each link the
+    /// session may hold where the plan laid out the table of their actions, which a link that runs
+    /// as a task is made with; no gate where it laid out none.
+    #[cfg(all(wz_round, not(wz_on_use)))]
+    fn row_gates_from(
+        &self,
+        lend: &mut TableLender<'_>,
+    ) -> wz_session_core::row_link::GateTable<<SessionLock as wz_runtime_coop::sync::LockKind>::Word>
+    {
+        if !self.cells_held.places().any(|at| at == 2) {
+            return wz_session_core::row_link::GateTable::EMPTY;
+        }
+        // SAFETY: the rows are the arena's, lent for the session's life to the gate table alone,
+        // which the session keeps beside every link that holds a place on its gates.
+        unsafe {
+            wz_session_core::row_link::GateTable::of_lent(
+                lend.table::<RowGateOf, { usize::MAX }>(self.links),
+            )
+        }
     }
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
@@ -2336,16 +2382,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaLimit::PicoFragMaxBytes,
             limits.pico_frag_max_bytes(),
         );
-        // A face's share of the session's one table of chains, which bounds the chains its Router
-        // holds open; the table is laid out once the faces are counted.
-        let share = match reassembly_chains(limits) {
-            Ok(share) => share,
+        // The session's one pool of chains, which every face's Router claims from and which bounds
+        // the chains a Router holds open; laid out once, whatever the faces.
+        let pool = match reassembly_pool(limits) {
+            Ok(pool) => pool,
             Err(refused) => {
                 self.refuse(refused);
                 0
             }
         };
-        self.transport.face_chains = face_chains(share);
+        self.transport.reassembly_chains = pool;
+        self.transport.face_chains = face_chains(pool);
         // The links' receive buffers and outbound slots, as a report reads them (`link_buffers`).
         #[cfg(not(wz_on_use))]
         match pooled_buffers(links, limits) {
@@ -2384,11 +2431,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             Quota::at_most(limits.key_arena_bytes()),
         );
         let faces = self.sized(shape.faces());
-        // The table of chains, as a report reads it (`link_buffers`).
-        match chain_table(share, FacePeers::sets_of(faces, shape.dial_role())) {
-            Some(chains) => self.transport.reassembly_chains = chains,
-            None => self.refuse(ArenaRefused::TooLarge),
-        }
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
         // (`TransportRows::lent_from`): one row of the plan, the two tables' spans. Where the
@@ -2851,7 +2893,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// The links the session may hold at once ([`links_of`]), whose buffers the plan holds: the
     /// rows of the session's link admission too.
-    #[cfg(feature = "listen")]
     pub fn links(&self) -> usize {
         self.transport.links
     }
@@ -3144,6 +3185,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             gate: self.lay_cell_table(1, gate, laid.gate, bytes.gate),
             actions: self.lay_cell_table(2, actions, laid.actions, bytes.actions),
         };
+        // A link that runs as a task sends through a gate of the session's gate table, laid out
+        // with the table of the actions it sends: one for each link the session may hold.
+        #[cfg(wz_round)]
+        if laid.actions == 0 && bytes.actions != 0 {
+            let rows = self.sized(Arena::table_bytes::<RowGateOf>(self.transport.links));
+            self.put(ArenaPart::LinkRowGates, 1, rows);
+        }
     }
 
     /// The bytes of the table of cells at `at` of [`LinkCells::into_array`]'s order, of the parts
@@ -3371,30 +3419,23 @@ pub struct LinkBuffers {
     pub transmit: usize,
     /// The bytes of each receive buffer and of each slot: the batch the session advertises.
     pub bytes: usize,
-    /// The reassembly buffers of the session's one table, which its links share: its stated
-    /// share for each face read where it lies.
+    /// The reassembly buffers of the session's one pool, which its faces share: its stated
+    /// `REASSEMBLY_CHAINS`, whatever the faces.
     pub chains: usize,
 }
 
-/// The buffers of the links of a session that holds `links` links at most, admits `beside` faces
-/// besides its dial role's (its [`CoopConfig::max_faces`] and the groups it joins) and
-/// advertises `batch` under `limits`: what its plan lays out for them, from the same reckoning
+/// The buffers of the links of a session that holds `links` links at most and advertises `batch`
+/// under `limits`: what its plan lays out for them, from the same reckoning
 /// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves.
-/// Refused as the plan refuses the batch, a pool's limit or the table of chains.
+/// Refused as the plan refuses the batch or a pool's limit.
 pub const fn link_buffers(
     links: usize,
-    beside: usize,
     batch: u16,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
     let bytes = tried!(link_batch(batch, limits));
     let (receive, transmit) = tried!(pooled_buffers(links, limits));
-    let share = tried!(reassembly_chains(limits));
-    // The face table's places: the dial role's, whether or not it dials, and one for each face
-    // besides (`FacePeers::sets`).
-    let Some(chains) = chain_table(share, beside.saturating_add(1)) else {
-        return Err(ArenaRefused::TooLarge);
-    };
+    let chains = tried!(reassembly_pool(limits));
     Ok(LinkBuffers {
         receive,
         transmit,
@@ -3403,11 +3444,12 @@ pub const fn link_buffers(
     })
 }
 
-/// A face's share of the session's one table of chains under `limits`: its `REASSEMBLY_CHAINS`,
-/// held under the build's value, which a session lowers and never raises, so a value over it is
-/// refused under its own name. However many links the face holds, as a chain is claimed from the
-/// table and not from a link's own buffers.
-const fn reassembly_chains(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+/// The buffers of the session's one pool of chains under `limits`: its `REASSEMBLY_CHAINS`, held
+/// under the build's value, which a session lowers and never raises, so a value over it is refused
+/// under its own name. However many faces and links the session holds: a chain is claimed from the
+/// pool for as long as its message is being rejoined, so the pool bounds the messages rejoined at
+/// once, which grow with the traffic and not with the face bound.
+const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     lent::<{ caps::REASSEMBLY_CHAINS }>(ArenaLimit::ReassemblyChains, limits.reassembly_chains())
 }
 
@@ -3815,37 +3857,14 @@ pub const fn admitted_faces(limits: &SessionLimits) -> Result<usize, ArenaRefuse
 /// its dial role's face alone, in a table of one place (`wz_runtime_coop::faces::OneRow`).
 pub(crate) const TAKES_FACES: bool = cfg!(any(feature = "listen", feature = "group"));
 
-/// The faces of the face table's `sets` places that are read where they lie, each with a read
-/// slot, a send place and a share of the chain buffers of its own (`crate::engine::direct`):
-/// every place where the session listens, whose ports' connections and attaches take the places
-/// past the dial role's, and the dial role's alone otherwise. A group's session stages its chains
-/// itself, so its place is lent no share, its row of the read slots' table
-/// (`ArenaPlan::lay_direct_faces`) holding that session. Where the links are tasks (`wz_round`)
-/// they stage into the session's one Router, which reads them all.
-const fn read_faces(sets: usize) -> usize {
-    if cfg!(feature = "listen") && !cfg!(wz_round) {
-        sets
-    } else {
-        1
-    }
-}
-
-/// The buffers of the session's one table of chains: `share` for each face read where it lies
-/// among the face table's `sets` places (`read_faces`), so the chains of one face never take
-/// another's buffers. `None` past the address space. The one reckoning of the plan's table and of
-/// a report's (`link_buffers`).
-const fn chain_table(share: usize, sets: usize) -> Option<usize> {
-    share.checked_mul(read_faces(sets))
-}
-
-/// The most chains one face's Router holds open at once where its share of the session's one
-/// table is `share` buffers: the share, up to the chains a Router stages at once
-/// (`LENT_CHAINS`). The build's share is one more than those, for the rejoined message a face's
-/// read keeps out of the table while it reads it where it lies (`SESSION_CHAIN_BUFFERS` of
-/// `wz_runtime_coop::reassembly_rx`); a share a session lowers bounds the chains themselves, so
-/// a session that states one rejoins one chain at a time.
-const fn face_chains(share: usize) -> usize {
-    least(share, LENT_CHAINS)
+/// The most chains one face's Router holds open at once in a session whose pool of chains is
+/// `pool` buffers: the pool, up to the chains a Router stages at once (`LENT_CHAINS`), so one
+/// face never holds the whole of a pool larger than that. The build's pool is one more than those,
+/// for the rejoined message a face's read keeps out of the pool while it reads it where it lies
+/// (`SESSION_CHAIN_BUFFERS` of `wz_runtime_coop::reassembly_rx`); a pool a session lowers bounds
+/// the chains themselves, so a session that states one rejoins one chain at a time.
+const fn face_chains(pool: usize) -> usize {
+    least(pool, LENT_CHAINS)
 }
 
 /// The inbound links in their handshake at once that `limits` admit: the session's
@@ -5171,15 +5190,22 @@ mod tests {
         plan.holding_cells(asked).expect("the cells fit");
         plan.holding_cells(asked).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        assert_eq!(
-            parts,
-            [
-                "link cell flags",
-                "link cells",
-                "link actions flags",
-                "link actions"
-            ]
-        );
+        // Where links run as tasks the session's gate table is laid out with the actions' cells.
+        let gate_table: &[&str] = if cfg!(wz_round) {
+            &["link row gates"]
+        } else {
+            &[]
+        };
+        let expected: alloc::vec::Vec<&str> = [
+            "link cell flags",
+            "link cells",
+            "link actions flags",
+            "link actions",
+        ]
+        .into_iter()
+        .chain(gate_table.iter().copied())
+        .collect();
+        assert_eq!(parts, expected);
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
         assert_eq!(plan.rows().nth(3).map(|row| row.entry_bytes), Some(56));

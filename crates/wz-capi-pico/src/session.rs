@@ -2336,6 +2336,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             // is the pair a zenoh peer's open waits on. R3093 -- it was `false`, and a zenoh
             // peer that dialled this ABI's listener waited out `scouting/delay`.
             initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
+            // zenoh-pico reads which reply keys a query accepts by its bare `_anyke` alone, and
+            // judges each token of a liveliness get against its key.
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
             // zenoh-pico has no gossip: its peers are introduced by scouting alone.
             gossip: None,
             // Its one listener's bind failing has always failed the open, at the first attempt.
@@ -3456,6 +3459,9 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 // A peer this session meets as a peer is told the Final of the initial interest
                 // after its replay, as on the tokio engine.
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
+                // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
+                // bare `_anyke`, and each token of a liveliness get judged against its key.
+                reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
             },
             endpoints: unicast_endpoints(&stated_texts, found),
         },
@@ -4821,13 +4827,13 @@ mod build_numbers {
             |limits| {
                 let memory = memory_basis(None, true, &tx_queue(&limits), &limits).report();
                 let reassembly = memory_row(&memory, c"link reassembly");
-                // Two for the dial's link on the tokio engine; the session's one table on the
+                // Two for the dial's link on the tokio engine; the session's one pool on the
                 // cooperative engine.
                 #[cfg(feature = "engine-tokio")]
                 let chains = 2;
                 #[cfg(not(feature = "engine-tokio"))]
                 let chains =
-                    wz_capi_coop::arena::link_buffers(1, 0, pico_unicast_batch(&limits), &limits)
+                    wz_capi_coop::arena::link_buffers(1, pico_unicast_batch(&limits), &limits)
                         .expect("the snapshot's batch")
                         .chains;
                 assert_eq!(

@@ -41,7 +41,9 @@ pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
         return None;
     }
     let mut cursor = SceCursor::new(bytes);
-    let view = TransportJoinView::decode(&mut cursor).ok()?;
+    let mut view = TransportJoinView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_JOIN);
+    TransportJoinView::decode_with(&mut cursor, &mut view, hook).ok()?;
     // The cursor reads within `bytes`, so what remains is at most them.
     Some((view, bytes.len().saturating_sub(cursor.remaining())))
 }

@@ -470,6 +470,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // The payload bound a job's replies are held to: the session's, read without the
         // observer's lock, since the job runs outside it.
         let reply_bounds = self.reply_bounds;
+        // How the session reads which reply keys a query accepts, read as the bound is.
+        let reply_keys = self.reply_keys;
         let sink = move |view: &dyn QueryView, _out: &mut dyn ReplyOut| {
             // The registry-provided responder (`_out`, bound to the
             // observer's pending_replies) is deliberately unused: the
@@ -553,7 +555,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     let mut responder = wz_session_core::query::QueryResponder::new(
                         owned.rid,
                         owned.keyexpr.clone(),
-                        wz_session_core::reply_acceptance::ReplyKeyExpr::from_parameter_bytes(
+                        wz_session_core::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
+                            reply_keys,
                             owned.parameters.as_deref(),
                         ),
                         owned.qos,

@@ -212,8 +212,13 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms);
         Self {
             socket: bind_session_rx(link, own_port).expect("bind member"),
-            transmit: GroupTransmit::new(&params, None, &params.limits)
-                .expect("the heap takes the member's driver"),
+            transmit: GroupTransmit::new(
+                &params,
+                None,
+                &params.limits,
+                &wz_runtime_coop::gates::new_gates().expect("the heap has room"),
+            )
+            .expect("the heap takes the member's driver"),
             group: SESSION_MULTICAST_GROUP_DEFAULT,
             port: group_port,
         }

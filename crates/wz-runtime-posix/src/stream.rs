@@ -9,11 +9,16 @@
 //! direction ([`StreamListen`]): the port a node accepts connections on, yielding the same
 //! socket. Nothing here allocates: the socket is a file descriptor and its two ends.
 //!
-//! The socket blocks on a write and never on a read: a write returns once the kernel has taken
-//! every byte (a length and its batch go out in one `sendmsg`), and a read is `MSG_DONTWAIT`, the
-//! loop's wait being the `poll` of [`StreamSocket::wait_readable`]. `TCP_NODELAY` is set, as
-//! zenoh and zenoh-pico set it on every TCP link: a batch is written whole, and holding it back
-//! for the next would only delay it.
+//! The socket never blocks once it is connected or accepted: a write takes what the kernel has
+//! room for ([`StreamSocket::WRITES_NOW`], `EAGAIN` being nothing taken) and a read what is
+//! queued, the waits being the `poll` of [`StreamSocket::wait_readable`] and of
+//! [`StreamSocket::wait_writable`]. The descriptor's `O_NONBLOCK` says so, and not a flag of each
+//! send: Darwin's send(2) names no `MSG_DONTWAIT`, and XNU waits for room on a socket not marked
+//! non-blocking whatever the send passed (`bsd/kern/uipc_socket.c` @
+//! `if ((so->so_state & SS_NBIO) || (flags & MSG_NBIO) ||`), so a send on a blocking descriptor
+//! there waited for as long as the peer did not read. `TCP_NODELAY` is set, as zenoh and
+//! zenoh-pico set it on every TCP link: a batch is written whole, and holding it back for the next
+//! would only delay it.
 
 use core::ffi::c_int;
 use core::net::SocketAddr;
@@ -46,14 +51,14 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, PosixNetError> {
     open_socket(family_of(at), libc::SOCK_STREAM).map_err(PosixNetError::Socket)
 }
 
-/// The flags of a stream's send: it does not wait (`MSG_DONTWAIT`), and a peer that closed the
-/// stream is the send's `EPIPE` and not a SIGPIPE (`MSG_NOSIGNAL`; on macOS the socket's
-/// `SO_NOSIGPIPE`, set when it is made or accepted, says it instead).
+/// The flags of a stream's send: a peer that closed the stream is the send's `EPIPE` and not a
+/// SIGPIPE (`MSG_NOSIGNAL`; on macOS the socket's `SO_NOSIGPIPE`, set when it is made or
+/// accepted, says it instead). That the send does not wait is the descriptor's `O_NONBLOCK`.
 #[cfg(not(target_os = "macos"))]
-const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT;
+const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
 /// See the form of this constant for the other hosts.
 #[cfg(target_os = "macos")]
-const SEND_FLAGS: c_int = libc::MSG_DONTWAIT;
+const SEND_FLAGS: c_int = 0;
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the kernel has
 /// no socket of is permanent for the locator, no descriptor left is worth a later try, a port
@@ -69,7 +74,8 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
 }
 
 impl PosixTcpSocket {
-    /// Connect to `to`, blocking until the connection is made or refused.
+    /// Connect to `to`, blocking until the connection is made or refused; the stream does not
+    /// block from then on.
     pub fn connect(to: SocketAddr) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
@@ -80,6 +86,7 @@ impl PosixTcpSocket {
         };
         set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
         call_at(fd, to, libc::connect).map_err(PosixNetError::Connect)?;
+        set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         this.learn_ends()?;
         Ok(this)
     }
@@ -103,8 +110,9 @@ impl PosixTcpSocket {
 
 impl PosixTcpSocket {
     /// Begin a connection to `to` and return without waiting for it: the socket is non-blocking
-    /// until [`StreamSocket::connected`] finds the connection made, and blocking from then on, as
-    /// a socket [`Self::connect`] made is. A refusal the kernel knows at once is the error here.
+    /// from here on, as a socket [`Self::connect`] made is once connected, and
+    /// [`StreamSocket::connected`] tells when the connection is made. A refusal the kernel knows at
+    /// once is the error here.
     pub fn connect_started(to: SocketAddr) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
@@ -344,10 +352,10 @@ impl StreamListen for PosixTcpListener {
         };
         // A connection reset between the accept and these calls is one that gave up: nothing to
         // take, and the close above is the answer its peer already has. The accepted socket is
-        // close-on-exec and blocking, as a dialled one is: its reads are `MSG_DONTWAIT` and its
-        // writes wait for the kernel.
+        // close-on-exec and non-blocking, as a dialled one is; the flag is set, not inherited,
+        // since a BSD accept passes the listener's `O_NONBLOCK` on and Linux's does not.
         if set_close_on_exec(fd).is_err()
-            || set_nonblocking(fd, false).is_err()
+            || set_nonblocking(fd, true).is_err()
             || set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).is_err()
         {
             return Ok(None);
@@ -403,7 +411,7 @@ impl StreamSocket for PosixTcpSocket {
 
     const WRITES_NOW: bool = true;
 
-    // One `send` that does not wait (`SEND_FLAGS`), taken again when a signal interrupts it: the
+    // One `send` on the non-blocking descriptor, taken again when a signal interrupts it: the
     // stack takes what its buffer has room for at that moment, and a buffer with none is `EAGAIN`,
     // read as nothing taken. A peer that closed the stream is an error here, not a SIGPIPE.
     fn write(&self, bytes: &[u8]) -> Result<usize, PosixNetError> {
@@ -431,7 +439,6 @@ impl StreamSocket for PosixTcpSocket {
             0 => {}
             refused => return Err(PosixNetError::Connect(refused)),
         }
-        set_nonblocking(self.fd, false).map_err(PosixNetError::NonBlocking)?;
         self.learn_ends()?;
         Ok(true)
     }
@@ -702,6 +709,41 @@ mod tests {
         assert!(written > 0, "the stream took bytes before it filled");
     }
 
+    /// Whether `fd` is non-blocking (its `O_NONBLOCK` read back).
+    fn non_blocking(fd: c_int) -> bool {
+        // SAFETY: plain system call with value arguments.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        assert!(flags >= 0, "the kernel reads the flags back");
+        flags & libc::O_NONBLOCK != 0
+    }
+
+    /// A stream is non-blocking once it carries bytes, dialled, made from a connect begun without
+    /// waiting, or accepted: a send to a stream the peer does not read then answers nothing taken
+    /// at once on every host, where macOS's send waits for room on a blocking descriptor whatever
+    /// flag it passes. Turned red by a connect, a made connect or an accept that leaves the
+    /// descriptor blocking.
+    #[test]
+    fn a_dialled_a_made_and_an_accepted_stream_never_block() {
+        use std::time::{Duration, Instant};
+
+        let (near, _far) = pair();
+        assert!(non_blocking(near.fd), "a dialled stream");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let mut made = PosixTcpSocket::connect_started(listener.local_addr().expect("its port"))
+            .expect("a connect begun");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !made.connected().expect("the connect is not refused") {
+            assert!(Instant::now() < until, "the connect was never made");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(non_blocking(made.fd), "a stream made from a connect begun");
+
+        let (listening, port) = listening();
+        let _dialler = std_connect(port);
+        assert!(non_blocking(accepted(&listening).fd), "an accepted stream");
+    }
+
     /// A timed wait for room measures its time on the host's clock: room on an empty stream is
     /// found well inside the wait, and a stream the peer does not read is waited on for about the
     /// whole of it.
@@ -881,35 +923,26 @@ mod tests {
         assert_ne!(ip_ends(&near).0.port(), 0);
     }
 
-    /// A loopback port that refuses every connect for as long as the value lives: a TCP socket
-    /// bound and never listening, which holds the number so no other `bind(:0)` is handed it.
-    /// The guard `wz_runtime_tokio_test_support::refusing_port` is, over this crate's own libc:
-    /// that crate pulls the tokio runtime, and with it `wz-session-core/alloc`, which feature
-    /// unification would put into this crate's no-allocator test build.
+    /// A loopback port that refuses every connect for as long as the value lives: this end's port
+    /// of a connection held open, its listener gone. The connection holds the number, so no other
+    /// `bind(:0)` is handed it, and no socket listens on it, so a SYN from any other end matches
+    /// none and is answered with a reset on every host. A socket bound and never listening, which
+    /// Linux answers so too, is no such port on macOS: XNU drops a SYN that finds a socket in the
+    /// CLOSED state without a reset, as 4.4BSD did (`bsd/netinet/tcp_input.c` @
+    /// `if (tp->t_state == TCPS_CLOSED) {`), and a connect to it waits out the kernel's time for
+    /// an answer. Over this crate's own sockets, and not a guard of a crate that pulls the tokio
+    /// runtime, and with it `wz-session-core/alloc`, which feature unification would put into this
+    /// crate's no-allocator test build.
     struct RefusingPort {
-        fd: c_int,
+        _held: (PosixTcpSocket, TcpStream),
         port: u16,
     }
 
     impl RefusingPort {
         fn hold() -> Self {
-            let fd = open_socket(libc::AF_INET, libc::SOCK_STREAM).expect("a TCP socket");
-            assert_eq!(
-                call_at(fd, at(0), libc::bind),
-                Ok(()),
-                "bind without listen"
-            );
-            let port = name_of(fd, libc::getsockname)
-                .expect("the bound number")
-                .port();
-            Self { fd, port }
-        }
-    }
-
-    impl Drop for RefusingPort {
-        fn drop(&mut self) {
-            // SAFETY: `fd` is this guard's own descriptor, closed exactly once.
-            unsafe { libc::close(self.fd) };
+            let held = pair();
+            let port = ip_ends(&held.0).0.port();
+            Self { _held: held, port }
         }
     }
 
@@ -960,9 +993,20 @@ mod tests {
         }
     }
 
+    /// A connect to a port nobody listens on is refused. CONTROL: the port is held, so the
+    /// refusal is the port's answer and not that of a number another test was handed. Turned red
+    /// on macOS by a port held by a socket bound and never listening, whose connect times out.
     #[test]
     fn a_connection_to_a_closed_port_is_refused() {
         let held = RefusingPort::hold();
+        let other = open_socket(libc::AF_INET, libc::SOCK_STREAM).expect("a TCP socket");
+        assert_eq!(
+            call_at(other, at(held.port), libc::bind),
+            Err(libc::EADDRINUSE),
+            "CONTROL: the port is held"
+        );
+        // SAFETY: `other` is this test's own descriptor, closed exactly once.
+        unsafe { libc::close(other) };
         match PosixTcpSocket::connect(at(held.port)) {
             Err(PosixNetError::Connect(e)) => assert_eq!(e, libc::ECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
@@ -1135,7 +1179,7 @@ mod tests {
         assert_eq!(
             near.try_read(&mut buf),
             Ok(None),
-            "the listener's own non-blocking flag is not the connection's, and a read is MSG_DONTWAIT"
+            "a read with nothing queued answers at once"
         );
         far.write_all(b"hello").expect("a write");
         assert_eq!(read_exactly(&near, 5), b"hello");

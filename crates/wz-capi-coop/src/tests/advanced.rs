@@ -8,22 +8,35 @@
 //! here on the engine it is for: the gap recovery, the heartbeat, the periodic re-ask and the
 //! detection of a publisher that appears late. The engine reads nothing between two steps, so
 //! what each test waits for is the host's own jobs run from the call that steps the session.
+//!
+//! The subscriber's machine is held as a column of its row, which only a build of the advanced
+//! plane (`advanced`) keeps; a build without it refuses the subscriber by name.
 
+#[cfg(feature = "advanced")]
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "advanced")]
 use std::time::Duration;
 
-use wz_ext_pubsub::advanced_subscriber::{
-    AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
-};
+#[cfg(not(feature = "advanced"))]
+use wz_ext_pubsub::advanced_subscriber::HostError;
+use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscriber};
+#[cfg(feature = "advanced")]
+use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
+#[cfg(feature = "advanced")]
 use wz_session_core::serde_codec::z_serialize;
 
-use super::{open, until, CatchAll, Command, Engine, Router};
+#[cfg(feature = "advanced")]
+use super::Engine;
+use super::{open, until, CatchAll, Command, Router};
+#[cfg(feature = "advanced")]
 use crate::EngineHold;
 
 /// The payloads the subscriber's callback was handed, in order.
+#[cfg(feature = "advanced")]
 type Delivered = Arc<Mutex<Vec<u8>>>;
 
 /// A subscriber on `demo/data` of the engine, with `options`, and what it is handed.
+#[cfg(feature = "advanced")]
 fn subscribe(
     engine: &EngineHold<Engine>,
     router: &Router,
@@ -44,6 +57,7 @@ fn subscribe(
 
 /// Step the engine until `expected` payloads were delivered, for at most five seconds, and say
 /// what was delivered and what the router was asked when they were not.
+#[cfg(feature = "advanced")]
 fn wait_for(engine: &EngineHold<Engine>, router: &Router, delivered: &Delivered, expected: &[u8]) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while delivered.lock().unwrap().len() < expected.len() && std::time::Instant::now() < deadline {
@@ -102,6 +116,7 @@ fn a_get_answered_with_several_replies_hands_the_leg_all_of_them() {
 /// A forward gap is buffered, the publisher's cache is asked for the range, and what it answers
 /// is delivered in its place and in order, with the sample that arrived past the hole after it.
 /// The selector the cache was asked names the hole.
+#[cfg(feature = "advanced")]
 #[test]
 fn a_gap_is_filled_from_the_publishers_cache() {
     let router = Router::start(CatchAll::None);
@@ -126,6 +141,7 @@ fn a_gap_is_filled_from_the_publishers_cache() {
 
 /// A heartbeat that announces a sequence number the subscriber has not reached asks the cache for
 /// the range up to it, bounded, and what comes back is delivered in order.
+#[cfg(feature = "advanced")]
 #[test]
 fn a_heartbeat_ahead_of_the_stream_asks_the_cache_for_the_range() {
     let router = Router::start(CatchAll::None);
@@ -156,6 +172,7 @@ fn a_heartbeat_ahead_of_the_stream_asks_the_cache_for_the_range() {
 /// A periodic re-ask is a job of the engine, run from the step: with no gap and no beacon, a
 /// subscriber that has heard the source once asks the cache from the next number on, on its own,
 /// and what it is answered is delivered.
+#[cfg(feature = "advanced")]
 #[test]
 fn a_periodic_query_asks_for_what_followed_the_last_sample() {
     let router = Router::start(CatchAll::None);
@@ -180,6 +197,7 @@ fn a_periodic_query_asks_for_what_followed_the_last_sample() {
 /// A publisher that appears after the subscriber is detected through the liveliness token it
 /// declares, and its cache is asked for what it holds. The control is the cache alone: it is held
 /// before the token and the subscriber has not asked it.
+#[cfg(feature = "advanced")]
 #[test]
 fn a_late_publisher_is_detected_and_its_cache_is_recovered() {
     let router = Router::start(CatchAll::None);
@@ -207,4 +225,31 @@ fn a_late_publisher_is_detected_and_its_cache_is_recovered() {
 
     router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
     wait_for(&engine, &router, &delivered, &[0, 1]);
+}
+
+/// A build without the advanced plane keeps no column for a subscriber's machine, so the host's
+/// declaration is refused by the name of what the engine lacks, and not taken as a subscriber that
+/// would recover nothing. Turned red by an engine that accepts the column it cannot walk, or a host
+/// that goes on without it.
+#[cfg(not(feature = "advanced"))]
+#[test]
+fn a_build_without_the_advanced_plane_refuses_the_subscriber_by_name() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let declared = EngineSubscriber::declare(
+        &engine,
+        "demo/data",
+        AdvancedSubscriberOptions::default(),
+        |_sample| {},
+    );
+    assert!(
+        matches!(
+            declared,
+            Err(HostError::Refused(
+                "the engine holds no subscriber's machine"
+            ))
+        ),
+        "the declaration is refused by name: {:?}",
+        declared.as_ref().err()
+    );
 }

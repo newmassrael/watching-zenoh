@@ -3039,6 +3039,8 @@ pub struct SharedSession {
     /// R3073 -- whether a face this node reaches as a peer is ended with the initial interest's
     /// `DeclareFinal`; see [`SessionResources::initial_interest`].
     initial_interest: bool,
+    /// See [`SessionResources::reply_keys`].
+    reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
     /// See [`SessionResources::liveliness_to_self`].
     #[cfg(feature = "liveliness")]
     liveliness_to_self: bool,
@@ -3185,6 +3187,10 @@ pub struct SessionResources {
     /// says `true` as well; it said `false` on the belief that pico sends only to an accepted
     /// peer, and a zenoh peer that dialled its listener waited out `scouting/delay`.
     pub initial_interest: bool,
+    /// How the node's sessions read which reply keys a query accepts, on its gets, its
+    /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
+    /// through, which the ABI states and no configuration moves.
+    pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3336,6 +3342,7 @@ impl SessionResources {
             local_delivery: LocalDeliveryDrain::DriveTask,
             liveliness_to_self: false,
             initial_interest: false,
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3480,6 +3487,7 @@ impl SharedSession {
             #[cfg(not(feature = "liveliness"))]
                 liveliness_to_self: _,
             initial_interest,
+            reply_keys,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3558,6 +3566,7 @@ impl SharedSession {
             .over_shared_half(&half)
             .with_node_clock(node_hlc.clone())
             .with_local_delivery_drain(local_delivery)
+            .with_reply_keys(reply_keys)
             .with_local_stage_wake(Arc::clone(&local_wake));
         // R3065 -- a node opened over a client storage reads what its OWN peers send through it,
         // the plane included (a local get answered by a peer's queryable is read here).
@@ -3633,6 +3642,7 @@ impl SharedSession {
             #[cfg(feature = "liveliness")]
             liveliness_to_self,
             initial_interest,
+            reply_keys,
             #[cfg(feature = "gossip")]
             gossip,
             auth,
@@ -4194,7 +4204,8 @@ impl SharedSession {
         let session = TokioSession::new(actions.clone(), observer, Arc::new(self.clock))
             .over_shared_half(&self.half)
             .with_node_clock(self.node_hlc.clone())
-            .with_local_delivery_drain(LocalDeliveryDrain::DriveTask);
+            .with_local_delivery_drain(LocalDeliveryDrain::DriveTask)
+            .with_reply_keys(self.reply_keys);
         // The link the face's peer is heard through and told to, which each row's links are
         // judged against: the slot the restrictions of this node name the face by.
         session.set_face_link(FaceLink::of(link_slot_of_face(id)));

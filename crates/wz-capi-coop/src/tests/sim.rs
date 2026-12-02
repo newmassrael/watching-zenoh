@@ -884,12 +884,16 @@ impl SessionDatagramLink for SimEnd {
         self.kept.get()
     }
 
+    // Unless the test has the world's links keep nothing (`Sim::links_keep_nothing`), as a link
+    // that receives into no buffer of its own does.
     fn keeps_input(&self) -> bool {
-        true
+        !WORLD.with(|world| world.keeps_nothing.get())
     }
 
     fn keep(&self) {
-        self.keeping.set(true);
+        if self.keeps_input() {
+            self.keeping.set(true);
+        }
     }
 
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
@@ -1581,6 +1585,8 @@ struct World {
     /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
     /// (`Sim::spend_idle_waits`).
     spends_idle: Cell<bool>,
+    /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
+    keeps_nothing: Cell<bool>,
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
@@ -1818,6 +1824,7 @@ impl Sim {
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
+            world.keeps_nothing.set(false);
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -2081,7 +2088,8 @@ impl Sim {
             .bind_open::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
         // Read by the stand-in's record while the session, which owns the link, runs.
-        let link = opened.pump.reference();
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
             opened,
             stand_in_node(zid, whatami, catch_all),
@@ -2240,6 +2248,14 @@ impl Sim {
     /// bound still spends nothing.
     pub(super) fn spend_idle_waits(&self) {
         WORLD.with(|world| world.spends_idle.set(true));
+    }
+
+    /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
+    /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
+    /// into no buffer of its own.
+    #[cfg(all(not(wz_round), feature = "listen"))]
+    pub(super) fn links_keep_nothing(&self) {
+        WORLD.with(|world| world.keeps_nothing.set(true));
     }
 
     /// Run `run` once, on this thread, inside the first wait at rest once `when` holds, before that wait would spend its bound
@@ -2626,7 +2642,8 @@ impl StandInListening {
         seen: Arc<Mutex<Seen>>,
     ) -> RunningStandIn {
         // Read by the stand-in's record while the session, which owns the link, runs.
-        let link = opened.pump.reference();
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
         RunningStandIn::over(
             StandInSession::start(opened, self.node, seen, self.entropy, self.clock),
             link,
@@ -2766,10 +2783,14 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let net = Net::default();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
     let stranger = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump, sink: _owner } = net
+    let opened = net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     assert!(
         end.lends_until_next_receive(),
@@ -2886,11 +2907,15 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 #[test]
 fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
     let sim = Sim::new(0x5eed_4004);
-    let OpenedLink { pump, sink: _owner } = sim
+    let opened = sim
         .net
         .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
         .expect("the dynamic range is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     let tcp = SimTcpDial::on(SESSION_HOST);
     let _listener = tcp.listen(STAND_IN_AT).expect("the port is free");
@@ -3914,11 +3939,15 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let turns = (0..32).map(|_| WORLD.with(World::turns_now)).collect();
     sim.disorder();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump, sink: _owner } = sim
+    let opened = sim
         .net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     for index in 0..32u8 {
         sim.net.deliver(peer, STAND_IN_AT, &[index]);

@@ -13,6 +13,11 @@
 
 use super::capacity_quotient;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xc876e586ed0337c1;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn capacity_lateness_limit(lease_ms: u64, expire_factor: u64) -> u64 {

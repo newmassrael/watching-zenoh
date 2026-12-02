@@ -282,6 +282,10 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "Vtsan": ["cc", "cmake", "rustup"],
     "Vasan": ["cc", "cmake", "rustup"],
     "Vmiri": ["rustup"],
+    # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
+    # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
+    # from cargo's download of the crate or, without one, from crates.io with curl.
+    "C1bnl": ["c++", "cmake", "curl"],
 }
 
 # Packages a lane refuses to run without that are no program: `python3-venv`, the venv the pinned
@@ -305,6 +309,9 @@ LANE_PACKAGES: dict[str, list[str]] = {
     "Vcov": ["python3-venv"],
     "Vtsan": ["libclang-dev", "python3-venv"],
     "Vasan": ["libclang-dev", "python3-venv"],
+    # C1bnl: that engine is built with its five codecs and links them (`CODECS` in
+    # `scripts/lib/rocksdb_engine.py`), as the hosted job's package list provides them.
+    "C1bnl": ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "zlib1g-dev"],
 }
 
 

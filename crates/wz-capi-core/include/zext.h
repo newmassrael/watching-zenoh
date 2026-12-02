@@ -8,7 +8,7 @@
  * separate namespaces: a program that includes a drop-in header and not this one is
  * portable to the upstream library. Every function of wz's own is `zext_*` and declared
  * here, so a program that needs one says so by including this file, and the compiler tells
- * it what is not portable. scripts/lib/drop_in_header_gate.py holds both halves.
+ * it what is not portable.
  *
  * Include the drop-in header of the library first; the declarations here use its types.
  *
@@ -26,8 +26,7 @@
 #define ZEXT_H
 
 /* What an open of this config would ask of the operating system, as ONE
- * JSON object with the keys of the target-build manifest
- * (docs/target-build-contract.md T9):
+ * JSON object with the keys of the target-build manifest:
  *
  *     {"requires": [...], "may_require": [...] or null, "unknown": [...]}
  *
@@ -1691,9 +1690,10 @@ z_result_t zext_redeclare(const z_loaned_session_t *session);
 
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
- * static. It is the digest wz_config.py prints in the conformance statement
- * of the configuration the library was built with (every capability of the
- * ABI and whether the build has it, every limit and policy value), so a
+ * static. It is the digest of the conformance statement of the configuration
+ * the library was built with (build-statement.json in a package: every
+ * capability of the ABI and whether the build has it, every limit and policy
+ * value), so a
  * tester holding a statement can tell whether this library is that build.
  * In a build with the conformance-digest capability (on in a build that
  * names nothing, off in the zenoh-pico preset). */
@@ -1753,8 +1753,7 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
  *
  * This section states the order in which a program that runs its own
  * scheduler calls zenoh-pico's run API on the pico C ABI, and what each call
- * does on each engine (docs/periodic-run-api.md has the table;
- * crates/wz-capi-pico/examples/c/periodic.c runs it). Its one door of wz's
+ * does on each engine (the example periodic.c runs it). Its one door of wz's
  * own, declared at its end, steps a session the program opened without its
  * read task.
  *
@@ -1816,7 +1815,7 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
                                uint32_t timeout_ms);
 #endif
 
-/* THE DRIVE OF A SESSION, chosen at the open (docs/design/app-driven-session.md).
+/* THE DRIVE OF A SESSION, chosen at the open.
  * By default the library drives a session: its read task reads, keeps the
  * lease and the keep-alive, dials a lost link again and runs the callbacks.
  * A config given ZEXT_DRIVE_APPLICATION opens a session the application
@@ -1892,8 +1891,7 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 /* ================================================ callbacks
  *
  * This section states how the cooperative engine calls a program's
- * subscriber and queryable callbacks (docs/c-abi-architecture.md,
- * section 3, L3). A callback is called as zenoh-pico calls it: with no lock of
+ * subscriber and queryable callbacks. A callback is called as zenoh-pico calls it: with no lock of
  * the library held, on the thread that delivers (the read task, or the thread
  * whose zp_read or put reached it), so it may run on two threads at once and
  * may be called again from inside itself:
@@ -2988,9 +2986,8 @@ uint16_t zext_interface_major_1(void);
  *
  * The doors of the additional features are in this library (the default
  * build) or in a library of their own beside it, built from the same sources
- * and the same feature list (docs/capi-pico-additional-library.md): the core
- * (wz_capi_pico) and the additional library (wz_capi_pico_ext), which reaches
- * the core through the drop-in API and the extension interface above only. A
+ * and the same feature list: the core and the additional library, which
+ * reaches the core through the drop-in API and the extension interface above only. A
  * program is written the same for both: it links the one library, or the two.
  *
  * ACROSS THE TWO. A handle is opaque to the side that did not make it; what a

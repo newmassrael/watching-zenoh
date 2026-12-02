@@ -1,0 +1,7 @@
+# The build of each build key of Layer C1bnl in seconds, by the key's id (`nondefault-tests-gate.sh
+# --plan`, the `key` lines): with its legs' rows in `c1bnl_leg_weights.tsv`, the weight
+# `nondefault_legs.py` deals the keys to the hosted C1bnl shards by. A key with no row is planned at
+# the median of the keys that have one, and at nothing while no key has one: the leg rows measured
+# before the build keys carry their builds. Refresh from a run log with
+# `python3 scripts/lib/nondefault_legs.py weights-from-log`, which reads the
+# `nondefault-tests: build <key> -> <N>s` line the gate prints after each build.
