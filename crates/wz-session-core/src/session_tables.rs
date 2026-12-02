@@ -2389,6 +2389,9 @@ pub enum TakenRow<F: RowCallbacks> {
 
 impl<F: RowCallbacks> TakenRow<F> {
     /// What the caller drops of a row of the subscribers' one table, of the kind its callback is.
+    /// Out of line: every undeclaration and every end of the session hands a callback through it,
+    /// and each carried the move of every kind's callback.
+    #[inline(never)]
     fn of_listener(callback: SubscriberCallback<F>) -> Self {
         match callback {
             Listener::Samples(callback) => Self::Subscriber(callback),
