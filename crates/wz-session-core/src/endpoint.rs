@@ -16,9 +16,10 @@ use crate::locator_grammar::{split_once_byte, split_tail};
 /// the scheme is that build's reader's to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
-    /// No scheme: no `/` comes before the text's first `?` or `#`, or none before it.
+    /// No scheme: no `/` comes before the text's first `#`, or nothing before the first `/`.
     Unnamed,
-    /// A scheme no link of wz or zenoh-pico is named by.
+    /// A scheme no link of wz or zenoh-pico is named by, among them the text before a `/` that
+    /// only the metadata holds, which zenoh-pico reads as the scheme too.
     Other,
     /// `tcp/`.
     Tcp,
@@ -87,6 +88,30 @@ impl Scheme {
             .find(|scheme| scheme.as_str() == name)
             .unwrap_or(Scheme::Other)
     }
+
+    /// The config keys zenoh-pico's link of the scheme reads, in the order its mapping lists them:
+    /// TCP's (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @
+    /// `#define TCP_CONFIG_MAPPING_BUILD`), UDP's, unicast and group alike
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @ `#define UDP_CONFIG_MAPPING_BUILD`),
+    /// and the raweth link's (`vendor/zenoh-pico/src/transport/raweth/link.c` @
+    /// `#define RAWETH_CONFIG_MAPPING_BUILD`). `None` for a scheme whose config the pico preset
+    /// does not read, which a reader of it keeps as it was written.
+    pub const fn pico_config_keys(self) -> Option<&'static [&'static str]> {
+        match self {
+            Scheme::Tcp => Some(&["tout"]),
+            Scheme::Udp => Some(&["iface", "tout", "join"]),
+            Scheme::Reth => Some(&["iface", "ethtype", "mapping", "whitelist"]),
+            Scheme::Unnamed
+            | Scheme::Other
+            | Scheme::Tls
+            | Scheme::Quic
+            | Scheme::Ws
+            | Scheme::Serial
+            | Scheme::Unixpipe
+            | Scheme::UnixsockStream
+            | Scheme::Vsock => None,
+        }
+    }
 }
 
 /// An endpoint's text cut into the parts of zenoh's grammar,
@@ -97,7 +122,9 @@ pub struct EndpointView<'a> {
     /// `<scheme>/<address>`, the text before its first `?` or `#`, as zenoh-pico's link names
     /// the locator it opens.
     pub locator: &'a str,
-    /// The locator's scheme, the text before its first `/`.
+    /// The locator's scheme, the text before its first `/`; where the locator holds none, a `/`
+    /// in the metadata makes the text before it a scheme no link is named by, as zenoh-pico reads
+    /// the scheme before the first `/` of the text ahead of its config.
     pub scheme: Scheme,
     /// The locator after its first `/`; the whole locator when it names no scheme.
     pub address: &'a str,
@@ -134,10 +161,14 @@ impl<'a> EndpointView<'a> {
 #[inline(never)]
 pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     let (locator, metadata, config, tail) = split_tail(endpoint);
-    let (scheme, address) = split_once_byte(locator, b'/').unwrap_or(("", locator));
+    let (scheme, address) = match split_once_byte(locator, b'/') {
+        Some((name, address)) => (Scheme::named(name), address),
+        None if metadata.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
+        None => (Scheme::Unnamed, locator),
+    };
     EndpointView {
         locator,
-        scheme: Scheme::named(scheme),
+        scheme,
         address,
         metadata,
         config,
@@ -296,10 +327,15 @@ mod tests {
                 "bt/00:11#x=1",
                 view("bt/00:11", Scheme::Other, "00:11", "", "x=1", true),
             ),
-            // A `/` past the locator's end names no scheme.
+            // A `/` in the metadata alone makes the text before it a scheme no link has; one in
+            // the config names none.
             (
                 "tcp?a/b",
-                view("tcp", Scheme::Unnamed, "tcp", "a/b", "", true),
+                view("tcp", Scheme::Other, "tcp", "a/b", "", true),
+            ),
+            (
+                "tcp#a/b",
+                view("tcp", Scheme::Unnamed, "tcp", "", "a/b", true),
             ),
             ("/x", view("/x", Scheme::Unnamed, "x", "", "", false)),
             (
@@ -315,6 +351,29 @@ mod tests {
                 (expected.locator, expected.metadata, expected.config),
                 "{text:?}"
             );
+        }
+    }
+
+    /// The config keys of zenoh-pico's links are listed for the three schemes whose links read
+    /// keys, in their mapping's order, and for no other. Turned red by a key moved, added or left
+    /// out, or a scheme given keys its pico link does not read.
+    #[test]
+    fn the_pico_config_keys_are_those_of_picos_mappings() {
+        assert_eq!(Scheme::Tcp.pico_config_keys(), Some(&["tout"][..]));
+        assert_eq!(
+            Scheme::Udp.pico_config_keys(),
+            Some(&["iface", "tout", "join"][..])
+        );
+        assert_eq!(
+            Scheme::Reth.pico_config_keys(),
+            Some(&["iface", "ethtype", "mapping", "whitelist"][..])
+        );
+        for scheme in Scheme::NAMED
+            .into_iter()
+            .chain([Scheme::Unnamed, Scheme::Other])
+            .filter(|scheme| !matches!(scheme, Scheme::Tcp | Scheme::Udp | Scheme::Reth))
+        {
+            assert_eq!(scheme.pico_config_keys(), None, "{scheme:?}");
         }
     }
 

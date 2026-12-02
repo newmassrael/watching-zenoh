@@ -463,7 +463,7 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 
 /// Write into `out` the text pico's `_z_endpoint_to_string` makes of a group endpoint: the
 /// locator without its metadata, then the config keys pico's link for the scheme knows
-/// (`crate::endpoint::config_keys`), in its own order and joined by `;`, with NO separator
+/// (`wz_session_core::endpoint::Scheme::pico_config_keys`), in its own order and joined by `;`, with NO separator
 /// between the two (`vendor/zenoh-pico/src/link/endpoint.c` @
 /// `memcpy(curr_dst, config, config_len);`), so `udp/224.0.0.224:7447#iface=lo` reads back as
 /// `udp/224.0.0.224:7447iface=lo`.
@@ -476,8 +476,9 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
 fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
-    use crate::endpoint::{config_keys, scheme_of, PicoEndpoint};
-    let read = PicoEndpoint::read(endpoint, config_keys(scheme_of(endpoint)).unwrap_or(&[]));
+    use crate::endpoint::PicoEndpoint;
+    let view = wz_session_core::endpoint::read_endpoint(endpoint);
+    let read = PicoEndpoint::read(&view, view.scheme.pico_config_keys().unwrap_or(&[]));
     if read.is_malformed() {
         out.push_str(read.locator);
         return;
