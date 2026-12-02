@@ -271,7 +271,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let state = unsafe {
         State::write_in(
             &mut place,
-            NonNull::from(&mut *span),
+            HoldBack::inline(NonNull::from(&mut *span)),
             OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
                 d.lock().unwrap().push(s.payload[0])
             }))),
@@ -1386,6 +1386,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         let ring = unsafe { RecordRing::over_raw(PendingSpan::at(NonNull::from(&mut span))) };
         let mut out = Outlet {
             ring,
+            overflow: Overflow::EvictOldest,
             on_sample: &mut on_sample,
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
@@ -1416,4 +1417,201 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         [3, 7],
         "the refused one went unseen"
     );
+}
+
+/// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
+#[cfg(feature = "engine-host")]
+fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
+    assert!(bytes <= core::mem::size_of_val(words));
+    NonNull::slice_from_raw_parts(NonNull::from(words).cast::<u8>(), bytes)
+}
+
+/// A recovering machine with no history get written in `place` over the lent `span`, whose
+/// full ring does what `overflow` says: the numbers it delivers go to `delivered`, its holes to
+/// `misses`.
+///
+/// # Safety
+/// `span` is valid for reads and writes, and reached by nothing else, while the state stands.
+#[cfg(feature = "engine-host")]
+unsafe fn over_lent<'p>(
+    place: &'p mut core::mem::MaybeUninit<State>,
+    span: NonNull<[u8]>,
+    overflow: Overflow,
+    delivered: &Arc<Mutex<Vec<u32>>>,
+    misses: &Arc<Mutex<Vec<Miss>>>,
+) -> &'p mut State {
+    let d = Arc::clone(delivered);
+    // SAFETY: the caller's.
+    let hold_back = unsafe { HoldBack::lent(span, overflow) }.expect("an aligned span of room");
+    // SAFETY: as above.
+    unsafe {
+        State::write_in(
+            place,
+            hold_back,
+            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+                d.lock().unwrap().push(s.source_info.unwrap().sn)
+            }))),
+            recording_miss_handlers(Arc::clone(misses)),
+            true,
+            0,
+            usize::MAX,
+        )
+    }
+}
+
+/// Whether `inner` lies wholly inside `outer`.
+#[cfg(feature = "engine-host")]
+fn lies_in(inner: NonNull<[u8]>, outer: NonNull<[u8]>) -> bool {
+    let (start, base) = (
+        inner.cast::<u8>().as_ptr() as usize,
+        outer.cast::<u8>().as_ptr() as usize,
+    );
+    start >= base && start + inner.len() <= base + outer.len()
+}
+
+/// A machine over a span its host lends holds samples back in that span, and a sample its ring
+/// has no room for under `Overflow::EvictOldest` gives up the wait: what the source holds goes on,
+/// its hole a miss, and then it. The span takes two samples of up to 32 bytes, each sample here
+/// taking ten. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
+    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
+    let state = unsafe { over_lent(&mut place, span, Overflow::EvictOldest, &delivered, &misses) };
+    assert!(lies_in(state.ring(), span), "the ring is in the lent bytes");
+
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    assert!(
+        state.ingest(sequenced(2, 2), true, NOW).is_some(),
+        "the gap is asked for"
+    );
+    assert!(state.ingest(sequenced(3, 3), true, NOW).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0], "sn 2 and 3 wait for sn 1");
+    assert!(state.ingest(sequenced(4, 4), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 2, 3, 4],
+        "the full ring hands on what it held, then the new sample"
+    );
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+    // SAFETY: the state was written in the place above, and is dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A machine whose lent ring refuses new samples keeps what it holds when full: the new sample is
+/// neither held nor delivered, and is a hole its source's recovery fills. Turned red by a refusal
+/// that flushes what is held (sn 2 and 3 delivered before sn 1) or delivers the refused sample.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
+    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: as the test above's.
+    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    let request = state
+        .ingest(sequenced(2, 2), true, NOW)
+        .expect("the gap is asked for");
+    assert!(state.ingest(sequenced(3, 3), true, NOW).is_none());
+    assert!(state.ingest(sequenced(4, 4), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0],
+        "the full ring keeps sn 2 and 3 and refuses sn 4"
+    );
+    assert!(misses.lock().unwrap().is_empty(), "nothing is given up");
+
+    let _ = state.ingest(sequenced(1, 1), false, NOW);
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3]);
+    let _ = state.ingest(sequenced(4, 4), false, NOW);
+    state.finish_recovery(request.tag);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4],
+        "the refused sample comes back through recovery"
+    );
+    assert!(misses.lock().unwrap().is_empty());
+    // SAFETY: as the test above's.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A host's span is refused off the hold-back alignment or shorter than a ring of one record with
+/// its queues, and taken at exactly that length. Turned red by a check that reads one byte less
+/// or lets a misaligned span through.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_lent_hold_back_is_refused_misaligned_or_short() {
+    let least = hold_back_bytes(1, 0).expect("the least span");
+    let mut words = vec![0u64; least.div_ceil(8) + 1];
+    let span = span_of(&mut words, least + 1);
+    let base = span.cast::<u8>();
+    let at = |offset: usize, len: usize| {
+        // SAFETY: `offset + len` lies inside the words.
+        NonNull::slice_from_raw_parts(unsafe { base.add(offset) }, len)
+    };
+    // SAFETY: the test's words; no state is made over them.
+    unsafe {
+        assert!(HoldBack::lent(at(0, least), Overflow::RefuseNew).is_some());
+        assert!(HoldBack::lent(at(0, least - 1), Overflow::RefuseNew).is_none());
+        assert!(HoldBack::lent(at(1, least), Overflow::EvictOldest).is_none());
+    }
+    assert_eq!(HOLD_BACK_ALIGN, 8);
+}
+
+/// A hold-back span is laid out as its ring and, after it, the queues sized for the most records
+/// that ring holds, inside the span: the build's span holds a ring of at least the build's bytes,
+/// and a span sized for some samples a ring of the bytes a lent cache of them takes. Turned red by
+/// queues sized for another ring, laid over the ring or past the span's end.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
+    use crate::advanced_cache::ring::most_records;
+    fn laid_out(span: NonNull<[u8]>) -> Carved {
+        let carved = carve(span);
+        let records = most_records(carved.ring.len());
+        assert_eq!(carved.handing.1, records);
+        assert_eq!(carved.kept.1, records + 2 * caps::MAX_ADVANCED_SOURCES);
+        let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
+        let kept_at = carved.kept.0.as_ptr() as usize;
+        let handing_at = carved.handing.0.as_ptr() as usize;
+        assert!(kept_at >= ring_end, "the queues lie after the ring");
+        assert_eq!(
+            handing_at,
+            kept_at + carved.kept.1 * core::mem::size_of::<Option<ColumnOut>>()
+        );
+        let end = handing_at + carved.handing.1 * core::mem::size_of::<Option<usize>>();
+        assert!(end <= span.cast::<u8>().as_ptr() as usize + span.len());
+        carved
+    }
+    let mut inline = Box::new(PendingSpan::empty());
+    let carved = laid_out(PendingSpan::at(NonNull::from(&mut *inline)));
+    let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
+    assert!(carved.ring.len() >= built);
+    assert!(carved.ring.len() <= span_aligned(built).expect("the build's span"));
+
+    for (samples, sample_bytes) in [(1, 0), (2, 32), (16, 200)] {
+        let bytes = hold_back_bytes(samples, sample_bytes).expect("a span of the samples");
+        let mut words = vec![0u64; bytes.div_ceil(8)];
+        let carved = laid_out(span_of(&mut words, bytes));
+        assert!(
+            carved.ring.len()
+                >= crate::advanced_cache::lent_span_bytes(samples, sample_bytes).expect("a ring"),
+            "the ring of {samples} samples of {sample_bytes} bytes"
+        );
+    }
 }

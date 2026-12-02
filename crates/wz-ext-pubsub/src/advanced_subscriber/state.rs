@@ -27,6 +27,8 @@ use wz_session_core::sink::SampleView;
 
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::ring::{Chain, Order, RecordRing};
+#[cfg(feature = "advanced-recovery")]
+use crate::advanced_cache::Overflow;
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 #[cfg(feature = "engine-host")]
@@ -802,41 +804,237 @@ impl SourceRow {
 fn owner(slot: usize) -> u32 {
     u32::try_from(slot).map_or(u32::MAX, |slot| slot.saturating_add(1))
 }
+/// What the first byte of a hold-back span lies on, and what each part of it after the ring is
+/// laid on: the ring's records' alignment, which no entry of the staging's queues exceeds.
+#[cfg(feature = "advanced-recovery")]
+const SPAN_ALIGN: usize = 8;
 
-/// The bytes the samples a subscriber's sources hold back lie in, as the records of one ring
-/// (`advanced_cache::ring`), sized at build (`ADVANCED_SUBSCRIBER_PENDING_BYTES`) and kept with the
-/// subscriber, so holding a sample takes no memory. Zeroed, it is an empty ring.
+/// `n` rounded up to [`SPAN_ALIGN`]; `None` past the address space.
+#[cfg(feature = "advanced-recovery")]
+const fn span_aligned(n: usize) -> Option<usize> {
+    match n.checked_add(SPAN_ALIGN - 1) {
+        Some(n) => Some(n & !(SPAN_ALIGN - 1)),
+        None => None,
+    }
+}
+
+/// The places of the staging's queue of what the engine had no room for, beside a ring that
+/// holds at most `records` records: a record for each the ring holds, and a hole and a get for
+/// each source.
+#[cfg(feature = "engine-host")]
+const fn kept_outs(records: usize) -> Option<usize> {
+    records.checked_add(2 * caps::MAX_ADVANCED_SOURCES)
+}
+
+/// The bytes the queues of a host's staging take beside a ring of `ring` bytes (`Staging`):
+/// none where no engine hosts the machine, which stages nothing. `None` past the address space.
+#[cfg(feature = "advanced-recovery")]
+const fn staging_bytes(ring: usize) -> Option<usize> {
+    #[cfg(feature = "engine-host")]
+    {
+        let records = crate::advanced_cache::ring::most_records(ring);
+        let kept = match kept_outs(records) {
+            Some(outs) => outs.checked_mul(core::mem::size_of::<Option<ColumnOut>>()),
+            None => None,
+        };
+        let handing = records.checked_mul(core::mem::size_of::<Option<usize>>());
+        match (kept, handing) {
+            (Some(kept), Some(handing)) => kept.checked_add(handing),
+            _ => None,
+        }
+    }
+    #[cfg(not(feature = "engine-host"))]
+    {
+        let _ = ring;
+        Some(0)
+    }
+}
+
+/// The bytes of a hold-back span whose ring takes `ring` bytes: the ring, then its staging's
+/// queues on [`SPAN_ALIGN`]. `None` past the address space.
+#[cfg(feature = "advanced-recovery")]
+const fn span_bytes_for_ring(ring: usize) -> Option<usize> {
+    match (span_aligned(ring), staging_bytes(ring)) {
+        (Some(ring), Some(staging)) => ring.checked_add(staging),
+        _ => None,
+    }
+}
+
+/// The bytes of the span a subscriber holds samples back in when its host lends none: a ring of
+/// `ADVANCED_SUBSCRIBER_PENDING_BYTES` and its staging's queues.
+#[cfg(feature = "advanced-recovery")]
+const INLINE_SPAN_BYTES: usize = match span_bytes_for_ring(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES)
+{
+    Some(bytes) => bytes,
+    None => panic!("the build's hold-back span fits the address space"),
+};
+
+// Each queue starts on the alignment the span's parts are laid on, and the second right after the
+// first's entries, so both are on their entries' alignment.
+#[cfg(feature = "engine-host")]
+const _: () = assert!(
+    core::mem::align_of::<Option<ColumnOut>>() <= SPAN_ALIGN
+        && core::mem::align_of::<Option<usize>>() <= SPAN_ALIGN
+        && core::mem::size_of::<Option<ColumnOut>>() % core::mem::align_of::<Option<usize>>() == 0,
+    "the staging's queues lie on their entries' alignment in a hold-back span"
+);
+
+/// The bytes the samples a subscriber's sources hold back lie in when its host lends none, as the
+/// records of one ring (`advanced_cache::ring`) sized at build
+/// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), with its staging's queues after it ([`carve`]), kept
+/// with the subscriber, so holding a sample takes no memory. Zeroed, it is an empty ring.
 #[cfg(feature = "advanced-recovery")]
 #[repr(C, align(8))]
-pub(crate) struct PendingSpan([u8; caps::ADVANCED_SUBSCRIBER_PENDING_BYTES]);
+pub(crate) struct PendingSpan([u8; INLINE_SPAN_BYTES]);
+
+#[cfg(feature = "advanced-recovery")]
+const _: () = assert!(
+    core::mem::align_of::<PendingSpan>() == SPAN_ALIGN,
+    "the build's hold-back span lies on a span's alignment"
+);
 
 #[cfg(feature = "advanced-recovery")]
 impl PendingSpan {
     const fn empty() -> Self {
-        Self([0; caps::ADVANCED_SUBSCRIBER_PENDING_BYTES])
+        Self([0; INLINE_SPAN_BYTES])
     }
 
-    /// The span at `at`, as its address: what a state reads its ring over, and what a host that
-    /// hands on a held record with no lock held reads that record in.
+    /// The span at `at`, as its address: what a state lays its ring and its queues over.
     pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
-        NonNull::slice_from_raw_parts(at.cast::<u8>(), caps::ADVANCED_SUBSCRIBER_PENDING_BYTES)
+        NonNull::slice_from_raw_parts(at.cast::<u8>(), INLINE_SPAN_BYTES)
     }
+}
+
+/// A hold-back span laid out ([`carve`]): the bytes of its ring, and the places of its staging's
+/// two queues, each with how many entries it takes.
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+struct Carved {
+    ring: NonNull<[u8]>,
+    #[cfg(feature = "engine-host")]
+    kept: (NonNull<Option<ColumnOut>>, usize),
+    #[cfg(feature = "engine-host")]
+    handing: (NonNull<Option<usize>>, usize),
+}
+
+/// `span` laid out as a ring and, after it on [`SPAN_ALIGN`], the queues of its staging sized
+/// for the most records the ring holds: the ring takes the most bytes whose queues still fit. A
+/// span too short for the queues of an empty ring is a ring of no bytes and queues of no entry.
+/// `span`'s first byte lies on [`SPAN_ALIGN`] (`HoldBack`, [`PendingSpan`]).
+#[cfg(feature = "advanced-recovery")]
+fn carve(span: NonNull<[u8]>) -> Carved {
+    let len = span.len();
+    let fits = |ring: usize| span_bytes_for_ring(ring).is_some_and(|bytes| bytes <= len);
+    // The bytes a span takes grow with its ring's, so the most that fit are found by halving.
+    let ring = if fits(0) {
+        let (mut fit, mut over) = (0usize, len);
+        while fit < over {
+            let mid = fit + (over - fit).div_ceil(2);
+            if fits(mid) {
+                fit = mid;
+            } else {
+                over = mid - 1;
+            }
+        }
+        fit
+    } else {
+        0
+    };
+    let base = span.cast::<u8>();
+    #[cfg(feature = "engine-host")]
+    let (kept, handing) = {
+        let (records, outs) = if fits(0) {
+            let records = crate::advanced_cache::ring::most_records(ring);
+            (records, kept_outs(records).unwrap_or(0))
+        } else {
+            (0, 0)
+        };
+        let kept_at = span_aligned(ring).unwrap_or(0);
+        let handing_at = kept_at + outs * core::mem::size_of::<Option<ColumnOut>>();
+        // SAFETY: both offsets lie inside the span or at its end (`fits`), whose first byte is on
+        // `SPAN_ALIGN`, so each queue's place is on its entries' alignment (asserted above).
+        unsafe {
+            (
+                (
+                    NonNull::new_unchecked(base.as_ptr().add(kept_at.min(len)).cast()),
+                    outs,
+                ),
+                (
+                    NonNull::new_unchecked(base.as_ptr().add(handing_at.min(len)).cast()),
+                    records,
+                ),
+            )
+        }
+    };
+    Carved {
+        ring: NonNull::slice_from_raw_parts(base, ring),
+        #[cfg(feature = "engine-host")]
+        kept,
+        #[cfg(feature = "engine-host")]
+        handing,
+    }
+}
+
+/// The bytes a subscriber holds samples back in, and what its ring does with a sample it has no
+/// room for: the span its own part keeps (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or one its host
+/// lends it, sized for that subscriber.
+///
+/// Under [`Overflow::EvictOldest`] a sample the ring has no room for gives up the wait: what its
+/// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
+/// Under [`Overflow::RefuseNew`] it is not held and not handed on, and what the ring holds stays:
+/// a sequenced source's sample is then a hole its recovery asks for again, a timestamped one's is
+/// gone.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, Debug)]
+pub struct HoldBack {
+    span: NonNull<[u8]>,
+    overflow: Overflow,
+}
+
+#[cfg(feature = "engine-host")]
+impl HoldBack {
+    /// The span a subscriber's own part keeps, whose full ring gives up the wait.
+    pub(crate) fn inline(at: NonNull<PendingSpan>) -> Self {
+        Self {
+            span: PendingSpan::at(at),
+            overflow: Overflow::EvictOldest,
+        }
+    }
+
+    /// The span a host lends a subscriber, whose full ring does what `overflow` says: `None` for
+    /// one whose first byte is off [`HOLD_BACK_ALIGN`], or shorter than a ring of one record of no
+    /// sample takes with its queues (`hold_back_bytes(1, 0)`).
+    ///
+    /// # Safety
+    /// `span` is valid for reads and writes, and nothing but the subscriber it is handed to reaches
+    /// it until that subscriber's core is given back (`LentCore::new`).
+    pub unsafe fn lent(span: NonNull<[u8]>, overflow: Overflow) -> Option<Self> {
+        let least = hold_back_bytes(1, 0)?;
+        (span.cast::<u8>().as_ptr() as usize % SPAN_ALIGN == 0 && span.len() >= least)
+            .then_some(Self { span, overflow })
+    }
+}
+
+/// What the first byte of a span a host lends a subscriber lies on ([`HoldBack::lent`]).
+#[cfg(feature = "engine-host")]
+pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
+
+/// The bytes of a span a host lends a subscriber ([`HoldBack::lent`]) whose ring holds
+/// `samples` samples (one at least) whose key, payload, encoding schema and attachment take
+/// `sample_bytes` together, with the queues its staging keeps beside it; `None` past the address
+/// space.
+#[cfg(feature = "engine-host")]
+pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
+    span_bytes_for_ring(crate::advanced_cache::lent_span_bytes(
+        samples,
+        sample_bytes,
+    )?)
 }
 
 /// The owner a record carries that the machine holds for its host to hand on: no source's
 /// (`owner` numbers the sources from 1, far below it).
 #[cfg(feature = "engine-host")]
 const HANDED: u32 = u32::MAX;
-
-/// The most records the span holds at once: every one of them may be held for its host to hand on.
-#[cfg(feature = "engine-host")]
-const SPAN_RECORDS: usize =
-    crate::advanced_cache::ring::most_records(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES);
-
-/// The most outs the engine may leave to the machine at once: a record for each the span holds,
-/// and a hole and a get for each source.
-#[cfg(feature = "engine-host")]
-const KEPT_OUTS: usize = SPAN_RECORDS + 2 * caps::MAX_ADVANCED_SOURCES;
 
 /// A record of a key alone: what the machine keeps of a token's own key for the get its host asks
 /// on it.
@@ -862,22 +1060,47 @@ impl SampleView for KeyOnly<'_> {
     }
 }
 
-/// A queue of at most `N` values, first in first out, kept in the state.
+/// A queue of values, first in first out, over places its span lends it ([`carve`]).
 #[cfg(feature = "engine-host")]
-struct Fifo<T: Copy, const N: usize> {
-    items: [Option<T>; N],
+struct Fifo<T: Copy> {
+    items: NonNull<Option<T>>,
+    places: usize,
     first: usize,
     len: usize,
 }
 
 #[cfg(feature = "engine-host")]
-impl<T: Copy, const N: usize> Fifo<T, N> {
-    const fn new() -> Self {
+impl<T: Copy> Fifo<T> {
+    /// An empty queue over the `places` entries at `items`, each written empty.
+    ///
+    /// # Safety
+    /// `items` is valid for reads and writes of `places` entries, on their alignment, and nothing
+    /// but this queue reaches them while it stands.
+    unsafe fn over(items: NonNull<Option<T>>, places: usize) -> Self {
+        for at in 0..places {
+            // SAFETY: the caller's: `at` is below the places lent.
+            unsafe { items.as_ptr().add(at).write(None) };
+        }
         Self {
-            items: [None; N],
+            items,
+            places,
             first: 0,
             len: 0,
         }
+    }
+
+    /// The entry at `at`, below the queue's places.
+    fn get(&self, at: usize) -> Option<T> {
+        debug_assert!(at < self.places);
+        // SAFETY: `at` is below the places `Self::over` was lent, which this queue reaches alone.
+        unsafe { *self.items.as_ptr().add(at) }
+    }
+
+    /// The entry at `at`, below the queue's places, to write.
+    fn get_mut(&mut self, at: usize) -> &mut Option<T> {
+        debug_assert!(at < self.places);
+        // SAFETY: as `Self::get`'s; `&mut self` keeps every other reference meanwhile.
+        unsafe { &mut *self.items.as_ptr().add(at) }
     }
 
     fn is_empty(&self) -> bool {
@@ -886,12 +1109,10 @@ impl<T: Copy, const N: usize> Fifo<T, N> {
 
     /// Put `value` last; `false` when the queue is full.
     fn push(&mut self, value: T) -> bool {
-        if self.len == N {
+        if self.len == self.places {
             return false;
         }
-        if let Some(slot) = self.items.get_mut((self.first + self.len) % N) {
-            *slot = Some(value);
-        }
+        *self.get_mut((self.first + self.len) % self.places) = Some(value);
         self.len += 1;
         true
     }
@@ -901,42 +1122,49 @@ impl<T: Copy, const N: usize> Fifo<T, N> {
         if self.len == 0 {
             return None;
         }
-        self.items.get(self.first).copied().flatten()
+        self.get(self.first)
     }
 
     /// The first value, taken out.
     fn pop(&mut self) -> Option<T> {
         let value = self.front()?;
-        if let Some(slot) = self.items.get_mut(self.first) {
-            *slot = None;
-        }
-        self.first = (self.first + 1) % N;
+        *self.get_mut(self.first) = None;
+        self.first = (self.first + 1) % self.places;
         self.len -= 1;
         Some(value)
     }
 
     /// The last value, to change.
     fn back_mut(&mut self) -> Option<&mut T> {
-        let at = (self.first + self.len.checked_sub(1)?) % N;
-        self.items.get_mut(at)?.as_mut()
+        let at = (self.first + self.len.checked_sub(1)?) % self.places;
+        self.get_mut(at).as_mut()
     }
 }
 
 /// What a host's walks of the machine leave with it: what the engine had no room for, in the order
 /// it was staged, which a walk for it stages again (`Entry::Owed`), and the records staged to be
-/// handed on, in that order, let go of once their host says they were handed.
+/// handed on, in that order, let go of once their host says they were handed. Both queues lie in
+/// the hold-back span after its ring, sized for the most records the ring holds ([`carve`]).
 #[cfg(feature = "engine-host")]
 pub(crate) struct Staging {
-    kept: Fifo<ColumnOut, KEPT_OUTS>,
-    handing: Fifo<usize, SPAN_RECORDS>,
+    kept: Fifo<ColumnOut>,
+    handing: Fifo<usize>,
 }
 
 #[cfg(feature = "engine-host")]
 impl Staging {
-    const fn new() -> Self {
-        Self {
-            kept: Fifo::new(),
-            handing: Fifo::new(),
+    /// Empty queues over the places `carved` names.
+    ///
+    /// # Safety
+    /// The places are valid for reads and writes of their entries, and nothing but this staging
+    /// reaches them while it stands.
+    unsafe fn over(carved: &Carved) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Self {
+                kept: Fifo::over(carved.kept.0, carved.kept.1),
+                handing: Fifo::over(carved.handing.0, carved.handing.1),
+            }
         }
     }
 }
@@ -1024,6 +1252,9 @@ type Goes<'g> =
 struct Outlet<'a> {
     #[cfg(feature = "advanced-recovery")]
     ring: Option<RecordRing<'a>>,
+    /// What the ring does with a sample it has no room for.
+    #[cfg(feature = "advanced-recovery")]
+    overflow: Overflow,
     on_sample: &'a mut OnSample,
     miss_handlers: &'a mut MissHandlers,
     #[cfg(feature = "engine-host")]
@@ -1299,10 +1530,13 @@ pub struct State {
     /// (`advanced_cache::ring::record_view`): a borrow of the state claims none of the span.
     #[cfg(feature = "advanced-recovery")]
     pending: NonNull<[u8]>,
-    /// The span [`Self::new`] made for the state, which [`Self::pending`] names; none where the
-    /// host lends the span (`Self::write_in`).
+    /// The span [`Self::new`] made for the state, whose ring [`Self::pending`] names; none where
+    /// the host lends the span (`Self::write_in`).
     #[cfg(feature = "advanced-recovery")]
     _own_span: Option<Box<PendingSpan>>,
+    /// What the ring does with a sample it has no room for (`HoldBack`).
+    #[cfg(feature = "advanced-recovery")]
+    overflow: Overflow,
     /// What the host's walks left with the machine ([`Staging`]).
     #[cfg(feature = "engine-host")]
     staging: Staging,
@@ -1378,14 +1612,20 @@ impl State {
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
         #[cfg(feature = "advanced-recovery")]
         let mut span = Box::new(PendingSpan::empty());
+        // The box's bytes stay where they are as the box moves into the state.
+        #[cfg(feature = "advanced-recovery")]
+        let carved = carve(PendingSpan::at(NonNull::from(&mut *span)));
         Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
-            pending: PendingSpan::at(NonNull::from(&mut *span)),
+            pending: carved.ring,
             #[cfg(feature = "advanced-recovery")]
             _own_span: Some(span),
+            #[cfg(feature = "advanced-recovery")]
+            overflow: Overflow::EvictOldest,
+            // SAFETY: the queues lie in the state's own span, which it reaches alone.
             #[cfg(feature = "engine-host")]
-            staging: Staging::new(),
+            staging: unsafe { Staging::over(&carved) },
             #[cfg(feature = "engine-host")]
             stage: None,
             on_sample,
@@ -1417,20 +1657,21 @@ impl State {
     }
 
     /// The state [`Self::delivering_to`] makes, its retransmission and history set as
-    /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`: a state
-    /// holds the bytes its sources hold samples back in (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so a
+    /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`, so a
     /// host that keeps it in a place of its own writes it there rather than moving it there.
     ///
-    /// The span the sources hold samples back in is the host's, at `span`, written here as zeroes,
-    /// the empty ring `PendingSpan::empty` is.
+    /// The span the sources hold samples back in is the host's, `hold_back`'s: laid out as a ring
+    /// and its staging's queues ([`carve`]), the ring written as zeroes, the empty ring
+    /// `PendingSpan::empty` is, and each queue empty. Its ring does with a sample it has no room
+    /// for what `hold_back` says.
     ///
     /// # Safety
-    /// `span` is valid for reads and writes, stands while the state does, and nothing but the
-    /// state reaches it but a host reading a record the state keeps for it.
+    /// `hold_back`'s span is valid for reads and writes, stands while the state does, and nothing
+    /// but the state reaches it but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
-        span: NonNull<PendingSpan>,
+        hold_back: HoldBack,
         on_sample: OnSample,
         miss_handlers: MissHandlers,
         retransmission: bool,
@@ -1438,14 +1679,20 @@ impl State {
         max_history_depth: usize,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
+        let carved = carve(hold_back.span);
         // SAFETY: each field is written once through a pointer to it, inside the place; the span
-        // is the caller's, written whole once.
+        // is the caller's, its ring written whole once and its queues by the staging.
         unsafe {
-            span.as_ptr().write_bytes(0, 1);
+            carved
+                .ring
+                .cast::<u8>()
+                .as_ptr()
+                .write_bytes(0, carved.ring.len());
             core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).pending).write(PendingSpan::at(span));
+            core::ptr::addr_of_mut!((*at).pending).write(carved.ring);
             core::ptr::addr_of_mut!((*at)._own_span).write(None);
-            core::ptr::addr_of_mut!((*at).staging).write(Staging::new());
+            core::ptr::addr_of_mut!((*at).overflow).write(hold_back.overflow);
+            core::ptr::addr_of_mut!((*at).staging).write(Staging::over(&carved));
             core::ptr::addr_of_mut!((*at).stage).write(None);
             core::ptr::addr_of_mut!((*at).on_sample).write(on_sample);
             core::ptr::addr_of_mut!((*at).miss_handlers).write(miss_handlers);
@@ -1460,6 +1707,7 @@ impl State {
                 sources: _,
                 pending: _,
                 _own_span: _,
+                overflow: _,
                 staging: _,
                 stage: _,
                 on_sample: _,
@@ -1471,6 +1719,13 @@ impl State {
         };
         // SAFETY: every field was written above.
         unsafe { place.assume_init_mut() }
+    }
+
+    /// The ring the sources hold samples back in, by its address: where a host that hands on a
+    /// held record with no lock held reads it.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn ring(&self) -> NonNull<[u8]> {
+        self.pending
     }
 
     /// Whether `address` lies in the bytes the sources hold samples back in: the span the state
@@ -1592,6 +1847,8 @@ impl State {
                 // record the state keeps apart from every chain.
                 #[cfg(feature = "advanced-recovery")]
                 ring: unsafe { RecordRing::over_raw(self.pending) },
+                #[cfg(feature = "advanced-recovery")]
+                overflow: self.overflow,
                 on_sample: &mut self.on_sample,
                 miss_handlers: &mut self.miss_handlers,
                 // SAFETY: the staging was set by `Self::walk` from a borrow that stands for the
@@ -1798,8 +2055,9 @@ fn drain_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
 /// sample at an instant wins, so a duplicate arriving while one is held does not displace it.
 /// Past `depth` held samples the source is flushed, as upstream's bound flushes it.
 ///
-/// A sample the ring has no room for is not held: what the source holds goes on first, oldest
-/// first, and then it, so the ring's bound gives up the wait but never a sample or its order.
+/// A sample the ring has no room for is not held: under [`Overflow::EvictOldest`] what the source
+/// holds goes on first, oldest first, and then it, so the ring's bound gives up the wait but never
+/// a sample or its order; under [`Overflow::RefuseNew`] it goes no further and what is held stays.
 #[cfg(feature = "advanced-history")]
 fn hold_timestamped(
     state: &mut TimestampedState,
@@ -1812,6 +2070,9 @@ fn hold_timestamped(
     let held = out.find(&state.held, Order::Time, ts.time).is_some()
         || out.hold(&mut state.held, owner, Order::Time, &sample);
     if !held {
+        if out.overflow == Overflow::RefuseNew {
+            return;
+        }
         drain_timestamped(state, out);
         let newer = state
             .last_delivered
@@ -2489,9 +2750,11 @@ fn drain_contiguous(state: &mut SourceState, out: &mut Outlet<'_>) {
 /// as the bound of a history get says (`deliver_and_flush`); a "bounded" buffer that dropped it
 /// would pass a length assertion and silently lose a sample.
 ///
-/// A sample the ring has no room for is not held: what the source holds goes on first, in order,
-/// with a [`Miss`] for each hole it gives up, and then it. The ring's bound gives up the wait,
-/// never a sample or its order.
+/// A sample the ring has no room for is not held. Under [`Overflow::EvictOldest`] what the source
+/// holds goes on first, in order, with a [`Miss`] for each hole it gives up, and then it: the
+/// ring's bound gives up the wait, never a sample or its order. Under [`Overflow::RefuseNew`] it
+/// goes no further and what is held stays: its number is a hole the source's recovery asks for
+/// again, or reports as a [`Miss`] once it is given up.
 #[cfg(feature = "advanced-recovery")]
 fn hold_sequenced(
     state: &mut SourceState,
@@ -2506,6 +2769,9 @@ fn hold_sequenced(
         out.let_go(&mut state.held, at);
     }
     if !out.hold(&mut state.held, owner, Order::Sn, &sample) {
+        if out.overflow == Overflow::RefuseNew {
+            return;
+        }
         flush_sequenced(state, source, out);
         if admit_in_order(&mut state.last_delivered, source, sn, out.report()) {
             out.deliver(sample);

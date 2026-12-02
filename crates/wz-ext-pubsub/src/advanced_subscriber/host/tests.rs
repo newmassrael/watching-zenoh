@@ -2151,7 +2151,7 @@ fn shared_on_key(
             |cell, span| {
                 State::write_in(
                     cell,
-                    span,
+                    super::HoldBack::inline(span),
                     OnSample::none(),
                     MissHandlers::default(),
                     true,
@@ -2626,6 +2626,79 @@ fn given_back_into(given: &AtomicU64) -> *mut core::ffi::c_void {
     core::ptr::from_ref(given)
         .cast_mut()
         .cast::<core::ffi::c_void>()
+}
+
+/// A subscriber whose host lends it the bytes it holds samples back in holds them there, apart
+/// from the span its part keeps, and hands them on from there once the hole is filled; its core
+/// goes back once. Turned red by a declaration that lays the machine's ring in the part's own span
+/// or lets the lent hold-back go.
+#[test]
+fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
+    let bytes = super::super::state::hold_back_bytes(4, 32).expect("a span of four samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        bytes,
+    );
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let script = Script::new(1);
+    // SAFETY: the words are reached by nothing but the subscriber until its core goes back, which
+    // is before they drop.
+    let hold_back =
+        unsafe { super::HoldBack::lent(span, crate::advanced_cache::Overflow::RefuseNew) }
+            .expect("an aligned span of room");
+    // SAFETY: `core` is free and outlives the subscriber and every holder of its part; `given`
+    // outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    }
+    .holding_back_in(hold_back);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                d.lock().unwrap().push(s.view().payload()[0])
+            })),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the part in the core, which stands until it goes back.
+    let ring = unsafe { &*core.0.as_ptr() }.span();
+    let (start, base) = (ring.cast::<u8>().as_ptr() as usize, words.as_ptr() as usize);
+    assert!(
+        start >= base && start + ring.len() <= base + bytes,
+        "the ring is in the lent bytes"
+    );
+
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    callback(&sample(2, 12));
+    callback(&sample(3, 13));
+    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 wait for sn 1");
+    assert_eq!(script.get_count(), 1);
+    script.reply(0, 0, &reply(1, 11));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    drop(unsafe { place.assume_init_read() });
+    drop(callback);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
 /// A value lodged in a place its maker lends takes no memory, nor do its counts: the last count

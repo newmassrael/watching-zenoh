@@ -85,8 +85,8 @@ use super::plans::{
     GetParameters, RecoveredView,
 };
 use super::state::{
-    Delivery, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest, SampleMissListener,
-    SourceTag, State,
+    Delivery, HoldBack, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest,
+    SampleMissListener, SourceTag, State,
 };
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, Mutex};
@@ -183,13 +183,27 @@ struct Shared<E: EngineHolder> {
     column_life: UnsafeCell<ColumnLife>,
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
+    /// The ring the machine holds samples back in, in the span beside it or in one its host lent
+    /// ([`LentCore::holding_back_in`]): a record staged to be handed on is read there, where it
+    /// lies, with no lock held ([`hand_machine`]). Written once, with the machine.
+    ring: RingAt,
     /// The key expression this subscriber subscribes to, kept inline.
     base_keyexpr: FixedKey,
-    /// The bytes the machine holds samples back in, which it names by their address
-    /// ([`State::write_in`]): a record staged to be handed on is read here, where it lies, with no
-    /// lock held ([`hand_machine`]).
+    /// The bytes the machine holds samples back in when its host lends none, which it names by
+    /// their address ([`State::write_in`]).
     span: UnsafeCell<PendingSpan>,
 }
+
+/// The address of the ring a subscriber's machine holds samples back in, read by its hand-outs
+/// apart from its walks.
+#[derive(Clone, Copy)]
+struct RingAt(NonNull<[u8]>);
+
+// SAFETY: an address, written once before any hand-out reads it; what is read at it is read as the
+// machine's hand-outs read a record, one at a time (`hand_out_one`).
+unsafe impl Send for RingAt {}
+// SAFETY: as `Send`.
+unsafe impl Sync for RingAt {}
 
 /// How the place of a subscriber's part goes back once the part is dropped: a box of its own, or
 /// a place its host lent, given back by `give_back(context)` ([`LentCore::new`]).
@@ -204,9 +218,9 @@ enum PlaceBack {
 
 impl<E: EngineHolder> Shared<E> {
     /// A subscriber of `engine` on `base_keyexpr` with no get in flight, made in `place`, where it
-    /// stays: its machine is written by `state` in its place, over the span beside it, which it
-    /// holds samples back in ([`State::write_in`]), and hands its samples to `on_sample` and its
-    /// holes to `misses` through its column's hand-outs.
+    /// stays: its machine is written by `state` in its place, handed the span beside it, which it
+    /// holds samples back in unless its host lent another ([`State::write_in`]), and hands its
+    /// samples to `on_sample` and its holes to `misses` through its column's hand-outs.
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; what is made there
@@ -230,7 +244,8 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).engine).write(engine);
             let span = NonNull::new_unchecked(UnsafeCell::raw_get(addr_of_mut!((*at).span)));
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
-            state(machine, span);
+            let ring = state(machine, span).ring();
+            addr_of_mut!((*at).ring).write(RingAt(ring));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             Mutex::init_at(NonNull::new_unchecked(addr_of_mut!((*at).misses)), |cell| {
                 cell.write(misses)
@@ -284,10 +299,9 @@ impl<E: EngineHolder> Shared<E> {
         }
     }
 
-    /// The span the machine holds samples back in, by its address.
+    /// The ring the machine holds samples back in, by its address.
     fn span(&self) -> NonNull<[u8]> {
-        // SAFETY: the span lies in the subscriber, never null.
-        PendingSpan::at(unsafe { NonNull::new_unchecked(self.span.get()) })
+        self.ring.0
     }
 
     /// Hand `sample` to the application's callback.
@@ -620,6 +634,8 @@ pub struct LentCore<E: EngineHolder> {
     core: NonNull<SubscriberCore<E>>,
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
+    /// The span the host lends the subscriber to hold samples back in, when it lends one.
+    hold_back: Option<HoldBack>,
 }
 
 impl<E: EngineHolder> LentCore<E> {
@@ -641,6 +657,17 @@ impl<E: EngineHolder> LentCore<E> {
             core,
             give_back,
             context,
+            hold_back: None,
+        }
+    }
+
+    /// The core, its subscriber holding samples back in `hold_back`'s span, with what its ring
+    /// does with a sample it has no room for, rather than in the span the core keeps. The span is
+    /// read until the core is given back, as the core is ([`HoldBack::lent`]).
+    pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
+        Self {
+            hold_back: Some(hold_back),
+            ..self
         }
     }
 }
@@ -796,6 +823,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 &options,
                 callbacks,
                 PlaceBack::Boxed,
+                None,
             );
         };
         let mut place = MaybeUninit::uninit();
@@ -815,7 +843,9 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// what names it.
     ///
     /// The core is given back once ([`LentCore::new`]): at once when the declaration is refused
-    /// before the subscription's column stands, and otherwise by the column's let-go.
+    /// before the subscription's column stands, and otherwise by the column's let-go. A span the
+    /// host lent with it ([`LentCore::holding_back_in`]) is where the subscriber holds samples
+    /// back, read until the core is given back.
     pub fn declare_in<'p, D: Declarer<E>>(
         place: &'p mut MaybeUninit<Self>,
         engine: &E,
@@ -850,6 +880,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     give_back: core.give_back,
                     context: core.context,
                 },
+                core.hold_back,
             );
         };
         // SAFETY: the part was made just above, and nothing reaches it but this declaration.
@@ -1162,10 +1193,11 @@ fn admitted<E: EngineHolder>(
 
 /// What a subscriber of `engine` on `base_keyexpr` shares among its callbacks and jobs, with the
 /// machine `options` asks for delivering to `on_sample` and `misses`, made in `place`, which
-/// goes back as `place_back` says once the part is dropped.
+/// goes back as `place_back` says once the part is dropped. The machine holds samples back in
+/// `hold_back`'s span when its host lent one, and in the part's own otherwise.
 ///
 /// # Safety
-/// As [`Shared::write_in`].
+/// As [`Shared::write_in`]; a lent span stands until the part's place goes back.
 unsafe fn write_shared_part<E: EngineHolder>(
     place: NonNull<Shared<E>>,
     engine: &E,
@@ -1173,6 +1205,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
     options: &AdvancedSubscriberOptions,
     callbacks: Callbacks,
     place_back: PlaceBack,
+    hold_back: Option<HoldBack>,
 ) {
     let history = options.history;
     // SAFETY: the caller's, which is `write_in`'s; the part is whole before its bounds are set.
@@ -1185,7 +1218,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
             |cell, span| {
                 State::write_in(
                     cell,
-                    span,
+                    hold_back.unwrap_or_else(|| HoldBack::inline(span)),
                     OnSample::none(),
                     MissHandlers::default(),
                     options.recovery.is_some(),
