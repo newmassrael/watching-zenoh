@@ -421,6 +421,10 @@ pub mod admin_space;
 pub mod advanced;
 #[cfg(feature = "advanced")]
 mod advanced_block;
+// The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
+// session's history stamps are read from (`zext.h`).
+#[cfg(feature = "advanced")]
+pub mod history_storage;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
@@ -671,6 +675,7 @@ mod sim_world;
 mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "advanced",
     feature = "app-transport",
     feature = "link-event-cause",
     feature = "time-base",
